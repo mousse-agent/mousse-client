@@ -214,7 +214,12 @@ export type PlusChangedEvent =
   /** Plus answers again, or has not answered since `since` (Unix seconds). */
   | { kind: 'reach'; reachable: boolean; since?: number }
 
-/** The browser came back to the app link and its code went to the engine. */
+/**
+ * The browser came back to the app link and its code went to the engine. `accepted` says the engine
+ * received the code, not that it counts: past two returned codes per sign-in it is dropped (only a
+ * pasted code counts then), and a wrong code is refused by Plus later. Whether the sign-in went
+ * through comes only as a `plusChanged` link event.
+ */
 export interface PlusReturnEvent {
   accepted: boolean
   /** Not accepted: a `PlusErrorCode`. */
@@ -267,7 +272,8 @@ export function plusReturnCode(link: string): string | undefined {
     .slice(question + 1)
     .split('&')
     .filter((pair) => pair.split('=')[0] === 'code')
-    .map((pair) => pair.slice(pair.indexOf('=') + 1))
+    // A bare `code` (no `=`) has an empty value, so it is refused below.
+    .map((pair) => (pair.includes('=') ? pair.slice(pair.indexOf('=') + 1) : ''))
   if (codes.length !== 1 || codes[0].length === 0 || codes[0].length > 16) return undefined
   return codes[0]
 }

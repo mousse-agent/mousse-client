@@ -290,6 +290,9 @@ fn a_fresh_engine_reopens_the_saved_plus_for_the_returned_code() {
     first.plus_open(standin.url()).unwrap();
     let link = first.plus_link_start().unwrap();
     drop(first);
+    let url = link.browser_url.unwrap();
+    assert!(standin.approve(&url).is_some());
+    let code = standin.handoff_code(&link.user_code).unwrap();
 
     let second = PhoneNetEngine::new(
         Box::new(Signer(key)),
@@ -299,15 +302,14 @@ fn a_fresh_engine_reopens_the_saved_plus_for_the_returned_code() {
         Box::new(NoEvents),
     )
     .unwrap();
+    // The first call, as Android makes it on a cold return: the returned
+    // code reopens the saved Plus itself.
+    second.plus_link_returned(code).unwrap();
+    wait_for("linked", || second.plus_status().linked);
     assert_eq!(
         second.plus_status().url.as_deref(),
         Some(standin.url().as_str())
     );
-    let url = link.browser_url.unwrap();
-    assert!(standin.approve(&url).is_some());
-    let code = standin.handoff_code(&link.user_code).unwrap();
-    second.plus_link_code(code).unwrap();
-    wait_for("linked", || second.plus_status().linked);
     drop(second);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -634,6 +636,62 @@ fn a_phone_plus_no_longer_lists_posts_its_statement_again() {
         "only the phone posted again"
     );
     assert!(statements >= 2);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An account file that can't be read is kept as it is (its pin and
+/// checkpoint are not replaced by a first use) and shows an error.
+#[test]
+fn an_unreadable_account_file_is_kept_and_shows_an_error() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    link_computer(&standin);
+    let dir = sandbox("broken");
+    let (engine, key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    drop(engine);
+    let file = url_folders(&dir)[0].join("account.json");
+    let broken = b"{\"version\":1,\"pin\":".to_vec();
+    std::fs::write(&file, &broken).unwrap();
+
+    let engine = engine_with(&dir, key);
+    let status = engine.account_status();
+    assert_eq!(status.state, "error", "{status:?}");
+    assert!(status.why.unwrap().contains("account.json"));
+    engine.account_refresh().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(engine.account_status().state, "error");
+    assert!(engine.account_devices().is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), broken, "the file is kept");
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opening another Plus URL tells the app to read the account again;
+/// opening the one already open does not.
+#[test]
+fn opening_another_plus_url_announces_the_account_change() {
+    let a = PlusStandIn::start();
+    let b = PlusStandIn::start();
+    let dir = sandbox("announce");
+    let (engine, _) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+    let count = || *seen.account.lock().unwrap();
+    engine.plus_open(a.url()).unwrap();
+    let first = count();
+    assert!(first >= 1);
+    engine.plus_open(a.url()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(count(), first, "the same URL changes nothing");
+    engine.plus_open(b.url()).unwrap();
+    assert!(count() > first);
+    assert_eq!(engine.plus_status().url.as_deref(), Some(b.url().as_str()));
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }

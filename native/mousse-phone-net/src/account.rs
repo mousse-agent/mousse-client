@@ -10,8 +10,8 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
     },
     time::Duration,
 };
@@ -25,7 +25,7 @@ use mousse_net_core::{
 };
 use mousse_net_io::{
     rng::{os_rng, random_bytes},
-    store::{hex, unhex, write_atomic},
+    store::{hex, unhex, write_atomic_checked},
     Limits, SharedSigner,
 };
 use mousse_plus_client::{Failure, Plus};
@@ -180,6 +180,21 @@ pub(crate) struct PhoneAccount {
     wake: tokio::sync::Notify,
     foreground: AtomicBool,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Moves on (under the `file` lock) when the link changes, the phone is
+    /// signed out or the worker stops: a round that began before commits
+    /// nothing after it.
+    generation: AtomicU64,
+    /// The link is changing: the old link's account and devices are not
+    /// shown until a round has the new link's account.
+    hidden: AtomicBool,
+    /// `account.json` is there but unreadable: nothing is written over it
+    /// (its pin and checkpoint) until a new link starts over.
+    broken: Mutex<Option<String>>,
+}
+
+/// A round whose link changed, or whose worker stopped, while it ran.
+fn superseded() -> Failure {
+    Failure::local("superseded", "the link changed")
 }
 
 fn now() -> UnixTime {
@@ -208,16 +223,28 @@ impl PhoneAccount {
         signer: SharedSigner,
         plus: Arc<Plus>,
         listener: Arc<Mutex<Option<Arc<dyn PlusEvents>>>>,
+        foreground: bool,
     ) -> Arc<Self> {
         let path = dir.join(ACCOUNT_FILE);
         let agreement_path = dir.join(AGREEMENT_FILE);
-        let file = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<StateFile>(&b).ok())
-            .filter(|f| f.version == FILE_VERSION)
-            .unwrap_or_default();
+        // Only a missing file starts afresh; any other failure keeps the
+        // file (its pin and checkpoint) and shows an error.
+        let (file, broken) = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (StateFile::default(), None),
+            Err(e) => (StateFile::default(), Some(format!("{ACCOUNT_FILE}: {e}"))),
+            Ok(bytes) => match serde_json::from_slice::<StateFile>(&bytes) {
+                Ok(f) if f.version == FILE_VERSION => (f, None),
+                Ok(f) => (
+                    StateFile::default(),
+                    Some(format!("{ACCOUNT_FILE}: version {}", f.version)),
+                ),
+                Err(e) => (StateFile::default(), Some(format!("{ACCOUNT_FILE}: {e}"))),
+            },
+        };
         let state = if !plus.is_linked() {
             State::SignedOut
+        } else if let Some(why) = &broken {
+            State::Error(why.clone())
         } else if file.key_changed {
             State::KeyChanged
         } else {
@@ -232,8 +259,11 @@ impl PhoneAccount {
             file: Mutex::new(file),
             state: Mutex::new(state),
             wake: tokio::sync::Notify::new(),
-            foreground: AtomicBool::new(true),
+            foreground: AtomicBool::new(foreground),
             task: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            hidden: AtomicBool::new(false),
+            broken: Mutex::new(broken),
         })
     }
 
@@ -245,12 +275,19 @@ impl PhoneAccount {
         let task = runtime.spawn(async move {
             let mut retry = RETRY_FIRST;
             loop {
-                let failed = match this.round().await {
+                let generation = this.generation();
+                let failed = match this.round(generation).await {
                     Ok(()) => false,
+                    // The link changed or the worker stopped meanwhile: the
+                    // next round (already woken) starts over.
+                    Err(_) if this.generation() != generation => false,
+                    Err(e) if e.is_signed_out() => {
+                        // Plus refused this link even with a fresh token.
+                        this.refused(generation);
+                        false
+                    }
                     Err(e) => {
-                        if !e.is_signed_out() {
-                            this.set_state(State::Error(e.to_string()));
-                        }
+                        this.set_state_for(generation, State::Error(e.to_string()));
                         e.is_transient()
                     }
                 };
@@ -274,9 +311,27 @@ impl PhoneAccount {
         *self.task.lock().unwrap() = Some(task);
     }
 
+    /// Stop the worker. Once this returns nothing more is written, so
+    /// another client opened on the same folder can take over its file.
     pub(crate) fn stop(&self) {
         if let Some(task) = self.task.lock().unwrap().take() {
             task.abort();
+        }
+        // Taken under the file lock: a write under way finishes first.
+        let _file = self.file.lock().unwrap();
+        self.generation.store(u64::MAX, Ordering::SeqCst);
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Move on to a new generation (none after `stop`). Every change is
+    /// made with the file lock held, which the caller shows.
+    fn next_generation(&self, _file: &MutexGuard<'_, StateFile>) {
+        let g = self.generation();
+        if g != u64::MAX {
+            self.generation.store(g + 1, Ordering::SeqCst);
         }
     }
 
@@ -294,29 +349,63 @@ impl PhoneAccount {
     }
 
     /// The Plus link is about to change: what this phone knew of the old
-    /// link's account stops showing.
+    /// link's account stops showing at once, and a round under way commits
+    /// nothing. An unreadable account file is given up: the new link
+    /// starts over.
     pub(crate) fn link_changing(&self) {
+        {
+            let file = self.file.lock().unwrap();
+            self.next_generation(&file);
+            self.hidden.store(true, Ordering::SeqCst);
+            *self.broken.lock().unwrap() = None;
+        }
         self.set_state(State::Checking);
         self.wake();
     }
 
     /// Unlinked: the account members go; the checkpoint (and the agreement
-    /// key file) stay.
+    /// key file) stay. A link made meanwhile keeps its state: it is checked
+    /// under the same lock that clears it.
     pub(crate) fn signed_out(&self) {
-        let _ = self.update(|f| {
-            f.members.clear();
-            f.not_after = None;
-            f.statement = None;
-            f.request = None;
-            f.posted = false;
-        });
+        {
+            let mut file = self.file.lock().unwrap();
+            if self.plus.is_linked() {
+                drop(file);
+                self.wake();
+                return;
+            }
+            self.next_generation(&file);
+            let _ = self.save(&mut file, false, Self::clear_view);
+        }
         self.set_state(State::SignedOut);
+    }
+
+    /// Plus refused this phone's link (401 after a fresh token) in the
+    /// round of `generation`: its account and devices stop showing.
+    fn refused(&self, generation: u64) {
+        {
+            let mut file = self.file.lock().unwrap();
+            if self.generation() != generation {
+                return;
+            }
+            let _ = self.save(&mut file, true, Self::clear_view);
+        }
+        self.set_state_for(generation, State::SignedOut);
+    }
+
+    fn clear_view(f: &mut StateFile) {
+        f.members.clear();
+        f.not_after = None;
+        f.statement = None;
+        f.request = None;
+        f.posted = false;
     }
 
     pub(crate) fn status(&self) -> AccountStatus {
         let state = self.state.lock().unwrap().clone();
         let file = self.file.lock().unwrap().clone();
-        let shown = matches!(state, State::Active | State::Error(_));
+        let hidden = self.hidden.load(Ordering::SeqCst);
+        let shown = !hidden && matches!(state, State::Active | State::Error(_));
         let expired = file.not_after.is_some_and(|t| now().0 >= t);
         let word = match &state {
             State::SignedOut => "signed_out",
@@ -329,7 +418,10 @@ impl PhoneAccount {
         };
         AccountStatus {
             state: word.into(),
-            account: file.account.clone().filter(|_| state != State::SignedOut),
+            account: file
+                .account
+                .clone()
+                .filter(|_| !hidden && state != State::SignedOut),
             epoch: file.checkpoint.as_ref().filter(|_| shown).map(|c| c.epoch),
             sequence: file
                 .checkpoint
@@ -346,10 +438,12 @@ impl PhoneAccount {
 
     /// The other members of the last verified list.
     pub(crate) fn devices(&self) -> Vec<AccountDevice> {
-        if matches!(
-            *self.state.lock().unwrap(),
-            State::SignedOut | State::KeyChanged
-        ) {
+        if self.hidden.load(Ordering::SeqCst)
+            || matches!(
+                *self.state.lock().unwrap(),
+                State::SignedOut | State::KeyChanged
+            )
+        {
             return Vec::new();
         }
         self.file
@@ -378,6 +472,24 @@ impl PhoneAccount {
         }
     }
 
+    /// [`Self::set_state`] for the round of `generation`: nothing once the
+    /// link changed or the phone was signed out.
+    fn set_state_for(&self, generation: u64, state: State) {
+        let changed = {
+            let _file = self.file.lock().unwrap();
+            if self.generation() != generation {
+                return;
+            }
+            let mut current = self.state.lock().unwrap();
+            let changed = *current != state;
+            *current = state;
+            changed
+        };
+        if changed {
+            self.changed();
+        }
+    }
+
     fn changed(&self) {
         let listener = self.listener.lock().unwrap().clone();
         if let Some(listener) = listener {
@@ -389,20 +501,66 @@ impl PhoneAccount {
         self.file.lock().unwrap().clone()
     }
 
-    /// Change the state and save it; on a failed save the state in memory
-    /// stays as it was.
-    fn update(&self, change: impl FnOnce(&mut StateFile)) -> Result<(), Failure> {
+    /// Change the state and save it, for the round of `generation`; once
+    /// the link changed or the phone was signed out it changes nothing. On
+    /// a failed save the state in memory stays as it was.
+    fn update(&self, generation: u64, change: impl FnOnce(&mut StateFile)) -> Result<(), Failure> {
         let mut file = self.file.lock().unwrap();
-        let mut next = file.clone();
+        if self.generation() != generation {
+            return Err(superseded());
+        }
+        self.save(&mut file, false, change)
+    }
+
+    /// [`Self::update`] for a change that drops trust (a new key chain, a
+    /// list that drops access): it holds in memory even when it can't be
+    /// saved, so the old devices stop showing either way.
+    fn drop_trust(
+        &self,
+        generation: u64,
+        change: impl FnOnce(&mut StateFile),
+    ) -> Result<(), Failure> {
+        let mut file = self.file.lock().unwrap();
+        if self.generation() != generation {
+            return Err(superseded());
+        }
+        self.save(&mut file, true, change)
+    }
+
+    /// Save `change` with the file lock held. Nothing is written over an
+    /// unreadable file. Memory follows the file: a save that failed after
+    /// the new file was in place still counts in memory, and so does any
+    /// change when `always`.
+    fn save(
+        &self,
+        file: &mut MutexGuard<'_, StateFile>,
+        always: bool,
+        change: impl FnOnce(&mut StateFile),
+    ) -> Result<(), Failure> {
+        if let Some(why) = self.broken.lock().unwrap().clone() {
+            return Err(Failure::local("account_state", why));
+        }
+        let mut next = (**file).clone();
         change(&mut next);
         next.version = FILE_VERSION;
         let bytes = zeroize::Zeroizing::new(
             serde_json::to_vec(&next).map_err(|e| Failure::local("state", e.to_string()))?,
         );
-        write_atomic(&self.path, &bytes)
-            .map_err(|e| Failure::local("state_file", format!("{ACCOUNT_FILE}: {e}")))?;
-        *file = next;
-        Ok(())
+        match write_atomic_checked(&self.path, &bytes) {
+            Ok(()) => {
+                **file = next;
+                Ok(())
+            }
+            Err(failure) => {
+                if failure.in_place || always {
+                    **file = next;
+                }
+                Err(Failure::local(
+                    "state_file",
+                    format!("{ACCOUNT_FILE}: {}", failure.error),
+                ))
+            }
+        }
     }
 
     /// This phone's agreement key, made on first use. A file that holds no
@@ -425,7 +583,7 @@ impl PhoneAccount {
 
     /// One round: post this phone's statement if Plus lacks it, fetch the
     /// list and check it.
-    async fn round(&self) -> Result<(), Failure> {
+    async fn round(&self, generation: u64) -> Result<(), Failure> {
         if !self.plus.is_linked() {
             if *self.state.lock().unwrap() != State::SignedOut {
                 self.signed_out();
@@ -435,7 +593,7 @@ impl PhoneAccount {
         let held = self.plus.endpoint_id();
         let (account_id, endpoint) = match self.plus.account_ids().await {
             Err(e) if e.is_unsupported() => {
-                self.set_state(State::Unsupported);
+                self.set_state_for(generation, State::Unsupported);
                 return Ok(());
             }
             ids => ids?,
@@ -449,7 +607,7 @@ impl PhoneAccount {
             || fixed::<16>(&file.account) != Some(account_id)
         {
             let same_account = fixed::<16>(&file.account) == Some(account_id);
-            self.update(|f| {
+            self.update(generation, |f| {
                 *f = StateFile {
                     version: FILE_VERSION,
                     endpoint: Some(hex(&endpoint)),
@@ -458,10 +616,18 @@ impl PhoneAccount {
                     ..StateFile::default()
                 };
             })?;
-            self.set_state(State::Checking);
+            self.set_state_for(generation, State::Checking);
+        }
+        // The state is this link's now: it shows again.
+        {
+            let _file = self.file.lock().unwrap();
+            if self.generation() != generation {
+                return Err(superseded());
+            }
+            self.hidden.store(false, Ordering::SeqCst);
         }
         if self.snapshot().key_changed {
-            self.set_state(State::KeyChanged);
+            self.set_state_for(generation, State::KeyChanged);
             return Ok(());
         }
         let agreement = self.agreement()?;
@@ -482,12 +648,12 @@ impl PhoneAccount {
                 let pin = KeyPin::first_use(&self.plus.account_keys().await?)
                     .map_err(|e| Failure::Bad(e.to_string()))?;
                 let key = hex(&pin.to_cbor());
-                self.update(|f| f.pin = Some(key))?;
+                self.update(generation, |f| f.pin = Some(key))?;
                 pin
             }
         };
         for attempt in 0..2 {
-            self.post_statement(&me, &still).await?;
+            self.post_statement(generation, &me, &still).await?;
             let list = self
                 .plus
                 .account_devices_for(endpoint, &still, None, 0)
@@ -501,50 +667,56 @@ impl PhoneAccount {
                     Ok(next) => {
                         pin = next;
                         let key = hex(&pin.to_cbor());
-                        self.update(|f| f.pin = Some(key))?;
-                        checked = verify_list(&list, &pin, &me, last.as_ref(), at, skew);
+                        self.update(generation, |f| f.pin = Some(key))?;
+                        // The list may have expired while the keys came.
+                        checked = verify_list(&list, &pin, &me, last.as_ref(), now(), skew);
                     }
                     Err(ChainError::KeyChanged) => {
-                        self.update(|f| {
+                        let saved = self.drop_trust(generation, |f| {
                             f.key_changed = true;
                             f.members.clear();
                             f.not_after = None;
-                        })?;
-                        self.set_state(State::KeyChanged);
-                        return Ok(());
+                        });
+                        if self.generation() == generation {
+                            self.set_state_for(generation, State::KeyChanged);
+                        }
+                        return saved;
                     }
                     Err(e) => return Err(Failure::Bad(e.to_string())),
                 }
             }
             match checked {
                 Ok(list) => {
-                    self.accept(&list, &me)?;
+                    self.accept(generation, &list, &me)?;
                     return Ok(());
                 }
                 Err(ListError::NotMember(checkpoint)) if attempt == 0 => {
                     // Plus lost this phone's statement (a restore) or never
-                    // had it: post a new one and ask again.
-                    self.update(|f| {
+                    // had it: the old list goes, and the phone posts a new
+                    // statement and asks again.
+                    self.drop_trust(generation, |f| {
                         f.checkpoint = Some(Checkpoint::of(&checkpoint));
+                        f.members.clear();
+                        f.not_after = None;
                         f.statement = None;
                         f.request = None;
                         f.posted = false;
                     })?;
                 }
                 Err(e) if e.drops_access() => {
-                    self.update(|f| {
+                    self.drop_trust(generation, |f| {
                         if let ListError::NotMember(checkpoint) = e {
                             f.checkpoint = Some(Checkpoint::of(&checkpoint));
                         }
                         f.members.clear();
                         f.not_after = None;
                     })?;
-                    self.set_state(State::Error(e.to_string()));
+                    self.set_state_for(generation, State::Error(e.to_string()));
                     return Ok(());
                 }
                 Err(e) => {
                     // The previous list stays for discovery.
-                    self.set_state(State::Error(e.to_string()));
+                    self.set_state_for(generation, State::Error(e.to_string()));
                     return Ok(());
                 }
             }
@@ -552,7 +724,7 @@ impl PhoneAccount {
         Ok(())
     }
 
-    fn accept(&self, list: &VerifiedList, me: &Me) -> Result<(), Failure> {
+    fn accept(&self, generation: u64, list: &VerifiedList, me: &Me) -> Result<(), Failure> {
         let members: Vec<Member> = list
             .members
             .iter()
@@ -570,17 +742,23 @@ impl PhoneAccount {
         let before = self.snapshot();
         let checkpoint = Checkpoint::of(&list.last());
         let not_after = list.not_after.0;
-        self.update(|f| {
-            f.checkpoint = Some(checkpoint);
-            f.members = members;
-            f.not_after = Some(not_after);
-        })?;
         let changed = {
-            let after = self.snapshot();
-            after.members != before.members || after.checkpoint != before.checkpoint
+            // One lock for the check, the save and the state: an unlink or a
+            // new link can't come in between.
+            let mut file = self.file.lock().unwrap();
+            if self.generation() != generation {
+                return Err(superseded());
+            }
+            self.save(&mut file, false, |f| {
+                f.checkpoint = Some(checkpoint);
+                f.members = members;
+                f.not_after = Some(not_after);
+            })?;
+            let saved = (file.members != before.members) || (file.checkpoint != before.checkpoint);
+            let was = std::mem::replace(&mut *self.state.lock().unwrap(), State::Active);
+            saved || was != State::Active
         };
-        let was = std::mem::replace(&mut *self.state.lock().unwrap(), State::Active);
-        if changed || was != State::Active {
+        if changed {
             self.changed();
         }
         Ok(())
@@ -589,6 +767,7 @@ impl PhoneAccount {
     /// Post this phone's member statement unless Plus took the current one.
     async fn post_statement(
         &self,
+        generation: u64,
         me: &Me,
         still: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), Failure> {
@@ -623,7 +802,7 @@ impl PhoneAccount {
                 })?;
                 let request = random_bytes::<16>();
                 let (env, req) = (hex(m.envelope()), hex(&request));
-                self.update(|f| {
+                self.update(generation, |f| {
                     f.statement = Some(env);
                     f.request = Some(req);
                     f.posted = false;
@@ -634,7 +813,7 @@ impl PhoneAccount {
         self.plus
             .account_member_for(me.endpoint.0, still, request, member.envelope())
             .await?;
-        self.update(|f| f.posted = true)
+        self.update(generation, |f| f.posted = true)
     }
 }
 

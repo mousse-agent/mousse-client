@@ -30,6 +30,8 @@ describe('the Mousse Plus return link', () => {
     'com.ryspa.mousse:/plus/returnx?code=BCDFGHJK',
     'com.ryspa.mousse:/plus/return',
     'com.ryspa.mousse:/plus/return?code=',
+    'com.ryspa.mousse:/plus/return?code',
+    'com.ryspa.mousse:/plus/return?code&code=BCDFGHJK',
     'com.ryspa.mousse:/plus/return?code=A&code=B',
     'com.ryspa.mousse:/plus/return?code=BCDFGHJKBCDFGHJKX',
     'mousse://thread/abc',

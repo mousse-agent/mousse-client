@@ -846,10 +846,8 @@ impl PhoneNetEngine {
 
     /// Fetch the account's device list again now.
     pub fn account_refresh(&self) -> Result<(), EngineError> {
-        let account = self.plus.account().ok_or_else(|| {
-            plus::PlusFailure::new("plus_off", "Plus is not set up on this device")
-        })?;
-        account.wake();
+        // Not `account()`: a saved URL whose folder can't be opened says so.
+        self.plus.current_account()?.wake();
         Ok(())
     }
 

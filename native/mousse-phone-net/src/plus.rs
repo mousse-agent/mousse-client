@@ -13,7 +13,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 
 use mousse_net_core::identity::SoftwareKey;
@@ -290,6 +293,9 @@ pub(crate) struct PhonePlus {
     identity: Arc<MobileIdentity>,
     listener: Arc<Mutex<Option<Arc<dyn PlusEvents>>>>,
     opened: Mutex<Option<Opened>>,
+    /// Whether the app is in the foreground, kept for a client opened
+    /// later. Changed with the `opened` lock held.
+    foreground: AtomicBool,
 }
 
 fn log() -> mousse_plus_client::Log {
@@ -308,6 +314,7 @@ impl PhonePlus {
             identity,
             listener: Arc::new(Mutex::new(None)),
             opened: Mutex::new(None),
+            foreground: AtomicBool::new(true),
         }
     }
 
@@ -318,21 +325,36 @@ impl PhonePlus {
     /// Open Plus at `url` (an `https://` origin), remembered for the next
     /// start. Opening the URL already open changes nothing; another URL
     /// opens its own folder, and the first URL's folder stays as it was.
+    ///
+    /// The URL is saved first: if that fails the open client stays, and on
+    /// success a restart opens what this call opened. The old client stops
+    /// writing before the new one reads its folder.
     pub(crate) fn open(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
         let url = mousse_plus_client::check_plus_url(url.trim())
             .map_err(|e| PlusFailure::new("bad_url", e))?;
-        let mut opened = self.opened.lock().unwrap();
-        if opened.as_ref().is_none_or(|o| o.url != url) {
-            *opened = None;
-            *opened = Some(self.make(&url)?);
+        let status = {
+            let mut opened = self.opened.lock().unwrap();
+            if opened.as_ref().is_some_and(|o| o.url == url) {
+                return Ok(PlusStatus::of(&opened.as_ref().unwrap().plus.status()));
+            }
             std::fs::create_dir_all(&self.dir)
                 .and_then(|()| {
                     write_atomic(&self.dir.join(URL_FILE), url.as_bytes())
                         .map_err(std::io::Error::other)
                 })
                 .map_err(|e| PlusFailure::new("state_file", e.to_string()))?;
+            *opened = None;
+            let made = self.make(&url)?;
+            let status = PlusStatus::of(&made.plus.status());
+            *opened = Some(made);
+            status
+        };
+        // Another URL: its account and devices replace the old ones.
+        let listener = self.listener.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            listener.account_changed();
         }
-        Ok(PlusStatus::of(&opened.as_ref().unwrap().plus.status()))
+        Ok(status)
     }
 
     /// The open client, reopening the URL saved by an earlier run.
@@ -383,6 +405,7 @@ impl PhonePlus {
             self.identity.signer(),
             plus.clone(),
             self.listener.clone(),
+            self.foreground.load(Ordering::SeqCst),
         );
         {
             let account = Arc::downgrade(&account);
@@ -462,7 +485,8 @@ impl PhonePlus {
         Ok(plus.link_cancel()?)
     }
 
-    /// Unlink this phone: Plus stops serving it, and its account state goes.
+    /// Unlink this phone: Plus stops serving it, and its account state goes
+    /// (unless a sign-in approved meanwhile linked it again).
     pub(crate) fn unlink(&self) -> Result<(), PlusFailure> {
         let (plus, account) = self.current()?;
         let runtime =
@@ -472,8 +496,16 @@ impl PhonePlus {
         Ok(())
     }
 
+    /// The account of the open client, for reads: None when Plus is off or
+    /// can't be reopened.
     pub(crate) fn account(&self) -> Option<Arc<PhoneAccount>> {
-        self.current().ok().map(|(_, account)| account)
+        self.current_account().ok()
+    }
+
+    /// The account of the open client, or why there is none (`plus_off`,
+    /// or the saved URL's folder that could not be opened).
+    pub(crate) fn current_account(&self) -> Result<Arc<PhoneAccount>, PlusFailure> {
+        self.current().map(|(_, account)| account)
     }
 
     /// The app came to the foreground or the network changed: the account
@@ -488,6 +520,7 @@ impl PhonePlus {
 
     pub(crate) fn set_foreground(&self, foreground: bool) {
         if let Ok(guard) = self.opened.lock() {
+            self.foreground.store(foreground, Ordering::SeqCst);
             if let Some(opened) = guard.as_ref() {
                 opened.account.set_foreground(foreground);
             }
