@@ -1,0 +1,141 @@
+import { useEffect, useState, type KeyboardEvent } from 'react'
+import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
+import { Button, IconButton, Notice } from '../components/primitives'
+import { GroupSheet, type Target } from './GroupSheet'
+import { Portrait } from './Roster'
+import { canCreate, visibleChannels, type GroupSummary } from './contract'
+import type { Directory } from './useGroups'
+import './groups.css'
+
+type Choice = { expanded: boolean; selected?: string }
+
+function remembered(key: string): Choice {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) ?? 'null')
+    if (typeof value?.expanded === 'boolean') return value
+  } catch { /* Navigation still works without storage. */ }
+  return { expanded: true }
+}
+
+function navigationKey(profileId: string, group: GroupSummary) {
+  return JSON.stringify(['groups.navigation', profileId, group.groupId, group.myMemberId])
+}
+
+function arrows(event: KeyboardEvent<HTMLDivElement>) {
+  if (!(event.target instanceof HTMLButtonElement)) return
+  const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')]
+  const index = rows.indexOf(event.target)
+  if (index < 0) return
+  const disclosure = event.target.closest('section')?.querySelector<HTMLButtonElement>('[aria-expanded]')
+  if (event.key === 'ArrowDown') rows[index + 1]?.focus()
+  else if (event.key === 'ArrowUp') rows[index - 1]?.focus()
+  else if (event.key === 'ArrowLeft' && disclosure) {
+    if (disclosure === event.target && disclosure.getAttribute('aria-expanded') === 'true') disclosure.click()
+    disclosure.focus()
+  } else if (event.key === 'ArrowRight' && disclosure) {
+    if (disclosure.getAttribute('aria-expanded') === 'false') disclosure.click()
+    else rows[rows.indexOf(disclosure) + 1]?.focus()
+  } else return
+  event.preventDefault()
+}
+
+export function matchingGroups(directory: Directory, needle: string) {
+  return directory.groups.filter(group => group.name.toLowerCase().includes(needle)
+    || group.channels.some(c => c.name.toLowerCase().includes(needle)))
+}
+
+export function GroupsTree({ directory, needle = '' }: { directory: Directory; needle?: string }) {
+  const [target, setTarget] = useState<Target>()
+  const [message, setMessage] = useState('')
+  const [choices, setChoices] = useState(new Map<string, Choice>())
+  const { session, groups, status } = directory
+  const keyOf = (group: GroupSummary) => navigationKey(session.profileId, group)
+  const choice = (group: GroupSummary) => choices.get(keyOf(group)) ?? remembered(keyOf(group))
+  function remember(group: GroupSummary, update: Partial<Choice>) {
+    const key = keyOf(group)
+    const next = { ...choice(group), ...update }
+    setChoices(previous => new Map(previous).set(key, next))
+    try { localStorage.setItem(key, JSON.stringify(next)) } catch { /* In-memory only. */ }
+  }
+
+  const active = groups.find(g => g.groupId === target?.groupId)
+  function show(next?: Target) {
+    setMessage('')
+    setTarget(next)
+    const group = groups.find(g => g.groupId === next?.groupId)
+    if (group && next) remember(group, next.channelId ? { expanded: true, selected: next.channelId } : { expanded: true })
+  }
+
+  useEffect(() => {
+    if (status !== 'ready') return
+    for (const group of groups) {
+      const selected = choice(group).selected
+      if (selected && !group.channels.some(c => c.channelId === selected)) remember(group, { selected: undefined })
+    }
+    if (!active) setTarget(undefined)
+    else if (target?.channelId && !active.channels.some(c => c.channelId === target.channelId)) {
+      setTarget({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
+    } else if (target?.create && !canCreate(active)) setTarget(undefined)
+  }, [directory, target])
+
+  if (status === 'loading') return <p className="m-sb-empty" role="status">Loading Groups…</p>
+  if (status === 'failed') return <Button onClick={directory.refresh}>Try loading Groups again</Button>
+
+  return (
+    <>
+      {message && <Notice>{message}</Notice>}
+      <div className="mg-tree" onKeyDown={arrows}>
+        {matchingGroups(directory, needle).map(group => {
+          const { groupId, name } = group
+          const channels = visibleChannels(group)
+          const unread = channels.reduce((sum, c) => sum + c.unread, 0)
+          const { expanded, selected } = choice(group)
+          return (
+            <section key={groupId} aria-label={name}>
+              <div className="mg-line">
+                <button className="mg-link" aria-label={`Group info for ${name}`} onClick={() => show({ groupId })}>
+                  <Portrait name={name} group>#</Portrait><strong>{name}</strong>
+                  {!expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                </button>
+                <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${name}`} aria-expanded={expanded}
+                  onClick={() => remember(group, { expanded: !expanded })}>
+                  {expanded ? <ChevronDown /> : <ChevronRight />}
+                </IconButton>
+              </div>
+              {expanded && (
+                <div className="mg-branches">
+                  {channels.map(({ channelId, name, isGeneral, unread }) => (
+                    <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
+                      <button className="mg-link" aria-label={`Open #${name}`}
+                        aria-current={(selected ?? channels[0].channelId) === channelId || undefined}
+                        onClick={() => show({ groupId, channelId })}>
+                        {isGeneral ? <b aria-hidden="true">#</b> : <Lock size={16} />}
+                        <span>{name}</span>{unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                      </button>
+                      <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId })}>
+                        <Info size={18} />
+                      </IconButton>
+                    </div>
+                  ))}
+                  {canCreate(group) && (
+                    <button className="mg-link" onClick={() => show({ groupId, create: true })}>
+                      <Plus size={16} />Add channel
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+          )
+        })}
+      </div>
+      {target && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+        <GroupSheet key={JSON.stringify([directory.version, target])} summary={active} directory={directory} target={target} show={show}
+          reload={(next, notice) => {
+            show(next)
+            setMessage(notice ?? '')
+            directory.refresh()
+          }} />
+      )}
+    </>
+  )
+}
