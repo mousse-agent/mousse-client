@@ -24,7 +24,8 @@ and where the risk is. -->
 <!-- Bullets: what you checked, what you saw, and what you could not check.
 For a code change, include the local `npm test` result (files and tests passed) for the
 published commit. "Tests pass" alone is not evidence. UI changes need before/after screenshots
-uploaded to the PR. -->
+uploaded to the PR. A UI or behaviour change also publishes a `verification-report` artifact
+from a real build (see "Verification report" in docs/team-workflow.md). -->
 
 ## Notes
 
