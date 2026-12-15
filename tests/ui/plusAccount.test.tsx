@@ -146,6 +146,18 @@ describe('Settings › Account with Mousse Plus', () => {
     expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
   })
 
+  it('after a sign-in from Settings that sent no event, shows the account on return', async () => {
+    const plus = createFakePlus()
+    const silent = { ...plus, onChanged: () => () => undefined }
+    renderApp({ signedIn: true, plus: silent, routes: [{ name: 'home' }, { name: 'settings' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' }))
+    await screen.findByRole('heading', { name: 'Finish in your browser' })
+    plus.finish('approved')
+    // No event: the screen finds out by reading the status.
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue' }, { timeout: 4000 }))
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+  })
+
   it('Advanced sets the Mousse Plus address instead of showing the Mousse ID server', async () => {
     renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), routes: [{ name: 'home' }, { name: 'settings' }] })
     fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }))

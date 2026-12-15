@@ -125,35 +125,55 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
   }
 
   // Each start is an attempt; Cancel, a new start or leaving the screen ends it, and a start still on its way then
-  // changes nothing: no browser opens for it, and a sign-in it made after all is cancelled.
+  // changes nothing: no browser opens for it, and a sign-in it made after all is cancelled. A new start waits for the
+  // one before it to settle, so that cleanup cancels on the Plus it started on, never the new sign-in.
   const attempt = useRef(0)
   const mounted = useRef(false)
+  const inflight = useRef<Promise<void>>()
+  // Leaving the screen while a sign-in made here waits (Android's Back from Settings) cancels it, as Cancel does.
+  const waitingNow = useRef(false)
+  waitingNow.current = state.step === 'waiting'
+  const apiRef = useRef(api)
+  apiRef.current = api
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+      // React's development checks unmount and mount again at once: only a screen still gone a moment later left.
+      setTimeout(() => {
+        if (!mounted.current && waitingNow.current) void apiRef.current.linkCancel().catch(() => undefined)
+      }, 0)
+    }
   }, [])
 
-  async function start() {
+  function start(): Promise<void> {
     const mine = ++attempt.current
     const current = () => mine === attempt.current && mounted.current
+    const previous = inflight.current
     dispatch({ type: 'start' })
     setCode('')
     setBrowserError(undefined)
-    let link
-    try {
-      await api.open(plusUrl())
+    const run = (async () => {
+      await previous
       if (!current()) return
-      link = await api.linkStart()
-    } catch (cause) {
-      if (current()) dispatch({ type: 'startFailed', message: plusErrorText(cause) })
-      return
-    }
-    if (!current()) {
-      await api.linkCancel().catch(() => undefined)
-      return
-    }
-    dispatch({ type: 'started', link })
-    if (link.browserUrl) await open(link.browserUrl)
+      let link
+      try {
+        await api.open(plusUrl())
+        if (!current()) return
+        link = await api.linkStart()
+      } catch (cause) {
+        if (current()) dispatch({ type: 'startFailed', message: plusErrorText(cause) })
+        return
+      }
+      if (!current()) {
+        await api.linkCancel().catch(() => undefined)
+        return
+      }
+      dispatch({ type: 'started', link })
+      if (link.browserUrl) await open(link.browserUrl)
+    })()
+    inflight.current = run
+    return run
   }
 
   async function cancel() {

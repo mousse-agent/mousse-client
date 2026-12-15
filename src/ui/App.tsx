@@ -95,7 +95,12 @@ function RouteScreen({ route }: { route: Route }) {
 function PlusSignInRoute({ onClose }: { onClose(): void }) {
   const plus = usePlus()
   if (!plus.api || !plus.status) return <HomeScreen />
-  return <PlusSignInScreen api={plus.api} status={plus.status} autoStart onClose={onClose} onDone={onClose} />
+  // The shared status is read again on the way out: Settings shows the new account even if no event came.
+  const done = () => {
+    void plus.refresh()
+    onClose()
+  }
+  return <PlusSignInScreen api={plus.api} status={plus.status} autoStart onClose={onClose} onDone={done} />
 }
 
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
@@ -136,6 +141,8 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
           onBusy={setSigningIn}
           onPair={engine ? () => setPairing(true) : undefined}
           onDone={() => {
+            // The shared status is read again too: Settings shows the account even if no event came.
+            void plus.refresh()
             setSigningIn(false)
             setEntered(true)
           }}

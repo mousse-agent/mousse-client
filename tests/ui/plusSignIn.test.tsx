@@ -250,4 +250,41 @@ describe('PlusSignInScreen', () => {
       vi.useRealTimers()
     }
   })
+
+  it('a new start waits for an abandoned one to cancel its own sign-in first', async () => {
+    const plus = createFakePlus()
+    let release!: () => void
+    let first = true
+    const api = {
+      ...plus,
+      linkStart: async () => {
+        if (first) {
+          first = false
+          await new Promise<void>((resolve) => { release = resolve })
+        }
+        return plus.linkStart()
+      },
+    }
+    render(<PlusSignInScreen api={api} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' }))
+    await act(async () => release())
+    expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
+    const calls = plus.calls.filter((c) => c === 'linkStart' || c === 'linkCancel')
+    // Cancel's own, then the abandoned start's sign-in, then the new one.
+    expect(calls).toEqual(['linkCancel', 'linkStart', 'linkCancel', 'linkStart'])
+    expect(await plus.status()).toMatchObject({ link: expect.anything() })
+  })
+
+  it('leaving the screen while a sign-in waits cancels it, but React’s development remount does not', async () => {
+    const plus = createFakePlus()
+    const { unmount } = render(<StrictMode><PlusSignInScreen api={plus} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} /></StrictMode>)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    await screen.findByRole('heading', { name: 'Finish in your browser' })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(plus.calls).not.toContain('linkCancel')
+    unmount()
+    await waitFor(() => expect(plus.calls).toContain('linkCancel'))
+  })
 })
