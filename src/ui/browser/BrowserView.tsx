@@ -503,6 +503,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
               send={(input) => { controller?.send(input) }}
               hint={touch.showHint}
               history={heldHistory}
+              readOnly={!controller || control?.state.phase === 'unsupported'}
             />
           )}
           <div className="m-browser__line">

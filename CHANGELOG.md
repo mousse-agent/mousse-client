@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - The Browser screen can switch, open and close tabs on computers that share pages.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
+- A phone that may only view a computer’s threads sees its browser without Take control or page buttons.
 - Questions stay as cards in the chat; only a page that needs you goes in the chips above the message box.
 - Coming back to the app gets the direct link back within 1.5 s, or stays on the relay and tries again later.
 - A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.

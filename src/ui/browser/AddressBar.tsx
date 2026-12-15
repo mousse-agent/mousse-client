@@ -78,6 +78,8 @@ export interface AddressBarProps {
   hint(): void
   /** The pages seen while held, from an owner that outlives the bar (`useHeldHistory`). */
   history?: HeldHistory
+  /** This phone may not use the page at all (view only, or no control here): the address only reads. */
+  readOnly?: boolean
 }
 
 /**
@@ -100,7 +102,7 @@ export function useHeldHistory(held: boolean, url: string | undefined): HeldHist
   return history
 }
 
-export function AddressBar({ url, loading, held, backActive, send, hint, history: shared }: AddressBarProps) {
+export function AddressBar({ url, loading, held, backActive, send, hint, history: shared, readOnly = false }: AddressBarProps) {
   const [editing, setEditing] = useState(false)
   const [text, setText] = useState(url)
   const [error, setError] = useState<string>()
@@ -132,10 +134,13 @@ export function AddressBar({ url, loading, held, backActive, send, hint, history
   return (
     <div className="m-browser__address" data-held={held || undefined}>
       <div className="m-browser__address-row">
-        <button type="button" className="m-browser__nav" aria-label="Back" title="Back" onClick={() => act({ kind: 'back' })}><ChevronLeft size={18} /></button>
-        <button type="button" className="m-browser__nav" aria-label="Forward" title="Forward" onClick={() => act({ kind: 'forward' })}><ChevronRight size={18} /></button>
-        <button type="button" className="m-browser__nav" aria-label={loading ? 'Loading…' : 'Reload'} title="Reload" aria-busy={loading || undefined} data-loading={loading || undefined} onClick={() => act({ kind: 'reload' })}><RefreshCw size={16} /></button>
-        {editing ? (
+        {!readOnly && <button type="button" className="m-browser__nav" aria-label="Back" title="Back" onClick={() => act({ kind: 'back' })}><ChevronLeft size={18} /></button>}
+        {!readOnly && <button type="button" className="m-browser__nav" aria-label="Forward" title="Forward" onClick={() => act({ kind: 'forward' })}><ChevronRight size={18} /></button>}
+        {!readOnly && <button type="button" className="m-browser__nav" aria-label={loading ? 'Loading…' : 'Reload'} title="Reload" aria-busy={loading || undefined} data-loading={loading || undefined} onClick={() => act({ kind: 'reload' })}><RefreshCw size={16} /></button>}
+        {readOnly ? (
+          // This phone may only view the page: its address reads, and nothing here acts on it.
+          <span className="m-browser__url" title={url}>{shownAddress(url)}</span>
+        ) : editing ? (
           <form className="m-browser__url-form" onSubmit={submit}>
             <input
               ref={input}

@@ -55,7 +55,9 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
   live.current = { control, ready }
   const serial = useRef(0)
   const hintTimer = useRef<number | undefined>(undefined)
+  // Only where this phone may take control at all: a view-only phone is never told to.
   const showHint = useRef(() => {
+    if (!live.current.control) return
     setHint(true)
     window.clearTimeout(hintTimer.current)
     hintTimer.current = window.setTimeout(() => setHint(false), HINT_MS)

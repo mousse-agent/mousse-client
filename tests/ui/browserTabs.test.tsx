@@ -9,6 +9,7 @@ import { BrowserView } from '../../src/ui/browser/BrowserView'
 import { BrowserTabs } from '../../src/ui/browser/BrowserTabs'
 import { TAB_NOT_LIVE_TEXT, TAB_VIEW_ONLY_TEXT } from '../../src/ui/browser/BrowserTabs'
 import { installMatchMedia } from './helpers'
+import { CONTROL_VIEW_ONLY_TEXT } from '../../src/connection/browserControl'
 import { browserStateOf, ThreadBrowserWatch } from '../../src/connection/threadPanels'
 import type { ThreadViewHandlers } from '../../src/net/engine/threadView'
 
@@ -24,7 +25,7 @@ const deferred = <T,>(): Deferred<T> => {
 }
 
 /** A computer's browser source the test drives: its watch's listener, what it was asked, and each answer by hand. */
-function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?: boolean; answers?: boolean } = {}) {
+function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?: boolean; answers?: boolean; access?: 'use' | 'view' | 'unknown' } = {}) {
   let watches = 0
   const needs: BrowserNeed[] = []
   const adopted: BrowserState[] = []
@@ -56,6 +57,7 @@ function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?
     sendBrowser: async (_id, _view, _hold, inputs) => (sent.push(...inputs.map((input) => ('input' in input ? input.input.kind : 'skip'))), { acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)?.seq ?? 0 }),
     ...(options.withTabs === false ? {} : {
       ...(options.answers === false ? {} : { answersClosePrompts: true }),
+      ...(options.access ? { browserAccess: async () => options.access! } : {}),
       browserTabs: async () => options.row ?? true,
       tabBrowser: (id: string, viewId: string, request: BrowserTabRequest) => {
         tabCalls.push({ id, viewId, request })
@@ -639,5 +641,73 @@ describe('the Browser screen’s tab picker', () => {
     // Cancelled on the page: it goes.
     act(() => handlers!.update({ dialog: null }))
     expect(screen.queryByText('The page shows a dialog. Take control to answer it.')).toBeNull()
+  })
+
+  describe('this phone’s access to the computer’s threads', () => {
+    // As a view-only device is told the browser: the computer withholds its tab operations (`tabOperations: []`).
+    const VIEWED: BrowserState = { ...PILOT, tabOperations: [] }
+    const panelFor = (panels: BrowserSource) => <BrowserPanel panels={panels} threadId="th1" threadTitle="Thread" computerName="Studio" bar={bar} />
+
+    it('offers no control, tab change or typing while the computer confirms this phone views only', async () => {
+      const fake = source({ access: 'view' })
+      mount(fake.panels)
+      await waitFor(() => expect(fake.needs).toHaveLength(1))
+      fake.emit(answered(VIEWED))
+      expect(await screen.findByText(CONTROL_VIEW_ONLY_TEXT)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Take control|Take over|Hand back/ })).toBeNull()
+      expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
+      expect(screen.queryByRole('button', { name: /Keyboard/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
+      // A tap on the page asks nothing of the computer and never suggests taking control.
+      const frame = document.querySelector('.m-browser__frame')!
+      fireEvent.pointerDown(frame, { pointerId: 1, clientX: 20, clientY: 20 })
+      fireEvent.pointerUp(frame, { pointerId: 1, clientX: 20, clientY: 20 })
+      expect(screen.queryByText('Take control to use the page')).toBeNull()
+      expect([fake.holds, fake.sent, fake.tabCalls]).toEqual([[], [], []])
+    })
+
+    it('lets an older computer (access unknown) offer control as before, and says “update” only where the rows are missing', async () => {
+      const unknown = source({ access: 'unknown' })
+      mount(unknown.panels)
+      await waitFor(() => expect(unknown.needs).toHaveLength(1))
+      unknown.emit(answered(PILOT))
+      expect(await screen.findByRole('button', { name: 'Take control' })).toBeInTheDocument()
+      cleanup()
+      const old = source({ control: false })
+      mount(old.panels)
+      await waitFor(() => expect(old.needs).toHaveLength(1))
+      old.emit(answered(PILOT))
+      expect(await screen.findByText('Update Mousse on Studio to use the page from the phone.')).toBeInTheDocument()
+    })
+
+    it('follows full → view only → full through new sessions: viewing comes back by itself, control only when asked', async () => {
+      const full = source({ access: 'use' })
+      const view = render(panelFor(full.panels))
+      await waitFor(() => expect(full.needs).toHaveLength(1))
+      full.emit(answered(PILOT))
+      fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+      await screen.findByRole('button', { name: 'Hand back' })
+      // The computer lowers this phone to view only: it ends the old connection, and the old watch is refused.
+      full.emit({ ...full.current(), live: false, connected: undefined, lost: 1, unsupported: 'This computer lets this phone view threads only.' })
+      // The app's connection layer opens a new session under the new access: its panels watch anew, passively.
+      const viewOnly = source({ access: 'view' })
+      view.rerender(panelFor(viewOnly.panels))
+      await waitFor(() => expect(viewOnly.needs).toHaveLength(1))
+      viewOnly.emit(answered(VIEWED))
+      expect(await screen.findByText(CONTROL_VIEW_ONLY_TEXT)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Take control|Hand back/ })).toBeNull()
+      expect(document.querySelector('.m-browser__frame')).not.toBeNull()
+      expect(viewOnly.needs[0]!.page).toBeUndefined()
+      expect([viewOnly.holds, viewOnly.sent]).toEqual([[], []])
+      // Full again on a newer session: Take control is offered, never taken by itself.
+      const again = source({ access: 'use' })
+      view.rerender(panelFor(again.panels))
+      await waitFor(() => expect(again.needs).toHaveLength(1))
+      again.emit(answered(PILOT))
+      expect(await screen.findByRole('button', { name: 'Take control' })).toBeInTheDocument()
+      await act(async () => { await new Promise((done) => setTimeout(done, 30)) })
+      expect(again.holds).toEqual([])
+      expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled()
+    })
   })
 })

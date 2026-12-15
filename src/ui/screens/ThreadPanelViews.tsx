@@ -12,6 +12,7 @@ import { StatusBar } from '@capacitor/status-bar'
 import { useAutoPip, usePipSupported } from '../browser/BrowserPip'
 import { enterPip, setImmersive, useInPictureInPicture, useShownInPictureInPicture } from '../lib/pictureInPicture'
 import { OpenTabButton, useTabOps, useTabRow } from '../browser/BrowserTabs'
+import { CONTROL_VIEW_ONLY_TEXT } from '../../connection/browserControl'
 import { BrowserView, useLiveBrowser, type BrowserLayout } from '../browser/BrowserView'
 import { useBackLayer } from '../state/backLayers'
 import { useComputer } from '../hooks/connection'
@@ -386,15 +387,19 @@ function useBrowserFullscreen(threadId: string, showable: boolean): [boolean, (o
   return [on, setFullscreen]
 }
 
-/** Whether the computer lets this phone use the page, not only watch it; undefined until it says. */
-function useBrowserControl(panels: BrowserSource): boolean | undefined {
-  const [held, setHeld] = useState<{ panels: BrowserSource; control: boolean }>()
+/**
+ * Whether this phone may use the page, not only watch it: `true`, `'update'` (the computer's Mousse has no control rows),
+ * `'view'` (it lets this phone view only), or undefined until it says.
+ */
+function useBrowserControl(panels: BrowserSource): true | 'update' | 'view' | undefined {
+  const [held, setHeld] = useState<{ panels: BrowserSource; control: true | 'update' | 'view' }>()
   useEffect(() => {
     let current = true
-    panels.browserControl().then(
-      (control) => { if (current) setHeld({ panels, control }) },
-      () => undefined,
-    )
+    void Promise.all([panels.browserControl().catch(() => undefined), panels.browserAccess ? panels.browserAccess().catch(() => 'unknown' as const) : Promise.resolve('unknown' as const)])
+      .then(([rows, access]) => {
+        if (!current || rows === undefined) return
+        setHeld({ panels, control: !rows ? 'update' : access === 'view' ? 'view' : true })
+      })
     return () => { current = false }
   }, [panels])
   return held?.panels === panels ? held.control : undefined
@@ -417,7 +422,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   // Control follows the page's shown signal: the app in the background hands it back (Android PiP counts as shown).
   const takeControl = useTakeControl(panels, threadId, viewId, live, shown)
   const control = useBrowserControl(panels)
-  const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control, mark)
+  const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control === undefined ? undefined : control === true, mark)
   const holding = takeControl.state.phase === 'held' && takeControl.viewId === viewId
   // Only this watch's own answer counts: a state carried over from the watch before is not this computer's word.
   const olderAnswer = live?.connected === true && live.state !== undefined && live.state.tabOperations === undefined
@@ -453,7 +458,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
       <OpenTabButton ops={tabOps} />
     </div>
   )
-  const viewOnly = control === false ? `Update Mousse on ${computerName || 'the computer'} to use the page from the phone.` : undefined
+  const viewOnly = control === 'update' ? `Update Mousse on ${computerName || 'the computer'} to use the page from the phone.` : control === 'view' ? CONTROL_VIEW_ONLY_TEXT : undefined
   const liveOpen = !reading && live?.state?.open === true
   // Leaving the app while a live page shows shrinks it into picture-in-picture (Android), at the page's shape.
   const pageShape = live?.picture ? { width: live.picture.width, height: live.picture.height } : undefined

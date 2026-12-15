@@ -29,7 +29,9 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
 
   useEffect(() => {
     let current = true
-    panels.browserControl().then((yes) => current && setOffered(yes), () => current && setOffered(false))
+    // Offered only where the rows are there and this phone is not confirmed view only; access unknown lets it try.
+    void Promise.all([panels.browserControl().catch(() => false), panels.browserAccess ? panels.browserAccess().catch(() => 'unknown' as const) : Promise.resolve('unknown' as const)])
+      .then(([rows, access]) => { if (current) setOffered(rows && access !== 'view') })
     panels.browserFocusChecks().then((yes) => current && setFocusChecks(yes), () => current && setFocusChecks(false))
     return () => {
       current = false

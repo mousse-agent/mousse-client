@@ -329,7 +329,7 @@ export type PanelOffer = true | string | undefined
  * One browser's live view and control, whoever it belongs to: a thread agent's (`ThreadPanelsApi`, by thread id) or a
  * bot's (`SessionBotBrowsers`, by bot id). The Browser screen reads nothing else, so it shows either the same way.
  */
-export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts'>
+export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts' | 'browserAccess'>
 
 export interface ThreadPanelsApi {
   /** Whether this computer offers the panel to this phone, asked once per thread. */
@@ -370,11 +370,19 @@ export interface ThreadPanelsApi {
    * browser's `tabOperations`; without both, the tabs are only listed. Absent where the phone never asks.
    */
   browserTabs?(): Promise<boolean>
+  /**
+   * What this computer lets this phone do with its threads now (`bridge.access.mine`): `use` (work on threads, so take
+   * and use a browser), `view` (read only), or `unknown` (an older computer, or no answer): then the rows decide and a
+   * refusal says why. Asked again by each new session (a changed role ends the old one).
+   */
+  browserAccess?(): Promise<BrowserAccess>
   /** Whether a close may answer the page's leave question (`answer`): a thread's browser only, never a bot's. */
   readonly answersClosePrompts?: boolean
   /** Shows, opens or closes a tab for this view (`browser.view.tab`). Never queued, never replayed. */
   tabBrowser?(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer>
 }
+
+export type BrowserAccess = 'use' | 'view' | 'unknown'
 
 /** The `browser.view.send` version with focus checks (`focus` on typed text, the `focus-changed` refusal). */
 export const BROWSER_FOCUS_CHECKS_VERSION = 2
@@ -629,6 +637,16 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   }
 
   readonly answersClosePrompts = true
+
+  private access?: Promise<BrowserAccess>
+  browserAccess(): Promise<BrowserAccess> {
+    this.access ??= this.link.rpc('bridge.access.mine', {}).then(
+      (mine) => (isObject(mine) && typeof mine.work === 'boolean' ? (mine.work ? 'use' : 'view') : 'unknown'),
+      // No answer is not a refusal: asked again next time.
+      () => { this.access = undefined; return 'unknown' as const },
+    )
+    return this.access
+  }
 
   async browserTabs(): Promise<boolean> {
     const routed = await this.routed()
