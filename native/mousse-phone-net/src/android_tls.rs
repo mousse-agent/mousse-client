@@ -22,15 +22,16 @@ extern "system" fn Java_com_ryspa_mousse_client_MousseNetTls_initAndroidTls<'loc
 }
 
 // Logs the revocation list hosts the app's network security config blocks; with any blocked, certificates that name
-// no OCSP responder (Let's Encrypt, as on Mousse Plus) fail as revoked. A failed check is logged and never fails
-// startup.
+// no OCSP responder (Let's Encrypt, as on Mousse Plus) fail as revoked. Below API 24 Android can't say (`None`). A
+// failed check is logged and never fails startup.
 fn log_crl_hosts(env: &mut jni::Env<'_>) {
     let line = match mousse_net_io::android_crl_hosts_blocked(env) {
-        Ok(blocked) if blocked.is_empty() => "android tls: CRL hosts allowed".to_owned(),
-        Ok(blocked) => format!("android tls: CRL hosts blocked: {}", blocked.join(", ")),
+        Ok(None) => "android tls: can't check CRL hosts on this Android version".to_owned(),
+        Ok(Some(blocked)) if blocked.is_empty() => "android tls: CRL hosts allowed".to_owned(),
+        Ok(Some(blocked)) => format!("android tls: CRL hosts blocked: {}", blocked.join(", ")),
         Err(e) => {
-            // The Java exception behind the error (API 23 has no isCleartextTrafficPermitted(String)) is still
-            // pending; clear it so it isn't thrown into the app's startup.
+            // A Java exception behind the error may still be pending; clear it so it isn't thrown into the app's
+            // startup.
             env.exception_clear();
             format!("android tls: couldn't check CRL hosts: {e}")
         }
