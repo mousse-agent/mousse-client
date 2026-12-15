@@ -123,7 +123,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/mousse-phone-net/target
-          key: release-rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock', 'scripts/build-rust-android.sh') }}
+          key: release-rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock', 'scripts/build-rust-android.sh', 'scripts/prepare-spaces.mjs') }}
       # The engine library and its Kotlin bindings; without them the app can't reach a computer.
       - name: Build the Rust engine for Android
         env:

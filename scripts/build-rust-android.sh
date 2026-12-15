@@ -44,6 +44,7 @@ if [[ "$PROFILE" == "release" ]]; then
   rust_profile=release
 fi
 
+node "$ROOT/scripts/prepare-spaces.mjs"
 cd "$CRATE"
 cargo build --locked --release --features bindgen --bin uniffi-bindgen
 

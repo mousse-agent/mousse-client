@@ -15,6 +15,10 @@ const changelog = process.env.VITEST
   ? undefined
   : buildChangelog({ root: fileURLToPath(new URL('.', import.meta.url)), version, strict: process.env.MOUSSE_CHANGELOG_STRICT === '1' })
 
+// The pinned native dependencies have their own test runners. The app's
+// Node scripts run separately through node --test.
+const TEST_EXCLUDE = [...configDefaults.exclude, 'scripts/**', 'native/spaces-sources/**']
+
 // .test.ts files that use window, document or localStorage; every .test.tsx renders React.
 const DOM_TESTS = [
   'tests/**/*.test.tsx',
@@ -35,14 +39,13 @@ const DOM_TESTS = [
 export default defineConfig({
   plugins: [react()],
   define: { __APP_VERSION__: JSON.stringify(version), __MOUSSE_CHANGELOG__: JSON.stringify(changelog ?? null) },
-  // scripts/ holds node:test files that npm test runs with node --test.
   test: {
     environment: 'node',
     setupFiles: ['./tests/setup.ts'],
-    exclude: [...configDefaults.exclude, 'scripts/**'],
+    exclude: TEST_EXCLUDE,
     // Pure-logic tests run in node; only tests that touch the DOM pay for jsdom.
     projects: [
-      { extends: true, test: { name: 'node', exclude: [...configDefaults.exclude, 'scripts/**', ...DOM_TESTS] } },
+      { extends: true, test: { name: 'node', exclude: [...TEST_EXCLUDE, ...DOM_TESTS] } },
       { extends: true, test: { name: 'jsdom', environment: 'jsdom', include: DOM_TESTS } }
     ]
   }
