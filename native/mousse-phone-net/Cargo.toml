@@ -23,16 +23,15 @@ bindgen = ["uniffi/cli"]
 quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 
 [dependencies]
-# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at bbfe6fd:
-# account trust (#97-#103), one Plus wire in mousse-plus-client (#107) and
+# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at 805cf20:
+# account trust (#97-#103), one Plus wire in mousse-plus-client (#107),
 # sign-in through the browser with the app's own return link (#108, #113, #114),
-# plus a11147c (mousse-net#115), which keeps libdbus and keyring out of
-# Android builds (move to its merge commit on main once it lands).
+# and #115, which keeps libdbus and keyring out of Android builds.
 # Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "a11147c4730042722de3bca102c5c6bd9b70d6c9" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "a11147c4730042722de3bca102c5c6bd9b70d6c9" }
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "805cf207ed0d5a07c87a51117ce85ec195a15617" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "805cf207ed0d5a07c87a51117ce85ec195a15617" }
 # Mousse Plus: link, tokens, account trust routes (shared with the helper).
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "a11147c4730042722de3bca102c5c6bd9b70d6c9" }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "805cf207ed0d5a07c87a51117ce85ec195a15617" }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -51,7 +50,7 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "a11147c4730042722de3bca102c5c6bd9b70d6c9", features = ["standin"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "805cf207ed0d5a07c87a51117ce85ec195a15617", features = ["standin"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"
