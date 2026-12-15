@@ -932,12 +932,14 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
     assert_eq!(engine.plus_status().url.as_deref(), Some(standin.url().as_str()));
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());
-    assert!(seen
-        .plus
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|e| e.kind == "link" && e.state.as_deref() == Some("unlinked")));
+    // The event comes through the client's event pump.
+    wait_for("the unlinked event", || {
+        seen.plus.lock().unwrap().iter().any(|e| {
+            e.kind == "link"
+                && e.state.as_deref() == Some("unlinked")
+                && e.already_unlinked == Some(true)
+        })
+    });
 
     // A restart finds it signed out, and a new sign-in works.
     drop(engine);
@@ -945,6 +947,33 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
     engine.plus_open(standin.url()).unwrap();
     assert!(!engine.plus_status().linked);
     sign_in(&engine, &standin);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plus can't take the unlink (a server error): the phone signs out here
+/// anyway, and stays signed out after a restart.
+#[test]
+fn sign_out_works_here_when_plus_fails_the_unlink() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let dir = sandbox("signout500");
+    let (engine, key) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    standin.fail_next("/v1/endpoint/unlink", "internal", 500, None);
+    engine.plus_unlink(None).unwrap();
+    assert!(!engine.plus_status().linked);
+    assert_eq!(engine.account_status().state, "signed_out");
+    assert!(seen.plus.lock().unwrap().iter().any(|e| e.kind == "link"
+        && e.state.as_deref() == Some("unlinked")
+        && e.already_unlinked.is_none()));
+    drop(engine);
+    let engine = engine_with(&dir, key);
+    engine.plus_open(standin.url()).unwrap();
+    assert!(!engine.plus_status().linked);
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }

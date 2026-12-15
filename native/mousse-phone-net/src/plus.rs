@@ -106,6 +106,9 @@ pub struct PlusEvent {
     pub reachable: Option<bool>,
     /// `reach` false: since when (Unix seconds).
     pub since: Option<u64>,
+    /// `link` unlinked: Plus had already unlinked this phone (it answered
+    /// 401 or not_found), so the sign-out was done here only.
+    pub already_unlinked: Option<bool>,
 }
 
 /// The Plus and account events the plugin listens to. Called on engine
@@ -220,6 +223,7 @@ pub(crate) fn event_of(event: &Json) -> Option<PlusEvent> {
         },
         reachable: event["reachable"].as_bool(),
         since: event["since"].as_u64(),
+        already_unlinked: event["already_unlinked"].as_bool().filter(|_| kind == "link"),
     })
 }
 
@@ -428,6 +432,7 @@ impl PhonePlus {
                 linked_account: None,
                 reachable: None,
                 since: None,
+                already_unlinked: None,
             });
             listener.account_changed();
         }
@@ -685,10 +690,11 @@ impl PhonePlus {
                 account.signed_out();
                 Ok(())
             }
-            // Plus refused it (this phone was unlinked in the dashboard, so
-            // its token answers 401) or could not be reached: signing out
-            // still works here. Plus forgets an unlinked phone by itself, and
-            // one it could not reach shows in the dashboard to unlink there.
+            // A phone Plus already unlinked (401, not_found) signs out in
+            // `Plus::unlink` itself (`already_unlinked`). Any other failure
+            // (Plus can't be reached, or refuses for another reason): signing
+            // out still works here; the phone then stays listed in the
+            // dashboard until it is unlinked there.
             Err(e) => {
                 crate::perf::log(&format!("plus unlink failed, signing out here: {e}"));
                 self.sign_out_here(&plus)
@@ -722,6 +728,7 @@ impl PhonePlus {
                 linked_account: None,
                 reachable: None,
                 since: None,
+                already_unlinked: None,
             });
             listener.account_changed();
         }

@@ -227,7 +227,8 @@ export type PlusLinkState = 'approved' | 'denied' | 'expired' | 'gone' | 'unlink
 
 export type PlusChangedEvent =
   /** A sign-in ended, or this phone was unlinked. */
-  | { kind: 'link'; state: PlusLinkState; linkedAccount?: string }
+  /** `alreadyUnlinked`: Plus had already unlinked this phone (401 or not_found), so it was signed out here only. */
+  | { kind: 'link'; state: PlusLinkState; linkedAccount?: string; alreadyUnlinked?: boolean }
   /** Account and usage were refreshed: read `plusStatus` again. */
   | { kind: 'status' }
   /** Plus answers again, or has not answered since `since` (Unix seconds). */
