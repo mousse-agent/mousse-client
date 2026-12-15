@@ -16,51 +16,74 @@ export interface BrowserControlHandle {
 const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false, typable: false }
 
 /**
- * The control of the browser this Browser screen watches as `viewId`, while it is shown and the computer offers it. The
- * app going to the background (`shown` false) gives it back; so does the screen closing.
+ * What this phone may do with the page through `panels` (one session): `true` (use it), `'update'` (the computer's
+ * Mousse has no control rows), `'view'` (the computer says view only), or undefined until both answers came for this
+ * session. The one access decision of the Browser screen.
  */
-export function useBrowserControl(panels: BrowserSource, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, shown: boolean): BrowserControlHandle {
-  const [offered, setOffered] = useState(false)
-  const [focusChecks, setFocusChecks] = useState<boolean>()
+export type BrowserUse = true | 'update' | 'view'
+export function useBrowserAccess(panels: BrowserSource): BrowserUse | undefined {
+  const [known, setKnown] = useState<{ panels: BrowserSource; use: BrowserUse }>()
+  useEffect(() => {
+    let current = true
+    void Promise.all([
+      panels.browserControl().catch(() => undefined),
+      // Access unknown (an older computer, no answer) lets the rows decide; a refusal then says why.
+      panels.browserAccess ? panels.browserAccess().catch(() => 'unknown' as const) : Promise.resolve('unknown' as const),
+    ]).then(([rows, access]) => {
+      if (!current || rows === undefined) return
+      setKnown({ panels, use: !rows ? 'update' : access === 'view' ? 'view' : true })
+    })
+    return () => { current = false }
+  }, [panels])
+  return known?.panels === panels ? known.use : undefined
+}
+
+/**
+ * The control of the browser this Browser screen watches as `viewId` through `panels`, while it is shown and `allowed`
+ * (`useBrowserAccess` said `true` for this session). The app going to the background (`shown` false) gives it back; so
+ * does the screen closing. Everything here belongs to one session and view: a new session (another `panels`) starts
+ * passive, with nothing wanted, held or sent from the one before.
+ */
+export function useBrowserControl(panels: BrowserSource, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, shown: boolean, allowed = false): BrowserControlHandle {
+  const [focusChecks, setFocusChecks] = useState<{ panels: BrowserSource; yes: boolean }>()
   const [state, setState] = useState<ControlState>(VIEW)
-  const [control, setControl] = useState<BrowserControl>()
-  const [owner, setOwner] = useState<string>()
-  const wanted = useRef(false)
+  const [made, setMade] = useState<{ panels: BrowserSource; viewId: string; control: BrowserControl }>()
+  // Whether the person wants control, for this session only: a new watch of the same session (Refresh, Wider page)
+  // takes it anew; another session never does.
+  const wanted = useRef<{ panels: BrowserSource; value: boolean }>({ panels, value: false })
 
   useEffect(() => {
     let current = true
-    // Offered only where the rows are there and this phone is not confirmed view only; access unknown lets it try.
-    void Promise.all([panels.browserControl().catch(() => false), panels.browserAccess ? panels.browserAccess().catch(() => 'unknown' as const) : Promise.resolve('unknown' as const)])
-      .then(([rows, access]) => { if (current) setOffered(rows && access !== 'view') })
-    panels.browserFocusChecks().then((yes) => current && setFocusChecks(yes), () => current && setFocusChecks(false))
-    return () => {
-      current = false
-    }
+    panels.browserFocusChecks().then((yes) => current && setFocusChecks({ panels, yes }), () => current && setFocusChecks({ panels, yes: false }))
+    return () => { current = false }
   }, [panels])
 
   useEffect(() => {
-    if (!offered || !viewId) return undefined
-    const made = new BrowserControl({
+    if (wanted.current.panels !== panels) wanted.current = { panels, value: false }
+    if (!allowed || !viewId) return undefined
+    const control = new BrowserControl({
       transport: {
         hold: (request) => panels.holdBrowser(threadId, viewId, request),
         send: (holdId, inputs) => panels.sendBrowser(threadId, viewId, holdId, inputs),
       },
       listener: (next) => {
-        wanted.current = next.phase === 'held' || next.phase === 'taking'
+        wanted.current = { panels, value: next.phase === 'held' || next.phase === 'taking' }
         setState(next)
       },
     })
-    setControl(made)
-    setOwner(viewId)
-    setState(made.current)
-    // A new watch of the same screen (Refresh, Wider page) has a new view: control held on the old one is taken anew.
-    if (wanted.current) void made.take()
+    setMade({ panels, viewId, control })
+    setState(control.current)
+    if (wanted.current.panels === panels && wanted.current.value) void control.take()
     return () => {
-      const keep = made.current.phase === 'held' || made.current.phase === 'taking'
-      made.dispose()
-      wanted.current = keep
+      const keep = control.current.phase === 'held' || control.current.phase === 'taking'
+      control.dispose()
+      wanted.current = { panels, value: keep }
     }
-  }, [offered, panels, threadId, viewId])
+  }, [allowed, panels, threadId, viewId])
+
+  // Only this session's and this view's control counts; until it is made, the page is watched only.
+  const control = made && made.panels === panels && made.viewId === viewId && allowed ? made.control : undefined
+  const checks = focusChecks?.panels === panels ? focusChecks.yes : undefined
 
   useEffect(() => {
     if (!shown) control?.background()
@@ -107,7 +130,7 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
     if (back) control?.reconnected(holder)
   }, [control, back, holder])
 
-  return { state: offered ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}), ...(focusChecks !== undefined ? { focusChecks } : {}), ...(owner ? { viewId: owner } : {}) }
+  return { state: control ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}), ...(checks !== undefined ? { focusChecks: checks } : {}), ...(control && made ? { viewId: made.viewId } : {}) }
 }
 
 /** The top bar's Take control / Hand back / Take over. */

@@ -710,4 +710,120 @@ describe('the Browser screen’s tab picker', () => {
       expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled()
     })
   })
+
+  describe('a new session (another source) after this phone held or watched the page', () => {
+    const VIEWED: BrowserState = { ...PILOT, tabOperations: [] }
+    const panelFor = (panels: BrowserSource) => <BrowserPanel panels={panels} threadId="th1" threadTitle="Thread" computerName="Studio" bar={bar} />
+    const controls = () => screen.queryAllByRole('button', { name: /Take control|Take over|Reload|Back|Forward|Hand back|Resume agent/ }).map((e) => e.getAttribute('aria-label') || e.textContent)
+    /** A source whose watches all name one view, and whose holds are answered when the test says. */
+    function sessionOf(access: Promise<'use' | 'view' | 'unknown'>, viewName: string) {
+      const made = source()
+      made.panels.browserAccess = () => access
+      const watch = made.panels.watchBrowser
+      const viewIds: string[] = []
+      made.panels.watchBrowser = (...args) => ({ ...watch(...args), viewId: viewName })
+      const hold = made.panels.holdBrowser
+      made.panels.holdBrowser = (id, viewId, request) => { viewIds.push(viewId); return hold(id, viewId, request) }
+      return { ...made, viewIds }
+    }
+
+    for (const mode of ['held', 'watching', 'held, then lost'] as const) {
+      it(`watches passively while the new session’s access is pending, and after it says view only (${mode})`, async () => {
+        const a = sessionOf(Promise.resolve('use'), 'old-view')
+        const view = render(panelFor(a.panels))
+        await waitFor(() => expect(a.needs).toHaveLength(1))
+        a.emit(answered(PILOT))
+        const take = await screen.findByRole('button', { name: 'Take control' })
+        if (mode !== 'watching') { fireEvent.click(take); await screen.findByRole('button', { name: 'Hand back' }) }
+        if (mode === 'held, then lost') a.emit({ ...a.current(), live: false, lost: 1, connected: undefined })
+        const access = deferred<'use' | 'view' | 'unknown'>()
+        const b = sessionOf(access.promise, 'new-view')
+        view.rerender(panelFor(b.panels))
+        await waitFor(() => expect(b.needs.length).toBeGreaterThan(0))
+        b.emit(answered(VIEWED))
+        await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+        expect(controls()).toEqual([])
+        expect(b.holds).toEqual([])
+        expect(b.needs.every((need) => need.page === undefined)).toBe(true)
+        await act(async () => access.resolve('view'))
+        await screen.findByText(CONTROL_VIEW_ONLY_TEXT)
+        expect(controls()).toEqual([])
+        expect([b.holds, b.sent, b.tabCalls]).toEqual([[], [], []])
+        // What the old session held goes back through the old session only.
+        if (mode === 'held') expect(a.holds.at(-1)).toMatchObject({ op: 'release' })
+      })
+    }
+
+    it('starts passive on a new session with the same access (full to full, no lost), and gives a late old hold back through the old source', async () => {
+      const a = sessionOf(Promise.resolve('use'), 'old-view')
+      const takeAnswer = deferred<{ hold?: BrowserHold }>()
+      a.panels.holdBrowser = async (_id, _view, request) => { a.holds.push(request); return request.op === 'take' ? takeAnswer.promise : {} }
+      const view = render(panelFor(a.panels))
+      await waitFor(() => expect(a.needs).toHaveLength(1))
+      a.emit(answered(PILOT))
+      fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+      const b = sessionOf(Promise.resolve('use'), 'new-view')
+      view.rerender(panelFor(b.panels))
+      await waitFor(() => expect(b.needs.length).toBeGreaterThan(0))
+      b.emit(answered(PILOT))
+      expect(await screen.findByRole('button', { name: 'Take control' })).toBeInTheDocument()
+      // The old take answers now: given back through the old source, never taken on the new one.
+      await act(async () => takeAnswer.resolve({ hold: { id: 'h-old', lastSeq: 0 } }))
+      await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
+      expect(a.holds.at(-1)).toEqual({ op: 'release', holdId: 'h-old' })
+      expect([b.holds, b.viewIds, b.sent]).toEqual([[], [], []])
+      expect(screen.queryByRole('button', { name: 'Hand back' })).toBeNull()
+      expect(b.needs.every((need) => need.page === undefined)).toBe(true)
+    })
+
+    it('never lets a late access answer of the old session give control on the new one', async () => {
+      const oldAccess = deferred<'use' | 'view' | 'unknown'>()
+      const a = sessionOf(oldAccess.promise, 'old-view')
+      const b = sessionOf(Promise.resolve('view'), 'new-view')
+      const view = render(panelFor(a.panels))
+      await waitFor(() => expect(a.needs).toHaveLength(1))
+      a.emit(answered(PILOT))
+      view.rerender(panelFor(b.panels))
+      await waitFor(() => expect(b.needs).toHaveLength(1))
+      b.emit(answered(VIEWED))
+      await screen.findByText(CONTROL_VIEW_ONLY_TEXT)
+      await act(async () => oldAccess.resolve('use'))
+      expect(controls()).toEqual([])
+      expect(b.holds).toEqual([])
+    })
+
+    it('keeps taking control anew on a new watch of the same session (Refresh), as before', async () => {
+      const a = source({ access: 'use' })
+      mount(a.panels)
+      await waitFor(() => expect(a.needs).toHaveLength(1))
+      a.emit(answered(PILOT))
+      fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+      await screen.findByRole('button', { name: 'Hand back' })
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await waitFor(() => expect(a.needs).toHaveLength(2))
+      await waitFor(() => expect(a.holds.filter((h) => h.op === 'take')).toHaveLength(2))
+    })
+
+    it('says a refusal once and asks nothing more when the computer refuses a take it seemed to allow', async () => {
+      const a = source({ access: 'use' })
+      a.panels.holdBrowser = async (_id, _view, request) => { a.holds.push(request); throw new NetError('forbidden', 'forbidden', { reason: 'capability' }) }
+      mount(a.panels)
+      await waitFor(() => expect(a.needs).toHaveLength(1))
+      a.emit(answered(PILOT))
+      fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+      expect(await screen.findByText(CONTROL_VIEW_ONLY_TEXT)).toBeInTheDocument()
+      await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
+      expect(a.holds).toHaveLength(1)
+    })
+
+    it('never tells a view-only phone to take control to answer a page’s dialog', async () => {
+      const b = source({ access: 'view' })
+      mount(b.panels)
+      await waitFor(() => expect(b.needs).toHaveLength(1))
+      b.emit(answered({ ...VIEWED, dialog: { type: 'alert', message: 'Check' } }))
+      await screen.findByText(CONTROL_VIEW_ONLY_TEXT)
+      expect(screen.queryByText(/Take control to answer/)).toBeNull()
+      expect(screen.getByText('The page shows a dialog. It’s answered in Mousse on the computer.')).toBeInTheDocument()
+    })
+  })
 })

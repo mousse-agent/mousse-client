@@ -3,7 +3,7 @@
 // a link in the thread names: its state, checks, reviews and comments, and the size of the change), Browser (the
 // thread agent's browser, watched live: a picture of its page with its address, title and tabs; view only) and Side
 // chats (the thread's side chats, each opened as a thread).
-import { useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
+import { useBrowserAccess, useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi, BrowserSource } from '../../connection/threadPanels'
 import { panelMessage } from '../../connection/threadPanels'
@@ -387,24 +387,6 @@ function useBrowserFullscreen(threadId: string, showable: boolean): [boolean, (o
   return [on, setFullscreen]
 }
 
-/**
- * Whether this phone may use the page, not only watch it: `true`, `'update'` (the computer's Mousse has no control rows),
- * `'view'` (it lets this phone view only), or undefined until it says.
- */
-function useBrowserControl(panels: BrowserSource): true | 'update' | 'view' | undefined {
-  const [held, setHeld] = useState<{ panels: BrowserSource; control: true | 'update' | 'view' }>()
-  useEffect(() => {
-    let current = true
-    void Promise.all([panels.browserControl().catch(() => undefined), panels.browserAccess ? panels.browserAccess().catch(() => 'unknown' as const) : Promise.resolve('unknown' as const)])
-      .then(([rows, access]) => {
-        if (!current || rows === undefined) return
-        setHeld({ panels, control: !rows ? 'update' : access === 'view' ? 'view' : true })
-      })
-    return () => { current = false }
-  }, [panels])
-  return held?.panels === panels ? held.control : undefined
-}
-
 export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar }: { panels: BrowserSource; threadId: string; threadTitle: string; computerName?: string; bar: PanelBar }) {
   // The box the page fills: the page is laid out at its size.
   const box = useRef<HTMLDivElement>(null)
@@ -420,8 +402,9 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const [sizedView, setSizedView] = useState<string>()
   const { live, restart, boxChanged, viewId, adopt, mark } = useLiveBrowser(panels, threadId, box, shown, layout, pip, { always: tabRow === false, ...(sizedView ? { viewId: sizedView } : {}) })
   // Control follows the page's shown signal: the app in the background hands it back (Android PiP counts as shown).
-  const takeControl = useTakeControl(panels, threadId, viewId, live, shown)
-  const control = useBrowserControl(panels)
+  // The one access decision for this session: control is made only where it says so.
+  const control = useBrowserAccess(panels)
+  const takeControl = useTakeControl(panels, threadId, viewId, live, shown, control === true)
   const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control === undefined ? undefined : control === true, mark)
   const holding = takeControl.state.phase === 'held' && takeControl.viewId === viewId
   // Only this watch's own answer counts: a state carried over from the watch before is not this computer's word.

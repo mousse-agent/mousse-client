@@ -85,7 +85,9 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
   // What the watches of this thread showed: another thread's (or connection's) is never shown for this one.
   const [held, setHeld] = useState<{ panels: BrowserSource; threadId: string; live: LiveBrowser }>()
   const [attempt, setAttempt] = useState(0)
-  const [viewId, setViewId] = useState<string>()
+  // The watch's view, with the source and browser it belongs to: another source's view is never this one's.
+  const [view, setView] = useState<{ panels: BrowserSource; threadId: string; viewId?: string }>()
+  const viewId = view && view.panels === panels && view.threadId === threadId ? view.viewId : undefined
   const onResize = useRef<() => void>(() => undefined)
   // The page size asked last outside picture-in-picture: a watch that opens again in PiP (the screen woke) asks it again.
   const lastNeed = useRef<BrowserNeed>(undefined)
@@ -117,7 +119,7 @@ export function useLiveBrowser(panels: BrowserSource, threadId: string, box: Ref
     const watch = panels.watchBrowser(threadId, sized(first), (next) =>
       setHeld((previous) => ({ panels, threadId, live: carried(previous?.panels === panels && previous.threadId === threadId ? previous.live : undefined, next) })))
     watchRef.current = watch
-    setViewId(watch.viewId)
+    setView({ panels, threadId, ...(watch.viewId ? { viewId: watch.viewId } : {}) })
     let timer: number | undefined
     const resized = () => {
       window.clearTimeout(timer)
@@ -535,7 +537,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta m-browser__note">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
           {control && <BrowserControlChip handle={control} />}
           {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}{control && <AskTakeControl handle={control} />}</Notice>}
-          {state.dialog && !held && !closeAsks && <p className="m-pr__meta m-browser__note">The page shows a dialog. Take control to answer it.</p>}
+          {state.dialog && !held && !closeAsks && <p className="m-pr__meta m-browser__note">{controller ? 'The page shows a dialog. Take control to answer it.' : 'The page shows a dialog. It’s answered in Mousse on the computer.'}</p>}
           {state.problem && <Notice tone="info">{state.problem}</Notice>}
           {state.chooser && <p className="m-pr__meta m-browser__note" role="status">{chooserText(state.chooser)}</p>}
           {state.stalled && <Notice tone="info">{state.stalled}</Notice>}

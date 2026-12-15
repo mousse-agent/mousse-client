@@ -407,7 +407,7 @@ describe('the focus the keyboard types with', () => {
     } as never
     const base = { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false }
     const liveOn = (tabId: string, focus?: BrowserFocus) => ({ live: true, state: { ...base, tabId, ...(focus ? { focus } : {}) } })
-    const hook = renderHook(({ live }) => useBrowserControl(panels, 't', 'v', live, true), { initialProps: { live: liveOn('A') } })
+    const hook = renderHook(({ live }) => useBrowserControl(panels, 't', 'v', live, true, true), { initialProps: { live: liveOn('A') } })
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
     await act(async () => { await hook.result.current.control!.take() })
     hook.result.current.control!.setInputReady(true)
