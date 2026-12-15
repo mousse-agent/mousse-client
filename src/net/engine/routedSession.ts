@@ -18,6 +18,7 @@ import type { BotFileReadOptions, EngineClient } from './client'
 import type { HeldThreads } from './heldThreads'
 import { ThreadViewStream, type ThreadViewHandlers } from './threadView'
 import { Gate } from '../gate'
+import type { ComputerId } from '../ref'
 
 /** How long a subscription (lists, terminals, bots) is kept warm after the screen leaves it. Thread streams have none. */
 export const WARM_LEASE_MS = 4 * 60_000
@@ -276,6 +277,8 @@ export interface RoutedSessionOptions {
    * period: leaving unsubscribes at once and the list decides when the stream is closed.
    */
   held?: HeldThreads
+  /** The computer id the computer proved in this session's hello; absent for a computer that proves none yet. */
+  computer?: ComputerId
 }
 
 export class RoutedSessionLink implements SessionLink {
@@ -301,11 +304,14 @@ export class RoutedSessionLink implements SessionLink {
   private readonly wholeReads = new Gate(WHOLE_REPLIES_IN_FLIGHT)
   /** Bot files read whole; the computer serves two at once per device, so a third is refused here at once. */
   private readonly botFileReads = new Gate(BOT_FILE_READS_IN_FLIGHT)
+  /** The computer id this session's computer proved (see `RoutedSessionOptions.computer`). */
+  readonly computer?: ComputerId
 
   constructor(
     readonly client: EngineClient,
     options: RoutedSessionOptions = {},
   ) {
+    if (options.computer) this.computer = options.computer
     this.warmLeaseMs = options.warmLeaseMs ?? WARM_LEASE_MS
     this.stateValue = client.state() === 'open' ? 'open' : 'closed'
     this.held = options.held

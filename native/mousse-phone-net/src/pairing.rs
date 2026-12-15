@@ -599,6 +599,9 @@ impl MobilePairing {
                             .remember_tag(ticket.host_identity, &ticket)?;
                     }
                     self.identity.peers().upsert(peer.clone())?;
+                    // A new ceremony: a fresh enrollment, so a computer that pinned an older
+                    // pairing with this phone never takes it for this one.
+                    let _ = self.identity.enrollments().renew(&peer.identity);
                     peer
                 }
                 JoinOutcome::AlreadyPaired => existing.ok_or(PairingError::NotAuthorized)?,
@@ -717,7 +720,11 @@ impl DirectPins for DirectPeerStore {
             vec![route],
             now,
         );
-        self.0.peers().upsert(record)
+        let identity = record.identity.clone();
+        self.0.peers().upsert(record)?;
+        // A new ceremony: a fresh enrollment (see `join_ticket`).
+        let _ = self.0.enrollments().renew(&identity);
+        Ok(())
     }
 }
 

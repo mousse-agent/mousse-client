@@ -3,19 +3,23 @@
 //
 // - `mousse://thread/<id>`: a thread on the computer whose text holds the link;
 // - `mousse://thread/<node>:<id>`: a thread on another of the person's computers, named by its node id;
+// - `mousse://thread/cmp_<26>:<id>`: a thread on the computer with that computer id (an absolute reference, the
+//   same on every device; `src/net/ref.ts`);
 // - `mousse://bot/<id>` (also `<node>:<id>`): a bot, as in a mention `[@Name](mousse://bot/<id>)`;
 // - `mousse://bot/<id>/message/<message>`: one message in a bot's chat.
 //
 // Pairing invitations and other `mousse://` addresses are not read here. Reading an address never does
 // anything but name a place to go.
 
+import { parseRef } from '../../net/ref'
+
 const SCHEME = 'mousse://'
 const MAX_ADDRESS = 4096
 const MAX_ID = 200
 
 export type MousseLink =
-  | { kind: 'thread'; href: string; node?: string; id: string }
-  | { kind: 'bot'; href: string; node?: string; id: string; message?: string }
+  | { kind: 'thread'; href: string; node?: string; computer?: string; id: string }
+  | { kind: 'bot'; href: string; node?: string; computer?: string; id: string; message?: string }
 
 const ID = /^[A-Za-z0-9_-]+$/
 /** `nod_` and 26 characters of the desktop's id alphabet (src/shared/net/ids.ts): lowercase, no i, l, o or u. */
@@ -25,9 +29,11 @@ function isId(id: string): boolean {
   return id.length >= 1 && id.length <= MAX_ID && ID.test(id)
 }
 
-/** `<id>` or `<node>:<id>`, as the desktop's parseQualifiedId reads them. */
-function qualified(id: string): { node?: string; id: string } | undefined {
+/** `<id>`, `<node>:<id>` as the desktop's parseQualifiedId reads them, or a reference `cmp_<26>:<id>`. */
+function qualified(id: string): { node?: string; computer?: string; id: string } | undefined {
   if (isId(id)) return { id }
+  const ref = parseRef(id)
+  if (ref) return { computer: ref.computer, id: ref.id }
   const colon = id.indexOf(':')
   if (colon < 0) return undefined
   const node = id.slice(0, colon)
@@ -48,7 +54,7 @@ export function parseMousseLink(value: string | undefined): MousseLink | undefin
   const path = tail.slice(1).replace(/\/$/, '')
   if (host === 'thread') {
     const target = qualified(path)
-    return target ? { kind: 'thread', href: `mousse://thread/${path}`, id: target.id, ...(target.node ? { node: target.node } : {}) } : undefined
+    return target ? { kind: 'thread', href: `mousse://thread/${path}`, id: target.id, ...(target.node ? { node: target.node } : {}), ...(target.computer ? { computer: target.computer } : {}) } : undefined
   }
   if (host === 'bot') {
     const slash = path.indexOf('/')
@@ -67,6 +73,7 @@ export function parseMousseLink(value: string | undefined): MousseLink | undefin
       href: message ? `mousse://bot/${idPart}/message/${message}` : `mousse://bot/${idPart}`,
       id: target.id,
       ...(target.node ? { node: target.node } : {}),
+      ...(target.computer ? { computer: target.computer } : {}),
       ...(message ? { message } : {}),
     }
   }

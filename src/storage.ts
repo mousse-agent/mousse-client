@@ -229,3 +229,35 @@ export async function migrateLegacyStorage(): Promise<void> {
     await machines.setActiveId(legacyRecord.id)
   }
 }
+
+/**
+ * Where this phone's computer key and its id live (`src/connection/computerIdentity.ts`). The key is kept in secure
+ * storage; the id it gave is recorded apart from it in the app's preferences, so a key that goes missing is noticed
+ * instead of being replaced without anyone knowing. The computer's pins (`computerPins.ts`) sit in preferences too:
+ * they are public ids.
+ */
+const COMPUTER_KEY = 'mousse.computer.key.v1'
+const COMPUTER_ID_RECORD = 'mousse.computer.id.v1'
+const COMPUTER_PINS = 'mousse.computer.pins.v1'
+
+export const computerKeyStorage = {
+  readKey: (): Promise<string | null> => secureGet(COMPUTER_KEY),
+  writeKey: (text: string): Promise<void> => secureSet(COMPUTER_KEY, text),
+  async readRecord(): Promise<string | null> {
+    const { value } = await Preferences.get({ key: COMPUTER_ID_RECORD })
+    return value ?? null
+  },
+  async writeRecord(computer: string): Promise<void> {
+    await Preferences.set({ key: COMPUTER_ID_RECORD, value: computer })
+  },
+}
+
+export const computerPinStorage = {
+  async read(): Promise<string | null> {
+    const { value } = await Preferences.get({ key: COMPUTER_PINS })
+    return value ?? null
+  },
+  async write(text: string): Promise<void> {
+    await Preferences.set({ key: COMPUTER_PINS, value: text })
+  },
+}

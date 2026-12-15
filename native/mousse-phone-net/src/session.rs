@@ -682,6 +682,8 @@ impl MobileSessions {
             }
             _ => Ok(()),
         };
+        // A later pairing with this computer gets a new enrollment either way.
+        let _ = self.identity.enrollments().forget(&computer);
         // App caches and outboxes live in the WebView's storage; the app clears them.
         gone(self.identity.relay().forget(&pin))
     }
