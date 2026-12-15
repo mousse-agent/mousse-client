@@ -17,8 +17,8 @@ Use `npm run cap:sync` to copy a production build into the Android and iOS proje
 
 The app reaches the user's computers through the embedded mousse-net engine (`native/mousse-phone-net`, Android for now), behind the native `MousseNet` plugin (`docs/mousse-net-bridge-contract.md`):
 
-- **Mousse Plus sign-in:** the sign-in page opens in the system browser and comes back to the app link `com.ryspa.mousse:/plus/return`; the engine keeps the Plus key and link state in its own sandbox.
-- **Pairing:** a computer can also be paired directly with a QR code, a link or its IP address and a code.
+- **Pairing:** a computer is paired with a QR code, a link or its IP address and a code. This is how the phone reaches a computer today.
+- **Mousse Plus sign-in:** the sign-in page opens in the system browser and comes back to the app link `com.ryspa.mousse:/plus/return`; the engine keeps the Plus key and link state in its own sandbox. It links the phone to the account; opening the account's computers without pairing comes later.
 - App traffic rides a loopback socket to the engine; the engine does the encryption and the relay or direct path.
 
 Builds without the engine (iOS for now) can't reach a computer and say so at start.

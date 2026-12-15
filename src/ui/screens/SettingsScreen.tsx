@@ -283,7 +283,8 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
         <>
           {computers.error && !computers.data && <Notice>{computers.error}</Notice>}
           {computers.data && !list.length && <p className="m-muted">No paired computers yet.</p>}
-          <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>
+          {/* Pairing runs in the engine: a build without it (the demo) has none to offer. */}
+          {engine && <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>}
         </>
       }
     >

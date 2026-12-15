@@ -2,7 +2,7 @@
 
 | Electron GUI surface | Mobile client | MMS method family / adaptation |
 | --- | --- | --- |
-| Reaching a computer | Full (Android) | Mousse Plus sign-in in the system browser, or pairing by QR, link or IP; the mousse-net engine does the connection |
+| Reaching a computer | Full (Android) | Pairing by QR, link or IP; the mousse-net engine does the connection. Mousse Plus sign-in (in the system browser) links the account; opening the account's computers without pairing comes later |
 | Projects and thread lifecycle | Full core | `projects.*`, `threads.*`, `thread.snapshot` |
 | Chat streaming, tool events, steering, retries, stop | Full core | SSE plus `orchestrator.*`, `queue.*` |
 | Pending questions | Full core | `orchestrator.answerQuestions`, `orchestrator.dismissQuestions` |
