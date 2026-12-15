@@ -327,7 +327,8 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
     if (!plus.api) return
     setSigningOut(true)
     try {
-      await plus.api.unlink()
+      // The account shown: if a returned code switched Plus URLs meanwhile, this fails instead of signing out another.
+      await plus.api.unlink(status.url)
     } catch (cause) {
       showToast({ key: 'plus-sign-out', tone: 'error', message: `Couldn’t sign out: ${plusErrorText(cause)}` })
       setSigningOut(false)

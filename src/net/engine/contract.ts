@@ -201,8 +201,20 @@ export type PlusErrorCode =
   | 'no_link'
   | 'bad_code'
   | 'code_rejected'
+  /** A code the browser brought back past the two a sign-in takes: only a pasted code counts now. */
+  | 'code_dropped'
+  /** The call named a Plus URL, but a returned code switched to another since: nothing was done. */
+  | 'plus_switched'
   | 'plus_error'
   | (string & {})
+
+/**
+ * The Plus URL a call means. A code the browser brings back can switch the open URL to the one whose sign-in waits
+ * for it; a call naming the URL it read before then fails as `plus_switched` instead of acting on the other one.
+ */
+export interface PlusTarget {
+  url?: string
+}
 
 export type PlusLinkState = 'approved' | 'denied' | 'expired' | 'gone' | 'unlinked' | 'code_rejected'
 
@@ -216,9 +228,10 @@ export type PlusChangedEvent =
 
 /**
  * The browser came back to the app link and its code went to the engine. `accepted` says the engine
- * received the code, not that it counts: past two returned codes per sign-in it is dropped (only a
- * pasted code counts then), and a wrong code is refused by Plus later. Whether the sign-in went
- * through comes only as a `plusChanged` link event.
+ * queued it for its sign-in (the Plus URL whose sign-in waits for it, opened if another one was).
+ * Not accepted: `code_dropped` past two returned codes per sign-in (only a pasted code counts then),
+ * `code_rejected` for a code Plus already refused. A wrong new code is refused by Plus later; whether
+ * the sign-in went through comes only as a `plusChanged` link event.
  */
 export interface PlusReturnEvent {
   accepted: boolean
@@ -323,12 +336,12 @@ export interface MousseNetPluginInterface {
    * returned codes count per sign-in, since any app can fire the link); the result arrives as a
    * `plusChanged` link event.
    */
-  plusLinkStart?(): Promise<PlusLinkStart>
+  plusLinkStart?(options?: PlusTarget): Promise<PlusLinkStart>
   /** A code pasted from the sign-in page's Show code (either case, with or without the hyphen). */
-  plusLinkCode?(options: { code: string }): Promise<void>
-  plusLinkCancel?(): Promise<void>
+  plusLinkCode?(options: { code: string } & PlusTarget): Promise<void>
+  plusLinkCancel?(options?: PlusTarget): Promise<void>
   /** Unlink this phone from its Plus account. */
-  plusUnlink?(): Promise<void>
+  plusUnlink?(options?: PlusTarget): Promise<void>
   accountStatus?(): Promise<AccountStatus>
   accountDevices?(): Promise<{ devices: AccountDevice[] }>
   /** Fetch the account's device list again now. */

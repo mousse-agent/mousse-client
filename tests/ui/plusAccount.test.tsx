@@ -124,6 +124,17 @@ describe('Settings › Account with Mousse Plus', () => {
     expect(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
   })
 
+  it('signs out only the account shown: after a switch to another Plus URL it says so and unlinks nothing', async () => {
+    const plus = createFakePlus({ linked: true })
+    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    await screen.findByTestId('plus-account')
+    // A code the browser brought back switched the engine to another Plus URL, after Settings read its status.
+    await plus.open('https://plus.example.test')
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(await screen.findByText(/switched to another address/)).toBeInTheDocument()
+    expect((await plus.status()).linked).toBe(true)
+  })
+
   it('says when Sign out failed and stays signed in', async () => {
     const plus = createFakePlus({ linked: true })
     plus.unlink = async () => { throw Object.assign(new Error('x'), { code: 'unreachable' }) }

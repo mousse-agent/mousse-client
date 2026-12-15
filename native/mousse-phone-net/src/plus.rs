@@ -26,7 +26,7 @@ use mousse_net_io::{
     SystemClock,
 };
 use mousse_plus_client::{
-    client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Settings,
+    client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Returned, Settings,
 };
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
@@ -42,6 +42,9 @@ const PLUS_DIR: &str = "plus";
 /// The Plus URL the app last opened, so a cold start (the browser handing a
 /// code back to a killed app) reopens it before the app asks.
 const URL_FILE: &str = "plus-url";
+/// In each Plus URL's folder: that URL, so a code the app link brings back
+/// (which names no Plus) can find the folder whose sign-in waits for it.
+const FOLDER_URL_FILE: &str = "url";
 /// The phone's Plus key for one Plus URL: a P-256 software key in an
 /// owner-only file in the non-backed-up sandbox, apart from the identity
 /// key (Plus never learns the identity key).
@@ -288,6 +291,9 @@ impl Drop for Opened {
     fn drop(&mut self) {
         self.pump.abort();
         self.account.stop();
+        // Its sign-in poll and refresh end, and it writes nothing more, so a
+        // client opened on the same folder later is the only one there.
+        self.plus.close();
     }
 }
 
@@ -300,6 +306,10 @@ pub(crate) struct PhonePlus {
     /// Whether the app is in the foreground, kept for a client opened
     /// later. Changed with the `opened` lock held.
     foreground: AtomicBool,
+    /// Held while the open URL is chosen: by `open`, and by a returned code
+    /// from finding its URL to handing the code in, so an `open` from the
+    /// app can't switch URLs in between.
+    selecting: Mutex<()>,
 }
 
 fn log() -> mousse_plus_client::Log {
@@ -319,6 +329,7 @@ impl PhonePlus {
             listener: Arc::new(Mutex::new(None)),
             opened: Mutex::new(None),
             foreground: AtomicBool::new(true),
+            selecting: Mutex::new(()),
         }
     }
 
@@ -333,10 +344,16 @@ impl PhonePlus {
     /// The URL is saved first. If the save fails before the file is
     /// replaced, the open client stays; once the file names the new URL,
     /// the new URL opens (and the save error is still reported), so a
-    /// restart opens what this call left open. The old client's account
-    /// worker stops writing before the new one reads its folder. (Its Plus
-    /// sign-in poll can't be stopped yet: `mousse-plus-client` has no stop.)
+    /// restart opens what this call left open. The old client is closed (its
+    /// sign-in poll and account worker stop, and it writes nothing more)
+    /// before the new one reads its folder.
     pub(crate) fn open(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
+        let _selecting = self.selecting.lock().unwrap();
+        self.open_selected(url)
+    }
+
+    /// [`Self::open`] with the `selecting` lock held.
+    fn open_selected(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
         let url = mousse_plus_client::check_plus_url(url.trim())
             .map_err(|e| PlusFailure::new("bad_url", e))?;
         let opened_now = {
@@ -366,10 +383,17 @@ impl PhonePlus {
                 (Ok(status), None) => Ok(status),
             }
         };
-        // The old client is gone either way: its account and devices are
-        // replaced by the new URL's (or by none).
+        // The old client is gone either way: its status, account and devices
+        // are replaced by the new URL's (or by none).
         let listener = self.listener.lock().unwrap().clone();
         if let Some(listener) = listener {
+            listener.plus_changed(PlusEvent {
+                kind: "status".into(),
+                state: None,
+                linked_account: None,
+                reachable: None,
+                since: None,
+            });
             listener.account_changed();
         }
         opened_now
@@ -389,6 +413,32 @@ impl PhonePlus {
             .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))
     }
 
+    /// The open client, when it is for `expected` (the Plus URL the app
+    /// means; none: whichever is open). A returned code may have switched
+    /// URLs since the app read them: then this fails as `plus_switched`
+    /// instead of acting on another URL. Checked under the `selecting`
+    /// lock; a switch after it closes the client returned, so its calls
+    /// fail instead of reaching the other URL.
+    fn current_for(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<(Arc<Plus>, Arc<PhoneAccount>), PlusFailure> {
+        let _selecting = self.selecting.lock().unwrap();
+        let found = self.current()?;
+        if let Some(expected) = expected {
+            let expected = mousse_plus_client::check_plus_url(expected.trim())
+                .map_err(|e| PlusFailure::new("bad_url", e))?;
+            let open = self.opened.lock().unwrap().as_ref().map(|o| o.url.clone());
+            if open.as_deref() != Some(expected.as_str()) {
+                return Err(PlusFailure::new(
+                    "plus_switched",
+                    "Mousse Plus switched to another address",
+                ));
+            }
+        }
+        Ok(found)
+    }
+
     fn saved_url(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.dir.join(URL_FILE)).ok()?;
         mousse_plus_client::check_plus_url(text.trim()).ok()
@@ -405,6 +455,15 @@ impl PhonePlus {
         let _entered = runtime.enter();
         let dir = self.dir.join(url_folder(url));
         std::fs::create_dir_all(&dir).map_err(|e| PlusFailure::new("state_file", e.to_string()))?;
+        // Best effort: without it a returned code only finds this folder
+        // while its URL is the open one.
+        if std::fs::read_to_string(dir.join(FOLDER_URL_FILE))
+            .ok()
+            .as_deref()
+            != Some(url)
+        {
+            let _ = write_atomic_checked(&dir.join(FOLDER_URL_FILE), url.as_bytes());
+        }
         let (tx, mut rx) = mpsc::unbounded_channel::<Json>();
         let plus = Plus::open(
             Some(url),
@@ -469,8 +528,8 @@ impl PhonePlus {
     }
 
     /// Start a sign-in through the browser that returns to the app link.
-    pub(crate) fn link_start(&self) -> Result<PlusLinkStart, PlusFailure> {
-        let (plus, _) = self.current()?;
+    pub(crate) fn link_start(&self, expected: Option<&str>) -> Result<PlusLinkStart, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
         let runtime =
             crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
         let link = runtime.block_on(plus.link_start_to(ReturnTarget::AppLink))?;
@@ -484,29 +543,104 @@ impl PhonePlus {
 
     /// The code the person pasted from the page's **Show code**: it goes
     /// out first.
-    pub(crate) fn link_code(&self, code: &str) -> Result<(), PlusFailure> {
-        let (plus, _) = self.current()?;
+    pub(crate) fn link_code(&self, code: &str, expected: Option<&str>) -> Result<(), PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
         Ok(plus.link_code(code)?)
     }
 
     /// The code the app link brought back. Any app can fire that link, so
     /// it is taken like the desktop's loopback listener takes one: queued
     /// behind codes already taken, and at most two per sign-in; wrong codes
-    /// can't deny it.
+    /// can't deny it. A code Plus already refused fails as `code_rejected`,
+    /// one past the cap as `code_dropped` (only a pasted code counts then).
+    ///
+    /// The link names no Plus: the code goes to the Plus URL whose sign-in
+    /// waits for it, which opens if another one is open now.
     pub(crate) fn link_returned(&self, code: &str) -> Result<(), PlusFailure> {
+        let _selecting = self.selecting.lock().unwrap();
+        if let Some(url) = self.waiting_url() {
+            let open_url = || self.opened.lock().unwrap().as_ref().map(|o| o.url.clone());
+            // A sign-in going on at the open URL (an older Plus's typed code
+            // has no return link) goes on: switching would close its client
+            // and stop it. The code then meets that URL.
+            let busy =
+                self.opened.lock().unwrap().as_ref().is_some_and(|o| {
+                    o.url != url && PlusStatus::of(&o.plus.status()).link.is_some()
+                });
+            if open_url().as_deref() != Some(url.as_str()) && !busy {
+                if let Err(e) = self.open_selected(&url) {
+                    // A switch that took effect (only saving the URL failed)
+                    // still gets the code.
+                    if open_url().as_deref() != Some(url.as_str()) {
+                        return Err(e);
+                    }
+                }
+            }
+        }
         let (plus, _) = self.current()?;
-        Ok(plus.link_returned(code)?)
+        match plus.link_returned(code)? {
+            Returned::Queued | Returned::AlreadyQueued => Ok(()),
+            Returned::Refused => Err(PlusFailure::new(
+                "code_rejected",
+                "Plus already refused this code",
+            )),
+            Returned::Dropped => Err(PlusFailure::new(
+                "code_dropped",
+                "this sign-in took all the codes the browser may bring back; paste the code instead",
+            )),
+        }
     }
 
-    pub(crate) fn link_cancel(&self) -> Result<(), PlusFailure> {
-        let (plus, _) = self.current()?;
+    /// The Plus URL whose sign-in waits for a code from the browser: the open
+    /// (or saved) one if it does, else the one whose sign-in started last.
+    fn waiting_url(&self) -> Option<String> {
+        let current = self
+            .opened
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|o| o.url.clone())
+            .or_else(|| self.saved_url());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // An expired sign-in waits for nothing any more.
+        let waiting = |folder: &Path, url: &str| {
+            Plus::pending_return_link(folder, url).filter(|link| link.expires_at > now)
+        };
+        if let Some(url) = &current {
+            if waiting(&self.dir.join(url_folder(url)), url).is_some() {
+                return Some(url.clone());
+            }
+        }
+        std::fs::read_dir(&self.dir)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let folder = entry.path();
+                let text = std::fs::read_to_string(folder.join(FOLDER_URL_FILE)).ok()?;
+                let url = mousse_plus_client::check_plus_url(text.trim()).ok()?;
+                // The folder must be this URL's own, not one copied elsewhere.
+                if folder.file_name()?.to_str()? != url_folder(&url) {
+                    return None;
+                }
+                let link = waiting(&folder, &url)?;
+                Some((link.expires_at, url))
+            })
+            .max()
+            .map(|(_, url)| url)
+    }
+
+    pub(crate) fn link_cancel(&self, expected: Option<&str>) -> Result<(), PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
         Ok(plus.link_cancel()?)
     }
 
     /// Unlink this phone: Plus stops serving it, and its account state goes
     /// (unless a sign-in approved meanwhile linked it again).
-    pub(crate) fn unlink(&self) -> Result<(), PlusFailure> {
-        let (plus, account) = self.current()?;
+    pub(crate) fn unlink(&self, expected: Option<&str>) -> Result<(), PlusFailure> {
+        let (plus, account) = self.current_for(expected)?;
         let runtime =
             crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
         runtime.block_on(plus.unlink())?;
