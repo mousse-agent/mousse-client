@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.
 - Pairing again with a computer that removed this phone now connects right away, without restarting the app.
 - Sign in with Mousse Plus: the sign-in page opens in your browser and brings you back to the app when you approve.
 - Settings shows your Mousse Plus account and plan, with Manage in dashboard and Sign out.
