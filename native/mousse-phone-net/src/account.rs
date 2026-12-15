@@ -142,7 +142,8 @@ pub struct AccountStatus {
     pub sequence: Option<u64>,
     /// When the list shown stops counting (Unix seconds).
     pub not_after: Option<u64>,
-    /// `error`: what failed.
+    /// `error`: what failed. `signed_out`: `refused` when Plus refused this
+    /// phone's link (401, as after an unlink in the dashboard).
     pub why: Option<String>,
 }
 
@@ -190,6 +191,9 @@ pub(crate) struct PhoneAccount {
     /// `account.json` is there but unreadable: nothing is written over it
     /// (its pin and checkpoint) until a new link starts over.
     broken: Mutex<Option<String>>,
+    /// `signed_out` because Plus refused this link (401), not only because
+    /// the phone holds none: the app then signs out here too.
+    refused: AtomicBool,
 }
 
 /// A round whose link changed, or whose worker stopped, while it ran.
@@ -274,6 +278,7 @@ impl PhoneAccount {
             generation: AtomicU64::new(0),
             hidden: AtomicBool::new(hidden),
             broken: Mutex::new(broken),
+            refused: AtomicBool::new(false),
         })
     }
 
@@ -367,6 +372,7 @@ impl PhoneAccount {
             let file = self.file.lock().unwrap();
             self.next_generation(&file);
             *self.broken.lock().unwrap() = None;
+            self.refused.store(false, Ordering::SeqCst);
             !self.hidden.swap(true, Ordering::SeqCst)
         };
         // One notice for what stops showing, even when the state word
@@ -393,6 +399,7 @@ impl PhoneAccount {
                 return;
             }
             self.next_generation(&file);
+            self.refused.store(false, Ordering::SeqCst);
             let _ = self.save(&mut file, false, Self::clear_view);
             self.generation()
         };
@@ -409,6 +416,7 @@ impl PhoneAccount {
                 return;
             }
             let _ = self.save(&mut file, true, Self::clear_view);
+            self.refused.store(true, Ordering::SeqCst);
         }
         self.set_state_for(generation, State::SignedOut);
     }
@@ -451,6 +459,9 @@ impl PhoneAccount {
             not_after: file.not_after.filter(|_| shown),
             why: match state {
                 State::Error(why) => Some(why),
+                // Plus refused this link (an unlink in the dashboard), as
+                // opposed to holding none yet.
+                State::SignedOut if self.refused.load(Ordering::SeqCst) => Some("refused".into()),
                 _ => None,
             },
         }
@@ -497,6 +508,9 @@ impl PhoneAccount {
                 return;
             }
             let mut current = self.state.lock().unwrap();
+            if state != State::SignedOut {
+                self.refused.store(false, Ordering::SeqCst);
+            }
             let changed = *current != state;
             *current = state;
             changed

@@ -152,6 +152,24 @@ export interface AccountConnectScreenProps {
   onBack(): void
 }
 
+/**
+ * How long a computer stays out of reach before the screen stops promising it is only offline: a few of the engine's
+ * tries (2, 4 and 8 s apart). A phone the owner blocked looks the same at the relay.
+ */
+export const OFFLINE_HINT_MS = 15_000
+
+/** Whether `offline` has held for [`OFFLINE_HINT_MS`] without a break. */
+function useLongOffline(offline: boolean): boolean {
+  const [long, setLong] = useState(false)
+  useEffect(() => {
+    setLong(false)
+    if (!offline) return undefined
+    const timer = setTimeout(() => setLong(true), OFFLINE_HINT_MS)
+    return () => clearTimeout(timer)
+  }, [offline])
+  return long
+}
+
 /** Follows one account computer's state from the engine. */
 function useConnectState(accounts: AccountComputersApi, identity: string): AccountConnectState {
   const read = useCallback(() => accountConnectState(accounts.status(identity)), [accounts, identity])
@@ -169,6 +187,7 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
   const [shortId, setShortId] = useState<string>()
   const [failure, setFailure] = useState<string>()
   const [leaving, setLeaving] = useState(false)
+  const longOffline = useLongOffline(state === 'offline')
 
   const connect = useCallback(async () => {
     setFailure(undefined)
@@ -245,9 +264,20 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
     body = (
       <>
         <div className="m-plus__done m-plus__done--muted" aria-hidden="true"><WifiOff size={48} /></div>
-        <Heading title={`Can’t reach ${name}`} text={`Make sure Mousse is open on ${name} and it’s online.`} />
-        <div className="m-plus__waiting"><Spinner size={18} /><span>Trying again…</span></div>
-        {cancelLink}
+        {longOffline ? (
+          <>
+            {/* The relay refuses a blocked phone as it does an offline computer: the screen says both. */}
+            <Heading title={`Can’t reach ${name}`} text="It may be offline, or the owner declined this phone." />
+            <Button variant="primary" block disabled={leaving} onClick={() => void cancel()}>Stop trying</Button>
+            <button type="button" className="m-plus__link" disabled={leaving} onClick={onBack}>Back to your computers</button>
+          </>
+        ) : (
+          <>
+            <Heading title={`Can’t reach ${name}`} text={`Make sure Mousse is open on ${name} and it’s online.`} />
+            <div className="m-plus__waiting"><Spinner size={18} /><span>Trying again…</span></div>
+            {cancelLink}
+          </>
+        )}
       </>
     )
   } else if (state === 'update') {

@@ -279,6 +279,7 @@ private fun PlusEvent.toJson() = JSONObject()
         linkedAccount?.let { put("linkedAccount", it) }
         reachable?.let { put("reachable", it) }
         since?.let { put("since", it.toLong()) }
+        alreadyUnlinked?.let { put("alreadyUnlinked", it) }
     }
 
 private fun AccountStatus.toJson() = JSONObject()

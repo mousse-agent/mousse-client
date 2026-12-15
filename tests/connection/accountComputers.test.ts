@@ -7,7 +7,7 @@ import {
   loadAccountComputers,
   saveAccountComputers,
 } from '../../src/connection/accountComputers'
-import { EngineMousseConnection } from '../../src/connection/engineConnection'
+import { EngineMousseConnection, RELIST_AFTER_FORGET_MS } from '../../src/connection/engineConnection'
 import { withoutPairing } from '../../src/connection/createEngineConnection'
 import type { EngineComputerStatus, MousseNetPluginInterface, PlusChangedEvent } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
@@ -218,5 +218,46 @@ describe('the hello to an account computer', () => {
     const prepared = { self: {}, endpoint: 'e', enrollment: 'n' }
     proof.prepare.mockResolvedValueOnce(prepared as never)
     expect(await withoutPairing(proof as never).prepare('peer')).toBe(prepared)
+  })
+})
+
+describe('signing out with only account computers', () => {
+  it('leaves no computer to go to at once, before the engine lists again', async () => {
+    const storage = memoryStorage()
+    const first = connection(plugin().plugin, storage)
+    await first.start()
+    await first.accounts.connect(DESK, 'Mac')
+    const second = plugin()
+    const conn = connection(second.plugin, storage)
+    await conn.start()
+    expect(conn.hasPairedComputers()).toBe(true)
+    const changed = vi.fn()
+    conn.onComputersChange(changed)
+    second.unlinked()
+    expect(conn.hasPairedComputers()).toBe(false)
+    expect(changed).toHaveBeenCalled()
+  })
+})
+
+describe('signing out with a computer that is also paired', () => {
+  it('lists it again once the engine has dropped the account computers', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const storage = memoryStorage()
+      const first = connection(plugin().plugin, storage)
+      await first.start()
+      await first.accounts.connect(DESK, 'Mac')
+      const second = plugin()
+      const conn = connection(second.plugin, storage)
+      await conn.start()
+      second.unlinked()
+      expect(conn.hasPairedComputers()).toBe(false)
+      // The engine still lists it: it is paired.
+      await vi.advanceTimersByTimeAsync(RELIST_AFTER_FORGET_MS)
+      expect(conn.hasPairedComputers()).toBe(true)
+      expect((await conn.listComputers()).map((c) => c.nodeId)).toEqual([DESK])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

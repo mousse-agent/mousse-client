@@ -23,7 +23,7 @@ bindgen = ["uniffi/cli"]
 quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 
 [dependencies]
-# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at de787d3:
+# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at 85b9e04:
 # account trust (#97-#103), one Plus wire in mousse-plus-client (#107),
 # sign-in through the browser with the app's own return link (#108, #113, #114),
 # #115, which keeps libdbus and keyring out of Android builds, #116's
@@ -31,12 +31,13 @@ quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 # capped Plus::link_returned for the app link's codes, and #119/#121: what
 # became of a returned code, Plus::close and Plus::pending_return_link.
 # #109's account client (account computers with no pairing, the
-# `account-access` feature), #123/#125's Allow for account phones and #124.
+# `account-access` feature), #123/#125's Allow for account phones, #124, and
+# #126: an unlink Plus answers 401 or not_found counts as already unlinked.
 # Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "de787d393ea0c5efb149957a3991af6bdf4d615a" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "de787d393ea0c5efb149957a3991af6bdf4d615a" }
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "85b9e040f6021f976a81499d856b073d9cf74621" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "85b9e040f6021f976a81499d856b073d9cf74621" }
 # Mousse Plus: link, tokens, account trust routes (shared with the helper).
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "de787d393ea0c5efb149957a3991af6bdf4d615a", features = ["account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "85b9e040f6021f976a81499d856b073d9cf74621", features = ["account-access"] }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -57,7 +58,7 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "de787d393ea0c5efb149957a3991af6bdf4d615a", features = ["standin", "account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "85b9e040f6021f976a81499d856b073d9cf74621", features = ["standin", "account-access"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"

@@ -668,6 +668,10 @@ impl MobileSessions {
         // the name it gives now.
         if let Some(worker) = state.workers.get_mut(&identity).filter(|w| w.account) {
             worker.record.name = name;
+            // Asked again: it shows connecting until this try answers.
+            let down = Link::down(ComputerStatusKind::Connecting);
+            self.book.emit(&identity, &down);
+            worker.link.send_replace(down);
             worker.refresh.send_replace(());
         }
         self.book.publish(&state);
@@ -1518,7 +1522,9 @@ pub(crate) const AWAITING_RETRY: Duration = Duration::from_secs(4);
 const REFUSED_RETRY: Duration = Duration::from_secs(30);
 /// Offline or unreachable: the first wait, doubled up to [`OFFLINE_RETRY_MAX`].
 const OFFLINE_RETRY_FIRST: Duration = Duration::from_secs(2);
-const OFFLINE_RETRY_MAX: Duration = Duration::from_secs(30);
+/// A blocked phone looks offline at the relay, by design: past a few tries
+/// the dials thin out to one every two minutes (a retry ask still comes at once).
+const OFFLINE_RETRY_MAX: Duration = Duration::from_secs(120);
 
 /// What a failed dial of an account computer shows, how long to wait before the
 /// next one, and whether to read its access again first.
@@ -1537,6 +1543,13 @@ pub(crate) fn after_account_dial(
         // say may change, so they are read again.
         _ => (Offline, offline_wait, true),
     }
+}
+
+/// Whether a new try at an account computer shows `connecting`: only before
+/// its first answer and after a connection ended. Waiting for Allow, offline
+/// and refused stay as they are while it is dialled again.
+pub(crate) fn shows_connecting_on_retry(kind: ComputerStatusKind) -> bool {
+    matches!(kind, ComputerStatusKind::Connecting | ComputerStatusKind::Online)
 }
 
 /// Keep a session with one account computer: dial it through its relay with
@@ -1568,8 +1581,10 @@ async fn run_account_peer(
         {
             return;
         }
-        // A computer already waiting for Allow keeps saying so while it is dialled again.
-        if link.borrow().kind != AwaitingApproval {
+        // A computer that already answered (waiting for Allow, offline, refused)
+        // keeps saying so while it is dialled again, instead of flickering back
+        // to connecting on every try.
+        if shows_connecting_on_retry(link.borrow().kind) {
             update(book, link, Link::down(Connecting));
         }
         let started = time::Instant::now();
@@ -2810,6 +2825,19 @@ mod account_dial_tests {
                 "{error:?}"
             );
         }
+        // A computer that answered keeps its answer on screen while it is tried again.
+        for kind in [
+            ComputerStatusKind::AwaitingApproval,
+            ComputerStatusKind::Offline,
+            ComputerStatusKind::AccessDenied,
+            ComputerStatusKind::UpdateNeeded,
+        ] {
+            assert!(!shows_connecting_on_retry(kind), "{kind:?}");
+        }
+        assert!(shows_connecting_on_retry(ComputerStatusKind::Connecting));
+        assert!(shows_connecting_on_retry(ComputerStatusKind::Online));
+        // Offline tries thin out to one every two minutes.
+        assert_eq!(OFFLINE_RETRY_MAX, Duration::from_secs(120));
         // Waiting for Allow asks again within seconds, well inside a dial.
         assert!(AWAITING_RETRY <= Duration::from_secs(5));
         assert!(OFFLINE_RETRY_FIRST < OFFLINE_RETRY_MAX);
