@@ -201,6 +201,8 @@ export type PlusErrorCode =
   | 'no_link'
   | 'bad_code'
   | 'code_rejected'
+  /** A code the browser brought back past the two a sign-in takes: only a pasted code counts now. */
+  | 'code_dropped'
   | 'plus_error'
   | (string & {})
 
@@ -216,9 +218,10 @@ export type PlusChangedEvent =
 
 /**
  * The browser came back to the app link and its code went to the engine. `accepted` says the engine
- * received the code, not that it counts: past two returned codes per sign-in it is dropped (only a
- * pasted code counts then), and a wrong code is refused by Plus later. Whether the sign-in went
- * through comes only as a `plusChanged` link event.
+ * queued it for its sign-in (the Plus URL whose sign-in waits for it, opened if another one was).
+ * Not accepted: `code_dropped` past two returned codes per sign-in (only a pasted code counts then),
+ * `code_rejected` for a code Plus already refused. A wrong new code is refused by Plus later; whether
+ * the sign-in went through comes only as a `plusChanged` link event.
  */
 export interface PlusReturnEvent {
   accepted: boolean

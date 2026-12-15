@@ -26,7 +26,7 @@ use mousse_net_io::{
     SystemClock,
 };
 use mousse_plus_client::{
-    client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Settings,
+    client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Returned, Settings,
 };
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
@@ -42,6 +42,9 @@ const PLUS_DIR: &str = "plus";
 /// The Plus URL the app last opened, so a cold start (the browser handing a
 /// code back to a killed app) reopens it before the app asks.
 const URL_FILE: &str = "plus-url";
+/// In each Plus URL's folder: that URL, so a code the app link brings back
+/// (which names no Plus) can find the folder whose sign-in waits for it.
+const FOLDER_URL_FILE: &str = "url";
 /// The phone's Plus key for one Plus URL: a P-256 software key in an
 /// owner-only file in the non-backed-up sandbox, apart from the identity
 /// key (Plus never learns the identity key).
@@ -288,6 +291,9 @@ impl Drop for Opened {
     fn drop(&mut self) {
         self.pump.abort();
         self.account.stop();
+        // Its sign-in poll and refresh end, and it writes nothing more, so a
+        // client opened on the same folder later is the only one there.
+        self.plus.close();
     }
 }
 
@@ -333,9 +339,9 @@ impl PhonePlus {
     /// The URL is saved first. If the save fails before the file is
     /// replaced, the open client stays; once the file names the new URL,
     /// the new URL opens (and the save error is still reported), so a
-    /// restart opens what this call left open. The old client's account
-    /// worker stops writing before the new one reads its folder. (Its Plus
-    /// sign-in poll can't be stopped yet: `mousse-plus-client` has no stop.)
+    /// restart opens what this call left open. The old client is closed (its
+    /// sign-in poll and account worker stop, and it writes nothing more)
+    /// before the new one reads its folder.
     pub(crate) fn open(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
         let url = mousse_plus_client::check_plus_url(url.trim())
             .map_err(|e| PlusFailure::new("bad_url", e))?;
@@ -405,6 +411,15 @@ impl PhonePlus {
         let _entered = runtime.enter();
         let dir = self.dir.join(url_folder(url));
         std::fs::create_dir_all(&dir).map_err(|e| PlusFailure::new("state_file", e.to_string()))?;
+        // Best effort: without it a returned code only finds this folder
+        // while its URL is the open one.
+        if std::fs::read_to_string(dir.join(FOLDER_URL_FILE))
+            .ok()
+            .as_deref()
+            != Some(url)
+        {
+            let _ = write_atomic_checked(&dir.join(FOLDER_URL_FILE), url.as_bytes());
+        }
         let (tx, mut rx) = mpsc::unbounded_channel::<Json>();
         let plus = Plus::open(
             Some(url),
@@ -492,10 +507,63 @@ impl PhonePlus {
     /// The code the app link brought back. Any app can fire that link, so
     /// it is taken like the desktop's loopback listener takes one: queued
     /// behind codes already taken, and at most two per sign-in; wrong codes
-    /// can't deny it.
+    /// can't deny it. A code Plus already refused fails as `code_rejected`,
+    /// one past the cap as `code_dropped` (only a pasted code counts then).
+    ///
+    /// The link names no Plus: the code goes to the Plus URL whose sign-in
+    /// waits for it, which opens if another one is open now.
     pub(crate) fn link_returned(&self, code: &str) -> Result<(), PlusFailure> {
+        if let Some(url) = self.waiting_url() {
+            let open = self.opened.lock().unwrap().as_ref().map(|o| o.url.clone());
+            if open.as_deref() != Some(url.as_str()) {
+                self.open(&url)?;
+            }
+        }
         let (plus, _) = self.current()?;
-        Ok(plus.link_returned(code)?)
+        match plus.link_returned(code)? {
+            Returned::Queued | Returned::AlreadyQueued => Ok(()),
+            Returned::Refused => Err(PlusFailure::new(
+                "code_rejected",
+                "Plus already refused this code",
+            )),
+            Returned::Dropped => Err(PlusFailure::new(
+                "code_dropped",
+                "this sign-in took all the codes the browser may bring back; paste the code instead",
+            )),
+        }
+    }
+
+    /// The Plus URL whose sign-in waits for a code from the browser: the open
+    /// (or saved) one if it does, else the one whose sign-in started last.
+    fn waiting_url(&self) -> Option<String> {
+        let current = self
+            .opened
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|o| o.url.clone())
+            .or_else(|| self.saved_url());
+        if let Some(url) = &current {
+            if Plus::pending_return_link(&self.dir.join(url_folder(url)), url).is_some() {
+                return Some(url.clone());
+            }
+        }
+        std::fs::read_dir(&self.dir)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let folder = entry.path();
+                let text = std::fs::read_to_string(folder.join(FOLDER_URL_FILE)).ok()?;
+                let url = mousse_plus_client::check_plus_url(text.trim()).ok()?;
+                // The folder must be this URL's own, not one copied elsewhere.
+                if folder.file_name()?.to_str()? != url_folder(&url) {
+                    return None;
+                }
+                let link = Plus::pending_return_link(&folder, &url)?;
+                Some((link.expires_at, url))
+            })
+            .max()
+            .map(|(_, url)| url)
     }
 
     pub(crate) fn link_cancel(&self) -> Result<(), PlusFailure> {

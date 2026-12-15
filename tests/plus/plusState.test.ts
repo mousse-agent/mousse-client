@@ -88,6 +88,7 @@ describe('Mousse Plus sign-in steps', () => {
   it('says Plus failures in plain words', () => {
     expect(plusErrorText(Object.assign(new Error('x'), { code: 'unreachable' }))).toMatch(/internet connection/)
     expect(plusErrorText(Object.assign(new Error('x'), { code: 'bad_url' }))).toMatch(/Advanced/)
+    expect(plusErrorText(Object.assign(new Error('x'), { code: 'code_dropped' }))).toMatch(/Enter the code from the page/)
     expect(plusErrorText(new Error('Something odd'))).toBe('Something odd')
   })
 })

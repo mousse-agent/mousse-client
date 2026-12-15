@@ -149,6 +149,9 @@ describe('PlusSignInScreen', () => {
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     act(() => plus.returned({ accepted: false, error: 'no_link' }))
     expect(await screen.findByText('This sign-in has ended. Start again.')).toBeInTheDocument()
+    // Past the codes a sign-in takes from the browser: the page's code is the way on.
+    act(() => plus.returned({ accepted: false, error: 'code_dropped' }))
+    expect(await screen.findByText(/Enter the code from the page instead/)).toBeInTheDocument()
   })
 
   it('resumes a sign-in still pending when the app restarts', () => {

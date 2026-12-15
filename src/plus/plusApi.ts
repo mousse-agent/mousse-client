@@ -36,6 +36,7 @@ export function plusErrorText(cause: unknown): string {
     case 'plus_off': return 'Mousse Plus isn’t set up on this phone yet.'
     case 'bad_code': return 'That doesn’t look like a sign-in code. Check it and try again.'
     case 'code_rejected': return 'That code didn’t work. Check it and try again.'
+    case 'code_dropped': return 'This sign-in can’t take more codes from the browser. Enter the code from the page instead.'
     case 'no_link': return 'This sign-in has ended. Start again.'
     case 'not_linked': return 'This phone isn’t signed in to Mousse Plus.'
   }

@@ -851,7 +851,9 @@ impl PhoneNetEngine {
     /// The handoff code the return link brought back, exactly as it
     /// travels. Any app can fire that link, so at most two returned codes
     /// count per sign-in, queued behind codes already taken; after that
-    /// only a pasted code does.
+    /// only a pasted code does, and one past the cap fails as
+    /// `code_dropped` (one Plus already refused as `code_rejected`). The
+    /// code goes to the Plus URL whose sign-in waits for it.
     pub fn plus_link_returned(&self, code: String) -> Result<(), EngineError> {
         Ok(self.plus.link_returned(&code)?)
     }

@@ -437,8 +437,13 @@ fn injected_and_replayed_return_codes_cannot_spoil_a_sign_in() {
     .filter(|c| *c != right)
     .take(5)
     .collect();
-    for code in &wrong {
+    // Two count; the next ones are dropped, and say so.
+    for code in &wrong[..2] {
         engine.plus_link_returned((*code).into()).unwrap();
+    }
+    for code in &wrong[2..] {
+        let dropped = engine.plus_link_returned((*code).into()).unwrap_err();
+        assert_eq!(plus_error(&dropped), "code_dropped");
     }
     let rejected = || {
         seen.plus
@@ -453,9 +458,13 @@ fn injected_and_replayed_return_codes_cannot_spoil_a_sign_in() {
     // Not denied (2): pending, with the two wrong codes counted.
     assert_eq!(standin.link_state(&link.user_code), Some((0, 2)));
     assert!(engine.plus_status().link.is_some(), "still waiting");
+    // A code Plus refused comes back again: refused at once.
+    let again = engine.plus_link_returned(wrong[0].into()).unwrap_err();
+    assert_eq!(plus_error(&again), "code_rejected");
 
     // Over the cap even the right code counts only when pasted.
-    engine.plus_link_returned(right.clone()).unwrap();
+    let over = engine.plus_link_returned(right.clone()).unwrap_err();
+    assert_eq!(plus_error(&over), "code_dropped");
     engine.plus_link_code(right.clone()).unwrap();
     wait_for("linked", || engine.plus_status().linked);
 
@@ -696,6 +705,56 @@ fn opening_another_plus_url_announces_the_account_change() {
     engine.plus_open(b.url()).unwrap();
     assert!(count() > first);
     assert_eq!(engine.plus_status().url.as_deref(), Some(b.url().as_str()));
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opening another Plus URL closes the first one's client: its sign-in no
+/// longer polls. A code the browser brings back for that sign-in finds its
+/// URL (the link names none), opens it again and finishes the sign-in.
+#[test]
+fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
+    let a = PlusStandIn::start();
+    a.set_browser_returns(false);
+    let b = PlusStandIn::start();
+    b.set_browser_returns(false);
+    let dir = sandbox("route");
+    let (engine, _) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+    engine.plus_open(a.url()).unwrap();
+    let link = engine.plus_link_start().unwrap();
+    engine.plus_open(b.url()).unwrap();
+    assert_eq!(engine.plus_status().url.as_deref(), Some(b.url().as_str()));
+
+    // Approved at A while B is open: A's closed client doesn't take it.
+    assert!(a.approve(link.browser_url.as_deref().unwrap()).is_some());
+    let code = a.handoff_code(&link.user_code).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let approved = || {
+        seen.plus
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.state.as_deref() == Some("approved"))
+            .count()
+    };
+    assert_eq!(approved(), 0, "the closed client stopped polling");
+    assert!(!engine.plus_status().linked);
+
+    // The browser brings A's code back: A opens again and links.
+    engine.plus_link_returned(code).unwrap();
+    assert_eq!(engine.plus_status().url.as_deref(), Some(a.url().as_str()));
+    wait_for("linked at A", || engine.plus_status().linked);
+    // The event follows the status; it comes once (from the client opened
+    // again, never from the closed one too).
+    wait_for("approved event", || approved() >= 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(approved(), 1);
+    // Every URL's folder names its URL.
+    for folder in url_folders(&dir) {
+        assert!(folder.join("url").is_file(), "{folder:?}");
+    }
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
