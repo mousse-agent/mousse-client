@@ -10,14 +10,16 @@ import { watchEditingFocus } from './ui/lib/editingFocus'
 import { startWhatsNew } from './ui/lib/changelog'
 import { startUploadKeepAlive } from './connection/uploadKeepAlive'
 import type { Route } from './ui/state/router'
+import type { PlusApi } from './plus/plusApi'
 
-async function loadConnection(): Promise<{ connection: MousseConnection; routes?: Route[] }> {
+async function loadConnection(): Promise<{ connection: MousseConnection; routes?: Route[]; plus?: PlusApi }> {
   if (import.meta.env.VITE_FAKE_CONNECTION === '1') {
-    const [{ createFakeConnection }, { demoRoutesFromQuery }] = await Promise.all([import('./ui/dev/fakeConnection'), import('./ui/dev/demoRoutes')])
+    const [{ createFakeConnection }, { demoRoutesFromQuery }, { fakePlusFromQuery }] = await Promise.all([import('./ui/dev/fakeConnection'), import('./ui/dev/demoRoutes'), import('./ui/dev/fakePlus')])
     if (new URLSearchParams(location.search).has('secretShots')) (await import('./ui/lib/privateScreen')).allowScreenshotsForDemo()
     return {
       connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn'), uploadMs: Number(new URLSearchParams(location.search).get('uploadMs')) || 0, usageDemo: new URLSearchParams(location.search).has('usageDemo') }),
-      routes: demoRoutesFromQuery(location.search)
+      routes: demoRoutesFromQuery(location.search),
+      plus: fakePlusFromQuery(location.search),
     }
   }
   return { connection: await createMousseConnection() }
@@ -41,6 +43,6 @@ watchEditingFocus()
 startUploadKeepAlive()
 const root = createRoot(document.getElementById('root')!)
 loadConnection().then(
-  ({ connection, routes }) => root.render(<StrictMode><App connection={connection} initialRoutes={routes} /></StrictMode>),
+  ({ connection, routes, plus }) => root.render(<StrictMode><App connection={connection} initialRoutes={routes} plus={plus} /></StrictMode>),
   (error: unknown) => root.render(<StartupError message={error instanceof Error ? error.message : String(error)} />)
 )

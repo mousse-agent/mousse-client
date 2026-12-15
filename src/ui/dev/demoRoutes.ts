@@ -12,6 +12,8 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
+ *   ?plus  (the first screen signs in with a fake Mousse Plus; see fakePlus.ts for its other switches)
+ *   ?signedIn&plusLinked&screen=settings  (Settings with the Mousse Plus account card)
  */
 export function demoRoutesFromQuery(search: string): Route[] | undefined {
   const screen = new URLSearchParams(search).get('screen')

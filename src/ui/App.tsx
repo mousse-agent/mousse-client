@@ -1,7 +1,9 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
 import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useAccount, useConnection, type ConnectionProviderProps } from './hooks/connection'
+import { PlusProvider, usePlus } from './hooks/plus'
+import type { PlusApi } from '../plus/plusApi'
 import { AppearanceProvider } from './hooks/useAppearance'
 import { useVisualViewport } from './hooks/useVisualViewport'
 import { RouterProvider, useRouter, type Route } from './state/router'
@@ -9,6 +11,7 @@ import { useIsWide } from './hooks/useMediaQuery'
 import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
 import { useOverscrollStretch } from './lib/overscroll'
 import { SignInScreen } from './screens/SignInScreen'
+import { PlusSignInScreen } from './screens/PlusSignInScreen'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
@@ -74,6 +77,8 @@ function RouteScreen({ route }: { route: Route }) {
       return isEngineConnection(connection)
         ? <PairComputerScreen connection={connection} onPaired={() => router.reset({ name: 'home' })} onClose={router.pop} />
         : <HomeScreen />
+    case 'plusSignIn':
+      return <PlusSignInRoute onClose={router.pop} />
     case 'speed':
       return isEngineConnection(connection)
         ? <ConnectionSpeedScreen connection={connection} identity={route.nodeId} name={route.computerName} onBack={router.pop} />
@@ -81,30 +86,82 @@ function RouteScreen({ route }: { route: Route }) {
   }
 }
 
+/**
+ * The first screen until there is somewhere to go: Mousse Plus sign-in, with pairing a computer by a code as the other
+ * way in. A phone signed in to Plus or with a paired computer goes straight in. Builds without the engine (iOS for now)
+ * keep the Mousse ID sign-in.
+ */
+/** Settings › Sign in with Mousse Plus: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
+function PlusSignInRoute({ onClose }: { onClose(): void }) {
+  const plus = usePlus()
+  if (!plus.api || !plus.status) return <HomeScreen />
+  // The shared status is read again on the way out: Settings shows the new account even if no event came.
+  const done = () => {
+    void plus.refresh()
+    onClose()
+  }
+  return <PlusSignInScreen api={plus.api} status={plus.status} autoStart onClose={onClose} onDone={done} />
+}
+
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const connection = useConnection()
   const account = useAccount()
-  const [legacySignIn, setLegacySignIn] = useState(false)
+  const plus = usePlus()
   const [entered, setEntered] = useState(false)
+  // A sign-in under way keeps its screen up, through "Linked to …", until Continue.
+  const [signingIn, setSigningIn] = useState(false)
+  const [pairing, setPairing] = useState(false)
   useVisualViewport()
 
-  if (isEngineConnection(connection)) {
-    const ready = entered || connection.hasPairedComputers() || account.status === 'signed-in'
-    if (!ready) {
-      if (legacySignIn) return <SignInScreen />
+  const linked = plus.status?.linked === true
+  // Signed out in Settings: back to the first screen, unless a paired computer keeps the app open.
+  const wasLinked = useRef(linked)
+  useEffect(() => {
+    if (wasLinked.current && !linked) {
+      setEntered(false)
+      setPairing(false)
+    }
+    wasLinked.current = linked
+  }, [linked])
+
+  const app = <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /></MousseLinksProvider></RouterProvider>
+  const engine = isEngineConnection(connection)
+  const plusApi = plus.status === null ? undefined : plus.api
+
+  if (engine || plusApi) {
+    const paired = (engine && connection.hasPairedComputers()) || account.status === 'signed-in'
+    if (entered || paired || (linked && !signingIn)) return app
+    // The engine's Plus status is a quick local read: nothing flashes before it.
+    if (plusApi && plus.status === undefined) return <main className="m-screen" aria-busy="true" />
+    if (plusApi && !pairing) {
+      return (
+        <PlusSignInScreen
+          api={plusApi}
+          status={plus.status}
+          onBusy={setSigningIn}
+          onPair={engine ? () => setPairing(true) : undefined}
+          onDone={() => {
+            // The shared status is read again too: Settings shows the account even if no event came.
+            void plus.refresh()
+            setSigningIn(false)
+            setEntered(true)
+          }}
+        />
+      )
+    }
+    if (engine) {
       return (
         <PairComputerScreen
           connection={connection}
           onPaired={() => setEntered(true)}
-          onLegacySignIn={() => setLegacySignIn(true)}
+          onClose={plusApi ? () => setPairing(false) : undefined}
         />
       )
     }
-    return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /></MousseLinksProvider></RouterProvider>
   }
 
   if (account.status !== 'signed-in') return <SignInScreen />
-  return <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /></MousseLinksProvider></RouterProvider>
+  return app
 }
 
 export interface AppProps {
@@ -113,6 +170,8 @@ export interface AppProps {
   initialRoutes?: Route[]
   /** Tests tune the waits of joining the computers on its own. */
   joinOptions?: ConnectionProviderProps['joinOptions']
+  /** Mousse Plus calls; the engine's own by default. The demo build and tests pass a fake. */
+  plus?: PlusApi
 }
 
 /** Marks the page wide (html[data-wide]) for the split view's and sheets' styles in app.css, by the screens' own rule. */
@@ -124,7 +183,7 @@ function useWideMarker(): void {
   }, [wide])
 }
 
-export function App({ connection, initialRoutes, joinOptions }: AppProps) {
+export function App({ connection, initialRoutes, joinOptions, plus }: AppProps) {
   // Android's stretch at the ends of the lists (iOS bounces them itself).
   useOverscrollStretch()
   // A phone turned sideways keeps one pane: the styles follow the same rule as the screens.
@@ -132,7 +191,9 @@ export function App({ connection, initialRoutes, joinOptions }: AppProps) {
   return (
     <AppearanceProvider>
       <ConnectionProvider connection={connection} joinOptions={joinOptions}>
-        <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
+        <PlusProvider api={plus ?? (isEngineConnection(connection) ? connection.plus : undefined)}>
+          <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
+        </PlusProvider>
         {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
         <ToastHost />
         {/* A held web link's menu (links/LinkMenu.tsx: Copy link, Open, Share), for every screen's messages. */}
