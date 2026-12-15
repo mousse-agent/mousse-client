@@ -284,9 +284,11 @@ it('observes a reset before Threads gets its computers, without reading Groups e
   const { session, computers, listen, identify, request, replace, status } = await linkedCreation('lost')
   let finish!: () => void
   const waiting = new Promise<void>(resolve => { finish = resolve })
-  computers.mockImplementationOnce(async () => { await waiting; return [] })
+  // Home and the app's link and share handlers all refresh the shared list.
+  computers.mockImplementation(async () => { await waiting; return [] })
   click('Back to start')
   await waitFor(() => expect(listen).toHaveBeenCalledTimes(2))
+  expect(computers).toHaveBeenCalled()
   replace(session)
   expect(identify).toHaveBeenCalledOnce()
   expect(request).toHaveBeenCalledExactlyOnceWith('groups.list', {})
