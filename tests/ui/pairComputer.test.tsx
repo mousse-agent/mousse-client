@@ -116,15 +116,13 @@ describe('PairComputerScreen', () => {
     expect(await screen.findByText('Cancelled.')).toBeInTheDocument()
   })
 
-  it('explains when the engine is too old for Pair with IP, and offers legacy sign-in', async () => {
+  it('explains when the engine is too old for Pair with IP, and offers no Mousse ID sign-in', async () => {
     const { conn } = setup(3)
-    const onLegacy = vi.fn()
-    render(<PairComputerScreen connection={conn} canScan={false} onLegacySignIn={onLegacy} />)
+    render(<PairComputerScreen connection={conn} canScan={false} />)
     fireEvent.click(screen.getByRole('button', { name: 'Pair with IP' }))
     expect(await screen.findByText('Update networking to pair with an IP address.')).toBeInTheDocument()
     expect(screen.queryByLabelText('Host or IP')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID (legacy)' }))
-    expect(onLegacy).toHaveBeenCalled()
+    expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
   })
 })
 

@@ -5,7 +5,7 @@ import { accountEmail, deviceUsage, speechComputerIn, useAccount, useAutoJoin, u
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Folder, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
+import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { AddPhoneSheet } from './AddPhoneSheet'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
@@ -18,6 +18,13 @@ import { MEDIA_CACHE_LIMIT, clearMediaCache, mediaCacheBytes, onMediaCacheChange
 import { clearMediaThumbs, mediaThumbBytes } from '../lib/mediaThumbs'
 import { fileSizeText } from '../lib/replyFiles'
 import { BUNDLED_CHANGELOG } from '../lib/changelog'
+import { usePlus } from '../hooks/plus'
+import { PlusAddressField } from '../components/PlusAddressField'
+import { PLUS_DASHBOARD_URL, usesHostedPlus } from '../../plus/plusAddress'
+import { plusErrorText } from '../../plus/plusApi'
+import type { PlusStatus } from '../../net/engine/contract'
+import { openLink } from '../timeline/actions'
+import '../theme/plus.css'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
 function BotFacesSection() {
@@ -314,6 +321,76 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   )
 }
 
+/** A Plus plan in a few words, with its date when it has one (`Active · renews 1 Jan`). */
+export function plusPlanText(status: Pick<PlusStatus, 'plan' | 'periodEndsAt'>, locale?: string): string | undefined {
+  const date = status.periodEndsAt
+    ? new Date(status.periodEndsAt * 1000).toLocaleDateString(locale, { day: 'numeric', month: 'short' })
+    : undefined
+  switch (status.plan) {
+    case 'active': return date ? `Active · renews ${date}` : 'Active'
+    case 'past_due': return 'Payment due'
+    case 'cancelled': return date ? `Cancelled · ends ${date}` : 'Cancelled'
+    case 'none': return 'Free'
+    default: return undefined
+  }
+}
+
+/**
+ * Settings › Account with Mousse Plus: the account's email and plan, Manage in dashboard, and Sign out (the phone is
+ * unlinked from the account, and the app goes back to its first screen unless a paired computer keeps it open). A phone
+ * that came in by pairing alone can sign in from here.
+ */
+function PlusAccountSection({ status }: { status: PlusStatus }) {
+  const plus = usePlus()
+  const router = useRouter()
+  const [signingOut, setSigningOut] = useState(false)
+  const plan = status.linked ? plusPlanText(status) : undefined
+
+  async function signOut() {
+    if (!plus.api) return
+    setSigningOut(true)
+    try {
+      await plus.api.unlink()
+    } catch (cause) {
+      showToast({ key: 'plus-sign-out', tone: 'error', message: `Couldn’t sign out: ${plusErrorText(cause)}` })
+      setSigningOut(false)
+      return
+    }
+    await plus.refresh()
+    setSigningOut(false)
+    router.reset()
+  }
+
+  return (
+    <SettingsGroup
+      title="Account"
+      icon={UserCircle}
+      after={status.linked
+        ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>
+        : <Button variant="primary" block onClick={() => router.push({ name: 'plusSignIn' })}>Sign in with Mousse Plus</Button>}
+    >
+      <SettingsRow
+        leading={<MousseLogo size={28} />}
+        title="Mousse Plus"
+        description={<span className="m-plus-card__email">{status.linked ? status.linkedAccount ?? 'Signed in' : 'Not signed in · using paired computers'}</span>}
+        testId="plus-account"
+      />
+      {plan && <SettingsRow title="Plan" control={<span className="m-set-row__value" data-testid="plus-plan">{plan}</span>} />}
+      {status.linked && usesHostedPlus() && (
+        <button type="button" className="m-set-row m-set-row--link" onClick={() => void openLink(PLUS_DASHBOARD_URL)}>
+          <span className="m-set-row__main">
+            <span className="m-set-row__text">
+              <span className="m-set-row__title">Manage in dashboard</span>
+              <span className="m-set-row__desc">Plan, devices and account, on dash.mousse.work.</span>
+            </span>
+            <span className="m-set-row__control"><ExternalLink size={18} aria-hidden="true" /></span>
+          </span>
+        </button>
+      )}
+    </SettingsGroup>
+  )
+}
+
 export function SettingsScreen() {
   const connection = useConnection()
   const account = useAccount()
@@ -326,6 +403,8 @@ export function SettingsScreen() {
   const devices = useComputers()
   const usage = deviceUsage(account, devices.data?.length)
   const engine = isEngineConnection(connection)
+  const plus = usePlus()
+  const plusStatus = plus.api ? plus.status ?? undefined : undefined
   const [engineProto, setEngineProto] = useState<string>()
   useEffect(() => {
     if (!engine) return
@@ -349,14 +428,17 @@ export function SettingsScreen() {
     <main className="m-screen">
       <TopBar leading={<IconButton label="Back" onClick={router.pop}><ChevronLeft size={22} /></IconButton>} title="Settings" />
       <div className="m-scroll" data-overscroll=""><div className="m-content m-settings">
-        <SettingsGroup
-          title="Account"
-          icon={UserCircle}
-          after={signedIn ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button> : undefined}
-        >
-          <SettingsRow title="Mousse ID" description={signedIn ? email ?? 'Signed in, no email on file' : engine ? 'Not signed in · using direct device pairing' : 'Signed out'} />
-          {usage && <SettingsRow title="Device limit" description={`${usage.used} of ${usage.limit} devices`} testId="device-usage" />}
-        </SettingsGroup>
+        {/* The Plus status is read at start; until then no account card flashes. */}
+        {plus.api && plus.status === undefined ? null : plusStatus ? <PlusAccountSection status={plusStatus} /> : (
+          <SettingsGroup
+            title="Account"
+            icon={UserCircle}
+            after={signedIn ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button> : undefined}
+          >
+            <SettingsRow title="Mousse ID" description={signedIn ? email ?? 'Signed in, no email on file' : engine ? 'Not signed in · using direct device pairing' : 'Signed out'} />
+            {usage && <SettingsRow title="Device limit" description={`${usage.used} of ${usage.limit} devices`} testId="device-usage" />}
+          </SettingsGroup>
+        )}
 
         {(signedIn || engine) && <DevicesSection computers={devices} />}
 
@@ -424,8 +506,16 @@ export function SettingsScreen() {
           </button>
           <Collapse open={advanced}>
             <div id={advancedId} className="m-set-rows">
-              <SettingsRow title="Mousse ID server" description={<span className="font-mono">{signedIn?.idOrigin || 'Not signed in'}</span>} />
-              <SettingsRow title="Account id" description={<span className="font-mono">{signedIn?.account.id ?? '—'}</span>} />
+              {plus.api && plus.status ? (
+                <div className="m-set-row">
+                  <PlusAddressField hint="For testing. Leave empty to use Mousse Plus. Counts from the next sign-in." />
+                </div>
+              ) : (
+                <>
+                  <SettingsRow title="Mousse ID server" description={<span className="font-mono">{signedIn?.idOrigin || 'Not signed in'}</span>} />
+                  <SettingsRow title="Account id" description={<span className="font-mono">{signedIn?.account.id ?? '—'}</span>} />
+                </>
+              )}
               {LIVE_FACES && <BotFacesDiagnosticsRow />}
             </div>
           </Collapse>

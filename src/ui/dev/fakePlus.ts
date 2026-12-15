@@ -1,0 +1,127 @@
+// A Mousse Plus that answers in memory, for the demo build and tests (src/plus/plusApi.ts):
+//   ?plus                      the first screen signs in with Mousse Plus
+//   &plusApproveMs=3000        the sign-in is approved that long after it starts
+//   &plusLinked                already signed in (Settings shows the account card)
+//   &plusOld                   an older Plus with no return to the app (the typed code)
+//   &plusOffline               Plus can't be reached
+import type { PlusChangedEvent, PlusLinkStart, PlusReturnEvent, PlusStatus } from '../../net/engine/contract'
+import type { PlusApi } from '../../plus/plusApi'
+
+export interface FakePlusOptions {
+  linked?: boolean
+  email?: string
+  plan?: PlusStatus['plan']
+  periodEndsAt?: number
+  /** Approve a started sign-in after this long. */
+  approveAfterMs?: number
+  /** An older Plus: no browser URL. */
+  older?: boolean
+  /** Plus can't be reached: starting fails. */
+  offline?: boolean
+}
+
+export interface FakePlus extends PlusApi {
+  /** End the pending sign-in as the engine would tell it. */
+  finish(state: 'approved' | 'denied' | 'expired'): void
+  /** The browser's code reached the engine. */
+  returned(event: PlusReturnEvent): void
+  readonly calls: string[]
+}
+
+function failure(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code })
+}
+
+export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
+  const email = options.email ?? 'alex.morgan@example.com'
+  const changed = new Set<(event: PlusChangedEvent) => void>()
+  const returns = new Set<(event: PlusReturnEvent) => void>()
+  const calls: string[] = []
+  let url: string | undefined = options.linked ? 'https://api.mousse.work' : undefined
+  let linked = !!options.linked
+  let link: PlusLinkStart | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const status = (): PlusStatus => ({
+    ...(url ? { url } : {}),
+    linked,
+    ...(link ? { link: { userCode: link.userCode, verifyUrl: link.verifyUrl, expiresAt: link.expiresAt, ...(link.browserUrl ? { browserUrl: link.browserUrl } : {}) } } : {}),
+    ...(linked ? { linkedAccount: email, plan: options.plan ?? 'active', periodEndsAt: options.periodEndsAt ?? Math.floor(Date.UTC(2027, 0, 1) / 1000) } : {}),
+    fetchedAt: linked ? Math.floor(Date.now() / 1000) : 0,
+  })
+  const emit = (event: PlusChangedEvent) => { for (const listener of [...changed]) listener(event) }
+
+  const fake: FakePlus = {
+    calls,
+    async open(next) {
+      calls.push(`open ${next}`)
+      url = next
+      return status()
+    },
+    async status() {
+      return status()
+    },
+    async linkStart() {
+      calls.push('linkStart')
+      if (options.offline) throw failure('unreachable', 'Plus did not answer')
+      link = {
+        userCode: 'BCDF-GHJK',
+        verifyUrl: 'https://dash.mousse.work/link',
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+        ...(options.older ? {} : { browserUrl: 'https://dash.mousse.work/link/r/demo#v=demo' }),
+      }
+      if (options.approveAfterMs !== undefined) {
+        clearTimeout(timer)
+        timer = setTimeout(() => fake.finish('approved'), options.approveAfterMs)
+      }
+      return link
+    },
+    async linkCode(code) {
+      calls.push(`linkCode ${code}`)
+      if (!link) throw failure('no_link', 'No sign-in is waiting')
+      if (code.replace(/-/g, '').length < 8) throw failure('bad_code', 'Not a code')
+      setTimeout(() => fake.finish('approved'), 0)
+    },
+    async linkCancel() {
+      calls.push('linkCancel')
+      clearTimeout(timer)
+      link = undefined
+    },
+    async unlink() {
+      calls.push('unlink')
+      linked = false
+      emit({ kind: 'link', state: 'unlinked' })
+    },
+    onChanged(listener) {
+      changed.add(listener)
+      return () => changed.delete(listener)
+    },
+    onReturn(listener) {
+      returns.add(listener)
+      return () => returns.delete(listener)
+    },
+    finish(state) {
+      if (!link) return
+      link = undefined
+      if (state === 'approved') linked = true
+      emit({ kind: 'link', state, ...(state === 'approved' ? { linkedAccount: email } : {}) })
+    },
+    returned(event) {
+      for (const listener of [...returns]) listener(event)
+    },
+  }
+  return fake
+}
+
+/** The demo's fake Plus from the page's query, or undefined without `?plus`. */
+export function fakePlusFromQuery(search: string): FakePlus | undefined {
+  const query = new URLSearchParams(search)
+  if (!query.has('plus') && !query.has('plusLinked')) return undefined
+  const approve = Number(query.get('plusApproveMs'))
+  return createFakePlus({
+    linked: query.has('plusLinked'),
+    older: query.has('plusOld'),
+    offline: query.has('plusOffline'),
+    ...(Number.isFinite(approve) && approve > 0 ? { approveAfterMs: approve } : {}),
+  })
+}

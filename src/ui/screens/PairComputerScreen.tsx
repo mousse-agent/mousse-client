@@ -28,7 +28,6 @@ export async function scanPairingQr(): Promise<string> {
 export interface PairComputerScreenProps {
   connection: PairingEngine
   onPaired?(identity: string | undefined, name: string | undefined): void
-  onLegacySignIn?(): void
   onClose?(): void
   /** Replaces the camera scanner; tests and the web build pass their own. */
   scanQr?: () => Promise<string>
@@ -78,7 +77,7 @@ function digitsOnly(value: string): string {
   return value.replace(/\D/g, '').slice(0, 6)
 }
 
-export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClose, scanQr = scanPairingQr, canScan = Capacitor.isNativePlatform() }: PairComputerScreenProps) {
+export function PairComputerScreen({ connection, onPaired, onClose, scanQr = scanPairingQr, canScan = Capacitor.isNativePlatform() }: PairComputerScreenProps) {
   const [mode, setMode] = useState<Mode>(canScan ? 'choose' : 'link')
   const [link, setLink] = useState('')
   const [pendingRaw, setPendingRaw] = useState<string>()
@@ -318,9 +317,6 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
           </>
         )}
 
-        {onLegacySignIn && !progress && (
-          <button type="button" className="m-pair__legacy" onClick={onLegacySignIn}>Sign in with Mousse ID (legacy)</button>
-        )}
       </div>
     </main>
   )

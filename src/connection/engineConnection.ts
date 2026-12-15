@@ -13,6 +13,7 @@ import type {
   PairingUpdateEvent,
 } from '../net/engine/contract'
 import { HeldThreads } from '../net/engine/heldThreads'
+import { pluginPlusApi, type PlusApi } from '../plus/plusApi'
 import type { SessionLink } from '../net/session'
 import { readBootCache, updateBootCache, type BootStorage } from './bootCache'
 import { RealComputerSession } from './computerSession'
@@ -81,9 +82,12 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly threads?: ThreadCache
   private handles: MousseNetListenerHandle[] = []
   private started?: Promise<void>
+  /** Mousse Plus sign-in and status, through the same plugin (src/ui/hooks/plus.tsx). */
+  readonly plus: PlusApi
 
   constructor(deps: EngineConnectionDeps) {
     this.plugin = deps.plugin
+    this.plus = pluginPlusApi(deps.plugin)
     this.openLink = deps.openSessionLink
     this.legacy = deps.legacyConnection
     this.deviceName = deps.deviceName
