@@ -692,3 +692,81 @@ describe('a list sent before the last close, arriving after it', () => {
     watch.stop()
   })
 })
+
+describe('closing and opening against renewals and replies in either order', () => {
+  const ops = ['show', 'new', 'close']
+  const T1 = { id: 't1', url: 'https://a.test/', title: 'A' }
+  const T2 = { id: 't2', url: 'https://b.test/', title: 'B' }
+  const closed = { open: false, control: 'bot', tabs: [], tabOperations: ops }
+  const page = (t: typeof T1, title = t.title) => ({ open: true, control: 'bot', tabOperations: ops, tabs: [{ ...t, title }], tabId: t.id, tab: { url: t.url, title, pageKey: `k${t.id}` } })
+  const pic = (key: string, n: number) => ({ bytes: new Uint8Array([n]), type: 'image/jpeg', width: 400, height: 300, at: n, id: n, pageKey: key, viewport: { width: 400, height: 300 } })
+  const see = (l: LiveBrowser) => [l.state?.open, l.state?.tabId ?? null, l.picture?.id ?? null]
+  /** A watch whose answers come only when the test lets each one go, in the order the watches went. */
+  function stream(first: Record<string, unknown>) {
+    let h: ThreadViewHandlers | undefined
+    const seen: LiveBrowser[] = []
+    const answers: Array<(view: Record<string, unknown>) => void> = []
+    const watch = new ThreadBrowserWatch('th1', { width: 400, fps: 5 }, (l) => seen.push(l), (_t, _w, handlers) => {
+      h = handlers
+      return { watch: () => new Promise<void>((done) => answers.push((view) => { handlers.answer(view); done() })), close: () => undefined } as never
+    })
+    const answer = async (view: Record<string, unknown>) => { answers.shift()!(view); await Promise.resolve(); await Promise.resolve() }
+    return { watch, last: () => seen.at(-1)!, update: (e: Record<string, unknown>, p?: ReturnType<typeof pic>) => h!.update(e, p), answer, first: () => answer(first) }
+  }
+
+  it('clears the picture and page of a tab that closed before it was listed, once the stream or a renewal says closed', async () => {
+    for (const how of ['stream', 'renewal'] as const) {
+      const s = stream(closed)
+      await s.first()
+      s.watch.adopt(browserStateOf(page(T1)), s.watch.mark())
+      s.update({ tabId: 't1', tab: page(T1).tab }, pic('kt1', 1))
+      if (how === 'stream') s.update({ tabs: [], tabOperations: ops })
+      else { s.watch.resize({ width: 700, fps: 5 }); await s.answer(closed) }
+      expect(see(s.last())).toEqual([false, null, null])
+      // The next page never shows the closed one's picture.
+      s.update({ tabs: [T2], tabId: 't2', tab: page(T2).tab })
+      expect(s.last().picture).toBeUndefined()
+      s.update({}, pic('kt2', 2))
+      expect(see(s.last())).toEqual([true, 't2', 2])
+      s.watch.stop()
+    }
+  })
+
+  it('keeps a New’s tab through an empty answer to a watch sent before it, and through overlapping older answers; a newer one closes', async () => {
+    const s = stream(closed)
+    await s.first()
+    s.watch.resize({ width: 600, fps: 5 })
+    s.watch.resize({ width: 650, fps: 5 })
+    s.watch.adopt(browserStateOf(page(T1)), s.watch.mark())
+    await s.answer(closed)
+    await s.answer(closed)
+    expect(see(s.last())).toEqual([true, 't1', null])
+    s.update({ tabId: 't1' }, pic('kt1', 1))
+    expect(see(s.last())).toEqual([true, 't1', 1])
+    // Asked after the New: the computer's word. Closed now, it closes.
+    s.watch.resize({ width: 700, fps: 5 })
+    await s.answer(closed)
+    expect(see(s.last())).toEqual([false, null, null])
+    s.watch.stop()
+  })
+
+  it('closes on the Close reply though the stream retitled the same tab meanwhile, and keeps a tab first seen after the Close went', async () => {
+    const s = stream(page(T1))
+    await s.first()
+    s.update({ tabId: 't1' }, pic('kt1', 1))
+    const sent = s.watch.mark()
+    s.update({ tabs: [{ ...T1, title: 'changed' }], tabOperations: ops })
+    s.watch.adopt(browserStateOf(closed), sent)
+    expect(see(s.last())).toEqual([false, null, null])
+    // Opposite: a newer tab opens elsewhere before the Close answers; the late Close keeps it.
+    const s2 = stream(page(T1))
+    await s2.first()
+    const sent2 = s2.watch.mark()
+    s2.update({ tabs: [], tabOperations: ops })
+    s2.update({ tabs: [T2], tabId: 't2', tab: page(T2).tab }, pic('kt2', 3))
+    s2.watch.adopt(browserStateOf(closed), sent2)
+    expect(see(s2.last())).toEqual([true, 't2', 3])
+    s.watch.stop()
+    s2.watch.stop()
+  })
+})

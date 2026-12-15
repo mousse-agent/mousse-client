@@ -870,4 +870,48 @@ describe('the Browser screen’s tab picker', () => {
     expect(document.querySelector('.m-browser__frame')).not.toBeNull()
     expect(holds.filter((h) => h.op === 'take')).toHaveLength(1)
   })
+
+  it('keeps control of a New’s tab when a watch asked before it answers empty, and lets a newer closed answer end it (real watch, mounted)', async () => {
+    const ops = ['show', 'new', 'close']
+    const closedView = { open: false, control: 'bot', tabs: [], tabOperations: ops }
+    const T1 = { id: 't1', url: 'http://127.0.0.1/a', title: 'Alpha' }
+    const opened = { open: true, control: 'owner', holder: 'this-view', tabOperations: ops, tabs: [T1], tabId: 't1', tab: { url: T1.url, title: 'Alpha', pageKey: 'k1' } }
+    const answers: Array<() => void> = []
+    let handlers: ThreadViewHandlers | undefined
+    let watch: ThreadBrowserWatch | undefined
+    const holds: HoldRequest[] = []
+    const replies: Array<(answer: BrowserTabAnswer) => void> = []
+    const panels: BrowserSource = {
+      browser: async () => browserStateOf(closedView),
+      watchBrowser: (id, need, listener) => (watch = new ThreadBrowserWatch(id, need, listener, (_t, _w, h) => {
+        handlers = h
+        return { watch: () => new Promise<void>((done) => answers.push(() => { h.answer(closedView); done() })), close: () => undefined } as never
+      })),
+      browserControl: async () => true,
+      browserFocusChecks: async () => true,
+      holdBrowser: async (_id, _view, request) => { holds.push(request); return {} },
+      sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
+      answersClosePrompts: true,
+      browserAccess: async () => 'use',
+      browserTabs: async () => true,
+      tabBrowser: () => new Promise<BrowserTabAnswer>((resolve) => replies.push(resolve)),
+    }
+    mount(panels)
+    await waitFor(() => expect(answers).toHaveLength(1))
+    await act(async () => { answers.shift()!() })
+    fireEvent.click(await screen.findByRole('button', { name: 'Open tab' }))
+    // A renewal goes before the New answers; its (empty) answer comes after.
+    act(() => watch!.resize({ width: 500, fps: 5 }))
+    await act(async () => replies[0]!({ state: browserStateOf(opened), hold: { id: 'h-new', lastSeq: 0 } }))
+    await screen.findByRole('button', { name: 'Hand back' })
+    await act(async () => { answers.shift()!(); await Promise.resolve() })
+    expect(screen.getByRole('button', { name: 'Hand back' })).toBeInTheDocument()
+    expect(holds).toEqual([])
+    act(() => handlers!.update({ tabId: 't1' }, { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 400, height: 300, at: 1, id: 1, pageKey: 'k1', viewport: { width: 400, height: 300 } }))
+    // A renewal asked now answers closed: that is the computer's word; control ends and the hold goes back.
+    act(() => watch!.resize({ width: 520, fps: 5 }))
+    await act(async () => { answers.shift()!(); await Promise.resolve() })
+    expect(await screen.findByText(/browser is closed/)).toBeInTheDocument()
+    await waitFor(() => expect(holds).toEqual([{ op: 'release', holdId: 'h-new' }]))
+  })
 })
