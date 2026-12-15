@@ -129,8 +129,13 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const admitted = entered || connection.hasPairedComputers() || (linked && !signingIn)
   const checking = !!plusApi && plus.status === undefined
   const { entry, directory } = useGroupsEntry(!admitted && !checking)
-  // A change of account or account service retires any unclaimed operation.
-  const handoff = useMemo<GroupHandoff>(() => ({}), [plusApi, linked, plus.status?.linkedAccount, plus.status?.url])
+  // Groups can finish browser confirmation before Plus publishes its first
+  // linked status. Carry that submission once, on the same service only.
+  const linking = useMemo<GroupHandoff>(() => ({}), [plusApi, plus.status?.url])
+  const handoff = useMemo<GroupHandoff>(() => linked ? { ...linking } : linking, [linking, linked, plus.status?.linkedAccount])
+  useLayoutEffect(() => {
+    if (linked || admitted || signingIn || pairing) linking.submission = undefined
+  }, [linking, linked, admitted, signingIn, pairing])
   const groupsButton = useRef<HTMLButtonElement>(null)
   const restoreFocus = useRef(false)
   useLayoutEffect(() => {
@@ -151,8 +156,7 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   if (entry && directory) {
     const back = () => {
       restoreFocus.current = true
-      const submitted = entry.close()
-      if (linked && submitted) handoff.submission = submitted
+      entry.close(handoff)
     }
     return <RouterProvider><GroupsScreen directory={directory} onBack={back} /></RouterProvider>
   }

@@ -171,7 +171,7 @@ it('retains the submitted operation across Back and checks it only on request', 
   expect(listen).toHaveBeenCalledOnce()
 })
 
-async function linkedCreation(reply: 'held' | 'lost', withAgent = false) {
+async function linkedCreation(reply: 'held' | 'lost', withAgent = false, lateAccount = false) {
   const sample = phone(withAgent ? 'agents' : 'signin')
   const { create, submit, port } = sample
   if (withAgent) vi.spyOn(port, 'groups.prepare').mockResolvedValueOnce({ state: 'sign_in' })
@@ -202,7 +202,7 @@ async function linkedCreation(reply: 'held' | 'lost', withAgent = false) {
   fireEvent.click(await screen.findByRole('button', { name: 'Continue in browser' }))
   await act(async () => {
     await plus.linkStart()
-    plus.finish('approved')
+    if (!lateAccount) plus.finish('approved')
   })
   expect(computers).not.toHaveBeenCalled()
   expect(create).not.toHaveBeenCalled()
@@ -241,6 +241,34 @@ it.each(['lost', 'held'] as const)('recovers a %s hosted reply in Home only afte
   expect(create).toHaveBeenCalledOnce()
   expect(status).not.toHaveBeenCalled()
   expect(check).toHaveBeenCalledExactlyOnceWith({ operationId: create.mock.calls[0][0].opId })
+})
+
+it.each(['lost', 'held', 'reset', 'switch', 'service'] as const)('scopes recovery when account status arrives after Back (%s)', async mode => {
+  const { create, status, plus, replace, session, release, listen } = await linkedCreation(mode === 'held' ? 'held' : 'lost', false, true)
+  const id = create.mock.calls[0][0].opId
+  click('Back to start')
+  await screen.findByRole('button', { name: 'Open Groups' })
+  expect(await plus.status()).toMatchObject({ linked: false })
+  if (mode === 'reset') replace(session)
+  if (mode === 'switch') replace({ ...session, sessionId: 'different' })
+  if (mode === 'service') await plus.open('https://other.example')
+  await act(async () => { plus.finish('approved') })
+  fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
+  await act(async () => { release() })
+  expect(listen).toHaveBeenCalledTimes(2)
+  expect(status).not.toHaveBeenCalled()
+  if (mode === 'lost' || mode === 'held') {
+    await waitFor(() => expect(button('Check Group status')).toBeEnabled())
+    click('Check Group status')
+    click('Check status')
+    await screen.findByText('Everyone in this Group')
+    expect(status).toHaveBeenCalledExactlyOnceWith({ operationId: id })
+  } else {
+    await waitFor(() => expect(button('New Group')).toBeEnabled())
+    expect(screen.queryByText('Check Group status')).toBeNull()
+    expect(status).not.toHaveBeenCalled()
+  }
+  expect(create).toHaveBeenCalledOnce()
 })
 
 it('reuses the immutable hosted submission only if the status check explicitly requests a retry', async () => {

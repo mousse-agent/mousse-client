@@ -64,7 +64,7 @@ export function useGroupsEntry(enabled: boolean) {
   return useDirectory(enabled, undefined, true)
 }
 
-type Entry = { open(): void; close(): Submission | undefined }
+type Entry = { open(): void; close(target: GroupHandoff): void }
 
 function useDirectory(requested: boolean, supplied: GroupsSource | undefined, optIn: boolean, handoff?: GroupHandoff) {
   const [entry, setEntry] = useState<Entry>()
@@ -98,6 +98,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let stop: (() => void) | undefined
     let session: Session | undefined
     let opened = false
+    // Until Plus hands off to Home, a reset or reopening the isolated
+    // screen invalidates the copy made on Back.
+    let offered: GroupHandoff | undefined
+    function clearOffer() {
+      if (offered) offered.submission = undefined
+      offered = undefined
+    }
     if (!optIn) openHome.current = () => {
       if (opened) return
       opened = true
@@ -112,10 +119,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       setEntry(owner ? {
         open() {
           if (!live || opened || session?.creation !== owner) return
+          clearOffer()
           opened = true
           refresh()
         },
-        close() {
+        close(target) {
           if (!live || !opened || sessionVersion !== ownerVersion) return
           opened = false
           // Invalidate outstanding pages immediately. A foreground identity
@@ -125,7 +133,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           setDirectory(undefined)
           const original = previous.current?.session
           if (original && original.creation === owner && owner.pending?.request.target === 'hosted') {
-            return { provider, profileId: original.profileId, sessionId: original.sessionId, pending: { ...owner.pending } }
+            offered = target
+            target.submission = { provider, profileId: original.profileId, sessionId: original.sessionId, pending: { ...owner.pending } }
           }
         },
       } : undefined)
@@ -195,6 +204,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const same = prior?.provider === provider && prior.session.creation && next?.creation
           && next.profileId === prior.session.profileId && next.sessionId === prior.session.sessionId
           && next.creation.port.displayName === prior.session.creation.port.displayName
+        if (!same) clearOffer()
         const saved = handoff?.submission
         if (handoff) handoff.submission = undefined
         const matches = saved?.provider === provider && next?.creation
@@ -214,6 +224,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         else refresh()
       }, () => {
         if (!live || version !== generation) return
+        clearOffer()
         if (optIn) offer()
         else setDirectory(undefined)
       })
@@ -222,6 +233,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function reset() {
       if (!live) return
       session?.creation?.clearInput?.()
+      clearOffer()
       if (handoff) handoff.submission = undefined
       previous.current = undefined
       identify()
