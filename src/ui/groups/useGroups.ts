@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Availability, GroupSummary, GroupsSource, Session } from './contract'
 import { bounded } from './creation'
 import { nativeGroups } from './native'
@@ -11,6 +11,7 @@ export type Directory = {
   status: 'loading' | 'ready' | 'failed'
   current(): boolean
   canWrite(): boolean
+  signInInterrupted?(): boolean
   refresh(): void
   revalidate(): Promise<Directory | undefined>
 }
@@ -42,12 +43,18 @@ async function list(session: Session, current: () => boolean, pageLimit = Infini
 
 export function useGroups(enabled: boolean, source: GroupsSource | undefined = enabled ? nativeGroups() : undefined) {
   const [directory, setDirectory] = useState<Directory>()
+  // Keep a submitted operation in memory while Chats is hidden. Never carry
+  // it across an explicit reset, a different provider or a different login.
+  const previous = useRef<{ provider: GroupsSource; session: Session }>()
   useEffect(() => {
     setDirectory(undefined)
     if (!enabled || !source) return
     const provider = source
     let live = true
     let generation = 0
+    // A rapid reconnect can replace the offline view before React renders it.
+    // Never carry a browser approval across a failed read or lost write access.
+    let interruptedAt = 0
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -77,6 +84,7 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       const directory = {
         session: scopedSession(false), sessionVersion, version, groups: [], current,
         canWrite: () => false,
+        signInInterrupted: () => !live || version <= interruptedAt,
         refresh: () => { if (current()) refresh() },
         revalidate: async () => current() && canWrite() ? reload(true) : undefined,
       }
@@ -91,21 +99,47 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
         return ready
       } catch {
         expired = true
-        if (current()) setDirectory({ ...directory, status: 'failed' })
+        if (current()) {
+          interruptedAt = version
+          setDirectory({ ...directory, status: 'failed' })
+        }
       }
+    }
+
+    function identify(resume = false) {
+      if (!live) return
+      const version = ++generation
+      const prior = previous.current
+      const checking = resume && session?.creation
+      session = undefined
+      if (checking) {
+        setDirectory(old => old && { ...old, groups: [], status: 'loading', canWrite: () => false })
+      } else setDirectory(undefined)
+      void provider.session().then(next => {
+        if (!live || version !== generation) return
+        const same = prior?.provider === provider && prior.session.creation && next?.creation
+          && next.profileId === prior.session.profileId && next.sessionId === prior.session.sessionId
+          && next.creation.port.displayName === prior.session.creation.port.displayName
+        const resumeDraft = same && checking
+          && JSON.stringify([checking.agents, checking.projects]) === JSON.stringify([next.creation?.agents, next.creation?.projects])
+        if (!resumeDraft) sessionVersion = version
+        if (!next?.writable) interruptedAt = version
+        session = next?.creation ? {
+          ...next, creation: resumeDraft ? checking : { ...next.creation, pending: same ? prior.session.creation?.pending : undefined },
+        } : next
+        previous.current = session?.creation ? { provider, session } : undefined
+        if (!session) setDirectory(undefined)
+        else refresh()
+      }, () => {
+        if (live && version === generation) setDirectory(undefined)
+      })
     }
 
     function reset() {
       if (!live) return
-      const version = ++generation
-      sessionVersion = version
-      session = undefined
-      setDirectory(undefined)
-      void provider.session().then(next => {
-        if (!live || version !== generation) return
-        session = next?.creation ? { ...next, creation: { ...next.creation, pending: undefined } } : next
-        refresh()
-      }, () => { /* An unavailable capability leaves existing chats alone. */ })
+      session?.creation?.clearInput?.()
+      previous.current = undefined
+      identify()
     }
 
     function availability({ sessionId, writable }: Availability) {
@@ -116,19 +150,21 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       // Advance the generation in this callback, before React can render or
       // an old handler can dispatch against the restored connection.
       if (session.writable) return refresh()
+      interruptedAt = generation
+      session.creation?.clearInput?.()
       setDirectory(previous => previous?.current()
         ? { ...previous, session: { ...previous.session, writable: false } }
         : previous)
     }
 
     function foreground() {
-      if (document.visibilityState === 'visible') reset()
+      if (document.visibilityState === 'visible') identify(true)
     }
     void source.listen(refresh, reset, availability).then(remove => {
       if (!live) return remove()
       stop = remove
       document.addEventListener('visibilitychange', foreground)
-      reset()
+      identify()
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false

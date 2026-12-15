@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
+import { CreateGroupSheet } from './CreateGroupSheet'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply } from './contract'
@@ -71,6 +72,7 @@ type Creation = {
 }
 
 function SessionTree({ directory, needle = '' }: TreeProps) {
+  const [creatingGroup, setCreatingGroup] = useState(false)
   const [creation, setCreation] = useState<Creation>()
   const attempt = useRef<Creation>()
   const revalidation = useRef<{ opId: string; version: number }>()
@@ -129,6 +131,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   }
 
   function show(next?: Target) {
+    setCreatingGroup(false)
     track()
     setMessage('')
     setTarget(next)
@@ -177,11 +180,28 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
     } else if (target?.create && !canCreate(active)) setTarget(undefined)
   }, [directory, target, creation, lostAccess])
 
-  if (status === 'loading') return <p className="m-sb-empty" role="status">Loading Groups…</p>
-  if (status === 'failed') return <Button onClick={directory.refresh}>Try loading Groups again</Button>
+  // Keep the sheet mounted while a post-create read replaces the directory.
+  const creator = session.creation && !target && (
+    <>
+      <button className="mg-link" disabled={!directory.canWrite()} onClick={() => setCreatingGroup(true)}>
+        <Plus size={16} />{session.creation.pending ? 'Check Group status' : 'New Group'}
+      </button>
+      {creatingGroup && (
+        <CreateGroupSheet directory={directory} session={session.creation} close={() => setCreatingGroup(false)}
+          select={(group, channelId) => {
+            remember(group, { expanded: true, selected: channelId })
+            setMessage('')
+            setTarget({ groupId: group.groupId, channelId })
+          }} />
+      )}
+    </>
+  )
+  if (status === 'loading') return <>{creator}<p className="m-sb-empty" role="status">Loading Groups…</p></>
+  if (status === 'failed') return <>{creator}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
 
   return (
     <>
+      {creator}
       {message && <Notice>{message}</Notice>}
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {

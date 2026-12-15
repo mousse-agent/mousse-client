@@ -724,7 +724,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
     })
   }
   const directory = useGroups(tab === 'chats')
-  const hasGroups = directory && (directory.status !== 'ready' || matchingGroups(directory, needle).length > 0)
+  const hasGroups = directory && (directory.status !== 'ready' || (!!directory.session.creation && !needle) || matchingGroups(directory, needle).length > 0)
   const botsOpen = searching || !chatsCollapsed.bots
   const groupsOpen = searching || !chatsCollapsed.groups
   const recentOpen = searching || !chatsCollapsed.recent

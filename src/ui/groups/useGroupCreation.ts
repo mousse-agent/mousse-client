@@ -36,10 +36,16 @@ export function useGroupCreation({ directory, session, close, select }: Creation
   const generation = useRef(0)
   const running = useRef(false)
   const latest = useRef(directory)
-  useLayoutEffect(() => { latest.current = directory }, [directory])
+  const waitingForList = useRef<() => void>()
+  useLayoutEffect(() => {
+    latest.current = directory
+    if (directory.current() && directory.status !== 'loading') waitingForList.current?.()
+  }, [directory])
 
   function cancel() {
     ++generation.current
+    waitingForList.current?.()
+    waitingForList.current = undefined
     running.current = false
     if (field.current) field.current.value = ''
     session.clearInput?.()
@@ -224,6 +230,28 @@ export function useGroupCreation({ directory, session, close, select }: Creation
     }))
     if (!active()) return
     if (result.state !== 'ready' || result.serverHandle) throw new Error()
+    // The browser can return while foreground identity or list checks are
+    // replacing the directory. Keep this run busy and wake it once on commit.
+    const view = latest.current
+    if (!directory.signInInterrupted?.() && (!view.current() || view.status === 'loading')) {
+      try {
+        await bounded(new Promise<void>(resolve => { waitingForList.current = resolve }))
+      } catch {
+        if (active()) {
+          back()
+          setError('Checking access took too long. Try creating your Group again.')
+        }
+        return
+      }
+      if (!active()) return
+      waitingForList.current = undefined
+    }
+    // Only a matching profile, login, capability and choices retain this creation session.
+    const fresh = latest.current
+    if (!fresh.canWrite() || fresh.session.creation !== session || directory.signInInterrupted?.()) {
+      back()
+      return
+    }
     await submit(draft, active)
   })
 
