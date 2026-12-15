@@ -42,12 +42,30 @@ async function list(session: Session, current: () => boolean, pageLimit = Infini
 }
 
 export function useGroups(enabled: boolean, source: GroupsSource | undefined = enabled ? nativeGroups() : undefined) {
+  return useDirectory(enabled, source, false).directory
+}
+
+// Before sign-in, discover only the capability. The first list requires an
+// explicit choice and belongs to the session that offered it.
+export function useGroupsEntry(enabled: boolean) {
+  return useDirectory(enabled, undefined, true)
+}
+
+type Entry = { open(): void; close(): void }
+
+function useDirectory(requested: boolean, supplied: GroupsSource | undefined, optIn: boolean) {
+  const [entry, setEntry] = useState<Entry>()
   const [directory, setDirectory] = useState<Directory>()
+  // A hosted approval can link the account while its sheet is still open.
+  // Finish on the isolated screen until Back or a session change.
+  const enabled = requested || (optIn && !!directory)
+  const source = optIn && enabled ? nativeGroups() : supplied
   // Keep a submitted operation in memory while Chats is hidden. Never carry
   // it across an explicit reset, a different provider or a different login.
   const previous = useRef<{ provider: GroupsSource; session: Session }>()
   useEffect(() => {
     setDirectory(undefined)
+    setEntry(undefined)
     if (!enabled || !source) return
     const provider = source
     let live = true
@@ -58,9 +76,32 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
+    let opened = !optIn
+
+    function offer() {
+      opened = false
+      setDirectory(undefined)
+      const ownerVersion = sessionVersion
+      const owner = session?.creation
+      setEntry(owner ? {
+        open() {
+          if (!live || opened || session?.creation !== owner) return
+          opened = true
+          refresh()
+        },
+        close() {
+          if (!live || !opened || sessionVersion !== ownerVersion) return
+          opened = false
+          // Invalidate outstanding pages immediately. A foreground identity
+          // check already invalidated them and must still be allowed to finish.
+          if (session) ++generation
+          setDirectory(undefined)
+        },
+      } : undefined)
+    }
 
     function refresh() {
-      void reload(false)
+      if (opened) void reload(false)
     }
 
     async function reload(verify: boolean): Promise<Directory | undefined> {
@@ -110,11 +151,14 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       if (!live) return
       const version = ++generation
       const prior = previous.current
-      const checking = resume && session?.creation
+      const checking = resume && opened && session?.creation
       session = undefined
       if (checking) {
         setDirectory(old => old && { ...old, groups: [], status: 'loading', canWrite: () => false })
-      } else setDirectory(undefined)
+      } else {
+        setDirectory(undefined)
+        if (optIn) setEntry(undefined)
+      }
       void provider.session().then(next => {
         if (!live || version !== generation) return
         const same = prior?.provider === provider && prior.session.creation && next?.creation
@@ -128,10 +172,13 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
           ...next, creation: resumeDraft ? checking : { ...next.creation, pending: same ? prior.session.creation?.pending : undefined },
         } : next
         previous.current = session?.creation ? { provider, session } : undefined
-        if (!session) setDirectory(undefined)
+        if (optIn && !resumeDraft) offer()
+        else if (!session) setDirectory(undefined)
         else refresh()
       }, () => {
-        if (live && version === generation) setDirectory(undefined)
+        if (!live || version !== generation) return
+        if (optIn) offer()
+        else setDirectory(undefined)
       })
     }
 
@@ -170,9 +217,10 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false
+      if (optIn) previous.current = undefined
       stop?.()
       document.removeEventListener('visibilitychange', foreground)
     }
-  }, [enabled, source])
-  return enabled ? directory : undefined
+  }, [enabled, source, optIn])
+  return { directory: enabled ? directory : undefined, entry: enabled ? entry : undefined }
 }
