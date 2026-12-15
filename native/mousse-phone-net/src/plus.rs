@@ -559,9 +559,22 @@ impl PhonePlus {
     pub(crate) fn link_returned(&self, code: &str) -> Result<(), PlusFailure> {
         let _selecting = self.selecting.lock().unwrap();
         if let Some(url) = self.waiting_url() {
-            let open = self.opened.lock().unwrap().as_ref().map(|o| o.url.clone());
-            if open.as_deref() != Some(url.as_str()) {
-                self.open_selected(&url)?;
+            let open_url = || self.opened.lock().unwrap().as_ref().map(|o| o.url.clone());
+            // A sign-in going on at the open URL (an older Plus's typed code
+            // has no return link) goes on: switching would close its client
+            // and stop it. The code then meets that URL.
+            let busy =
+                self.opened.lock().unwrap().as_ref().is_some_and(|o| {
+                    o.url != url && PlusStatus::of(&o.plus.status()).link.is_some()
+                });
+            if open_url().as_deref() != Some(url.as_str()) && !busy {
+                if let Err(e) = self.open_selected(&url) {
+                    // A switch that took effect (only saving the URL failed)
+                    // still gets the code.
+                    if open_url().as_deref() != Some(url.as_str()) {
+                        return Err(e);
+                    }
+                }
             }
         }
         let (plus, _) = self.current()?;

@@ -808,3 +808,34 @@ fn an_expired_sign_in_does_not_take_a_returned_code() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A sign-in going on at the open URL (an older Plus: the typed code, no
+/// return link) isn't closed by a code the browser brings back for another
+/// URL's sign-in.
+#[test]
+fn a_returned_code_does_not_close_a_sign_in_going_on_at_the_open_url() {
+    let a = PlusStandIn::start();
+    a.set_browser_returns(false);
+    let b = PlusStandIn::start();
+    b.set_return_links(ReturnLinks::Refused);
+    let dir = sandbox("busy");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(a.url()).unwrap();
+    let link_a = engine.plus_link_start(None).unwrap();
+    engine.plus_open(b.url()).unwrap();
+    let link_b = engine.plus_link_start(None).unwrap();
+    assert!(
+        link_b.browser_url.is_none(),
+        "B's sign-in is the typed code"
+    );
+    assert!(a.approve(link_a.browser_url.as_deref().unwrap()).is_some());
+    let code = a.handoff_code(&link_a.user_code).unwrap();
+
+    let err = engine.plus_link_returned(code).unwrap_err();
+    assert_eq!(plus_error(&err), "no_link");
+    let status = engine.plus_status();
+    assert_eq!(status.url.as_deref(), Some(b.url().as_str()));
+    assert_eq!(status.link.map(|l| l.user_code), Some(link_b.user_code));
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
