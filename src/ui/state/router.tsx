@@ -38,6 +38,10 @@ export type Route =
   | { name: 'pair' }
   /** Mousse Plus sign-in, from Settings (a phone that came in by pairing alone). */
   | { name: 'plusSignIn' }
+  /** The Mousse Plus account's computers, to connect to with no pairing (AccountComputersScreen.tsx). */
+  | { name: 'computers' }
+  /** Connecting to one account computer: waiting for Allow on it, and how it ended. */
+  | { name: 'accountConnect'; identity: string; computerName: string }
   /** Live connection path and MoussePerf speed diagnostics for one computer. */
   | { name: 'speed'; nodeId: string; computerName?: string }
 

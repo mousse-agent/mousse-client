@@ -167,7 +167,9 @@ pub struct EngineComputerStatus {
     pub name: String,
     /// `offline`, `connecting`, `connected` or `removed`.
     pub kind: String,
-    /// Why an offline computer cannot be used: `access_denied` or `update_needed`.
+    /// Why an offline computer cannot be used: `access_denied`, `update_needed`,
+    /// or `awaiting_approval` (an account computer whose owner has not chosen
+    /// Allow for this phone yet).
     pub reason: Option<String>,
 }
 
@@ -288,6 +290,7 @@ fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
         ComputerStatusKind::Offline => ("offline", None),
         ComputerStatusKind::AccessDenied => ("offline", Some("access_denied")),
         ComputerStatusKind::UpdateNeeded => ("offline", Some("update_needed")),
+        ComputerStatusKind::AwaitingApproval => ("offline", Some("awaiting_approval")),
     }
 }
 
@@ -397,6 +400,43 @@ fn ended(step: &PairingStep) -> bool {
     )
 }
 
+/// An identity as the peer store and the workers name it: lowercase hex of a
+/// valid key, so a paired computer and the same account computer meet.
+fn canonical_identity(identity: &str) -> Result<String, EngineError> {
+    let key = mousse_net_io::store::identity_from_hex(identity.trim()).map_err(|_| EngineError::NotFound)?;
+    Ok(mousse_net_io::store::hex(key.as_bytes()))
+}
+
+/// What reaching an account computer takes: from the last account sync,
+/// or (the computer not in it yet, or its slot moved on) from a fresh one.
+async fn account_access(
+    client: &mousse_plus_client::account_client::AccountClient,
+    computer: mousse_net_core::identity::PublicKey,
+) -> Result<
+    mousse_plus_client::account_client::ComputerAccess,
+    mousse_plus_client::account_client::DialError,
+> {
+    use mousse_plus_client::account_client::DialError;
+    if let Ok(access) = client.computer(&computer).await {
+        return Ok(access);
+    }
+    let view = client
+        .sync()
+        .await
+        .map_err(|e| DialError::Unreachable(format!("account sync: {e}")))?;
+    if !view
+        .computers
+        .iter()
+        .any(|c| c.statement.identity == computer)
+    {
+        return Err(DialError::NotListed);
+    }
+    client
+        .computer(&computer)
+        .await
+        .map_err(|e| DialError::Unreachable(format!("account computer: {e}")))
+}
+
 fn attempt_id() -> String {
     let mut bytes = [0u8; 12];
     let _ = getrandom::fill(&mut bytes);
@@ -421,6 +461,14 @@ impl PhoneNetEngine {
             .as_ref()
             .map(|running| running.sessions.clone())
             .ok_or(EngineError::NotRunning)
+    }
+
+    /// Account computers belong to one Plus account: a switch or sign-out
+    /// stops reaching them.
+    fn forget_account_computers(&self) {
+        if let Ok(sessions) = self.sessions() {
+            let _ = sessions.clear_account_computers();
+        }
     }
 
     fn endpoint(running: &Running) -> BytePathEndpoint {
@@ -826,7 +874,12 @@ impl PhoneNetEngine {
     /// Use Mousse Plus at `url` (`https://api.mousse.work`), remembered for
     /// the next start. Reads nothing from the network.
     pub fn plus_open(&self, url: String) -> Result<PlusStatus, EngineError> {
-        Ok(self.plus.open(&url)?)
+        let before = self.plus.status().url;
+        let status = self.plus.open(&url);
+        if self.plus.status().url != before {
+            self.forget_account_computers();
+        }
+        Ok(status?)
     }
 
     /// The cached Plus status; `url` is None until Plus is opened.
@@ -859,7 +912,12 @@ impl PhoneNetEngine {
     /// `code_dropped` (one Plus already refused as `code_rejected`). The
     /// code goes to the Plus URL whose sign-in waits for it.
     pub fn plus_link_returned(&self, code: String) -> Result<(), EngineError> {
-        Ok(self.plus.link_returned(&code)?)
+        let before = self.plus.status().url;
+        let returned = self.plus.link_returned(&code);
+        if self.plus.status().url != before {
+            self.forget_account_computers();
+        }
+        Ok(returned?)
     }
 
     /// Stop waiting for a sign-in and forget it.
@@ -869,7 +927,53 @@ impl PhoneNetEngine {
 
     /// Unlink this phone from its Plus account (Plus stops serving it).
     pub fn plus_unlink(&self, url: Option<String>) -> Result<(), EngineError> {
-        Ok(self.plus.unlink(url.as_deref())?)
+        let unlinked = self.plus.unlink(url.as_deref());
+        // Plus may have taken the unlink even when saving it here failed:
+        // whatever left the link stops reaching the account's computers.
+        if unlinked.is_ok() || !self.plus.status().linked {
+            self.forget_account_computers();
+        }
+        Ok(unlinked?)
+    }
+
+    /// Reach a computer of this phone's Plus account with no pairing. Its
+    /// status comes in `computersChanged` like a paired computer's: while
+    /// its owner has not chosen Allow yet it stays `offline` with reason
+    /// `awaiting_approval` and is asked again every few seconds; a computer
+    /// that declined shows `access_denied`. A paired computer with the same
+    /// identity wins. Workers stop in the background and start again in
+    /// the foreground, like paired ones; the app re-adds its computers
+    /// after each start.
+    pub fn account_connect(&self, identity: String, name: String) -> Result<(), EngineError> {
+        let identity = canonical_identity(&identity)?;
+        let sessions = self.sessions()?;
+        let (client, _url) = self.plus.account_client()?;
+        let dialler = client.clone();
+        let access: session::AccountAccess = Arc::new(move |computer| {
+            let client = dialler.clone();
+            Box::pin(async move { account_access(&client, computer).await })
+        });
+        sessions.add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
+        // A sign-out or another Plus URL while this ran cleared the account
+        // computers before this one went in: it goes too.
+        let current = self.plus.account_client().ok();
+        if !current.is_some_and(|(now, _)| Arc::ptr_eq(&now, &client)) {
+            sessions.remove_account_computer(&identity)?;
+            return Err(plus::PlusFailure::new("not_linked", "this phone signed out meanwhile").into());
+        }
+        Ok(())
+    }
+
+    /// Stop reaching an account computer (Cancel, or the app forgot it).
+    pub fn account_disconnect(&self, identity: String) -> Result<(), EngineError> {
+        let identity = canonical_identity(&identity)?;
+        Ok(self.sessions()?.remove_account_computer(&identity)?)
+    }
+
+    /// This phone's short device ID as its account computers show it on
+    /// their Allow prompt (16 hex digits).
+    pub fn account_short_id(&self) -> String {
+        mousse_net_io::store::short_id(&self.identity.signer().public_key())
     }
 
     /// Account trust: this phone's view of its Plus account.
