@@ -36,6 +36,19 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   max-height: none;
 }
 .mg-sheet { overflow-wrap: anywhere; }
+.mg-back { align-self: flex-start; }
+.mg-sheet .mg-save .m-button { max-width: 100%; white-space: normal; }
+.mg-selfhost {
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .mg-stack, .mg-hero {
   display: flex;
   flex-direction: column;
@@ -51,10 +64,16 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 .mg-hero strong { font-size: 21px; }
 .mg-sheet h3, .mg-row, .mg-save { justify-content: space-between; }
 .mg-sheet h3 { margin-bottom: 8px; font-size: 16px; }
-.mg-sheet :is(small, p), .mg-save span { color: var(--text-secondary); font-size: 14px; font-weight: 400; }
+.mg-sheet :is(small, p), .mg-save > [role="status"] { color: var(--text-secondary); font-size: 14px; font-weight: 400; }
 .mg-sheet .m-input { margin-top: 6px; }
 .mg-card { border-radius: var(--ui-card-radius); background: var(--ui-hover); }
 .mg-card > p { padding: 12px; }
+.mg-card.mg-server { padding: 16px; }
+.mg-server > p { padding: 0; }
+.mg-server > :is(strong, code) { min-width: 0; overflow-wrap: anywhere; }
+.mg-destination { flex-wrap: wrap; padding-block: 12px; }
+.mg-destination strong { min-width: 0; }
+.mg-save.mg-server-actions { position: static; }
 .mg-sheet .m-search + .mg-card { margin-top: 8px; }
 .mg-row { min-height: 54px; padding-inline: 12px; }
 .mg-row + .mg-row { border-top: 1px solid var(--ui-line); }

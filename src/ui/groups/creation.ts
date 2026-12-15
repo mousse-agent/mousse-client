@@ -52,7 +52,7 @@ export type CreationOptions = {
 export type CreationSession = CreationOptions & {
   port: GroupCreationAdapter
   clearInput?(): void
-  pending?: { request: GroupCreateRequest; host?: string }
+  pending?: { request: GroupCreateRequest; host?: string; decided?: boolean }
 }
 
 export async function bounded<T>(reply: Promise<T>) {
