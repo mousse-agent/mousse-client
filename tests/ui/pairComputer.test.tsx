@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
-import { PairComputerScreen } from '../../src/ui/screens/PairComputerScreen'
+import { PairComputerScreen, typedIpCode } from '../../src/ui/screens/PairComputerScreen'
 import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
@@ -108,23 +108,33 @@ describe('PairComputerScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pair with IP' }))
     fireEvent.change(await screen.findByLabelText('Host or IP'), { target: { value: '192.168.1.20' } })
     fireEvent.change(screen.getByLabelText('Port'), { target: { value: '47100' } })
-    fireEvent.change(screen.getByLabelText('IP pairing code'), { target: { value: '654321' } })
+    const code = screen.getByLabelText('IP pairing code')
+    fireEvent.change(code, { target: { value: 'grsw xb1z 21' } })
+    expect(code).toHaveValue('GRSW-XB1Z-21')
+    expect(screen.getByRole('button', { name: 'Pair' })).toBeDisabled()
+    fireEvent.change(code, { target: { value: 'grsw xb1z 218m' } })
+    expect(code).toHaveValue('GRSW-XB1Z-218M')
     fireEvent.click(screen.getByRole('button', { name: 'Pair' }))
-    await waitFor(() => expect(plugin.pairWithIp).toHaveBeenCalledWith({ host: '192.168.1.20', code: '654321', port: 47100 }))
+    await waitFor(() => expect(plugin.pairWithIp).toHaveBeenCalledWith({ host: '192.168.1.20', code: 'GRSW-XB1Z-218M', port: 47100 }))
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(plugin.cancelPairing).toHaveBeenCalledWith({ attemptId: 'a1' }))
     expect(await screen.findByText('Cancelled.')).toBeInTheDocument()
   })
 
-  it('explains when the engine is too old for Pair with IP, and offers legacy sign-in', async () => {
+  it('reads a typed Pair with IP code as the engine does', () => {
+    expect(typedIpCode('k7qm-2xpa-9rte')).toBe('K7QM-2XPA-9RTE')
+    expect(typedIpCode('OIL0 u*abcd efgh ijk')).toBe('0110-ABCD-EFGH')
+    expect(typedIpCode('K7QM2XPA9RTEXYZ')).toBe('K7QM-2XPA-9RTE')
+    expect(typedIpCode('')).toBe('')
+  })
+
+  it('explains when the engine is too old for Pair with IP, and offers no Mousse ID sign-in', async () => {
     const { conn } = setup(3)
-    const onLegacy = vi.fn()
-    render(<PairComputerScreen connection={conn} canScan={false} onLegacySignIn={onLegacy} />)
+    render(<PairComputerScreen connection={conn} canScan={false} />)
     fireEvent.click(screen.getByRole('button', { name: 'Pair with IP' }))
     expect(await screen.findByText('Update networking to pair with an IP address.')).toBeInTheDocument()
     expect(screen.queryByLabelText('Host or IP')).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID (legacy)' }))
-    expect(onLegacy).toHaveBeenCalled()
+    expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
   })
 })
 

@@ -1,5 +1,6 @@
 package com.ryspa.mousse.client
 
+import android.content.Intent
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -25,6 +26,51 @@ class MousseNetPlugin : Plugin() {
             override fun pairingUpdate(json: String) {
                 notifyListeners("pairingUpdate", JSObject(json), true)
             }
+
+            override fun plusChanged(json: String) {
+                notifyListeners("plusChanged", JSObject(json), true)
+            }
+
+            override fun accountChanged() {
+                notifyListeners("accountChanged", JSObject(), true)
+            }
+        }
+        // A cold start from the return link: the browser brought the sign-in code back to a killed app.
+        activity?.intent?.let(::takePlusReturn)
+    }
+
+    override fun handleOnNewIntent(intent: Intent) {
+        super.handleOnNewIntent(intent)
+        takePlusReturn(intent)
+    }
+
+    /**
+     * The browser came back from Mousse Plus sign-in to `com.ryspa.mousse:/plus/return?code=…`: the code goes to
+     * the engine at once, before the page is ready, and the page hears how it went (`plusReturn`).
+     */
+    private fun takePlusReturn(intent: Intent) {
+        val link = intent.dataString
+        val code = plusReturnCodeOf(intent.action, intent.flags, link) ?: return
+        activity?.let { activity ->
+            forgetPlusReturn(activity.intent, intent) { activity.intent = Intent(Intent.ACTION_MAIN) }
+        }
+        if (link == null || !MousseNetEngine.takeReturn(link)) return
+        val engine = MousseNetEngine.backend(context) ?: return
+        MousseNetEngine.scope.launch {
+            val error = try {
+                // Not plusLinkCode: any app can fire this link, so its codes are capped per sign-in.
+                engine.call("plusLinkReturned", JSONObject().put("code", code))
+                null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                android.util.Log.w("MousseNet", "the returned sign-in code was not taken: ${(error as? MousseNetFailure)?.code ?: error.javaClass.simpleName}")
+                MousseNetEngine.forgetReturn(link)
+                error
+            }
+            val event = JSObject().put("accepted", error == null)
+            plusReturnError(error)?.let { event.put("error", it) }
+            notifyListeners("plusReturn", event, true)
         }
     }
 
@@ -92,6 +138,10 @@ class MousseNetPlugin : Plugin() {
     private fun fail(call: PluginCall, method: String, error: Throwable) {
         android.util.Log.w("MousseNet", "$method failed", error)
         val detail = error.message?.takeIf { it.isNotBlank() } ?: error.toString()
+        if (error is MousseNetFailure) {
+            call.reject(detail, error.code)
+            return
+        }
         call.reject("${error.javaClass.simpleName}: $detail", error.javaClass.simpleName)
     }
 
@@ -113,6 +163,7 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun connectionInfo(call: PluginCall) { if (needs(call, "identity")) run(call, "connectionInfo") }
     @PluginMethod fun reaches(call: PluginCall) { if (needs(call, "identity")) run(call, "reaches") }
     @PluginMethod fun forgetComputer(call: PluginCall) { if (needs(call, "identity")) run(call, "forgetComputer") }
+    @PluginMethod fun proofContext(call: PluginCall) { if (needs(call, "identity")) run(call, "proofContext") }
     @PluginMethod fun probeDirectNow(call: PluginCall) { if (needs(call, "identity")) run(call, "probeDirectNow") }
     @PluginMethod fun parsePairingInput(call: PluginCall) { if (needs(call, "raw")) run(call, "parsePairingInput") }
     @PluginMethod fun startPairing(call: PluginCall) { if (needs(call, "raw")) run(call, "startPairing") }
@@ -122,6 +173,15 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun onBackground(call: PluginCall) = run(call, "onBackground")
     @PluginMethod fun onNetworkChange(call: PluginCall) = run(call, "onNetworkChange")
     @PluginMethod fun perfSpans(call: PluginCall) = run(call, "perfSpans")
+    @PluginMethod fun plusOpen(call: PluginCall) { if (needs(call, "url")) run(call, "plusOpen") }
+    @PluginMethod fun plusStatus(call: PluginCall) = run(call, "plusStatus")
+    @PluginMethod fun plusLinkStart(call: PluginCall) = run(call, "plusLinkStart")
+    @PluginMethod fun plusLinkCode(call: PluginCall) { if (needs(call, "code")) run(call, "plusLinkCode") }
+    @PluginMethod fun plusLinkCancel(call: PluginCall) = run(call, "plusLinkCancel")
+    @PluginMethod fun plusUnlink(call: PluginCall) = run(call, "plusUnlink")
+    @PluginMethod fun accountStatus(call: PluginCall) = run(call, "accountStatus")
+    @PluginMethod fun accountDevices(call: PluginCall) = run(call, "accountDevices")
+    @PluginMethod fun accountRefresh(call: PluginCall) = run(call, "accountRefresh")
 }
 
 /** What a start of the activity tells the engine: foreground in picture-in-picture, where no resume follows. */

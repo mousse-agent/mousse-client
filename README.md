@@ -13,28 +13,23 @@ npm run build
 
 Use `npm run cap:sync` to copy a production build into the Android and iOS projects, then `npm run cap:android` or `npm run cap:ios` to open the platform project. The app ID is `com.ryspa.mousse.client`.
 
-For a no-account local UI check, run `node scripts/mock-mms.mjs`, then connect to `http://127.0.0.1:28478`. Plain HTTP is deliberately accepted only for loopback URLs; real remote connections require trusted HTTPS.
-
 ## Connection and security
 
-Implementation follows `mousse/docs/CLIENT_CONNECTION_SPEC.md` protocol 1.0:
+The app reaches the user's computers through the embedded mousse-net engine (`native/mousse-phone-net`, Android for now), behind the native `MousseNet` plugin (`docs/mousse-net-bridge-contract.md`):
 
-- discovers both well-known metadata documents and checks protocol major 1;
-- dynamically registers the public installed client with `com.ryspa.mousse:/oauth/callback`;
-- uses the system browser, Authorization Code flow, 256-bit `state`, S256 PKCE, exact issuer validation, and no client secret;
-- stores refresh/access token material in Keychain/Keystore through `@aparajita/capacitor-secure-storage` on native platforms. The browser development fallback is Capacitor Preferences and must not be treated as secure production credential storage;
-- sends bearer tokens only in headers; mutations get a fresh UUID `Idempotency-Key`;
-- rotates refresh tokens and reconnects SSE with `Last-Event-ID`, backoff, reset reloads, visibility/background suspension, and resume snapshots.
+- **Pairing:** a computer is paired with a QR code, a link or its IP address and a code. This is how the phone reaches a computer today.
+- **Mousse Plus sign-in:** the sign-in page opens in the system browser and comes back to the app link `com.ryspa.mousse:/plus/return`; the engine keeps the Plus key and link state in its own sandbox. It links the phone to the account; opening the account's computers without pairing comes later.
+- App traffic rides a loopback socket to the engine; the engine does the encryption and the relay or direct path.
 
-The app never logs tokens, sends them in URLs, disables TLS validation, or exposes a certificate-ignore option.
+Builds without the engine (iOS for now) can't reach a computer and say so at start.
 
 ## Feature parity
 
-See [FEATURE_PARITY.md](FEATURE_PARITY.md). Server capabilities are authoritative: a method absent from a particular MMS capability response is presented as unavailable/error rather than emulated locally.
+See [FEATURE_PARITY.md](FEATURE_PARITY.md). A method a computer doesn't offer shows as unavailable rather than emulated locally.
 
 ## Tests
 
-`npm test` runs unit coverage for URL/PKCE, RPC bearer/idempotency behaviour, SSE reset parsing, and the protocol integration mock. `npm run test:integration` runs just the mock-server integration test.
+`npm test` runs the unit and screen tests.
 
 `npm run screens` walks the key screens against the fake connection (`VITE_FAKE_CONNECTION=1`) and saves light and dark PNGs at phone width to `screens/` (gitignored); pass `--out <dir>` to write elsewhere and `--only <name>` to pick screens. Run `npx playwright install chromium` once first. Pull requests and pushes to `main` run `.github/workflows/ci.yml`.
 

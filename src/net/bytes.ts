@@ -1,4 +1,4 @@
-// Small byte helpers shared by the Net and Mousse ID code. Browser-safe: no Buffer.
+// Small byte helpers. Browser-safe: no Buffer.
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })

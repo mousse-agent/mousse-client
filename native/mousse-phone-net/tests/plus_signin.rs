@@ -1,0 +1,841 @@
+//! Mousse Plus on the phone engine, against the shared Plus stand-in:
+//! sign-in through the browser with the app's return link, the account
+//! device list, and unlink.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use mousse_net_core::{
+    account::{AccountId, AccountKind, AgreementKey, EndpointId, MemberStatement, SignedMember},
+    identity::SoftwareKey,
+};
+use mousse_net_io::{rng::os_rng, store::hex, SystemClock};
+use mousse_phone_net::{
+    EngineComputersChanged, IdentityError, PairingUpdate, PhoneNetEngine, PhoneNetEvents,
+    PlatformIdentitySigner, PlusEvent, PlusEvents,
+};
+use mousse_plus_client::{
+    no_log,
+    standin::{PlusStandIn, ReturnLinks},
+    KeyLoad, Plus, PlusKeyStore, PlusSigner, Settings,
+};
+
+struct Signer(SoftwareKey);
+
+impl PlatformIdentitySigner for Signer {
+    fn public_key_sec1(&self) -> Result<Vec<u8>, IdentityError> {
+        Ok(self.0.public_key().as_bytes().to_vec())
+    }
+    fn sign_der(&self, record: Vec<u8>) -> Result<Vec<u8>, IdentityError> {
+        Ok(self.0.sign_raw(&record).to_der())
+    }
+}
+
+struct NoEvents;
+
+impl PhoneNetEvents for NoEvents {
+    fn computers_changed(&self, _event: EngineComputersChanged) {}
+    fn pairing_update(&self, _event: PairingUpdate) {}
+}
+
+#[derive(Default, Clone)]
+struct Seen {
+    plus: Arc<Mutex<Vec<PlusEvent>>>,
+    account: Arc<Mutex<u32>>,
+}
+
+impl PlusEvents for Seen {
+    fn plus_changed(&self, event: PlusEvent) {
+        self.plus.lock().unwrap().push(event);
+    }
+    fn account_changed(&self) {
+        *self.account.lock().unwrap() += 1;
+    }
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn sandbox(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mousse-phone-plus-{tag}-{}",
+        hex(&mousse_net_io::rng::random_bytes::<6>())
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn engine(dir: &std::path::Path) -> (Arc<PhoneNetEngine>, SoftwareKey) {
+    let key = SoftwareKey::generate(&mut os_rng());
+    let engine = PhoneNetEngine::new(
+        Box::new(Signer(key.clone())),
+        dir.to_str().unwrap().into(),
+        "phone".into(),
+        "http://localhost".into(),
+        Box::new(NoEvents),
+    )
+    .unwrap();
+    (engine, key)
+}
+
+/// A Plus key kept in memory, for the simulated computer.
+struct MemKeys(Mutex<Option<SoftwareKey>>);
+
+impl PlusKeyStore for MemKeys {
+    fn load(&self) -> KeyLoad {
+        match &*self.0.lock().unwrap() {
+            Some(k) => KeyLoad::Key(Arc::new(k.clone())),
+            None => KeyLoad::None,
+        }
+    }
+    fn has_set_aside(&self) -> bool {
+        false
+    }
+    fn create(&self, _fresh: bool) -> Result<Arc<dyn PlusSigner>, String> {
+        let k = SoftwareKey::generate(&mut os_rng());
+        *self.0.lock().unwrap() = Some(k.clone());
+        Ok(Arc::new(k))
+    }
+    fn set_aside(&self, _now: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A computer on the stand-in's account with its member statement posted.
+/// Returns its identity key (hex).
+fn link_computer(standin: &PlusStandIn) -> String {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let identity = SoftwareKey::generate(&mut os_rng());
+    let agreement = AgreementKey::generate(&mut os_rng());
+    let dir = sandbox("computer");
+    rt.block_on(async {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let plus = Plus::open(
+            Some(&standin.url()),
+            &dir,
+            Arc::new(SystemClock::new()),
+            Box::new(MemKeys(Mutex::new(None))),
+            Settings::default(),
+            no_log(),
+            tx,
+        )
+        .unwrap()
+        .unwrap();
+        plus.set_link_kind(AccountKind::Computer.code());
+        let link = plus.link_start().await.unwrap();
+        let approval = link.browser_url.clone().unwrap_or(link.user_code.clone());
+        let endpoint = standin.approve(&approval).unwrap();
+        if link.browser_url.is_some() {
+            // Browser returns are off in these tests: the code is pasted.
+            let code = standin.handoff_code(&link.user_code).unwrap();
+            plus.link_code(&code).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !plus.is_linked() {
+            assert!(Instant::now() < deadline, "computer link");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (account, _) = plus.account_ids().await.unwrap();
+        let statement = MemberStatement {
+            account: AccountId(account),
+            endpoint: EndpointId(endpoint),
+            plus_key: plus.key().unwrap().public_key(),
+            identity: identity.public_key(),
+            agreement: agreement.public_key(),
+            kind: AccountKind::Computer,
+            issued_at: mousse_net_core::time::UnixTime(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            ),
+        };
+        let signed = SignedMember::sign(statement, &identity).unwrap();
+        plus.account_member([1; 16], signed.envelope())
+            .await
+            .unwrap();
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    hex(identity.public_key().as_bytes())
+}
+
+/// The whole phone flow: open Plus, sign in through the browser with the
+/// app link, hand the code in, see the account's computer, unlink.
+#[test]
+fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
+    let standin = PlusStandIn::start();
+    // The browser can't follow an app link here: the code is read as the
+    // app link would carry it.
+    standin.set_browser_returns(false);
+    let computer = link_computer(&standin);
+    let dir = sandbox("signin");
+    let (engine, _) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+
+    assert_eq!(engine.plus_status().url, None, "not opened yet");
+    assert_eq!(engine.account_status().state, "off");
+    let err = engine.plus_link_start(None).unwrap_err();
+    assert!(
+        matches!(&err, mousse_phone_net::EngineError::Plus { code, .. } if code == "plus_off"),
+        "{err:?}"
+    );
+
+    let status = engine.plus_open(standin.url()).unwrap();
+    assert_eq!(status.url.as_deref(), Some(standin.url().as_str()));
+    assert!(!status.linked);
+    wait_for("signed out", || {
+        engine.account_status().state == "signed_out"
+    });
+
+    let link = engine.plus_link_start(None).unwrap();
+    assert_eq!(
+        standin.return_target(&link.user_code).as_deref(),
+        Some("com.ryspa.mousse:/plus/return")
+    );
+    let url = link.browser_url.clone().expect("a return link");
+    assert!(url.contains("/link/r/") && url.contains("#v="), "{url}");
+    let pending = engine.plus_status().link.expect("pending sign-in");
+    assert_eq!(pending.browser_url.as_deref(), Some(url.as_str()));
+
+    // A code that is not one is refused before it goes anywhere.
+    let bad = engine.plus_link_code("nope".into(), None).unwrap_err();
+    assert!(
+        matches!(&bad, mousse_phone_net::EngineError::Plus { code, .. } if code == "bad_code"),
+        "{bad:?}"
+    );
+
+    standin.set_account_email("ana@example.com");
+    assert!(standin.approve(&url).is_some());
+    let code = standin.handoff_code(&link.user_code).unwrap();
+    engine.plus_link_code(code, None).unwrap();
+    wait_for("approved event", || {
+        seen.plus
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "link" && e.state.as_deref() == Some("approved"))
+    });
+    let approved = seen
+        .plus
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e.state.as_deref() == Some("approved"))
+        .cloned()
+        .unwrap();
+    assert_eq!(approved.linked_account.as_deref(), Some("ana@example.com"));
+    let status = engine.plus_status();
+    assert!(status.linked);
+    assert_eq!(status.linked_account.as_deref(), Some("ana@example.com"));
+    assert_eq!(status.link, None);
+
+    // The account: the phone posts its statement and lists the computer.
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    let devices = engine.account_devices();
+    assert_eq!(devices.len(), 1, "{devices:?}");
+    assert_eq!(devices[0].identity, computer);
+    assert_eq!(devices[0].kind, "computer");
+    assert!(*seen.account.lock().unwrap() > 0, "told the app");
+    let account_hex = engine.account_status().account.unwrap();
+    let account: [u8; 16] = mousse_net_io::store::unhex(&account_hex)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let members = standin.account_members(account);
+    assert!(
+        members.iter().any(|(_, kind)| *kind == 0),
+        "the phone's statement is on the account as a client app"
+    );
+
+    // Refresh changes nothing when nothing changed.
+    engine.account_refresh().unwrap();
+
+    // Unlink: Plus forgets the phone, and the account view empties.
+    engine.plus_unlink(None).unwrap();
+    assert!(!engine.plus_status().linked);
+    assert_eq!(engine.account_status().state, "signed_out");
+    assert!(engine.account_devices().is_empty());
+    wait_for("unlinked event", || {
+        seen.plus
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "link" && e.state.as_deref() == Some("unlinked"))
+    });
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A killed app that the browser brings back still finds its sign-in: the
+/// Plus URL is remembered, so a fresh engine takes the code.
+#[test]
+fn a_fresh_engine_reopens_the_saved_plus_for_the_returned_code() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let dir = sandbox("cold");
+    let (first, key) = engine(&dir);
+    first.plus_open(standin.url()).unwrap();
+    let link = first.plus_link_start(None).unwrap();
+    drop(first);
+    let url = link.browser_url.unwrap();
+    assert!(standin.approve(&url).is_some());
+    let code = standin.handoff_code(&link.user_code).unwrap();
+
+    let second = PhoneNetEngine::new(
+        Box::new(Signer(key)),
+        dir.to_str().unwrap().into(),
+        "phone".into(),
+        "http://localhost".into(),
+        Box::new(NoEvents),
+    )
+    .unwrap();
+    // The first call, as Android makes it on a cold return: the returned
+    // code reopens the saved Plus itself.
+    second.plus_link_returned(code).unwrap();
+    wait_for("linked", || second.plus_status().linked);
+    assert_eq!(
+        second.plus_status().url.as_deref(),
+        Some(standin.url().as_str())
+    );
+    drop(second);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An older Plus that takes no return link: the start falls back to the
+/// typed code, with no browser URL, and cancel forgets it.
+#[test]
+fn an_older_plus_gives_a_typed_code_and_cancel_forgets_it() {
+    let standin = PlusStandIn::start();
+    standin.set_return_links(ReturnLinks::Refused);
+    let dir = sandbox("typed");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    let link = engine.plus_link_start(None).unwrap();
+    assert_eq!(link.browser_url, None);
+    assert!(!link.user_code.is_empty());
+    assert!(engine.plus_status().link.is_some());
+    let none = engine.plus_link_code("BCDF-GHJK".into(), None).unwrap_err();
+    assert!(
+        matches!(&none, mousse_phone_net::EngineError::Plus { code, .. } if code == "no_link"),
+        "{none:?}"
+    );
+    engine.plus_link_cancel(None).unwrap();
+    assert_eq!(engine.plus_status().link, None);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only an https origin opens (http only to loopback, in debug builds).
+#[test]
+fn only_a_plus_origin_opens() {
+    let dir = sandbox("url");
+    let (engine, _) = engine(&dir);
+    for bad in [
+        "api.mousse.work",
+        "http://api.mousse.work",
+        "https://api.mousse.work/v1",
+    ] {
+        let err = engine.plus_open(bad.into()).unwrap_err();
+        assert!(
+            matches!(&err, mousse_phone_net::EngineError::Plus { code, .. } if code == "bad_url"),
+            "{bad}: {err:?}"
+        );
+    }
+    let status = engine.plus_open("https://api.mousse.work/".into()).unwrap();
+    assert_eq!(status.url.as_deref(), Some("https://api.mousse.work"));
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn engine_with(dir: &std::path::Path, key: SoftwareKey) -> Arc<PhoneNetEngine> {
+    PhoneNetEngine::new(
+        Box::new(Signer(key)),
+        dir.to_str().unwrap().into(),
+        "phone".into(),
+        "http://localhost".into(),
+        Box::new(NoEvents),
+    )
+    .unwrap()
+}
+
+/// Sign in through the browser, pasting the code, and wait for the link.
+fn sign_in(engine: &PhoneNetEngine, standin: &PlusStandIn) {
+    let link = engine.plus_link_start(None).unwrap();
+    assert!(standin
+        .approve(link.browser_url.as_deref().unwrap())
+        .is_some());
+    let code = standin.handoff_code(&link.user_code).unwrap();
+    engine.plus_link_code(code, None).unwrap();
+    wait_for("linked", || engine.plus_status().linked);
+}
+
+fn account_of(engine: &PhoneNetEngine) -> [u8; 16] {
+    let account = engine.account_status().account.unwrap();
+    mousse_net_io::store::unhex(&account)
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+/// The folders of the Plus URLs opened in `dir`.
+fn url_folders(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut folders: Vec<_> = std::fs::read_dir(dir.join("plus"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    folders.sort();
+    folders
+}
+
+fn plus_error(err: &mousse_phone_net::EngineError) -> &str {
+    match err {
+        mousse_phone_net::EngineError::Plus { code, .. } => code,
+        other => panic!("not a Plus failure: {other:?}"),
+    }
+}
+
+/// Any app can fire the return link. Codes it brings are capped per
+/// sign-in, so five wrong ones can't deny it (Plus denies at five), and an
+/// old code replayed after the sign-in does nothing.
+#[test]
+fn injected_and_replayed_return_codes_cannot_spoil_a_sign_in() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let dir = sandbox("injected");
+    let (engine, _) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+    engine.plus_open(standin.url()).unwrap();
+    let link = engine.plus_link_start(None).unwrap();
+    // A returned code travels exactly as Plus writes it.
+    let bad = engine.plus_link_returned("bcdf-ghjk".into()).unwrap_err();
+    assert_eq!(plus_error(&bad), "bad_code");
+
+    assert!(standin
+        .approve(link.browser_url.as_deref().unwrap())
+        .is_some());
+    let right = standin.handoff_code(&link.user_code).unwrap();
+    let wrong: Vec<&str> = [
+        "BCDFGHJK", "CDFGHJKL", "DFGHJKLM", "FGHJKLMN", "GHJKLMNP", "HJKLMNPQ",
+    ]
+    .into_iter()
+    .filter(|c| *c != right)
+    .take(5)
+    .collect();
+    // Two count; the next ones are dropped, and say so.
+    for code in &wrong[..2] {
+        engine.plus_link_returned((*code).into()).unwrap();
+    }
+    for code in &wrong[2..] {
+        let dropped = engine.plus_link_returned((*code).into()).unwrap_err();
+        assert_eq!(plus_error(&dropped), "code_dropped");
+    }
+    let rejected = || {
+        seen.plus
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.state.as_deref() == Some("code_rejected"))
+            .count()
+    };
+    wait_for("the two codes taken refused", || rejected() == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    // Not denied (2): pending, with the two wrong codes counted.
+    assert_eq!(standin.link_state(&link.user_code), Some((0, 2)));
+    assert!(engine.plus_status().link.is_some(), "still waiting");
+    // A code Plus refused comes back again: refused at once.
+    let again = engine.plus_link_returned(wrong[0].into()).unwrap_err();
+    assert_eq!(plus_error(&again), "code_rejected");
+
+    // Over the cap even the right code counts only when pasted.
+    let over = engine.plus_link_returned(right.clone()).unwrap_err();
+    assert_eq!(plus_error(&over), "code_dropped");
+    engine.plus_link_code(right.clone(), None).unwrap();
+    wait_for("linked", || engine.plus_status().linked);
+
+    // Replayed after the sign-in: nothing is pending, nothing changes.
+    let replayed = engine.plus_link_returned(right).unwrap_err();
+    assert_eq!(plus_error(&replayed), "no_link");
+    assert!(engine.plus_status().linked);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each Plus URL has its own folder: its own Plus key and account state.
+/// Opening another URL leaves the first one's pin and checkpoint alone, and
+/// going back finds it linked. Key files are owner-only, and the account
+/// file holds no key.
+#[test]
+fn each_plus_url_keeps_its_own_key_and_account_state() {
+    let a = PlusStandIn::start();
+    a.set_browser_returns(false);
+    let b = PlusStandIn::start();
+    b.set_browser_returns(false);
+    let computer = link_computer(&a);
+    let dir = sandbox("urls");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(a.url()).unwrap();
+    sign_in(&engine, &a);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    let folders = url_folders(&dir);
+    assert_eq!(folders.len(), 1);
+    let a_dir = folders[0].clone();
+    let a_account = std::fs::read(a_dir.join("account.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_slice(&a_account).unwrap();
+    assert!(state["pin"].is_string() && state["checkpoint"].is_object());
+    assert!(state.get("agreement").is_none(), "{state}");
+
+    #[cfg(unix)]
+    for file in ["plus-key.json", "account-key.json", "account.json"] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(a_dir.join(file))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{file}");
+    }
+
+    let status = engine.plus_open(b.url()).unwrap();
+    assert!(!status.linked);
+    engine.plus_link_start(None).unwrap();
+    let folders = url_folders(&dir);
+    assert_eq!(folders.len(), 2);
+    let b_dir = folders.iter().find(|f| **f != a_dir).unwrap();
+    assert_ne!(
+        std::fs::read(a_dir.join("plus-key.json")).unwrap(),
+        std::fs::read(b_dir.join("plus-key.json")).unwrap(),
+        "another Plus key per URL"
+    );
+    assert_eq!(
+        std::fs::read(a_dir.join("account.json")).unwrap(),
+        a_account,
+        "the first URL's account state is untouched"
+    );
+
+    let status = engine.plus_open(a.url()).unwrap();
+    assert!(status.linked, "the first URL is still linked");
+    wait_for("account active again", || {
+        engine.account_status().state == "active"
+    });
+    assert_eq!(engine.account_devices()[0].identity, computer);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plus starts a new account key chain (a lost key): the phone stops
+/// showing the account until it signs in again.
+#[test]
+fn a_new_account_key_chain_shows_key_changed() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    link_computer(&standin);
+    let dir = sandbox("keychanged");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    standin.new_account_chain();
+    standin.expire_account_cache();
+    engine.account_refresh().unwrap();
+    wait_for("key changed", || {
+        engine.account_status().state == "key_changed"
+    });
+    assert!(engine.account_devices().is_empty());
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A list older than the newest one the phone accepted never counts: the
+/// phone reports the error and keeps the last list.
+#[test]
+fn an_older_list_is_refused_and_the_last_one_stays() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let computer = link_computer(&standin);
+    let dir = sandbox("older");
+    let (engine, key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    drop(engine);
+
+    // The phone has seen a newer list than Plus serves now.
+    let file = url_folders(&dir)[0].join("account.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let sequence = state["checkpoint"]["sequence"].as_u64().unwrap();
+    state["checkpoint"]["sequence"] = (sequence + 1000).into();
+    std::fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let engine = engine_with(&dir, key);
+    wait_for("the older list refused", || {
+        engine.account_status().state == "error"
+    });
+    let status = engine.account_status();
+    assert!(
+        status.why.as_deref().unwrap_or("").contains("older"),
+        "{status:?}"
+    );
+    let devices = engine.account_devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].identity, computer);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plus lost the phone's statement (a restore): the list no longer names
+/// the phone, so it posts its statement again and the next list counts.
+#[test]
+fn a_phone_plus_no_longer_lists_posts_its_statement_again() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    link_computer(&standin);
+    let dir = sandbox("notmember");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    let account = account_of(&engine);
+    let epoch = engine.account_status().epoch.unwrap();
+    let statements = standin.account_statements(account).len();
+
+    standin.restore_account_lists();
+    standin.expire_account_cache();
+    assert!(
+        standin.account_members(account).is_empty(),
+        "statements lost"
+    );
+    engine.account_refresh().unwrap();
+    wait_for("statement posted again", || {
+        standin
+            .account_members(account)
+            .iter()
+            .any(|(_, kind)| *kind == 0)
+    });
+    wait_for("active on the new epoch", || {
+        let status = engine.account_status();
+        status.state == "active" && status.epoch > Some(epoch)
+    });
+    assert_eq!(
+        standin.account_statements(account).len(),
+        1,
+        "only the phone posted again"
+    );
+    assert!(statements >= 2);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An account file that can't be read is kept as it is (its pin and
+/// checkpoint are not replaced by a first use) and shows an error.
+#[test]
+fn an_unreadable_account_file_is_kept_and_shows_an_error() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    link_computer(&standin);
+    let dir = sandbox("broken");
+    let (engine, key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    drop(engine);
+    let file = url_folders(&dir)[0].join("account.json");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut bad_checkpoint = saved.clone();
+    bad_checkpoint["checkpoint"]["digest"] = "00".into();
+    let truncated = b"{\"version\":1,\"pin\":".to_vec();
+    for broken in [truncated, serde_json::to_vec(&bad_checkpoint).unwrap()] {
+        std::fs::write(&file, &broken).unwrap();
+        let engine = engine_with(&dir, key.clone());
+        let status = engine.account_status();
+        assert_eq!(status.state, "error", "{status:?}");
+        assert!(status.why.unwrap().contains("account.json"));
+        engine.account_refresh().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(engine.account_status().state, "error");
+        assert!(engine.account_devices().is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), broken, "the file is kept");
+        drop(engine);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opening another Plus URL tells the app to read the account again;
+/// opening the one already open does not.
+#[test]
+fn opening_another_plus_url_announces_the_account_change() {
+    let a = PlusStandIn::start();
+    let b = PlusStandIn::start();
+    let dir = sandbox("announce");
+    let (engine, _) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+    let count = || *seen.account.lock().unwrap();
+    engine.plus_open(a.url()).unwrap();
+    let first = count();
+    assert!(first >= 1);
+    engine.plus_open(a.url()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(count(), first, "the same URL changes nothing");
+    engine.plus_open(b.url()).unwrap();
+    assert!(count() > first);
+    assert_eq!(engine.plus_status().url.as_deref(), Some(b.url().as_str()));
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opening another Plus URL closes the first one's client: its sign-in no
+/// longer polls. A code the browser brings back for that sign-in finds its
+/// URL (the link names none), opens it again and finishes the sign-in.
+#[test]
+fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
+    let a = PlusStandIn::start();
+    a.set_browser_returns(false);
+    let b = PlusStandIn::start();
+    b.set_browser_returns(false);
+    let dir = sandbox("route");
+    let (engine, _) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+    engine.plus_open(a.url()).unwrap();
+    let link = engine.plus_link_start(None).unwrap();
+    engine.plus_open(b.url()).unwrap();
+    assert_eq!(engine.plus_status().url.as_deref(), Some(b.url().as_str()));
+
+    // Approved at A while B is open: A's closed client doesn't take it.
+    assert!(a.approve(link.browser_url.as_deref().unwrap()).is_some());
+    let code = a.handoff_code(&link.user_code).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let approved = || {
+        seen.plus
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.state.as_deref() == Some("approved"))
+            .count()
+    };
+    assert_eq!(approved(), 0, "the closed client stopped polling");
+    assert!(!engine.plus_status().linked);
+
+    // The browser brings A's code back: A opens again and links, and the app
+    // hears that the Plus status changed (it reads the new URL's).
+    let statuses = || {
+        seen.plus
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "status")
+            .count()
+    };
+    let before = statuses();
+    engine.plus_link_returned(code).unwrap();
+    assert_eq!(engine.plus_status().url.as_deref(), Some(a.url().as_str()));
+    assert!(statuses() > before, "a status notice for the switch");
+    wait_for("linked at A", || engine.plus_status().linked);
+    // The event follows the status; it comes once (from the client opened
+    // again, never from the closed one too).
+    wait_for("approved event", || approved() >= 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(approved(), 1);
+    // A call that still means B (read before the switch) fails instead of
+    // acting on A.
+    let start = engine.plus_link_start(Some(b.url())).unwrap_err();
+    assert_eq!(plus_error(&start), "plus_switched");
+    let unlink = engine.plus_unlink(Some(b.url())).unwrap_err();
+    assert_eq!(plus_error(&unlink), "plus_switched");
+    assert!(engine.plus_status().linked, "A stays linked");
+    // Every URL's folder names its URL.
+    for folder in url_folders(&dir) {
+        assert!(folder.join("url").is_file(), "{folder:?}");
+    }
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sign-in that expired waits for nothing: a code the browser brings back
+/// later doesn't switch to its Plus URL.
+#[test]
+fn an_expired_sign_in_does_not_take_a_returned_code() {
+    let a = PlusStandIn::start();
+    a.set_browser_returns(false);
+    let b = PlusStandIn::start();
+    let dir = sandbox("expired");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(a.url()).unwrap();
+    let link = engine.plus_link_start(None).unwrap();
+    engine.plus_open(b.url()).unwrap();
+    assert!(a.approve(link.browser_url.as_deref().unwrap()).is_some());
+    let code = a.handoff_code(&link.user_code).unwrap();
+    // A's sign-in runs out (its folder's state says so).
+    let folder = url_folders(&dir)
+        .into_iter()
+        .find(|f| std::fs::read_to_string(f.join("url")).ok().as_deref() == Some(a.url().as_str()))
+        .unwrap();
+    let path = folder.join("plus.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["link"]["expires_at"] = 1.into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let err = engine.plus_link_returned(code).unwrap_err();
+    assert_eq!(plus_error(&err), "no_link");
+    assert_eq!(engine.plus_status().url.as_deref(), Some(b.url().as_str()));
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sign-in going on at the open URL (an older Plus: the typed code, no
+/// return link) isn't closed by a code the browser brings back for another
+/// URL's sign-in.
+#[test]
+fn a_returned_code_does_not_close_a_sign_in_going_on_at_the_open_url() {
+    let a = PlusStandIn::start();
+    a.set_browser_returns(false);
+    let b = PlusStandIn::start();
+    b.set_return_links(ReturnLinks::Refused);
+    let dir = sandbox("busy");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(a.url()).unwrap();
+    let link_a = engine.plus_link_start(None).unwrap();
+    engine.plus_open(b.url()).unwrap();
+    let link_b = engine.plus_link_start(None).unwrap();
+    assert!(
+        link_b.browser_url.is_none(),
+        "B's sign-in is the typed code"
+    );
+    assert!(a.approve(link_a.browser_url.as_deref().unwrap()).is_some());
+    let code = a.handoff_code(&link_a.user_code).unwrap();
+
+    let err = engine.plus_link_returned(code).unwrap_err();
+    assert_eq!(plus_error(&err), "no_link");
+    let status = engine.plus_status();
+    assert_eq!(status.url.as_deref(), Some(b.url().as_str()));
+    assert_eq!(status.link.map(|l| l.user_code), Some(link_b.user_code));
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}

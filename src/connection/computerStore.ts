@@ -204,11 +204,11 @@ export function memoryListsCache(): ListsCache {
  * for as long as a screen shows the computer, and at once when the network changes or the app returns.
  */
 export const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000]
-/** The shortest wait after Mousse ID refused a connection for the account's hourly budget. */
+/** The shortest wait after the relay refused a connection for the account's hourly budget. */
 export const QUOTA_RETRY_MS = 60_000
 /**
  * How long the phone keeps reconnecting without saying so after it could not reach the computer: a return from
- * the background, a relay restart (Mousse ID deploys restart it) or a network change heals within this time. A
+ * the background, a relay restart or a network change heals within this time. A
  * failure that is not about reaching the computer, or one still there after this time, is shown.
  */
 export const QUIET_RECONNECT_MS = 45_000
@@ -270,7 +270,7 @@ export class ComputerStore {
   private retryTimer?: ReturnType<typeof setTimeout>
   /** Runs once an open link has stayed up for `STABLE_OPEN_MS`; until then a drop keeps backing off. */
   private stableTimer?: ReturnType<typeof setTimeout>
-  /** No automatic attempt starts before this time: Mousse ID refused one for the account's hourly budget. */
+  /** No automatic attempt starts before this time: the relay refused one for the account's hourly budget. */
   private notBefore = 0
   private saveTimer?: ReturnType<typeof setTimeout>
   private lastSaveAt = -Infinity
@@ -377,10 +377,26 @@ export class ComputerStore {
     }
   }
 
+  /**
+   * This phone was paired with the computer again: a removal seen before belonged to the old pairing, so the link starts
+   * over and connects while a screen shows the computer. A removal not followed by a new pairing stays final.
+   */
+  paired(): void {
+    if (this.disposed || this.current.link !== 'removed') return
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    this.attempts = 0
+    this.quietUntil = undefined
+    this.quietRenewed = false
+    this.notBefore = 0
+    this.set({ link: 'idle', error: undefined })
+    if (this.listeners.size) this.connect()
+  }
+
   /** Connects unless connected, already opening, or removed from the computer. */
   connect(): void {
     if (this.disposed || this.inFlight || ['open', 'removed'].includes(this.current.link)) return
-    // Mousse ID refused a connection for the account's budget: no automatic attempt starts before the
+    // The relay refused a connection for the account's budget: no automatic attempt starts before the
     // wait is over, also when the refusal came while no screen showed the computer.
     const held = this.notBefore - Date.now()
     if (held > 0) {

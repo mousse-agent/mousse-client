@@ -36,6 +36,8 @@ export type Route =
   | { name: 'changelog' }
   /** Account-free mousse-net pairing screen (QR, link + CPace, or Pair with IP). */
   | { name: 'pair' }
+  /** Mousse Plus sign-in, from Settings (a phone that came in by pairing alone). */
+  | { name: 'plusSignIn' }
   /** Live connection path and MoussePerf speed diagnostics for one computer. */
   | { name: 'speed'; nodeId: string; computerName?: string }
 

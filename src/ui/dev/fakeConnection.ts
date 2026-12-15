@@ -6,7 +6,6 @@ import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeU
 import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
 import type {
-  AccountState,
   ChatItem,
   ComposerOptions,
   Computer,
@@ -21,8 +20,6 @@ import type {
   SteerOptions,
   SteerQueued,
   ThreadDetails,
-  EnrollmentProgress,
-  JoinPlan,
   ListChat,
   ListThread,
   ListsHandlers,
@@ -57,46 +54,32 @@ import { sentFilesDemoItems } from './sentFilesDemo'
 import { withRelease } from '../../connection/threadOpening'
 
 export interface FakeConnectionOptions {
-  /** Start signed in as demo@mousse.dev. */
+  /** Start with the demo computers paired, so the app opens past its first screen. */
   signedIn?: boolean
-  /** Email of the demo account when signedIn is set. Null mimics a Mousse ID without an email on file. */
-  email?: string | null
-  /** Delay between enrollment stages, in ms. */
+  /** Kept for older tests: no longer used. */
   stageDelayMs?: number
   /** Delay between streamed reply chunks, in ms. */
   tickMs?: number
-  /** Delay for network-ish calls such as sign-in and listing, in ms. */
+  /** Delay for network-ish calls such as listing, in ms. */
   latencyMs?: number
   /** Reference time for the demo timestamps; defaults to now. */
   now?: number
-  /** How "Continue with Google" ends: signed in (default), cancelled in the browser, or refused. */
-  googleSignIn?: 'ok' | 'cancelled' | 'failed'
-  /** Whether this phone is already among the account's computers (default true). Otherwise it joins through Studio Mac. */
-  phoneJoined?: boolean
   /** How long a message's pictures and files take to go up, in ms (default 0), so the upload's progress can be seen. */
   uploadMs?: number
   /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
 }
 
-export const FAKE_PASSWORD_REJECTED = 'wrong'
-export const FAKE_GOOGLE_EMAIL = 'ada.lovelace@gmail.com'
-export const FAKE_MATCH_CODE = '482913'
-export const FAKE_ID_ORIGIN = 'https://id.mousse.dev'
-
 /** Demo timestamps are relative to when the fake was created. */
 let BASE_TIME = Date.now()
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-/** Studio Mac adds devices; Travel laptop shares its list. Linux workstation was set up apart and this phone never reaches it. */
-const NETWORK = new Set(['node-studio', 'node-laptop'])
-
-function initialComputers(joined = true): Computer[] {
+function initialComputers(): Computer[] {
   return [
-    { nodeId: 'node-studio', name: 'Studio Mac', kind: 'computer', online: true, enrolled: joined, authority: true, lastSeenAt: BASE_TIME },
+    { nodeId: 'node-studio', name: 'Studio Mac', kind: 'computer', online: true, enrolled: true, authority: true, lastSeenAt: BASE_TIME },
     { nodeId: 'node-workstation', name: 'Linux workstation', kind: 'computer', online: true, enrolled: false, lastSeenAt: BASE_TIME },
-    { nodeId: 'node-laptop', name: 'Travel laptop', kind: 'computer', online: false, enrolled: joined, lastSeenAt: BASE_TIME - 3 * 86_400_000 },
+    { nodeId: 'node-laptop', name: 'Travel laptop', kind: 'computer', online: false, enrolled: true, lastSeenAt: BASE_TIME - 3 * 86_400_000 },
     { nodeId: 'node-pixel', name: 'Pixel 9', kind: 'phone', online: true, enrolled: false, lastSeenAt: BASE_TIME }
   ]
 }
@@ -310,10 +293,12 @@ export class FakeSession implements ComputerSession {
   /** A thread's requests for a secret: the demo thread has one waiting. Studio Mac also keeps keys pasted in a composer. */
   readonly secretRequests = new FakeSecretRequests((threadId) => {
     const list = this.itemsFor(threadId)
-    for (const item of list) if (item.tool?.rawName === 'secret_request' && item.status === 'streaming') item.status = 'done'
+    // One answer ends one waiting call; the turn goes on once none waits.
+    const waiting = list.find((item) => item.tool?.rawName === 'secret_request' && item.status === 'streaming')
+    if (waiting) waiting.status = 'done'
     this.emit(threadId)
-    // A message queued while the request waited goes on now.
-    this.drain(threadId)
+    // A message queued while the requests waited goes on now.
+    if (!list.some((item) => item.tool?.rawName === 'secret_request' && item.status === 'streaming')) this.drain(threadId)
   }, () => this.nodeId === 'node-studio')
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
@@ -837,98 +822,31 @@ export class FakeSession implements ComputerSession {
 }
 
 export class FakeMousseConnection implements MousseConnection {
-  private accountState: AccountState = { status: 'signed-out' }
-  private listeners = new Set<(state: AccountState) => void>()
   private computers = initialComputers()
   private threadsByNode = new Map<string, ThreadSummary[]>()
-  private readonly opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>
-  /** The user's computers removed this phone; it does not join again until the user signs in. */
-  removed = false
-  /** Enrollment requests sent, for tests. */
-  readonly enrollRequests: string[] = []
+  private readonly opts: Required<Omit<FakeConnectionOptions, 'now'>>
 
   constructor(options: FakeConnectionOptions = {}) {
     BASE_TIME = options.now ?? Date.now()
-    this.computers = initialComputers(options.phoneJoined ?? true)
+    this.computers = initialComputers()
     this.opts = {
-      phoneJoined: options.phoneJoined ?? true,
       signedIn: options.signedIn ?? false,
       stageDelayMs: options.stageDelayMs ?? 1200,
       tickMs: options.tickMs ?? 60,
       latencyMs: options.latencyMs ?? 250,
-      googleSignIn: options.googleSignIn ?? 'ok',
       uploadMs: options.uploadMs ?? 0,
       usageDemo: options.usageDemo ?? false
     }
     if (this.opts.usageDemo) this.computers.push(...usageDemoComputers(BASE_TIME))
-    if (this.opts.signedIn) this.setSignedIn(options.email === undefined ? 'demo@mousse.dev' : options.email)
   }
 
-  account(): AccountState { return this.accountState }
-
-  onAccountChange(listener: (state: AccountState) => void): () => void {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
-  }
-
-  async signInWithPassword(email: string, password: string): Promise<void> {
-    await sleep(this.opts.latencyMs)
-    if (!email.includes('@')) throw new Error('Enter the email address of your Mousse ID.')
-    if (!password || password === FAKE_PASSWORD_REJECTED) throw new Error('That email and password do not match a Mousse ID.')
-    this.setSignedIn(email)
-  }
-
-  async signInWithGoogle(): Promise<void> {
-    await sleep(this.opts.latencyMs)
-    if (this.opts.googleSignIn === 'cancelled') throw new Error('Sign-in was cancelled when the browser closed.')
-    if (this.opts.googleSignIn === 'failed') throw new Error('Google sign-in did not finish. Try again.')
-    this.setSignedIn(FAKE_GOOGLE_EMAIL)
-  }
-
-  async signOut(): Promise<void> {
-    this.accountState = { status: 'signed-out' }
-    this.notify()
-  }
-
-  async openSignUp(): Promise<void> {
-    if (typeof window !== 'undefined' && typeof window.open === 'function') {
-      window.open(`${FAKE_ID_ORIGIN}/sign-up`, '_blank', 'noopener')
-    }
+  hasPairedComputers(): boolean {
+    return this.opts.signedIn
   }
 
   async listComputers(): Promise<Computer[]> {
     await sleep(this.opts.latencyMs)
-    this.requireAccount()
-    return this.computers.map((computer) => ({ ...computer }))
-  }
-
-  async enrollWithComputer(nodeId: string, _deviceName: string, onProgress: (progress: EnrollmentProgress) => void): Promise<void> {
-    this.requireAccount()
-    this.enrollRequests.push(nodeId)
-    const computer = this.computers.find((entry) => entry.nodeId === nodeId)
-    if (!computer) throw new Error('That computer is no longer on this account.')
-    if (!computer.online) {
-      onProgress({ stage: 'error', message: `${computer.name} is offline. Open Mousse on it and try again.` })
-      throw new Error(`${computer.name} is offline.`)
-    }
-    await this.runStages(onProgress)
-    // One join reaches every computer that shares the authority's list.
-    for (const entry of this.computers) if (NETWORK.has(entry.nodeId) && NETWORK.has(nodeId)) entry.enrolled = true
-    computer.enrolled = true
-  }
-
-  async joinPlan(): Promise<JoinPlan> {
-    await sleep(this.opts.latencyMs)
-    this.requireAccount()
-    const authority = this.computers.find((entry) => entry.authority)
-    if (!authority) return { status: 'none' }
-    if (authority.enrolled) return { status: 'joined' }
-    if (this.removed) return { status: 'removed', computer: authority.name }
-    return { status: 'needed', target: { nodeId: authority.nodeId, name: authority.name, online: authority.online } }
-  }
-
-  async allowRejoin(): Promise<void> {
-    this.removed = false
+    return this.opts.signedIn ? this.computers.map((computer) => ({ ...computer })) : []
   }
 
   /** Sets a computer's presence, for tests. */
@@ -937,22 +855,10 @@ export class FakeMousseConnection implements MousseConnection {
     if (computer) computer.online = online
   }
 
-  async enrollFromQr(payload: string, onProgress: (progress: EnrollmentProgress) => void): Promise<void> {
-    if (!payload.trim().startsWith('mousse://net/join')) {
-      onProgress({ stage: 'error', message: 'This QR code is not a Mousse pairing code.' })
-      throw new Error('This QR code is not a Mousse pairing code.')
-    }
-    const name = new URLSearchParams(payload.split('?')[1] ?? '').get('name') ?? 'Scanned computer'
-    await this.runStages(onProgress)
-    const nodeId = `node-qr-${this.computers.length}`
-    this.computers.push({ nodeId, name, kind: 'computer', online: true, enrolled: true, lastSeenAt: Date.now() })
-  }
-
   async openComputer(nodeId: string): Promise<ComputerSession> {
     await sleep(this.opts.latencyMs)
-    this.requireAccount()
     const computer = this.computers.find((entry) => entry.nodeId === nodeId)
-    if (!computer) throw new Error('That computer is no longer on this account.')
+    if (!computer) throw new Error('That computer is not paired.')
     if (!computer.online) throw new Error(`${computer.name} is offline.`)
     if (!computer.enrolled) throw new Error(`Add this phone to ${computer.name} first.`)
     let threads = this.threadsByNode.get(nodeId)
@@ -972,34 +878,6 @@ export class FakeMousseConnection implements MousseConnection {
   lastSession?: FakeSession
   /** The latest session of each computer, for tests. */
   readonly sessions = new Map<string, FakeSession>()
-
-  private async runStages(onProgress: (progress: EnrollmentProgress) => void): Promise<void> {
-    onProgress({ stage: 'requesting' })
-    await sleep(this.opts.stageDelayMs)
-    onProgress({ stage: 'waiting-approval', matchCode: FAKE_MATCH_CODE })
-    await sleep(this.opts.stageDelayMs * 2)
-    onProgress({ stage: 'connecting', matchCode: FAKE_MATCH_CODE })
-    await sleep(this.opts.stageDelayMs)
-    onProgress({ stage: 'done' })
-  }
-
-  private requireAccount(): void {
-    if (this.accountState.status !== 'signed-in') throw new Error('Sign in to your Mousse ID first.')
-  }
-
-  private setSignedIn(email: string | null): void {
-    this.accountState = {
-      status: 'signed-in',
-      // The real AppSession can report a null email; types.ts still says string (see the types.ts proposal).
-      account: { id: email ? `acct-${email.toLowerCase()}` : 'acct-demo', email: email as string },
-      idOrigin: FAKE_ID_ORIGIN
-    }
-    this.notify()
-  }
-
-  private notify(): void {
-    for (const listener of this.listeners) listener(this.accountState)
-  }
 }
 
 export function createFakeConnection(options?: FakeConnectionOptions): MousseConnection {

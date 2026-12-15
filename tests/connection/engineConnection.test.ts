@@ -70,12 +70,10 @@ describe('EngineMousseConnection', () => {
   it('lists paired computers without an account', async () => {
     const { plugin, emitComputers } = fakePlugin([studio, { identity: 'id-old', name: 'Old', kind: 'removed' }])
     const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
-    expect(conn.account()).toEqual({ status: 'signed-out' })
     expect(conn.hasPairedComputers()).toBe(false)
     await conn.start()
     expect(conn.hasPairedComputers()).toBe(true)
     expect(await conn.listComputers()).toEqual([{ nodeId: 'id-studio', name: 'Studio', kind: 'computer', online: true, enrolled: true }])
-    expect(await conn.joinPlan()).toEqual({ status: 'joined' })
 
     const changed = vi.fn()
     conn.onComputersChange(changed)
@@ -90,75 +88,19 @@ describe('EngineMousseConnection', () => {
   it('paints from the boot cache before the engine answers and forgets cleanly', async () => {
     const storage = memoryStorage()
     const { plugin } = fakePlugin([studio])
-    const first = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: storage })
+    const forgotten: string[] = []
+    const first = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: storage, forgotten: (identity) => void forgotten.push(identity) })
     await first.start()
     const second = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: storage })
     expect((await second.listComputers()).map((c) => c.name)).toEqual(['Studio'])
     shortcuts.forgotten = []
     await first.forgetComputer('id-studio')
     expect(plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' })
+    // Its computer id pin goes too.
+    expect(forgotten).toEqual(['id-studio'])
     expect(readBootCache(storage).computers).toEqual([])
     // Its chats leave the share sheet, and as the last computer, every shortcut goes.
     expect(shortcuts.forgotten).toEqual([['id-studio', true]])
-  })
-
-  it('keeps a Mousse ID computer’s share shortcuts when the only paired computer is forgotten', async () => {
-    const legacy = {
-      account: () => ({ status: 'signed-in', account: { id: 'u', email: null }, idOrigin: 'https://id' }),
-      onAccountChange: () => () => undefined,
-      listComputers: async () => [{ nodeId: 'legacy-1', name: 'Laptop', kind: 'computer', online: true, enrolled: true }],
-    } as unknown as MousseConnection
-    const { plugin } = fakePlugin([studio])
-    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), legacyConnection: legacy, bootStorage: memoryStorage() })
-    await conn.start()
-    await conn.listComputers()
-    shortcuts.forgotten = []
-    await conn.forgetComputer('id-studio')
-    expect(shortcuts.forgotten).toEqual([['id-studio', false]])
-  })
-
-  it('says the computer list is partial while Mousse ID’s list cannot be read, and then clears nothing else', async () => {
-    let reachable = true
-    const legacy = {
-      account: () => ({ status: 'signed-in', account: { id: 'u', email: null }, idOrigin: 'https://id' }),
-      onAccountChange: () => () => undefined,
-      listComputers: async () => { if (!reachable) throw new Error('offline'); return [] },
-    } as unknown as MousseConnection
-    const { plugin } = fakePlugin([studio])
-    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), legacyConnection: legacy, bootStorage: memoryStorage() })
-    await conn.start()
-    await conn.listComputers()
-    expect(conn.computersComplete()).toBe(true)
-    reachable = false
-    expect((await conn.listComputers()).map((c) => c.nodeId)).toEqual(['id-studio'])
-    expect(conn.computersComplete()).toBe(false)
-    reachable = true
-    await conn.listComputers()
-    expect(conn.computersComplete()).toBe(true)
-  })
-
-  it('merges legacy Mousse ID computers when signed in', async () => {
-    const legacy = {
-      account: () => ({ status: 'signed-in', account: { id: 'u', email: null }, idOrigin: 'https://id' }),
-      onAccountChange: () => () => undefined,
-      listComputers: async () => [{ nodeId: 'legacy-1', name: 'Laptop', kind: 'computer', online: true, enrolled: true }],
-      openComputer: vi.fn(async () => ({ nodeId: 'legacy-1' })),
-      signInWithPassword: vi.fn(async () => undefined),
-    } as unknown as MousseConnection
-    const { plugin } = fakePlugin([studio])
-    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), legacyConnection: legacy, bootStorage: memoryStorage() })
-    await conn.start()
-    expect((await conn.listComputers()).map((c) => c.nodeId)).toEqual(['id-studio', 'legacy-1'])
-    await conn.openComputer('legacy-1')
-    expect(legacy.openComputer).toHaveBeenCalledWith('legacy-1')
-    await conn.signInWithPassword('a@b', 'pw')
-    expect(legacy.signInWithPassword).toHaveBeenCalled()
-  })
-
-  it('rejects Mousse ID sign-in without a legacy connection', async () => {
-    const { plugin } = fakePlugin()
-    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
-    await expect(conn.signInWithGoogle()).rejects.toThrow(/not available/)
   })
 
   it('opens a fresh session after the same computer is paired again', async () => {
@@ -173,6 +115,21 @@ describe('EngineMousseConnection', () => {
     expect(open).toHaveBeenCalledTimes(2)
   })
 
+  it('tells of a computer paired again once the engine lists it, so a session can open to it', async () => {
+    const { plugin, emitPairing, emitComputers } = fakePlugin([{ ...studio, kind: 'removed' }])
+    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
+    await conn.start()
+    const paired = vi.fn()
+    conn.onComputerPaired(paired)
+    emitPairing({ attemptId: 'a1', phase: 'paired', identity: 'id-studio', computerName: 'Studio' })
+    expect(paired).not.toHaveBeenCalled()
+    emitComputers({ revision: 2, computers: [studio] })
+    expect(paired).toHaveBeenCalledExactlyOnceWith('id-studio')
+    await expect(conn.openComputer('id-studio')).resolves.toBeDefined()
+    emitComputers({ revision: 3, computers: [studio] })
+    expect(paired).toHaveBeenCalledOnce()
+  })
+
   it('opens a paired computer once over the injected session link', async () => {
     const { plugin } = fakePlugin([studio])
     const open = vi.fn(async () => fakeLink())
@@ -184,20 +141,6 @@ describe('EngineMousseConnection', () => {
     expect(a.nodeId).toBe('id-studio')
     expect(open).toHaveBeenCalledTimes(1)
     await expect(conn.openComputer('nope')).rejects.toThrow(/not paired/)
-  })
-
-  it('pairs from a QR link through enrollFromQr', async () => {
-    const { plugin, emitPairing } = fakePlugin()
-    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), deviceName: 'Pixel', bootStorage: memoryStorage() })
-    await conn.start()
-    const stages: string[] = []
-    const done = conn.enrollFromQr('mousse://pair#abc', (p) => stages.push(p.stage))
-    await vi.waitFor(() => expect(plugin.startPairing).toHaveBeenCalled())
-    emitPairing({ attemptId: 'a1', phase: 'awaiting_approval' })
-    emitPairing({ attemptId: 'a1', phase: 'paired', identity: 'id-x', computerName: 'X' })
-    await done
-    expect(stages).toEqual(['connecting', 'done'])
-    expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#abc', scanned: true, deviceName: 'Pixel' })
   })
 
   it('passes pairing, IP pairing, cancel and probes to the engine and records JS spans', async () => {

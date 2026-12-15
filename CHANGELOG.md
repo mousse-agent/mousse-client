@@ -10,6 +10,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
 - A phone that may only view a computer’s threads sees its browser without Take control or page buttons.
 - Resume lets the agent go on from the page it asked you about; tabs where it waits for you are marked.
+- Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
+- Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.
+- Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.
+- Pairing again with a computer that removed this phone now connects right away, without restarting the app.
+- Sign in with Mousse Plus: the sign-in page opens in your browser and brings you back to the app when you approve.
+- Settings shows your Mousse Plus account and plan, with Manage in dashboard and Sign out.
+- A secret an agent asks for is a slim row in the chat now, and shrinks to one line once answered.
 - Questions stay as cards in the chat; only a page that needs you goes in the chips above the message box.
 - Coming back to the app gets the direct link back within 1.5 s, or stays on the relay and tries again later.
 - A direct link stays up through short pauses, and closes cleanly 20 s after you leave the app, saving battery.

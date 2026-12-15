@@ -1,6 +1,6 @@
 interface ImportMetaEnv {
-  /** Mousse ID API origin, for example `https://id.example`. Read only through src/mousseId/origin.ts. */
-  readonly VITE_MOUSSE_ID_ORIGIN?: string
+  /** `1` runs the app against the demo data in src/ui/dev instead of the engine (src/main.tsx). */
+  readonly VITE_FAKE_CONNECTION?: string
 }
 
 interface ImportMeta {

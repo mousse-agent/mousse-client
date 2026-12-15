@@ -17,6 +17,15 @@ const REQUEST: Omit<SecretRequestView, 'threadId'> = {
   savedExists: true,
 }
 
+const SECOND: Omit<SecretRequestView, 'threadId'> = {
+  requestId: 'sr-demo-2',
+  label: 'Staging database URL',
+  reason: 'To run the sign-up migration on staging, I need the database connection string with write access.',
+  format: 'postgresql://postgres.…:…@…/postgres',
+  name: 'STAGING_DATABASE_URL',
+  savedExists: false,
+}
+
 export function secretThreadItems(base: number): ChatItem[] {
   const t = (minutes: number) => base - minutes * 60_000
   return [
@@ -32,12 +41,25 @@ export function secretThreadItems(base: number): ChatItem[] {
       toolName: 'mcp__mousse__secret_request',
       tool: { name: 'Mcp', rawName: 'secret_request', server: 'mousse', title: 'secret_request', summary: '', details: [], input: { label: REQUEST.label, name: REQUEST.name } },
     },
+    {
+      id: 'sq-c2',
+      role: 'tool',
+      kind: 'tool',
+      text: '',
+      createdAt: t(2.3),
+      status: 'streaming',
+      toolName: 'mcp__mousse__secret_request',
+      tool: { name: 'Mcp', rawName: 'secret_request', server: 'mousse', title: 'secret_request', summary: '', details: [], input: { label: SECOND.label, name: SECOND.name } },
+    },
   ]
 }
 
 /** The fake computer's secret requests: one waits in the demo thread until it is answered. */
 export class FakeSecretRequests implements SecretRequestsApi {
-  private open = new Map<string, SecretRequestView>([[REQUEST.requestId, { ...REQUEST, threadId: SECRET_THREAD_ID }]])
+  private open = new Map<string, SecretRequestView>([
+    [REQUEST.requestId, { ...REQUEST, threadId: SECRET_THREAD_ID }],
+    [SECOND.requestId, { ...SECOND, threadId: SECRET_THREAD_ID }],
+  ])
   /** The answers taken, by key, without values: for tests. */
   readonly taken = new Map<string, { requestId: string; kind: string }>()
 

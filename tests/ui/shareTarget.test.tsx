@@ -398,23 +398,7 @@ describe('a share through a direct-share shortcut', () => {
     }
   })
 
-  it('keeps a missing computer’s destinations while the computer list is partial', async () => {
-    const { FakeMousseConnection } = await import('../../src/ui/dev/fakeConnection')
-    const proto = FakeMousseConnection.prototype as { computersComplete?: () => boolean }
-    localStorage.setItem('mousse.shareShortcuts.v1', JSON.stringify([...saved, { id: 's00000000000000b1', destination: { kind: 'thread', nodeId: 'node-legacy', threadId: 't-1' }, name: 'Laptop work', at: 4 }]))
-    resetRecentDestinations()
-    proto.computersComplete = () => false
-    try {
-      renderApp({ signedIn: true })
-      // The archived thread still goes: its computer listed it as archived.
-      await waitFor(() => expect(recentDestinations().map((entry) => entry.id)).not.toContain('s00000000000000a3'))
-      expect(recentDestinations().map((entry) => entry.id)).toContain('s00000000000000b1')
-    } finally {
-      delete proto.computersComplete
-    }
-  })
-
-  it('drops a missing computer’s destinations once the computer list is whole', async () => {
+  it('drops a missing computer’s destinations', async () => {
     localStorage.setItem('mousse.shareShortcuts.v1', JSON.stringify([...saved, { id: 's00000000000000b1', destination: { kind: 'thread', nodeId: 'node-legacy', threadId: 't-1' }, name: 'Laptop work', at: 4 }]))
     resetRecentDestinations()
     renderApp({ signedIn: true })

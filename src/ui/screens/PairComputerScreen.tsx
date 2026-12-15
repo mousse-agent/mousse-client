@@ -28,7 +28,6 @@ export async function scanPairingQr(): Promise<string> {
 export interface PairComputerScreenProps {
   connection: PairingEngine
   onPaired?(identity: string | undefined, name: string | undefined): void
-  onLegacySignIn?(): void
   onClose?(): void
   /** Replaces the camera scanner; tests and the web build pass their own. */
   scanQr?: () => Promise<string>
@@ -78,7 +77,26 @@ function digitsOnly(value: string): string {
   return value.replace(/\D/g, '').slice(0, 6)
 }
 
-export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClose, scanQr = scanPairingQr, canScan = Capacitor.isNativePlatform() }: PairComputerScreenProps) {
+/** The Pair with IP code's alphabet (Crockford base32), as the engine reads it. */
+const IP_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+const IP_CODE_LENGTH = 12
+
+/**
+ * A typed Pair with IP code as the engine reads it: spaces and dashes dropped, letters uppercased, O read as 0 and
+ * I, L as 1, other characters dropped. At most 12 characters, shown in groups of four (`K7QM-2XPA-9RTE`).
+ */
+export function typedIpCode(value: string): string {
+  let code = ''
+  for (const char of value.toUpperCase()) {
+    const read = char === 'O' ? '0' : char === 'I' || char === 'L' ? '1' : char
+    if (IP_CODE_ALPHABET.includes(read) && code.length < IP_CODE_LENGTH) code += read
+  }
+  return code.match(/.{1,4}/g)?.join('-') ?? ''
+}
+
+const ipCodeComplete = (code: string): boolean => code.replace(/-/g, '').length === IP_CODE_LENGTH
+
+export function PairComputerScreen({ connection, onPaired, onClose, scanQr = scanPairingQr, canScan = Capacitor.isNativePlatform() }: PairComputerScreenProps) {
   const [mode, setMode] = useState<Mode>(canScan ? 'choose' : 'link')
   const [link, setLink] = useState('')
   const [pendingRaw, setPendingRaw] = useState<string>()
@@ -188,7 +206,7 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
   function onSubmitIp(event: FormEvent) {
     event.preventDefault()
     const portNumber = port.trim() ? Number(port) : undefined
-    if (!host.trim() || !SIX_DIGITS.test(ipCode)) return
+    if (!host.trim() || !ipCodeComplete(ipCode)) return
     if (portNumber !== undefined && (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535)) {
       setError('Enter a port from 1 to 65535.')
       return
@@ -303,11 +321,11 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
                       <input className="m-input m-pair__port" aria-label="Port" placeholder="Optional" inputMode="numeric" value={port} onChange={(event) => setPort(event.target.value.replace(/\D/g, '').slice(0, 5))} />
                     </Field>
                   </div>
-                  <Field label="Code" hint="The 6-digit code shown on the other computer.">
-                    <input className="m-input m-pair__code" aria-label="IP pairing code" inputMode="numeric" maxLength={6} value={ipCode} onChange={(event) => setIpCode(digitsOnly(event.target.value))} />
+                  <Field label="Code" hint="The 12-character code shown on the other computer.">
+                    <input className="m-input m-pair__code" aria-label="IP pairing code" placeholder="XXXX-XXXX-XXXX" autoCapitalize="characters" autoCorrect="off" autoComplete="off" spellCheck={false} maxLength={IP_CODE_LENGTH + 2} value={ipCode} onChange={(event) => setIpCode(typedIpCode(event.target.value))} />
                   </Field>
                   {error && <Notice>{error}</Notice>}
-                  <Button type="submit" variant="primary" block busy={busy} disabled={!host.trim() || !SIX_DIGITS.test(ipCode)}>Pair</Button>
+                  <Button type="submit" variant="primary" block busy={busy} disabled={!host.trim() || !ipCodeComplete(ipCode)}>Pair</Button>
                 </form>
               ) : (
                 <Notice tone="info">{minor === undefined ? 'Checking networking…' : 'Update networking to pair with an IP address.'}</Notice>
@@ -318,9 +336,6 @@ export function PairComputerScreen({ connection, onPaired, onLegacySignIn, onClo
           </>
         )}
 
-        {onLegacySignIn && !progress && (
-          <button type="button" className="m-pair__legacy" onClick={onLegacySignIn}>Sign in with Mousse ID (legacy)</button>
-        )}
       </div>
     </main>
   )

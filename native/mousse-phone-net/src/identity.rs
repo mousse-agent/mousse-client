@@ -63,6 +63,7 @@ pub struct MobileIdentity {
     peers: PeerStore,
     relay: Arc<crate::routes::RelayState>,
     direct: DirectRecordStore,
+    enrollments: crate::enrollments::Enrollments,
     #[allow(dead_code)]
     pub(crate) sandbox: std::path::PathBuf,
     sessions: Mutex<Weak<crate::MobileSessions>>,
@@ -137,9 +138,19 @@ impl MobileIdentity {
             peers: PeerStore::in_dir(dir),
             relay: Arc::new(crate::routes::RelayState::new(dir)),
             direct: DirectRecordStore::in_dir(dir),
+            enrollments: crate::enrollments::Enrollments::in_dir(dir),
             sandbox: dir.into(),
             sessions: Mutex::new(Weak::new()),
         }))
+    }
+
+    /// This phone's endpoint as computers name it: the hex of its 65-byte public key.
+    pub fn endpoint(&self) -> String {
+        mousse_net_io::store::hex(self.signer.public_key.as_bytes())
+    }
+
+    pub(crate) fn enrollments(&self) -> &crate::enrollments::Enrollments {
+        &self.enrollments
     }
 
     pub fn fingerprint(&self) -> String {

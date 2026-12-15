@@ -86,8 +86,7 @@ export type DestinationState =
  */
 export function destinationState(destination: ShareDestination, sources: readonly ShareSource[], computersComplete = true): DestinationState {
   const source = sources.find((candidate) => candidate.nodeId === destination.nodeId)
-  // A computer missing from a whole computer list is forgotten; from a partial one (Mousse ID's list could not be
-  // read) it may still be there.
+  // A computer missing from a whole computer list is forgotten; from a partial one it may still be there.
   if (!source) return computersComplete ? { state: 'gone' } : { state: 'waiting' }
   const lists = source.lists
   if (!lists) return { state: 'waiting' }

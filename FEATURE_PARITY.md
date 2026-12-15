@@ -2,7 +2,7 @@
 
 | Electron GUI surface | Mobile client | MMS method family / adaptation |
 | --- | --- | --- |
-| Server connection and owner approval | Full | Discovery, dynamic registration, external browser OAuth + PKCE |
+| Reaching a computer | Full (Android) | Pairing by QR, link or IP; the mousse-net engine does the connection. Mousse Plus sign-in (in the system browser) links the account; opening the account's computers without pairing comes later |
 | Projects and thread lifecycle | Full core | `projects.*`, `threads.*`, `thread.snapshot` |
 | Chat streaming, tool events, steering, retries, stop | Full core | SSE plus `orchestrator.*`, `queue.*` |
 | Pending questions | Full core | `orchestrator.answerQuestions`, `orchestrator.dismissQuestions` |
@@ -15,7 +15,7 @@
 | Channel activity/configuration | Full core | `channels.*` |
 | Providers, MCP, skills and settings | Full core | `providers.*`, `mcp.*`, `skills.*`, `settings.*`; credentials remain write-only |
 | Offline/reconnect and event replay | Full | Reconnecting SSE, last event ID, reset snapshot reload, lifecycle suspension |
-| Browser tabs / native browser view | Not applicable | System browser is used for OAuth only |
+| Browser tabs / native browser view | Not applicable | The system browser is used for Mousse Plus sign-in and links |
 | Electron windows, titlebar, restart, OS dialogs | Clearly unavailable | Intentionally excluded by the MMS protocol |
 | Local Mousse folder / named pipe IPC | Not applicable | Client uses HTTP only |
 
