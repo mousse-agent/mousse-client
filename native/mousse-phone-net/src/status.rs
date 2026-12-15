@@ -8,6 +8,10 @@ pub enum ComputerStatusKind {
     Offline,
     AccessDenied,
     UpdateNeeded,
+    /// An account computer whose owner has not allowed this phone yet: it
+    /// shows a card with this phone's short device id, and the phone dials
+    /// again every few seconds.
+    AwaitingApproval,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]

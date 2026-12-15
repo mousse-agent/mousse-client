@@ -19,6 +19,7 @@ import { ChangelogScreen } from './changelog/ChangelogScreen'
 import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
+import { AccountComputersScreen, AccountConnectScreen } from './screens/AccountComputersScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
 import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
@@ -39,6 +40,7 @@ export function screenKey(route: Route, wide: boolean): string {
     case 'thread': return wide ? 'home' : `thread:${route.nodeId}:${route.threadId}`
     case 'bot': return wide ? 'home' : `bot:${route.nodeId}:${route.botId}`
     case 'speed': return `speed:${route.nodeId}`
+    case 'accountConnect': return `accountConnect:${route.identity}`
     default: return route.name
   }
 }
@@ -79,6 +81,18 @@ function RouteScreen({ route }: { route: Route }) {
         : <HomeScreen />
     case 'plusSignIn':
       return <PlusSignInRoute onClose={router.pop} />
+    case 'computers':
+      return <AccountComputersRoute />
+    case 'accountConnect':
+      return connection.accounts
+        ? <AccountConnectScreen
+            accounts={connection.accounts}
+            identity={route.identity}
+            name={route.computerName}
+            onDone={() => router.reset({ name: 'home' })}
+            onBack={router.pop}
+          />
+        : <HomeScreen />
     case 'speed':
       return isEngineConnection(connection)
         ? <ConnectionSpeedScreen connection={connection} identity={route.nodeId} name={route.computerName} onBack={router.pop} />
@@ -101,6 +115,23 @@ function PlusSignInRoute({ onClose }: { onClose(): void }) {
     onClose()
   }
   return <PlusSignInScreen api={plus.api} status={plus.status} autoStart onClose={onClose} onDone={done} />
+}
+
+/** Settings › Your computers: the account's computers, with Connect on each. */
+function AccountComputersRoute() {
+  const connection = useConnection()
+  const router = useRouter()
+  const plus = usePlus()
+  if (!connection.accounts) return <HomeScreen />
+  return (
+    <AccountComputersScreen
+      accounts={connection.accounts}
+      email={plus.status?.linkedAccount}
+      onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
+      onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
+      onBack={router.pop}
+    />
+  )
 }
 
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
