@@ -186,6 +186,7 @@ async function browserReturn(hold: 'identity' | 'list') {
   const sample = mount('agents')
   const { session, source, confirm, port } = sample
   const prepare = vi.spyOn(port, 'groups.prepare').mockResolvedValueOnce({ state: 'sign_in' })
+  const cancel = vi.spyOn(port, 'groups.cancel')
   const approval = gate()
   const read = gate()
   const next: Session = { ...session, creation: { ...session.creation! } }
@@ -224,7 +225,7 @@ async function browserReturn(hold: 'identity' | 'list') {
   expect(identity).toHaveBeenCalledOnce()
   expect(confirm).toHaveBeenCalledOnce()
   return {
-    ...sample, next, opId: prepare.mock.calls[0][0].draftId,
+    ...sample, next, cancel, opId: prepare.mock.calls[0][0].draftId,
     approve: () => act(async () => approval.release()),
     resume: () => act(async () => read.release()),
     fail: () => { fail = true },
@@ -246,6 +247,45 @@ it.each(['identity', 'list', 'reads first'] as const)('resumes one approved draf
     opId: flow.opId, target: 'hosted', name: 'Studio', displayName: 'Mina', projectId: 'local',
   })
   expect(flow.lists()).toBe(3)
+  expect(flow.cancel).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['identity', 'Back'], ['identity', 'Close'], ['list', 'Back'], ['list', 'Close'],
+] as const)('cancels the original preparation once during a held %s read on %s', async (hold, action) => {
+  const flow = await browserReturn(hold)
+  flow.cancel.mockRejectedValueOnce(new Error('Unavailable'))
+  click(action)
+  expect(flow.cancel).toHaveBeenCalledExactlyOnceWith({ operationId: flow.opId })
+  if (action === 'Back') {
+    expect(screen.getByLabelText('Group name')).toHaveValue('  Studio  ')
+    click('Close')
+  }
+  await flow.approve()
+  await flow.resume()
+  flow.unmount()
+  expect(flow.confirm).toHaveBeenCalledExactlyOnceWith({ operationId: flow.opId, decision: 'sign_in' })
+  expect(flow.cancel).toHaveBeenCalledOnce()
+  expect(flow.create).not.toHaveBeenCalled()
+  expect(flow.status).not.toHaveBeenCalled()
+})
+
+it('never redirects cancellation or a late approval to a replacement session', async () => {
+  const flow = await browserReturn('identity')
+  const replacement = groupCreationPreview()
+  const cancel = vi.spyOn(replacement.port, 'groups.cancel')
+  const create = vi.spyOn(replacement.port, 'groups.create')
+  replacement.session.sessionId = 'replacement'
+  click('Back')
+  vi.mocked(flow.source.session).mockResolvedValueOnce(replacement.session)
+  flow.reset()
+  await waitFor(() => expect(button('New Group')).toBeEnabled())
+  await flow.resume()
+  await flow.approve()
+  expect(flow.cancel).toHaveBeenCalledExactlyOnceWith({ operationId: flow.opId })
+  expect(cancel).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+  expect(flow.create).not.toHaveBeenCalled()
 })
 
 it.each([
@@ -259,7 +299,10 @@ it.each([
     try {
       await flow.approve()
       expect(flow.create).not.toHaveBeenCalled()
-      if (stop === 'Back' || stop === 'Close') click(stop)
+      if (stop === 'Back' || stop === 'Close') {
+        click(stop)
+        expect(flow.cancel).toHaveBeenCalledExactlyOnceWith({ operationId: flow.opId })
+      }
       if (stop === 'unmount') flow.unmount()
       if (stop === 'reset') flow.reset()
       if (stop === 'profile') flow.next.profileId = 'other'
@@ -371,7 +414,8 @@ it('ignores fresh verification if the person navigates to Group info instead', a
 })
 
 it.each(['close', 'reset', 'profile'])('ignores a late receipt after %s', async action => {
-  const { create, session, reset, show, lists } = mount()
+  const { create, session, reset, show, lists, port } = mount()
+  const cancel = vi.spyOn(port, 'groups.cancel')
   let finish!: (result: CreationResult) => void
   create.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   await draft()
@@ -389,6 +433,7 @@ it.each(['close', 'reset', 'profile'])('ignores a late receipt after %s', async 
   const before = lists()
   await act(async () => finish({ state: 'created', groupId: 'late' }))
   expect(lists()).toBe(before)
+  expect(cancel).not.toHaveBeenCalled()
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(button(label)).toBeEnabled()
 })

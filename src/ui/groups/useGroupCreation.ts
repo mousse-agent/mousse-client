@@ -32,7 +32,7 @@ export function useGroupCreation({ directory, session, close, select }: Creation
     receipt: Created; view: NonNullable<Awaited<ReturnType<typeof verifyCreated>>>
   }>()
   const field = useRef<HTMLInputElement>(null)
-  const preparing = useRef<string>()
+  const preparing = useRef<{ id: string; port: CreationSession['port'] }>()
   const generation = useRef(0)
   const running = useRef(false)
   const latest = useRef(directory)
@@ -42,18 +42,22 @@ export function useGroupCreation({ directory, session, close, select }: Creation
     if (directory.current() && directory.status !== 'loading') waitingForList.current?.()
   }, [directory])
 
-  function cancel() {
+  function cancel(explicit = false) {
     ++generation.current
+    const preparation = preparing.current
+    preparing.current = undefined
     waitingForList.current?.()
     waitingForList.current = undefined
     running.current = false
     if (field.current) field.current.value = ''
     session.clearInput?.()
-    const id = preparing.current
-    preparing.current = undefined
-    if (id && latest.current.canWrite()) void port['groups.cancel']({ operationId: id }).catch(() => {})
+    // Back and Close can release a preparation while foreground checks block
+    // writes. Only its original session gets the cancellation, never a retry.
+    if (preparation && (explicit || latest.current.canWrite())) {
+      void preparation.port['groups.cancel']({ operationId: preparation.id }).catch(() => {})
+    }
   }
-  useLayoutEffect(() => cancel, [session])
+  useLayoutEffect(() => () => cancel(), [session])
   useLayoutEffect(() => {
     if (directory.status !== 'ready' || directory.canWrite()) return
     cancel()
@@ -66,12 +70,12 @@ export function useGroupCreation({ directory, session, close, select }: Creation
   }, [directory])
 
   function dismiss() {
-    cancel()
+    cancel(true)
     close()
   }
 
-  function back() {
-    cancel()
+  function back(explicit = false) {
+    cancel(explicit)
     setError('')
     setBusy(false)
     setCandidate(undefined)
@@ -134,8 +138,9 @@ export function useGroupCreation({ directory, session, close, select }: Creation
 
   const connect = () => run(async active => {
     if (!candidate || !trustedHost(candidate)) return
+    const preparation = preparing.current ??= { id: operationId(), port }
     const result = await bounded(port['groups.confirm']({
-      operationId: preparing.current ??= operationId(), decision: 'connect', candidateId: candidate.candidateId,
+      operationId: preparation.id, decision: 'connect', candidateId: candidate.candidateId,
     }))
     if (!active()) return
     if (!directory.canWrite() || result.state !== 'ready' || !result.serverHandle) throw new Error()
@@ -205,7 +210,7 @@ export function useGroupCreation({ directory, session, close, select }: Creation
     if (request.agentIds) Object.freeze(request.agentIds)
     Object.freeze(request)
     if (!server) {
-      preparing.current = opId
+      preparing.current = { id: opId, port }
       const result = await bounded(port['groups.prepare']({ draftId: opId, target: 'hosted' }))
       if (!active()) return
       if (!directory.canWrite()) throw new Error()
@@ -278,7 +283,7 @@ export function useGroupCreation({ directory, session, close, select }: Creation
   })
 
   return {
-    step, error, busy, candidate, server, field, back, dismiss, review, connect, create, signIn, check, consent,
+    step, error, busy, candidate, server, field, back: () => back(true), dismiss, review, connect, create, signIn, check, consent,
     chooseServer() {
       setServer(undefined)
       setError('')
