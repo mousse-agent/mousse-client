@@ -194,3 +194,23 @@ describe('a computer out of reach for a while', () => {
     }
   })
 })
+
+describe('leaving a computer out of reach', () => {
+  it('turns Back off while Stop trying is still stopping', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const accounts = createFakeAccounts({ offline: true })
+      const stuck = { ...accounts, disconnect: () => new Promise<void>(() => undefined) }
+      const { onBack } = connectScreen(stuck)
+      await screen.findByText('Make sure Mousse is open on Mac and it’s online.')
+      act(() => { vi.advanceTimersByTime(OFFLINE_HINT_MS) })
+      fireEvent.click(screen.getByRole('button', { name: 'Stop trying' }))
+      const back = screen.getByRole('button', { name: 'Back to your computers' }) as HTMLButtonElement
+      expect(back.disabled).toBe(true)
+      fireEvent.click(back)
+      expect(onBack).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

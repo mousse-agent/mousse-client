@@ -926,6 +926,8 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
         engine.account_status().state == "signed_out"
     });
     assert!(engine.plus_status().linked, "Plus has not said so yet");
+    // Refused, not merely holding no link: the app signs out on this.
+    assert_eq!(engine.account_status().why.as_deref(), Some("refused"));
 
     engine.plus_unlink(None).unwrap();
     assert!(!engine.plus_status().linked);

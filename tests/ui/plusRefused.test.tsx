@@ -60,4 +60,12 @@ describe('a phone unlinked in the dashboard', () => {
     const old = { ...plus, accountStatus: undefined }
     expect(await refusedByPlus(old, { linked: true, fetchedAt: 0 })).toBe(false)
   })
+
+  it('does not count a moment without a link as a refusal', async () => {
+    const plus = createFakePlus({ linked: true })
+    const settling = { ...plus, accountStatus: async () => ({ state: 'signed_out' as const }) }
+    expect(await refusedByPlus(settling, { linked: true, fetchedAt: 0 })).toBe(false)
+    const refused = { ...plus, accountStatus: async () => ({ state: 'signed_out' as const, why: 'refused' }) }
+    expect(await refusedByPlus(refused, { linked: true, fetchedAt: 0 })).toBe(true)
+  })
 })

@@ -55,6 +55,9 @@ export interface EngineConnectionDeps {
 }
 
 /** An account computer added again at start that the engine refuses for good: the phone is signed out. */
+/** How long after forgetting the account computers the engine's list is read again (for ones paired too). */
+export const RELIST_AFTER_FORGET_MS = 1000
+
 const SIGNED_OUT_CODES = new Set(['not_linked', 'plus_off'])
 
 /** Saved threads live under one account key. */
@@ -249,6 +252,19 @@ export class EngineMousseConnection implements MousseConnection {
     }
     if (listed) for (const listener of this.computerListeners) listener()
     this.announceAccounts()
+    // A computer that is paired too comes back: the engine keeps its pairing, and its list is read again once it has
+    // dropped the account computers (it does so as the sign-out returns, well within this wait).
+    if (listed) setTimeout(() => void this.relist(), RELIST_AFTER_FORGET_MS)
+  }
+
+  /** Reads the engine's computer list again and applies it, whatever its revision. */
+  private async relist(): Promise<void> {
+    try {
+      const listed = await this.plugin.listComputers()
+      this.applyComputers(listed.revision, listed.computers, true)
+    } catch {
+      /* The next change lists them again. */
+    }
   }
 
   /** The saved account computers go to the engine again; one it refuses as signed out is forgotten. */

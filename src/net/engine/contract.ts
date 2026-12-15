@@ -266,7 +266,7 @@ export interface AccountStatus {
   sequence?: number
   /** When the device list shown stops counting (Unix seconds). */
   notAfter?: number
-  /** `error`: what failed. */
+  /** `error`: what failed. `signed_out`: `refused` when Plus refused this phone's link (401, an unlink in the dashboard). */
   why?: string
 }
 

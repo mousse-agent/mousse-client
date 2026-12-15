@@ -6,13 +6,15 @@ import type { PlusStatus } from '../../net/engine/contract'
 import { probePlus, type PlusApi } from '../../plus/plusApi'
 
 /**
- * Whether Plus refuses this phone's link though it still holds one: the account says `signed_out` (a 401, as after
- * an unlink in the dashboard). The phone then signs out here too.
+ * Whether Plus refuses this phone's link though it still holds one: the account says `signed_out` because Plus refused
+ * it (`why: refused`, a 401, as after an unlink in the dashboard), not only for a moment while a new link settles. The
+ * phone then signs out here too.
  */
 export async function refusedByPlus(api: PlusApi, status: PlusStatus | null): Promise<boolean> {
   if (!status?.linked || !api.accountStatus) return false
   try {
-    return (await api.accountStatus()).state === 'signed_out'
+    const account = await api.accountStatus()
+    return account.state === 'signed_out' && account.why === 'refused'
   } catch {
     return false
   }
@@ -49,7 +51,9 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
       next = (await probePlus(api)) ?? null
       // Unlinked in the dashboard: sign out here too (the engine forgets the link even though Plus refuses the
       // unlink), so the account and its plan stop showing and the first screen comes back.
-      if (!signingOut.current && (await refusedByPlus(api, next))) {
+      const refused = !signingOut.current && (await refusedByPlus(api, next))
+      // Still the newest read, and no sign-out started meanwhile: a stale read never signs out a newer link.
+      if (refused && mine === generation.current && !signingOut.current) {
         signingOut.current = true
         try {
           await api.unlink(next?.url)

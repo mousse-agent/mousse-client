@@ -683,6 +683,8 @@ impl PhonePlus {
     /// (unless a sign-in approved meanwhile linked it again).
     pub(crate) fn unlink(&self, expected: Option<&str>) -> Result<(), PlusFailure> {
         let (plus, account) = self.current_for(expected)?;
+        // The link this unlink is for: a sign-in approved meanwhile is another.
+        let endpoint = plus.endpoint_id();
         let runtime =
             crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
         match runtime.block_on(plus.unlink()) {
@@ -697,20 +699,32 @@ impl PhonePlus {
             // dashboard until it is unlinked there.
             Err(e) => {
                 crate::perf::log(&format!("plus unlink failed, signing out here: {e}"));
-                self.sign_out_here(&plus)
+                self.sign_out_here(&plus, endpoint)
             }
         }
     }
 
-    /// Forget the link of the open client `plus` on this phone only: the
-    /// client closes, its state file drops the link and the account it
-    /// named, and the folder opens again signed out. Nothing when another
-    /// client (another URL, a new link) is open by now.
-    fn sign_out_here(&self, plus: &Arc<Plus>) -> Result<(), PlusFailure> {
+    /// Forget the link `endpoint` of the open client `plus` on this phone
+    /// only: the client closes, its state file drops the link and the account
+    /// it named, and the folder opens again signed out. When another client
+    /// (another URL) or another link (a sign-in approved meanwhile) is there
+    /// by now, it stays, and this fails as `plus_switched`: the sign-out it
+    /// was for no longer applies.
+    fn sign_out_here(
+        &self,
+        plus: &Arc<Plus>,
+        endpoint: Option<[u8; 16]>,
+    ) -> Result<(), PlusFailure> {
         let _selecting = self.selecting.lock().unwrap();
         let mut opened = self.opened.lock().unwrap();
-        let Some(current) = opened.as_ref().filter(|o| Arc::ptr_eq(&o.plus, plus)) else {
-            return Ok(());
+        let Some(current) = opened
+            .as_ref()
+            .filter(|o| Arc::ptr_eq(&o.plus, plus) && o.plus.endpoint_id() == endpoint)
+        else {
+            return Err(PlusFailure::new(
+                "plus_switched",
+                "Mousse Plus changed while signing out",
+            ));
         };
         let (url, dir) = (current.url.clone(), current.dir.clone());
         // Closed first: it writes nothing after this.

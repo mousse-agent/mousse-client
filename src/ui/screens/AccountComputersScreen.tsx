@@ -269,7 +269,7 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
             {/* The relay refuses a blocked phone as it does an offline computer: the screen says both. */}
             <Heading title={`Can’t reach ${name}`} text="It may be offline, or the owner declined this phone." />
             <Button variant="primary" block disabled={leaving} onClick={() => void cancel()}>Stop trying</Button>
-            <button type="button" className="m-plus__link" onClick={onBack}>Back to your computers</button>
+            <button type="button" className="m-plus__link" disabled={leaving} onClick={onBack}>Back to your computers</button>
           </>
         ) : (
           <>

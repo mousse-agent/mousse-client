@@ -127,7 +127,7 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       for (const listener of [...returns]) listener(event)
     },
     async accountStatus() {
-      return { state: !linked || refused ? 'signed_out' : 'active' }
+      return refused && linked ? { state: 'signed_out', why: 'refused' } : { state: linked ? 'active' : 'signed_out' }
     },
     onAccountChanged(listener) {
       accountListeners.add(listener)
