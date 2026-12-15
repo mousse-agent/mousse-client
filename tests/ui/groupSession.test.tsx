@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { Changed, GroupsSource, GroupSummary, Request } from '../../src/ui/groups/contract'
+import type { Availability, Changed, GroupsSource, GroupSummary, Request } from '../../src/ui/groups/contract'
 import { useGroups } from '../../src/ui/groups/useGroups'
 
 afterEach(cleanup)
@@ -45,6 +45,35 @@ it('paginates, invalidates immediately and discards a late page after switching 
   expect(result.current?.groups).toEqual([])
   unmount()
   expect(stop).toHaveBeenCalledOnce()
+})
+
+it('permanently invalidates captured requests before reconnect starts its list read', async () => {
+  let availability!: (event: Availability) => void
+  let resume!: () => void
+  const request = vi.fn().mockResolvedValueOnce({ groups: [group] })
+    .mockImplementationOnce(() => new Promise(resolve => { resume = () => resolve({ groups: [group] }) }))
+  const source: GroupsSource = {
+    session: async () => ({ profileId: 'p', sessionId: 's', writable: true, request: request as Request }),
+    listen: async (_, __, update) => { availability = update; return () => {} },
+  }
+  const { result } = renderHook(() => useGroups(true, source))
+  await waitFor(() => expect(result.current?.canWrite()).toBe(true))
+  const previous = result.current!
+  const mute = () => previous.session.request('groups.channels.mute', {
+    groupId: 'a', channelId: 'g', opId: 'operation', muted: true,
+  })
+  act(() => {
+    availability({ sessionId: 's', writable: false })
+    availability({ sessionId: 's', writable: true })
+    expect(previous.current()).toBe(false)
+    expect(previous.canWrite()).toBe(false)
+  })
+  expect(result.current?.canWrite()).toBe(false)
+  await expect(mute()).rejects.toMatchObject({ code: 'offline' })
+  await act(async () => { resume() })
+  expect(result.current?.canWrite()).toBe(true)
+  await expect(mute()).rejects.toMatchObject({ code: 'offline' })
+  expect(request.mock.calls).toEqual([['groups.list', {}], ['groups.list', {}]])
 })
 
 it('hides Groups without a compatible session', async () => {

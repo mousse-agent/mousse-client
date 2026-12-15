@@ -38,10 +38,11 @@ async function details(request: Request, summary: GroupSummary, { groupId, chann
   return { group, channel }
 }
 
-export function GroupSheet({ directory, summary, target, show, reload, create }: {
+export function GroupSheet({ directory, summary, target, show, reload, create, retryCreate }: {
   directory: Directory
   summary: GroupSummary
   target: Target
+  retryCreate?: Readonly<Input<'groups.channels.create'>>
   create(input: Input<'groups.channels.create'>): Promise<Reply<'groups.channels.create'>>
   show(target?: Target): void
   reload(target?: Target, message?: string): void
@@ -98,7 +99,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
 
   const write: Write = action => {
     if (!live.current || !directory.canWrite() || pending.current || !data) return
-    const edit = { groupId, opId: operationId(), expectedRevision: data.group.revision }
+    const edit = retryCreate ?? { groupId, opId: operationId(), expectedRevision: data.group.revision }
     async function submit() {
       if (!live.current || !directory.canWrite() || pending.current) return
       pending.current = true
@@ -115,7 +116,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
         }
         reload({ groupId, channelId: saved ?? channelId })
       } catch (reason) {
-        if (!current()) return
+        // A replacement sheet delegates the retry state to the tree.
+        if (retryCreate || !current()) return
         if ((reason as { code?: string } | null)?.code === 'timeout') {
           setError('No confirmation yet. Check this change again before making another.')
           setRetry(() => submit)
@@ -133,6 +135,14 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
     : editing ? 'Manage Group' : 'Group info'
 
   function contents({ group, channel }: Details) {
+    if (retryCreate) {
+      return (
+        <>
+          <p>No confirmation yet for #{retryCreate.name} in {group.name}.</p>
+          <Button disabled={!writable} onClick={() => write(() => create(retryCreate))}>Try again</Button>
+        </>
+      )
+    }
     if (target.create || (channel && editing && !channel.isGeneral && channel.canManage)) {
       return (
         <ChannelEditor group={group} channel={channel} busy={busy} writable={writable} save={draft => write(edit => channel
@@ -188,7 +198,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
           <div tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
             {retry && <Button disabled={!writable} onClick={retry}>Try again</Button>}
-            {!data && <Button onClick={() => reload(target)}>Try again</Button>}
+            {!data && <Button onClick={() => retryCreate ? directory.refresh() : reload(target)}>Try again</Button>}
           </div>
         )}
         {!data && !error && <p role="status">Loading…</p>}

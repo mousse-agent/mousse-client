@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { GroupsSource, Input, Method, Request } from '../../src/ui/groups/contract'
+import type { GroupsSource, Input, Method, Reply, Request } from '../../src/ui/groups/contract'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlasPreview } from './atlasPreview'
@@ -47,12 +47,12 @@ it('keeps same-name Groups independent, navigates with arrows and restores focus
 })
 
 // A fast list can otherwise starve even the test timeout if creation loops.
-function boundedAtlas() {
+function boundedAtlas(limit = 3) {
   const sample = atlasPreview()
   const request = sample.session.request
   let reads = 0
   sample.session.request = (method, input) => {
-    if (method === 'groups.list' && ++reads > 3) throw new Error('Unexpected fourth Group list read')
+    if (method === 'groups.list' && ++reads > limit) throw new Error('Too many Group list reads')
     return request(method, input)
   }
   return { ...sample, listReads: () => reads }
@@ -118,6 +118,85 @@ async function delayedCreate() {
   expect(screen.queryByLabelText('Channel name')).toBeNull()
   return { ...view, send, reply: () => act(async () => { release() }) }
 }
+
+async function timedOutCreate(notify = true) {
+  const sample = boundedAtlas(4)
+  const request = sample.session.request
+  const submissions: Input<'groups.channels.create'>[] = []
+  let receipt: Reply<'groups.channels.create'> | undefined
+  let timeout!: () => void
+  const waiting = new Promise<void>(resolve => { timeout = resolve })
+  sample.session.request = (async (method: Method, input: Input<Method>) => {
+    if (method !== 'groups.channels.create' || !('memberIds' in input)) return request(method, input)
+    submissions.push(structuredClone(input))
+    if (submissions.length > 2) throw new Error('Duplicate create')
+    if (receipt) return receipt
+    receipt = await request('groups.channels.create', input)
+    await waiting
+    throw { code: 'timeout' }
+  }) as Request
+  const view = mount(sample)
+  fireEvent.click((await screen.findAllByText('Add channel'))[0])
+  fireEvent.change(await screen.findByLabelText('Channel name'), { target: { value: 'Release' } })
+  fireEvent.click(screen.getByRole('switch', { name: /^Jo / }))
+  fireEvent.click(screen.getByRole('switch', { name: /^Notes / }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create channel' }))
+  if (notify) {
+    view.refresh()
+    await screen.findByText('Creating channel…')
+  }
+  await act(async () => { timeout() })
+  const retry = await screen.findByRole('button', { name: 'Try again' })
+  expect(submissions).toHaveLength(1)
+  return { ...view, submissions, retry, listReads: sample.listReads }
+}
+
+it.each([true, false])('manually retries the identical create after timeout (early change: %s)', async notify => {
+  const { retry, submissions, listReads } = await timedOutCreate(notify)
+  expect(submissions[0]).toEqual({
+    groupId: 'atlas', opId: expect.stringMatching(/^[0-9a-f]{32}$/), expectedRevision: '9007199254740993',
+    name: 'Release', memberIds: ['jo', 'mina'], botIds: ['notes'],
+  })
+  const before = listReads()
+  act(() => {
+    fireEvent.click(retry)
+    fireEvent.click(retry)
+  })
+  await screen.findByText('#Release')
+  expect(submissions).toEqual([submissions[0], submissions[0]])
+  expect(listReads()).toBe(before + 1)
+  expect(screen.getByLabelText('Open #Release')).toHaveAttribute('aria-current', 'true')
+})
+
+it('requires manual confirmation after reconnecting with an unresolved create', async () => {
+  const { retry, availability, submissions, listReads } = await timedOutCreate()
+  act(() => availability(false))
+  expect(retry).toBeDisabled()
+  fireEvent.click(retry)
+  act(() => availability(true))
+  const fresh = await screen.findByRole('button', { name: 'Try again' })
+  expect(fresh).not.toBe(retry)
+  expect(submissions).toHaveLength(1)
+  fireEvent.click(fresh)
+  await screen.findByText('#Release')
+  expect(submissions).toEqual([submissions[0], submissions[0]])
+  expect(listReads()).toBe(4)
+})
+
+it.each(['cancel', 'reset', 'membership', 'permission'])('forgets a timed-out create on %s', async reason => {
+  const { group, reset, refresh, submissions } = await timedOutCreate()
+  if (reason === 'cancel') fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  if (reason === 'membership') group.myMemberId = 'jo'
+  if (reason === 'permission') {
+    group.role = group.members[0].role = 'member'
+    group.membersCanAddChannels = false
+  }
+  if (reason === 'reset') reset()
+  else refresh()
+  await screen.findByLabelText('Open #Release')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(submissions).toHaveLength(1)
+})
 
 it('selects the returned channel only after rechecking its Group when a change beats the reply', async () => {
   const { send, reply } = await delayedCreate()
@@ -250,7 +329,8 @@ it('ignores an old channel denial after a fresh view opens', async () => {
 })
 
 it('disables open channel controls on disconnect, including dispatch before the next render', async () => {
-  const { session, availability } = mount()
+  const sample = boundedAtlas(2)
+  const { session, availability } = mount(sample)
   const send = vi.spyOn(session, 'request')
   fireEvent.click(await screen.findByLabelText('Open #Design'))
   const mute = await screen.findByRole('switch', { name: 'Mute notifications' })
@@ -266,9 +346,62 @@ it('disables open channel controls on disconnect, including dispatch before the 
   expect(screen.getByText('Notes')).toBeInTheDocument()
   expect(screen.getAllByText('Add channel')[0]).toBeDisabled()
   act(() => availability(true))
-  expect(mute).toBeEnabled()
+  expect(mute).not.toBeInTheDocument()
+  const fresh = await screen.findByRole('switch', { name: 'Mute notifications' })
+  expect(fresh).not.toBe(mute)
+  expect(fresh).toBeEnabled()
+  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Manage access' })).toBeEnabled()
+  expect(sample.listReads()).toBe(2)
   expect(send).not.toHaveBeenCalledWith('groups.channels.mute', expect.anything())
   expect(send).not.toHaveBeenCalledWith('groups.channels.posting', expect.anything())
+})
+
+it.each(['channel', 'general', 'removed'])('revalidates the open target on reconnect: %s', async outcome => {
+  const sample = boundedAtlas(2)
+  const request = sample.session.request
+  let reconnecting = false
+  let releaseList!: () => void
+  let releaseDetails!: () => void
+  const listing = new Promise<void>(resolve => { releaseList = resolve })
+  const loading = new Promise<void>(resolve => { releaseDetails = resolve })
+  const send = vi.fn(async (method: Method, input: Input<Method>) => {
+    if (reconnecting && method === 'groups.list') await listing
+    if (reconnecting && method === 'groups.channels.info') await loading
+    return request(method, input)
+  })
+  sample.session.request = send as Request
+  const { group, groups, availability } = mount(sample)
+  fireEvent.click(await screen.findByLabelText('Open #Design'))
+  const stale = await screen.findByRole('switch', { name: 'Mute notifications' })
+  act(() => availability(false))
+  if (outcome === 'removed') groups.shift()
+  if (outcome === 'general') group.channels = group.channels.filter(c => c.isGeneral)
+  group.revision = '9007199254740994'
+  group.members[1].name = 'Josephine'
+  reconnecting = true
+  act(() => {
+    availability(true)
+    availability(true)
+    fireEvent.click(stale)
+  })
+  expect(screen.getByText('Loading Groups…')).toBeInTheDocument()
+  expect(screen.queryByText('#Design')).toBeNull()
+  expect(screen.queryByText('Jo')).toBeNull()
+  expect(stale).not.toBeInTheDocument()
+  await act(async () => { releaseList() })
+  expect(sample.listReads()).toBe(2)
+  expect(screen.queryByRole('switch')).toBeNull()
+  expect(screen.queryByText('Jo')).toBeNull()
+  expect(send.mock.calls.filter(([, input]) => 'opId' in input)).toHaveLength(0)
+  await act(async () => { releaseDetails() })
+  if (outcome === 'removed') {
+    expect(screen.queryByRole('dialog')).toBeNull()
+  } else {
+    expect(screen.getByText(outcome === 'general' ? '#general' : '#Design')).toBeInTheDocument()
+    expect(screen.getByText('Josephine')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeEnabled()
+  }
 })
 
 it('preserves an open Group but blocks both permission edits while offline', async () => {

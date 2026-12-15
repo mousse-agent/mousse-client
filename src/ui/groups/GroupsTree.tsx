@@ -52,8 +52,18 @@ export function GroupsTree(props: TreeProps) {
   return <SessionTree key={JSON.stringify([session.profileId, session.sessionId, sessionVersion])} {...props} />
 }
 
+type CreateInput = Input<'groups.channels.create'>
+
+function submittedInput(input: CreateInput) {
+  const copy = { ...input, memberIds: [...input.memberIds], botIds: [...input.botIds] }
+  Object.freeze(copy.memberIds)
+  Object.freeze(copy.botIds)
+  return Object.freeze(copy)
+}
+
 type Creation = {
-  opId: string
+  input: Readonly<CreateInput>
+  retry?: boolean
   memberId: string
   version: number
   saved?: Reply<'groups.channels.create'>
@@ -62,6 +72,7 @@ type Creation = {
 
 function SessionTree({ directory, needle = '' }: TreeProps) {
   const [creation, setCreation] = useState<Creation>()
+  const attempt = useRef<Creation>()
   const revalidation = useRef<{ opId: string; version: number }>()
   const [target, setTarget] = useState<Target>()
   const [message, setMessage] = useState('')
@@ -77,26 +88,48 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   }
 
   const active = groups.find(g => g.groupId === target?.groupId)
+  const lostAccess = creation && (!active || active.groupId !== creation.input.groupId
+    || active.myMemberId !== creation.memberId || !canCreate(active))
+
+  function track(next?: Creation) {
+    attempt.current = next
+    setCreation(next)
+  }
+
   // A list invalidation replaces the sheet, but need not cancel a submitted create.
   // Navigation drops the operation token so a late reply cannot select anything.
-  async function create(input: Input<'groups.channels.create'>) {
-    if (!active || creation || !directory.canWrite()) throw new Error()
-    const operation = { opId: input.opId, memberId: active.myMemberId, version: directory.version }
-    setCreation(operation)
+  async function create(input: CreateInput) {
+    const prior = attempt.current
+    if (!directory.canWrite() || !active || !canCreate(active) || input.groupId !== active.groupId
+      || (prior && (!prior.retry || prior.input.opId !== input.opId || prior.memberId !== active.myMemberId))) {
+      throw { code: 'access_denied' }
+    }
+
+    // Keep the original revision and selections even if the write committed
+    // before the timeout. A manual retry asks for that operation's receipt.
+    const operation = {
+      input: prior?.input ?? submittedInput(input),
+      memberId: active.myMemberId,
+      version: prior?.version ?? directory.version,
+    }
+    track(operation)
     try {
-      const saved = await session.request('groups.channels.create', input)
+      const saved = await session.request('groups.channels.create', operation.input)
       if (!saved?.channelId) throw { code: 'access_denied' }
-      setCreation(current => current === operation ? { ...operation, saved } : current)
+      if (attempt.current === operation) track({ ...operation, saved })
       return saved
     } catch (error) {
-      const failed = directory.current() ? undefined : { ...operation, failed: true }
-      setCreation(current => current === operation ? failed : current)
+      if (attempt.current === operation) {
+        if ((error as { code?: string } | null)?.code === 'timeout') track({ ...operation, retry: true })
+        else if (directory.current() && operation.version === directory.version) track()
+        else track({ ...operation, failed: true })
+      }
       throw error
     }
   }
 
   function show(next?: Target) {
-    setCreation(undefined)
+    track()
     setMessage('')
     setTarget(next)
     const group = groups.find(g => g.groupId === next?.groupId)
@@ -110,14 +143,15 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
       if (selected && !group.channels.some(c => c.channelId === selected)) remember(group, { selected: undefined })
     }
     if (creation) {
-      if (!active || active.myMemberId !== creation.memberId || !canCreate(active) || creation.failed) {
+      if (!active || lostAccess || creation.failed) {
         show()
+        if (creation.failed) setMessage('Could not confirm the channel. Check the Group before trying again.')
       } else if (creation.saved) {
         // A fast list can render before React commits a state update from this effect.
         // Claim this operation synchronously and only trust a list started after its reply.
         const check = revalidation.current
-        if (!check || check.opId !== creation.opId) {
-          revalidation.current = { opId: creation.opId, version: directory.version }
+        if (!check || check.opId !== creation.input.opId) {
+          revalidation.current = { opId: creation.input.opId, version: directory.version }
           directory.refresh()
           return
         }
@@ -141,7 +175,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
     else if (target?.channelId && !active.channels.some(c => c.channelId === target.channelId)) {
       setTarget({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
     } else if (target?.create && !canCreate(active)) setTarget(undefined)
-  }, [directory, target, creation])
+  }, [directory, target, creation, lostAccess])
 
   if (status === 'loading') return <p className="m-sb-empty" role="status">Loading Groups…</p>
   if (status === 'failed') return <Button onClick={directory.refresh}>Try loading Groups again</Button>
@@ -193,12 +227,13 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
           )
         })}
       </div>
-      {creation && (creation.version !== directory.version || creation.saved) ? (
+      {creation && !creation.retry && (creation.version !== directory.version || creation.saved) ? (
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>
         </Sheet>
-      ) : target && !target.fallbackFor && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+      ) : target && !lostAccess && !target.fallbackFor && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
         <GroupSheet key={JSON.stringify([directory.version, target])}
+          retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
           create={create} summary={active} directory={directory} target={target} show={show}
           reload={(next, notice) => {
             show(next)

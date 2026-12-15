@@ -53,15 +53,28 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       if (!live || !session) return
       const version = ++generation
       const current = () => live && version === generation
-      const epoch = sessionVersion
+      const sourceSession = session
+      const canWrite = () => current() && session?.writable === true
+      // Bind even a captured request function to this list generation. Only a
+      // completed list gets a writable session, never a loading or failed view.
+      function scopedSession(ready: boolean): Session {
+        return {
+          ...sourceSession,
+          writable: ready && canWrite(),
+          request(method, input) {
+            if ('opId' in input && (!ready || !canWrite())) return Promise.reject({ code: 'offline' })
+            return sourceSession.request(method, input)
+          },
+        }
+      }
       const directory = {
-        session, sessionVersion, version, groups: [], current,
-        canWrite: () => current() && session?.writable === true,
-        refresh: () => { if (epoch === sessionVersion) refresh() },
+        session: scopedSession(false), sessionVersion, version, groups: [], current,
+        canWrite: () => false,
+        refresh: () => { if (current()) refresh() },
       }
       setDirectory({ ...directory, status: 'loading' })
-      void list(session, current).then(groups => {
-        if (current() && session) setDirectory({ ...directory, session, groups, status: 'ready' })
+      void list(sourceSession, current).then(groups => {
+        if (current()) setDirectory({ ...directory, session: scopedSession(true), canWrite, groups, status: 'ready' })
       }, () => {
         if (current()) setDirectory({ ...directory, status: 'failed' })
       })
@@ -75,16 +88,7 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       setDirectory(undefined)
       void provider.session().then(next => {
         if (!live || version !== generation) return
-        if (!next) return
-        session = {
-          ...next,
-          request(method, input) {
-            if ('opId' in input && (!live || version !== sessionVersion || !session?.writable)) {
-              return Promise.reject({ code: 'offline' })
-            }
-            return next.request(method, input)
-          },
-        }
+        session = next
         refresh()
       }, () => { /* An unavailable capability leaves existing chats alone. */ })
     }
@@ -92,11 +96,14 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
     function availability({ sessionId, writable }: Availability) {
       if (!live) return
       if (!session) return reset()
-      if (sessionId !== session.sessionId) return
-      // Invalidate dispatch synchronously, even for callbacks held by an open confirmation.
-      const next = { ...session, writable: writable === true }
-      session = next
-      setDirectory(previous => previous?.current() ? { ...previous, session: next } : previous)
+      if (sessionId !== session.sessionId || session.writable === writable) return
+      session = { ...session, writable: writable === true }
+      // Advance the generation in this callback, before React can render or
+      // an old handler can dispatch against the restored connection.
+      if (session.writable) return refresh()
+      setDirectory(previous => previous?.current()
+        ? { ...previous, session: { ...previous.session, writable: false } }
+        : previous)
     }
 
     function foreground() {
