@@ -1296,7 +1296,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-core"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=1cf49734ef3849ab0f9ae0b5f71f12dcb079af38#1cf49734ef3849ab0f9ae0b5f71f12dcb079af38"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=a11147c4730042722de3bca102c5c6bd9b70d6c9#a11147c4730042722de3bca102c5c6bd9b70d6c9"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -1312,7 +1312,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-io"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=1cf49734ef3849ab0f9ae0b5f71f12dcb079af38#1cf49734ef3849ab0f9ae0b5f71f12dcb079af38"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=a11147c4730042722de3bca102c5c6bd9b70d6c9#a11147c4730042722de3bca102c5c6bd9b70d6c9"
 dependencies = [
  "core-foundation",
  "dbus-secret-service",
@@ -1367,7 +1367,7 @@ dependencies = [
 [[package]]
 name = "mousse-plus-client"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=1cf49734ef3849ab0f9ae0b5f71f12dcb079af38#1cf49734ef3849ab0f9ae0b5f71f12dcb079af38"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=a11147c4730042722de3bca102c5c6bd9b70d6c9#a11147c4730042722de3bca102c5c6bd9b70d6c9"
 dependencies = [
  "mousse-net-core",
  "mousse-net-io",
