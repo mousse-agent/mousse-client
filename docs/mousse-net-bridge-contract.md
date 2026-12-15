@@ -5,6 +5,8 @@
 1. **Control plane (`MousseNetPlugin` via UniFFI):** lifecycle, pairing, identity/trust store, connection status, direct probing, `MoussePerf` diagnostics, and Mousse Plus sign-in and account trust. Stable; never changes when desktop adds new RPCs.
 2. **Data plane (loopback binary WebSocket on `127.0.0.1:<port>/bytes?t=<token>`):** carries all `mousse-net` labeled streams (`mousse.hello`, `mousse.rpc`, `mousse.botrpc`, `mousse.sub`, `mousse.botsub`, `mousse.blob`, `mousse.put`, `mousse.botview`, `mousse.tunnel`) directly between Rust and TypeScript `EngineClient` with zero JSON/base64 overhead.
 
+The [embedded Spaces profile](phone-spaces.md) has its own native signing and request interface. It uses neither of these Capacitor channels.
+
 ## Loopback WebSocket Security Rules
 - Bind `127.0.0.1:0` only.
 - Require `Host` header == `127.0.0.1:<port>`.
