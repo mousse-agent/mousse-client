@@ -13,6 +13,8 @@ export interface LinkSource {
   lists?: ComputerLists
   /** The lists came from the computer just now, not from this phone's saved copy. */
   current?: boolean
+  /** The computer id it proved in its hello, once it has. */
+  computer?: string
 }
 
 export type LinkTone = 'neutral' | 'working' | 'waiting' | 'done' | 'failed'
@@ -76,6 +78,12 @@ const nodeAliases = new Map<string, string>()
  * when none does is it on another computer.
  */
 function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[], holds: (source: LinkSource) => boolean): LinkSource[] | 'elsewhere' {
+  // A reference names its computer by the id it proves: only the pairing that proved it, never a guess.
+  if (link.computer) {
+    // Two pairings proving one id (a copied profile) name neither: the link is not opened on a guess.
+    const proven = sources.filter((entry) => entry.computer === link.computer)
+    return proven.length === 1 ? proven : 'elsewhere'
+  }
   const node = link.node ?? from
   if (!node) return [...sources]
   const source = sources.find((entry) => entry.nodeId === (link.node ? (nodeAliases.get(link.node) ?? link.node) : node))
@@ -184,8 +192,10 @@ function botTarget(link: MousseLink, label: string | undefined, from: string | u
  * Whether a link opened from outside the app can be decided now: it already leads somewhere, or every online
  * computer it may be on has sent its lists since the app started. A saved list that lacks the target is not final.
  */
-export function launchReady(link: MousseLink, sources: readonly LinkSource[], computersKnown: boolean): boolean {
+export function launchReady(link: MousseLink, sources: readonly LinkSource[], computersKnown: boolean, pinsKnown = true): boolean {
   if (!computersKnown) return false
+  // A reference is placed by the computer ids pairings proved: not before they are read.
+  if (link.computer && !pinsKnown) return false
   if ('route' in linkTarget(link, undefined, undefined, sources).open) return true
   const relevant = link.node ? sources.filter((source) => source.nodeId === link.node) : sources
   return relevant.every((source) => source.offline || source.current)

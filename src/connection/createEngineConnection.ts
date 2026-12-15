@@ -15,9 +15,11 @@ import {
   type BytePathEndpoint,
   type EngineConnection,
   type HelloAbout,
+  type HelloProofPort,
   type MousseNetPluginInterface,
   type PipeSocketFactory,
 } from '../net/engine'
+import { appComputerIdentity, appComputerPins, phoneProofPort } from './computerProofPort'
 import { EngineMousseConnection } from './engineConnection'
 import { unreachable, type MousseConnection } from './types'
 
@@ -53,6 +55,8 @@ export interface CreateEngineConnectionOptions {
   connectWaitMs?: number
   /** What the hello says of this app; the app's own version and platform by default. */
   about?: HelloAbout
+  /** The hello's computer proof; this app's computer key and pins by default. */
+  proof?: HelloProofPort
 }
 
 export function isEngineConnection(connection: MousseConnection): connection is EngineMousseConnection {
@@ -128,6 +132,7 @@ export async function createNativeEngineConnection(
   let pipeConnecting: Promise<LoopbackPipeClient> | undefined
   let endpoint: BytePathEndpoint | undefined
   const gate = new ForegroundGate()
+  const proof = options.proof ?? phoneProofPort({ plugin, ...appComputerIdentity(plugin), log: (line) => console.info(`[mousse] ${line}`) })
 
   const ensurePipe = async (): Promise<LoopbackPipeClient> => {
     if (pipe?.isOpen()) return pipe
@@ -151,8 +156,8 @@ export async function createNativeEngineConnection(
     const activePipe = await ensurePipe()
     const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
     const client = new EngineClient(conn)
-    await client.hello(deviceName, undefined, about)
-    return new RoutedSessionLink(client, { held })
+    const answer = await client.hello(deviceName, undefined, about, proof)
+    return new RoutedSessionLink(client, { held, ...(answer.computer ? { computer: answer.computer } : {}) })
   }
 
   const connection = new EngineMousseConnection({
@@ -160,9 +165,16 @@ export async function createNativeEngineConnection(
     openSessionLink,
     legacyConnection,
     deviceName,
+    forgotten: (identity) => appComputerPins().forget(identity),
   })
   const started = await plugin.start()
   endpoint = started.bytePath
+  if (!options.proof) {
+    // Links that name a computer by its id read the pins before any hello; the computer key loads (or is made, when
+    // nothing is paired) before any pairing can be saved.
+    void appComputerPins().load()
+    void appComputerIdentity(plugin).identity.load()
+  }
   await connection.start()
   // Open the loopback binary socket immediately so CONN_STATE updates stream in ahead of first tap.
   void ensurePipe().catch(() => undefined)

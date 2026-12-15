@@ -17,6 +17,7 @@ import uniffi.mousse_phone_net.EngineStart
 import uniffi.mousse_phone_net.MobileReach
 import uniffi.mousse_phone_net.PairingUpdate
 import uniffi.mousse_phone_net.ParsedPairingInput
+import uniffi.mousse_phone_net.ProofContext
 import uniffi.mousse_phone_net.PhoneNetEngine
 import uniffi.mousse_phone_net.PhoneNetEvents
 import uniffi.mousse_phone_net.PlusEvent
@@ -106,6 +107,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 JSONArray(engine.reaches(text("identity")).map(MobileReach::toJson)),
             ).toString()
             "forgetComputer" -> { engine.forgetComputer(text("identity")); null }
+            "proofContext" -> engine.proofContext(text("identity")).toJson().toString()
             "probeDirectNow" -> { engine.probeDirectNow(text("identity")); null }
             "parsePairingInput" -> engine.parsePairingInput(text("raw")).toJson().toString()
             "startPairing" -> {
@@ -161,6 +163,10 @@ private fun BytePathEndpoint.toJson() = JSONObject()
     .put("url", url)
     .put("token", token)
     .put("port", port.toInt())
+
+private fun ProofContext.toJson() = JSONObject()
+    .put("endpoint", endpoint)
+    .put("enrollment", enrollment)
 
 private fun EngineProtocol.toJson() = JSONObject()
     .put("protocol", protocol)
