@@ -187,6 +187,16 @@ export class BrowserControl {
     this.passiveReconnect = passive
   }
 
+  /**
+   * The browser closed (its last tab): control ends at once, its waiting input is dropped, and the hold is given back
+   * (the computer ended it too; a release it no longer knows changes nothing). Never taken again by itself.
+   */
+  closed(): void {
+    if (!this.hold && this.state.phase !== 'taking') return
+    this.wanted = false
+    this.end('closed', true)
+  }
+
   /** The person's Hand back. */
   release(): void {
     this.wanted = false

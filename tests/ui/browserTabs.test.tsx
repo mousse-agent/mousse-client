@@ -826,4 +826,48 @@ describe('the Browser screen’s tab picker', () => {
       expect(screen.getByText('The page shows a dialog. It’s answered in Mousse on the computer.')).toBeInTheDocument()
     })
   })
+
+  it('shows the browser closed after its last tab closes, through a late picture, ends control, and opens again passively (real watch, mounted)', async () => {
+    let handlers: ThreadViewHandlers | undefined
+    const ops = ['show', 'new', 'close']
+    const A = { id: 'tA', url: 'http://127.0.0.1/a', title: 'Alpha' }
+    const B = { id: 'tB', url: 'http://127.0.0.1/b', title: 'Beta' }
+    const view = { open: true, control: 'bot', loading: false, tabOperations: ops, tabs: [A], tabId: 'tA', tab: { url: A.url, title: 'Alpha', pageKey: 'kA' } }
+    const holds: HoldRequest[] = []
+    const pic = (key: string, n: number) => ({ bytes: new Uint8Array([n]), type: 'image/jpeg', width: 400, height: 300, at: n, id: n, pageKey: key, viewport: { width: 400, height: 300 } })
+    const panels: BrowserSource = {
+      browser: async () => browserStateOf(view),
+      watchBrowser: (id, need, listener) => new ThreadBrowserWatch(id, need, listener, (_t, _w, h) => {
+        handlers = h
+        return { watch: async () => { h.answer(view) }, close: () => undefined } as never
+      }),
+      browserControl: async () => true,
+      browserFocusChecks: async () => true,
+      holdBrowser: async (_id, _view, request) => { holds.push(request); return request.op === 'take' ? { hold: { id: 'h1', lastSeq: 0 } } : {} },
+      sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
+      answersClosePrompts: true,
+      browserAccess: async () => 'use',
+      browserTabs: async () => true,
+      tabBrowser: () => new Promise<BrowserTabAnswer>(() => undefined),
+    }
+    mount(panels)
+    await waitFor(() => expect(handlers).toBeDefined())
+    act(() => handlers!.update({}, pic('kA', 1)))
+    fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
+    await screen.findByRole('button', { name: 'Hand back' })
+    // The last tab closes elsewhere; then a picture of it, sent before, arrives late.
+    act(() => handlers!.update({ tabs: [], control: 'bot', holder: 'bot', tabOperations: ops }))
+    act(() => handlers!.update({ tabId: 'tA' }, pic('kA', 2)))
+    expect(await screen.findByText(/browser is closed/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open tab' })).toBeInTheDocument()
+    expect(document.querySelector('.m-browser__frame')).toBeNull()
+    await waitFor(() => expect(holds.at(-1)).toEqual({ op: 'release', holdId: 'h1' }))
+    // Opened again elsewhere, as the host sends it: the page shows, watched only.
+    act(() => handlers!.update({ tabs: [B], tabOperations: ops }))
+    act(() => handlers!.update({ tabId: 'tB', tab: { url: B.url, title: 'Beta', pageKey: 'kB' } }))
+    act(() => handlers!.update({}, pic('kB', 3)))
+    expect(await screen.findByRole('button', { name: 'Take control' })).toBeInTheDocument()
+    expect(document.querySelector('.m-browser__frame')).not.toBeNull()
+    expect(holds.filter((h) => h.op === 'take')).toHaveLength(1)
+  })
 })

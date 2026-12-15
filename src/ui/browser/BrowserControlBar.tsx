@@ -85,6 +85,10 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
   const control = made && made.panels === panels && made.viewId === viewId && allowed ? made.control : undefined
   const checks = focusChecks?.panels === panels ? focusChecks.yes : undefined
 
+  // The browser closed (the last tab): control and input end with it.
+  const closed = live?.state?.open === false
+  useEffect(() => { if (closed) control?.closed() }, [control, closed])
+
   useEffect(() => {
     if (!shown) control?.background()
   }, [control, shown])

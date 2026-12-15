@@ -560,3 +560,135 @@ describe('this phone’s access to a computer’s threads (bridge.access.mine)',
     expect(await new SessionThreadPanels(link).browserAccess()).toBe('unknown')
   })
 })
+
+describe('the last tab closed, and what comes late or after', () => {
+  const ops = ['show', 'new', 'close']
+  const A = { id: 'tA', url: 'http://127.0.0.1/a', title: 'A' }
+  const B = { id: 'tB', url: 'http://127.0.0.1/b', title: 'B' }
+  const page = (tab: typeof A, extra: Record<string, unknown> = {}) => ({ open: true, control: 'bot', loading: false, tabOperations: ops, tabs: [tab], tabId: tab.id, tab: { url: tab.url, title: tab.title, pageKey: `k${tab.title}` }, ...extra })
+  const pic = (key: string, n: number) => ({ bytes: new Uint8Array([n]), type: 'image/jpeg', width: 400, height: 300, at: n, id: n, pageKey: key, viewport: { width: 400, height: 300 } })
+  function opened(view: Record<string, unknown> = page(A)) {
+    let h: ThreadViewHandlers | undefined
+    const seen: LiveBrowser[] = []
+    const watch = new ThreadBrowserWatch('th1', { width: 400, fps: 5 }, (l) => seen.push(l), (_t, _w, handlers) => {
+      h = handlers
+      return { watch: async () => { handlers.answer(view) }, close: () => undefined } as never
+    })
+    return { watch, last: () => seen.at(-1)!, update: (e: Record<string, unknown>, p?: ReturnType<typeof pic>) => h!.update(e, p), answer: (v: Record<string, unknown>) => h!.answer(v) }
+  }
+  const closedNow = (l: LiveBrowser) => [l.state!.open, l.state!.tabs.length, l.state!.tabId ?? null, l.picture ?? null, l.state!.dialog ?? null, l.state!.closePrompt ?? null]
+
+  for (const how of ['the Close answer', 'the stream'] as const) {
+    it(`stays closed after ${how} says so, through a late picture and late news of the closed tab`, async () => {
+      const s = opened(page(A, { dialog: { type: 'alert', message: 'A asks' }, closePrompt: { tabId: 'tA', reason: 'stalled' } }))
+      await Promise.resolve()
+      s.update({ tabId: 'tA' }, pic('kA', 1))
+      const sentAt = s.watch.mark()
+      if (how === 'the Close answer') s.watch.adopt(browserStateOf({ open: false, control: 'bot', tabs: [], tabOperations: ops }), sentAt)
+      else s.update({ tabs: [], control: 'bot', holder: 'bot', tabOperations: ops })
+      expect(closedNow(s.last())).toEqual([false, 0, null, null, null, null])
+      s.update({ tabId: 'tA' }, pic('kA', 2))
+      s.update({}, pic('kA', 3))
+      s.update({ tabId: 'tA', dialog: { type: 'alert', message: 'late' }, tab: { url: A.url, title: 'A', pageKey: 'kA' } })
+      expect(closedNow(s.last())).toEqual([false, 0, null, null, null, null])
+      s.watch.stop()
+    })
+  }
+
+  it('opens again as the real host sends it: an empty list, a new list, the new tab named, then its picture', async () => {
+    const s = opened()
+    await Promise.resolve()
+    s.update({}, pic('kA', 1))
+    s.update({ tabs: [], tabOperations: ops })
+    s.update({ tabs: [B], tabOperations: ops })
+    expect(s.last().state!.open).toBe(true)
+    s.update({ tabId: 'tB', tab: { url: B.url, title: 'B', pageKey: 'kB' } })
+    s.update({}, pic('kA', 2))
+    expect(s.last().picture).toBeUndefined()
+    s.update({}, pic('kB', 3))
+    const l = s.last()
+    expect([l.state!.open, l.state!.tabId, l.picture?.id, showsOtherPage(l.state!, l.picture!)]).toEqual([true, 'tB', 3, false])
+    // A's late picture never replaces B's.
+    s.update({}, pic('kA', 4))
+    expect(s.last().picture?.id).toBe(3)
+    s.watch.stop()
+  })
+
+  it('opens again from one event (list, name and picture together)', async () => {
+    const s = opened()
+    await Promise.resolve()
+    s.update({ tabs: [], tabOperations: ops })
+    s.update({ tabs: [B], tabId: 'tB', tab: { url: B.url, title: 'B', pageKey: 'kB' }, tabOperations: ops }, pic('kB', 5))
+    expect([s.last().state!.open, s.last().state!.tabId, s.last().picture?.id]).toEqual([true, 'tB', 5])
+    s.watch.stop()
+  })
+
+  it('keeps a page the stream opened after a Close went, when that Close answers late with no tabs', async () => {
+    const s = opened()
+    await Promise.resolve()
+    const sentAt = s.watch.mark()
+    s.update({ tabs: [], tabOperations: ops })
+    s.update({ tabs: [B], tabId: 'tB', tab: { url: B.url, title: 'B', pageKey: 'kB' }, tabOperations: ops }, pic('kB', 6))
+    s.watch.adopt(browserStateOf({ open: false, control: 'bot', tabs: [], tabOperations: ops }), sentAt)
+    expect([s.last().state!.open, s.last().state!.tabId, s.last().picture?.id]).toEqual([true, 'tB', 6])
+    s.watch.stop()
+  })
+
+  it('never lets an older empty list wipe a tab a newer New opened, and closes on a real one later', async () => {
+    const s = opened()
+    await Promise.resolve()
+    s.update({ tabs: [], tabOperations: ops })
+    const sentAt = s.watch.mark()
+    s.watch.adopt(browserStateOf(page(B)), sentAt)
+    // Sent before the New: an empty list again.
+    s.update({ tabs: [], tabOperations: ops })
+    expect([s.last().state!.open, s.last().state!.tabId]).toEqual([true, 'tB'])
+    s.update({ tabs: [B], tabOperations: ops }, pic('kB', 7))
+    expect(s.last().picture?.id).toBe(7)
+    s.update({ tabs: [], tabOperations: ops })
+    expect(s.last().state!.open).toBe(false)
+    s.watch.stop()
+  })
+
+  it('leaves an older computer’s browser as its own word says, and forgets the closed pages with the stream', async () => {
+    const s = opened({ ...page(A), tabOperations: undefined })
+    await Promise.resolve()
+    s.update({ tabs: [] }, pic('kA', 1))
+    expect(s.last().state!.open).toBe(true)
+    s.watch.stop()
+  })
+
+  it('ends control when the browser closes, gives the hold back, and never takes it again by itself', async () => {
+    const holds: HoldRequest[] = []
+    const control = new BrowserControl({ transport: { hold: async (r) => { holds.push(r); return r.op === 'take' ? { hold: { id: 'h1', lastSeq: 0 } } : {} }, send: async () => ({ acks: [], lastSeq: 0 }) }, listener: () => undefined })
+    await control.take()
+    control.closed()
+    expect(control.current).toMatchObject({ phase: 'view', ended: 'closed' })
+    control.disconnected()
+    control.reconnected('bot')
+    await Promise.resolve()
+    expect(holds).toEqual([{ op: 'take', platform: 'other' }, { op: 'release', holdId: 'h1' }])
+    control.dispose()
+  })
+})
+
+describe('a list sent before the last close, arriving after it', () => {
+  it('neither opens the browser nor lists the closed tab again; a new tab beside it still shows', async () => {
+    const ops = ['show', 'new', 'close']
+    const A = { id: 'tA', url: 'http://127.0.0.1/a', title: 'A' }
+    const N = { id: 'tN', url: 'http://127.0.0.1/n', title: 'N' }
+    let h: ThreadViewHandlers | undefined
+    const seen: LiveBrowser[] = []
+    const watch = new ThreadBrowserWatch('th1', { width: 400, fps: 5 }, (l) => seen.push(l), (_t, _w, handlers) => {
+      h = handlers
+      return { watch: async () => { handlers.answer({ open: true, control: 'bot', tabOperations: ops, tabs: [A], tabId: 'tA', tab: { url: A.url, title: 'A', pageKey: 'kA' } }) }, close: () => undefined } as never
+    })
+    await Promise.resolve()
+    h!.update({ tabs: [], tabOperations: ops })
+    h!.update({ tabs: [A], tabOperations: ops })
+    expect([seen.at(-1)!.state!.open, seen.at(-1)!.state!.tabs.length]).toEqual([false, 0])
+    h!.update({ tabs: [A, N], tabOperations: ops })
+    expect([seen.at(-1)!.state!.open, seen.at(-1)!.state!.tabs.map((t) => t.id)]).toEqual([true, ['tN']])
+    watch.stop()
+  })
+})

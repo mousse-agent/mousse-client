@@ -897,6 +897,23 @@ export class ThreadBrowserWatch implements BrowserWatch {
   adopt(state: BrowserState, sentAt?: number): void {
     if (this.stopped || !this.current.state) return
     const shown = this.current.state
+    if (state.tabOperations !== undefined && state.tabs.length === 0) {
+      // A last close answered after the stream listed tabs again (a reopen elsewhere): the newer page stays.
+      if (this.tabsAt > (sentAt ?? 0) && shown.tabs.length > 0) {
+        this.set({ ...this.current, state: { ...shown, ...(state.holder ? { holder: state.holder } : {}), control: state.control } })
+        return
+      }
+      const next: LiveBrowser = { ...this.current, state: { ...state } }
+      this.closeAll(next)
+      this.set(next)
+      return
+    }
+    // Tabs this answer lists that the stream has not listed yet (a New): until it does, its older lists close nothing.
+    if (state.tabOperations !== undefined && state.tabs.length > 0) {
+      const known = new Set(shown.tabs.map((tab) => tab.id))
+      for (const tab of state.tabs) if (!known.has(tab.id)) this.awaitListing.add(tab.id)
+      this.closedNow = false
+    }
     // The stream already named this tab and said more of its page after the call went (its document, picture, dialog):
     // the answer, older than that, keeps the page as the stream left it and takes only what is the browser's. An answer
     // without a mark counts as sent before anything the stream said (the stream is the newer word on the page).
@@ -922,6 +939,37 @@ export class ThreadBrowserWatch implements BrowserWatch {
     // events for this tab go on applying as they come.
     if (switched) this.chosen = next.tabId !== undefined ? { tabId: next.tabId, after: this.watchesSent } : undefined
     this.set({ ...this.current, state: next, ...(switched && this.current.picture ? { stale: true } : {}) })
+  }
+
+  /** Tabs closed for good, and their pages' keys: what they still send late is dropped. Cleared with the stream. */
+  private readonly dead = { tabs: new Set<string>(), keys: new Set<string>() }
+  /** The last tab closed and nothing is listed again yet. */
+  private closedNow = false
+  /** Tabs a newer answer listed that the stream has not listed yet. */
+  private readonly awaitListing = new Set<string>()
+  /** When the stream last listed the tabs. */
+  private tabsAt = 0
+
+  /** The last tab closed: the browser shows closed, with no tab, picture, page news, prompt or choice left of it. */
+  private closeAll(next: LiveBrowser): void {
+    const before = this.current.state
+    for (const tab of before?.tabs ?? []) this.dead.tabs.add(tab.id)
+    if (before?.tabId) this.dead.tabs.add(before.tabId)
+    for (const [key, owner] of this.pageTabs) if (this.dead.tabs.has(owner)) this.dead.keys.add(key)
+    if (this.current.picture?.pageKey) this.dead.keys.add(this.current.picture.pageKey)
+    // Bounded: only the newest few hundred are kept.
+    for (const set of [this.dead.tabs, this.dead.keys]) while (set.size > 256) set.delete(set.values().next().value as string)
+    this.closedNow = true
+    this.chosen = undefined
+    this.awaitListing.clear()
+    if (next.state) {
+      const { tab: _tab, tabId: _tabId, closePrompt: _prompt, ...rest } = next.state
+      const cleared = { ...rest, open: false, loading: false, tabs: [] } as BrowserState
+      for (const key of PAGE_STATE) delete (cleared as unknown as Record<string, unknown>)[key]
+      next.state = cleared
+    }
+    delete next.picture
+    delete next.stale
   }
 
   /** A count the stream's page news and tab calls are numbered by (`mark`). */
@@ -1068,6 +1116,9 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const whole = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
     this.lastAnswer = whole
     if (whole.tabId !== undefined) this.streamTab = whole.tabId
+    // An answer is the computer's whole word on the tabs: closed or open, and nothing waits on a list any more.
+    this.awaitListing.clear()
+    if (whole.tabOperations !== undefined) this.closedNow = whole.tabs.length === 0
     const state = this.checked(this.honoured(whole, whole.tabId))
     // The answer says whether pictures can reach the panel now.
     const { error: _error, ...rest } = this.current
@@ -1076,9 +1127,39 @@ export class ThreadBrowserWatch implements BrowserWatch {
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
+    const listed = Array.isArray(event.tabs) ? (event.tabs as unknown[]) : undefined
+    // What a tab closed for good still sends, late (its name, page news, a picture of its page), is not applied.
+    if (typeof event.tabId === 'string' && this.dead.tabs.has(event.tabId)) {
+      const { tabId: _late, ...rest } = withoutTabBound(event)
+      event = rest
+    }
+    if (picture?.pageKey && this.dead.keys.has(picture.pageKey)) picture = undefined
+    // A list sent before the close still names closed tabs: they are not listed again (and do not open the browser).
+    if (listed && this.dead.tabs.size) {
+      const alive = listed.filter((entry) => !(isObject(entry) && typeof entry.id === 'string' && this.dead.tabs.has(entry.id)))
+      if (alive.length !== listed.length) event = { ...event, tabs: alive }
+      if (alive.length === 0 && listed.length > 0) {
+        const { tabs: _stale, ...rest } = event
+        event = rest
+      }
+    }
+    // A stream list that lacks tabs a newer answer opened (New) is from before it: it closes nothing.
+    if (listed && this.awaitListing.size) {
+      const ids = new Set(browserTabsOf(listed).map((tab) => tab.id))
+      if ([...this.awaitListing].every((id) => ids.has(id))) this.awaitListing.clear()
+      else {
+        const { tabs: _older, ...rest } = event
+        event = rest
+      }
+    }
+    const reopened = Array.isArray(event.tabs) && (event.tabs as unknown[]).length > 0
+    if (reopened) this.closedNow = false
+    // Closed, and nothing listed anew: a picture is of the page that closed.
+    if (this.closedNow && picture) picture = undefined
     const named = typeof event.tabId === 'string' ? event.tabId : undefined
     if (named !== undefined) this.streamTab = named
     if (named !== undefined || picture || PAGE_FIELDS.some((key) => event[key] !== undefined)) this.pageAt = ++this.clock
+    if (Array.isArray(event.tabs)) this.tabsAt = ++this.clock
     // Until the stream names the tab this view chose, what it says of one page (a dialog, a file picker, focus, loading,
     // a problem, the address, or their clearing) is of the tab the stream is still on: never applied to the chosen tab. The stream names the chosen tab once the
     // computer made the choice, and a renewal answers whole (the chosen tab's own dialog included) at the latest.
@@ -1097,6 +1178,14 @@ export class ThreadBrowserWatch implements BrowserWatch {
     // A picture is of an open browser, and one shown here (not in a window on the computer): an agent that opened its
     // browser after the panel did shows it at once, not at the next answer.
     if (picture && next.state) next.state = { ...next.state, open: true, windowed: false }
+    // Tabs listed again after a last close: the browser is open again (its tab and picture follow).
+    if (reopened && next.state && !next.state.open && next.state.tabOperations !== undefined) next.state = { ...next.state, open: true }
+    // The last tab closed (the computer lists none): everything of the closed pages goes.
+    if (next.state && Array.isArray(event.tabs) && next.state.tabs.length === 0 && next.state.tabOperations !== undefined) {
+      this.closeAll(next)
+      this.set(next)
+      return
+    }
     if (picture) {
       // The page it shows: the computer's key for it, else the page shown now (its update names the page when it changed).
       const shown = pageIdentity(next.state ?? { ...(browserTabOf(event.tab) ? { tab: browserTabOf(event.tab)! } : {}), ...(text(event.tabId) ? { tabId: event.tabId as string } : {}) })
@@ -1146,6 +1235,11 @@ export class ThreadBrowserWatch implements BrowserWatch {
     this.chosen = undefined
     this.streamTab = undefined
     this.pageAt = 0
+    this.dead.tabs.clear()
+    this.dead.keys.clear()
+    this.closedNow = false
+    this.awaitListing.clear()
+    this.tabsAt = 0
     this.lastAnswer = undefined
     this.pageTabs.clear()
     // Every loss, a refusal too, is told: control held through it is gone.
