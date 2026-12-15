@@ -37,12 +37,13 @@ function phone(mode = 'zero') {
     return stop
   })
   const identify = vi.fn(async () => current)
+  const submit = port['groups.create']
   const create = vi.spyOn(port, 'groups.create')
   const request = vi.spyOn(session, 'request')
   if (mode === 'channels only') session.creation = undefined
   vi.mocked(nativeGroups).mockReturnValue({ listen, session: identify })
   return {
-    session, port, create, request, identify, listen, stop,
+    session, port, submit, create, request, identify, listen, stop,
     change() { act(changed) },
     availability(value: boolean) { act(() => writable(value)) },
     replace(next?: Session) { current = next; act(reset) },
@@ -168,6 +169,157 @@ it('retains the submitted operation across Back and checks it only on request', 
   expect(create).toHaveBeenCalledOnce()
   expect(status).toHaveBeenCalledExactlyOnceWith({ operationId: create.mock.calls[0][0].opId })
   expect(listen).toHaveBeenCalledOnce()
+})
+
+async function linkedCreation(reply: 'held' | 'lost', withAgent = false) {
+  const sample = phone(withAgent ? 'agents' : 'signin')
+  const { create, submit, port } = sample
+  if (withAgent) vi.spyOn(port, 'groups.prepare').mockResolvedValueOnce({ state: 'sign_in' })
+  const lookup = port['groups.status']
+  const status = vi.spyOn(port, 'groups.status')
+  const plus = createFakePlus()
+  const connection = createFakeConnection({ signedIn: false, latencyMs: 0 })
+  const computers = vi.spyOn(connection, 'listComputers')
+  let approve!: () => void
+  const approval = new Promise<void>(resolve => { approve = resolve })
+  vi.spyOn(port, 'groups.confirm').mockImplementationOnce(async () => {
+    await approval
+    return { state: 'ready' as const }
+  })
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  create.mockImplementationOnce(async input => {
+    const receipt = await submit(input)
+    if (reply === 'lost') throw { code: 'timeout' }
+    await held
+    return receipt
+  })
+
+  const { unmount } = render(<App connection={connection} plus={plus} />)
+  await open()
+  if (withAgent) fireEvent.click(screen.getByRole('switch', { name: 'Notes' }))
+  click('Create Group')
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue in browser' }))
+  await act(async () => {
+    await plus.linkStart()
+    plus.finish('approved')
+  })
+  expect(computers).not.toHaveBeenCalled()
+  expect(create).not.toHaveBeenCalled()
+  await act(async () => { approve() })
+  expect(create).toHaveBeenCalledOnce()
+  expect(create.mock.calls[0][0].target).toBe('hosted')
+  if (reply === 'held') expect(button('Check status')).toBeDisabled()
+  else expect(button('Check status')).toBeEnabled()
+  click('Close')
+  expect(computers).not.toHaveBeenCalled()
+  return { ...sample, status, release, lookup, computers, unmount, plus }
+}
+
+it.each(['lost', 'held'] as const)('recovers a %s hosted reply in Home only after an explicit check', async reply => {
+  if (reply === 'held') localStorage.setItem('mousse.sidebar.tab', 'chats')
+  const { create, status, release, lookup, identify, session, port, listen, stop } = await linkedCreation(reply)
+  const check = vi.fn(lookup)
+  identify.mockResolvedValue({ ...session, creation: { port: { ...port, 'groups.status': check } } })
+  click('Back to start')
+  const bots = await screen.findByRole('tab', { name: 'Bots' })
+  expect(bots).toHaveAttribute('aria-selected', String(reply === 'held'))
+  if (reply === 'lost') fireEvent.click(bots)
+  await waitFor(() => expect(button('Check Group status')).toBeEnabled())
+  expect(listen).toHaveBeenCalledTimes(2)
+  expect(stop.mock.invocationCallOrder[0]).toBeLessThan(listen.mock.invocationCallOrder[1])
+  expect(identify).toHaveBeenCalledTimes(2)
+  await act(async () => { release() })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByText('New Group')).toBeNull()
+  click('Check Group status')
+  expect(screen.getByRole('dialog')).toHaveTextContent('Studio')
+  expect(check).not.toHaveBeenCalled()
+  click('Check status')
+  await screen.findByText('Everyone in this Group')
+  expect(screen.getByLabelText('Open #general')).toHaveAttribute('aria-current', 'true')
+  expect(create).toHaveBeenCalledOnce()
+  expect(status).not.toHaveBeenCalled()
+  expect(check).toHaveBeenCalledExactlyOnceWith({ operationId: create.mock.calls[0][0].opId })
+})
+
+it('reuses the immutable hosted submission only if the status check explicitly requests a retry', async () => {
+  localStorage.setItem('mousse.sidebar.tab', 'chats')
+  const { status, create } = await linkedCreation('lost')
+  const original = create.mock.calls[0][0]
+  expect(Object.isFrozen(original)).toBe(true)
+  status.mockResolvedValueOnce({ state: 'retry' })
+  click('Back to start')
+  await waitFor(() => expect(button('Check Group status')).toBeEnabled())
+  click('Check Group status')
+  expect(create).toHaveBeenCalledOnce()
+  click('Check status')
+  await screen.findByText('Everyone in this Group')
+  expect(status).toHaveBeenCalledExactlyOnceWith({ operationId: original.opId })
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create.mock.calls[1][0]).toBe(original)
+})
+
+it('keeps a completed agent decision when final verification is interrupted before Home', async () => {
+  localStorage.setItem('mousse.sidebar.tab', 'chats')
+  const { request, port, create } = await linkedCreation('lost', true)
+  click('Check Group status')
+  click('Check status')
+  await screen.findByText('Add agents to your Group?')
+  request.mockRejectedValueOnce({ code: 'offline' })
+  click('Add agents')
+  await screen.findByText(/Your Group is not available yet/)
+  click('Close')
+  click('Back to start')
+  await waitFor(() => expect(button('Check Group status')).toBeEnabled())
+  click('Check Group status')
+  click('Check status')
+  await screen.findByText('Everyone in this Group')
+  expect(create).toHaveBeenCalledOnce()
+  expect(port['groups.confirm']).toHaveBeenCalledTimes(2)
+  expect(port['groups.confirm']).toHaveBeenLastCalledWith({ operationId: create.mock.calls[0][0].opId, decision: 'add_agents' })
+})
+
+it('observes a reset before Threads gets its computers, without reading Groups early', async () => {
+  const { session, computers, listen, identify, request, replace, status } = await linkedCreation('lost')
+  let finish!: () => void
+  const waiting = new Promise<void>(resolve => { finish = resolve })
+  computers.mockImplementationOnce(async () => { await waiting; return [] })
+  click('Back to start')
+  await waitFor(() => expect(listen).toHaveBeenCalledTimes(2))
+  replace(session)
+  expect(identify).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledExactlyOnceWith('groups.list', {})
+  await act(async () => { finish() })
+  fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
+  await waitFor(() => expect(button('New Group')).toBeEnabled())
+  expect(status).not.toHaveBeenCalled()
+})
+
+it.each(['profile', 'session', 'identity', 'source', 'reset', 'remount'])('drops a pending creation on %s change at Home', async change => {
+  localStorage.setItem('mousse.sidebar.tab', 'chats')
+  const { session, identify, status, create, replace, port, listen, unmount, plus } = await linkedCreation('lost')
+  const next = {
+    ...session,
+    ...(change === 'profile' && { profileId: 'new' }),
+    ...(change === 'session' && { sessionId: 'new' }),
+    ...(change === 'identity' && { creation: { port: { ...port, displayName: 'Other' } } }),
+  }
+  identify.mockResolvedValue(next)
+  if (change === 'source') vi.mocked(nativeGroups).mockReturnValue({ session: identify, listen })
+  click('Back to start')
+  if (change === 'reset' || change === 'remount') {
+    await waitFor(() => expect(button('Check Group status')).toBeEnabled())
+    if (change === 'reset') replace(session)
+    else {
+      unmount()
+      renderApp({ plus })
+    }
+  }
+  await waitFor(() => expect(button('New Group')).toBeEnabled())
+  expect(screen.queryByText('Check Group status')).toBeNull()
+  expect(status).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledOnce()
 })
 
 it('respects offline authority without reading a hidden directory or enabling creation prematurely', async () => {
