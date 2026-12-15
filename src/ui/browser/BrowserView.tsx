@@ -473,6 +473,8 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const switching = Boolean(tabs?.pending)
   const inputReady = !pip && !switching && Boolean(shown) && !otherPage && !canvasHidden && pictureTakesInput(shown, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
+  // The agent's ask is said on its own page only: one that names another tab waits there (the tab strip marks it).
+  const shownAsk = state.ask ? (state.ask.tabId === state.tabId ? state.asks : undefined) : state.asks
   // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
   const controller = control?.control
   useEffect(() => controller?.setInputReady(inputReady), [controller, inputReady])
@@ -547,7 +549,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           {viewOnly && <p className="m-pr__meta m-browser__note">{viewOnly}</p>}
           {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta m-browser__note">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
           {control && <BrowserControlChip handle={control} />}
-          {state.asks && <Notice tone="info">{`The agent needs a person: ${state.asks}`}{control && <AskTakeControl handle={control} />}</Notice>}
+          {shownAsk && <Notice tone="info">{`The agent needs a person: ${shownAsk}`}{control && <AskTakeControl handle={control} />}</Notice>}
           {state.dialog && !held && !closeAsks && <p className="m-pr__meta m-browser__note">{controller ? 'The page shows a dialog. Take control to answer it.' : 'The page shows a dialog. It’s answered in Mousse on the computer.'}</p>}
           {state.problem && <Notice tone="info">{state.problem}</Notice>}
           {state.chooser && <p className="m-pr__meta m-browser__note" role="status">{chooserText(state.chooser)}</p>}

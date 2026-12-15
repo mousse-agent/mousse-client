@@ -799,12 +799,13 @@ describe('asks for a person and a deliberate Resume', () => {
     watch.stop()
   })
 
-  it('never puts the page before’s ask on a page this view just showed', async () => {
+  it('never takes the page before’s ask as the one of a page this view just showed: it keeps naming its own tab', async () => {
     const { watch, handlers, seen } = watched(view())
     await Promise.resolve()
     watch.adopt(browserStateOf(view({ tabId: 't2', tab: { url: T2.url, title: 'B', pageKey: 'k2' }, ask: undefined, asks: undefined })), watch.mark())
     handlers().update({ ask: { tabId: 't1', requestId: 'r1' }, asks: 'Sign in' })
-    expect([seen.at(-1)!.state!.tabId, seen.at(-1)!.state!.ask]).toEqual(['t2', undefined])
+    // Shown on t2; the ask names t1, so neither its line nor Resume is offered on t2.
+    expect([seen.at(-1)!.state!.tabId, seen.at(-1)!.state!.ask?.tabId]).toEqual(['t2', 't1'])
     watch.stop()
   })
 
@@ -903,5 +904,41 @@ describe('BrowserControl.resume', () => {
     await new Promise((done) => setTimeout(done, 0))
     expect(await made.resume('r1', call)).toBe(false)
     expect(call).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('an ask told before the stream names the tab it is on', () => {
+  const ops = ['show', 'new', 'close']
+  const T1 = { id: 'tab_1', url: 'https://example.test/tab_1', title: 'Page tab_1' }
+  const T2 = { id: 'tab_2', url: 'https://example.test/tab_2', title: 'Page tab_2' }
+  const ASKS = [{ requestId: 'ask_2', tabId: 'tab_2', reason: 'Check the form' }, { requestId: 'ask_1', tabId: 'tab_1', reason: 'Check the form' }]
+  const view = { open: true, control: 'bot', tabOperations: ops, tabs: [T1, T2], tabId: 'tab_1', tab: { url: T1.url, title: T1.title, pageKey: 'k1' }, hostAsks: [ASKS[0]] }
+  const told = { hostAsks: ASKS.slice(0, 1), ask: { tabId: 'tab_2', requestId: 'ask_2' }, asks: 'Check the form' }
+  const named = { tabId: 'tab_2', tab: { url: T2.url, title: T2.title, pageKey: 'k2' } }
+  const pic = { bytes: new Uint8Array([2]), type: 'image/jpeg', width: 400, height: 300, at: 2, id: 2, pageKey: 'k2', viewport: { width: 400, height: 300 } }
+  const askOf = (l: LiveBrowser) => [l.state!.tabId, l.state!.ask?.requestId ?? null, l.state!.asks ?? null]
+
+  for (const how of ['the agent moved the view', 'this phone showed it'] as const) {
+    for (const order of ['ask, then tab', 'tab, then ask', 'one event'] as const) {
+      it(`keeps the ask of tab_2 (${how}; ${order})`, async () => {
+        const { watch, handlers, seen } = watched(view)
+        await Promise.resolve()
+        if (how === 'this phone showed it') watch.adopt(browserStateOf({ ...view, tabId: 'tab_2', tab: named.tab }), watch.mark())
+        if (order === 'ask, then tab') { handlers().update(told); handlers().update(named, pic) }
+        if (order === 'tab, then ask') { handlers().update(named, pic); handlers().update(told) }
+        if (order === 'one event') handlers().update({ ...told, ...named }, pic)
+        expect(askOf(seen.at(-1)!)).toEqual(['tab_2', 'ask_2', 'Check the form'])
+        watch.stop()
+      })
+    }
+  }
+
+  it('drops the ask with the last close', async () => {
+    const { watch, handlers, seen } = watched(view)
+    await Promise.resolve()
+    handlers().update(told)
+    handlers().update({ tabs: [], tabOperations: ops })
+    expect([seen.at(-1)!.state!.ask, seen.at(-1)!.state!.asks, seen.at(-1)!.state!.hostAsks]).toEqual([undefined, undefined, []])
+    watch.stop()
   })
 })

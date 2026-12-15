@@ -842,7 +842,10 @@ const PAGE_STATE = PAGE_FIELDS
 function withoutTabBound(event: Record<string, unknown>): Record<string, unknown> {
   if (!PAGE_FIELDS.some((key) => key in event)) return event
   const rest = { ...event }
-  for (const key of PAGE_FIELDS) delete rest[key]
+  // An ask names its own tab (`ask.tabId`): it is never another page's news, and its reason goes with it. It is shown
+  // only on its page (`ask.tabId` is the shown tab), and goes with a close or `ask: null`.
+  const named = askRefOf(event.ask) !== undefined || event.ask === null
+  for (const key of PAGE_FIELDS) if (!(named && (key === 'ask' || key === 'asks'))) delete rest[key]
   return rest
 }
 

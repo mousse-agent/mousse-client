@@ -1017,4 +1017,70 @@ describe('the Browser screen’s tab picker', () => {
       await waitFor(() => expect(fake.holds.at(-1)).toMatchObject({ op: 'release' }))
     })
   })
+
+  describe('an ask told before the stream names its tab (real watch, mounted)', () => {
+    const ops = ['show', 'new', 'close']
+    const T1 = { id: 'tab_1', url: 'https://example.test/tab_1', title: 'Page one' }
+    const T2 = { id: 'tab_2', url: 'https://example.test/tab_2', title: 'Page two' }
+    const ASK2 = { requestId: 'ask_2', tabId: 'tab_2', reason: 'Check the form' }
+    const base = { open: true, control: 'owner', holder: 'this-view', tabOperations: ops, tabs: [T1, T2], tabId: 'tab_1', tab: { url: T1.url, title: T1.title, pageKey: 'k1' }, hostAsks: [ASK2] }
+    const told = { hostAsks: [ASK2], ask: { tabId: 'tab_2', requestId: 'ask_2' }, asks: 'Check the form' }
+    const named = { tabId: 'tab_2', tab: { url: T2.url, title: T2.title, pageKey: 'k2' } }
+    const pic = (key: string, n: number) => ({ bytes: new Uint8Array([n]), type: 'image/jpeg', width: 400, height: 300, at: n, id: n, pageKey: key, viewport: { width: 400, height: 300 } })
+    function mounted() {
+      let handlers: ThreadViewHandlers | undefined
+      const replies: Array<(answer: BrowserTabAnswer) => void> = []
+      const panels: BrowserSource = {
+        browser: async () => browserStateOf(base),
+        watchBrowser: (id, need, listener) => new ThreadBrowserWatch(id, need, listener, (_t, _w, h) => {
+          handlers = h
+          return { watch: async () => { h.answer(base) }, close: () => undefined } as never
+        }),
+        browserControl: async () => true,
+        browserFocusChecks: async () => true,
+        holdBrowser: async (_id, _view, request) => (request.op === 'take' ? { hold: { id: 'h1', lastSeq: 0 } } : {}),
+        sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
+        answersClosePrompts: true,
+        browserAccess: async () => 'use',
+        browserTabs: async () => true,
+        tabBrowser: () => new Promise<BrowserTabAnswer>((resolve) => replies.push(resolve)),
+        browserResume: async () => true,
+        resumeBrowser: async () => ({ state: browserStateOf(base) }),
+      }
+      mount(panels)
+      return { update: (e: Record<string, unknown>, p?: ReturnType<typeof pic>) => act(() => handlers!.update(e, p)), ready: () => waitFor(() => expect(handlers).toBeDefined()), replies }
+    }
+    const resumeButton = () => screen.queryByRole('button', { name: 'Resume: let the agent go on from here' })
+    const askLine = () => screen.queryByText(/The agent needs a person/)
+
+    it('says an ask of another page only on that page’s tab, not as the shown page’s, and counts it there', async () => {
+      const s = mounted()
+      await s.ready()
+      s.update({}, pic('k1', 1))
+      fireEvent.click((await screen.findAllByRole('button', { name: 'Take control' }))[0]!)
+      await screen.findByRole('button', { name: 'Hand back' })
+      s.update(told)
+      expect(askLine()).toBeNull()
+      expect(resumeButton()).toBeNull()
+      expect(within(tabs()).getByRole('button', { name: 'Show Page two, the agent needs you' })).toBeInTheDocument()
+    })
+
+    it('shows the ask and Resume on the page this phone showed when the ask comes before the stream names it', async () => {
+      const s = mounted()
+      await s.ready()
+      s.update({}, pic('k1', 1))
+      fireEvent.click((await screen.findAllByRole('button', { name: 'Take control' }))[0]!)
+      await screen.findByRole('button', { name: 'Hand back' })
+      fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Page two, the agent needs you' }))
+      await act(async () => s.replies[0]!({ state: browserStateOf({ ...base, ...named }) }))
+      s.update(told)
+      s.update(named, pic('k2', 2))
+      expect(await screen.findByText('The agent needs a person: Check the form')).toBeInTheDocument()
+      expect(resumeButton()).not.toBeNull()
+      // The last close clears it.
+      s.update({ tabs: [], tabOperations: ops })
+      expect(askLine()).toBeNull()
+      expect(resumeButton()).toBeNull()
+    })
+  })
 })
