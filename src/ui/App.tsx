@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
+import { NO_ENGINE_MESSAGE } from '../connection/noEngine'
 import type { MousseConnection } from '../connection/types'
-import { ConnectionProvider, useAccount, useConnection, type ConnectionProviderProps } from './hooks/connection'
+import { ConnectionProvider, useConnection } from './hooks/connection'
 import { PlusProvider, usePlus } from './hooks/plus'
 import type { PlusApi } from '../plus/plusApi'
 import { AppearanceProvider } from './hooks/useAppearance'
@@ -10,7 +11,6 @@ import { RouterProvider, useRouter, type Route } from './state/router'
 import { useIsWide } from './hooks/useMediaQuery'
 import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
 import { useOverscrollStretch } from './lib/overscroll'
-import { SignInScreen } from './screens/SignInScreen'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
@@ -88,8 +88,8 @@ function RouteScreen({ route }: { route: Route }) {
 
 /**
  * The first screen until there is somewhere to go: Mousse Plus sign-in, with pairing a computer by a code as the other
- * way in. A phone signed in to Plus or with a paired computer goes straight in. Builds without the engine (iOS for now)
- * keep the Mousse ID sign-in.
+ * way in. A phone signed in to Plus or with a paired computer goes straight in. A build without the engine (iOS for
+ * now) says it can't reach a computer.
  */
 /** Settings › Sign in with Mousse Plus: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
 function PlusSignInRoute({ onClose }: { onClose(): void }) {
@@ -105,7 +105,6 @@ function PlusSignInRoute({ onClose }: { onClose(): void }) {
 
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const connection = useConnection()
-  const account = useAccount()
   const plus = usePlus()
   const [entered, setEntered] = useState(false)
   // A sign-in under way keeps its screen up, through "Linked to …", until Continue.
@@ -128,48 +127,43 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const engine = isEngineConnection(connection)
   const plusApi = plus.status === null ? undefined : plus.api
 
-  if (engine || plusApi) {
-    const paired = (engine && connection.hasPairedComputers()) || account.status === 'signed-in'
-    if (entered || paired || (linked && !signingIn)) return app
-    // The engine's Plus status is a quick local read: nothing flashes before it.
-    if (plusApi && plus.status === undefined) return <main className="m-screen" aria-busy="true" />
-    if (plusApi && !pairing) {
-      return (
-        <PlusSignInScreen
-          api={plusApi}
-          status={plus.status}
-          onBusy={setSigningIn}
-          onPair={engine ? () => setPairing(true) : undefined}
-          onDone={() => {
-            // The shared status is read again too: Settings shows the account even if no event came.
-            void plus.refresh()
-            setSigningIn(false)
-            setEntered(true)
-          }}
-        />
-      )
-    }
-    if (engine) {
-      return (
-        <PairComputerScreen
-          connection={connection}
-          onPaired={() => setEntered(true)}
-          onClose={plusApi ? () => setPairing(false) : undefined}
-        />
-      )
-    }
+  if (entered || connection.hasPairedComputers() || (linked && !signingIn)) return app
+  // The engine's Plus status is a quick local read: nothing flashes before it.
+  if (plusApi && plus.status === undefined) return <main className="m-screen" aria-busy="true" />
+  if (plusApi && !pairing) {
+    return (
+      <PlusSignInScreen
+        api={plusApi}
+        status={plus.status}
+        onBusy={setSigningIn}
+        onPair={engine ? () => setPairing(true) : undefined}
+        onDone={() => {
+          // The shared status is read again too: Settings shows the account even if no event came.
+          void plus.refresh()
+          setSigningIn(false)
+          setEntered(true)
+        }}
+      />
+    )
+  }
+  if (engine) {
+    return (
+      <PairComputerScreen
+        connection={connection}
+        onPaired={() => setEntered(true)}
+        onClose={plusApi ? () => setPairing(false) : undefined}
+      />
+    )
   }
 
-  if (account.status !== 'signed-in') return <SignInScreen />
-  return app
+  // No engine and no Mousse Plus (only a build that can't reach a computer gets here): nothing to sign in to.
+  return <main className="m-screen m-pair"><p className="m-muted">{NO_ENGINE_MESSAGE}</p></main>
 }
 
 export interface AppProps {
   connection: MousseConnection
   /** Start somewhere other than the thread list (tests and screenshots). */
   initialRoutes?: Route[]
-  /** Tests tune the waits of joining the computers on its own. */
-  joinOptions?: ConnectionProviderProps['joinOptions']
   /** Mousse Plus calls; the engine's own by default. The demo build and tests pass a fake. */
   plus?: PlusApi
 }
@@ -183,14 +177,14 @@ function useWideMarker(): void {
   }, [wide])
 }
 
-export function App({ connection, initialRoutes, joinOptions, plus }: AppProps) {
+export function App({ connection, initialRoutes, plus }: AppProps) {
   // Android's stretch at the ends of the lists (iOS bounces them itself).
   useOverscrollStretch()
   // A phone turned sideways keeps one pane: the styles follow the same rule as the screens.
   useWideMarker()
   return (
     <AppearanceProvider>
-      <ConnectionProvider connection={connection} joinOptions={joinOptions}>
+      <ConnectionProvider connection={connection}>
         <PlusProvider api={plus ?? (isEngineConnection(connection) ? connection.plus : undefined)}>
           <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
         </PlusProvider>

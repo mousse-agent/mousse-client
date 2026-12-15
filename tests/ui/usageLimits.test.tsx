@@ -387,23 +387,6 @@ describe('Usage tab: access and links', () => {
     expect(within(screen.getByRole('article', { name })).getByText(/^A \(offline\)/)).toBeInTheDocument()
   })
 
-  it('forgets every reading when the phone signs out, so the same account signing in again starts empty', async () => {
-    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
-    const state = connection.account()
-    const account = state.status === 'signed-in' ? state.account.id : ''
-    const store = new UsageStore(20)
-    await store.read([computer('a', 'A', { limits: limitsApi(() => answer([claude(1, 70)])) })], { now: () => NOW })
-    forgetUsage(store, account)
-    const offline = <UsageTab account={account} refresh={0} computers={[computer('a', 'A', { offline: true })]} />
-    const before = render(offline)
-    expect(screen.getByRole('article', { name: 'Claude, sam@example.com' })).toBeInTheDocument()
-    before.unmount()
-    render(<ConnectionProvider connection={connection}><span /></ConnectionProvider>)
-    await act(() => connection.signOut())
-    render(offline)
-    expect(screen.queryByRole('article')).toBeNull()
-  })
-
   it('keeps the earlier reading when the link drops in the middle of a read', async () => {
     let drop = false
     const limits = limitsApi(() => (drop ? new NetError('route_unreachable', 'link lost') : answer([claude(1, 70)])))

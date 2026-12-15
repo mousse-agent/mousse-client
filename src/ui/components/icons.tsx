@@ -204,7 +204,7 @@ export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
 export const Keyboard = /* @__PURE__ */ createIcon('Keyboard', KeyboardIcon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)
-/** An account: the person in a circle (the desktop's Mousse ID avatar and sign-in). */
+/** An account: the person in a circle (the Settings account heading). */
 export const UserCircle = /* @__PURE__ */ createIcon('UserCircle', UserCircleIcon)
 export const Wrench = /* @__PURE__ */ createIcon('Wrench', Wrench01Icon)
 export const X = /* @__PURE__ */ createIcon('X', Cancel01Icon)

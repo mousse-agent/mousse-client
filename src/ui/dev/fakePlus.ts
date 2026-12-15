@@ -1,5 +1,5 @@
 // A Mousse Plus that answers in memory, for the demo build and tests (src/plus/plusApi.ts):
-//   ?plus                      the first screen signs in with Mousse Plus
+//   ?plus                      the first screen signs in with Mousse Plus (also without ?signedIn)
 //   &plusApproveMs=3000        the sign-in is approved that long after it starts
 //   &plusLinked                already signed in (Settings shows the account card)
 //   &plusOld                   an older Plus with no return to the app (the typed code)
@@ -116,7 +116,8 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
 /** The demo's fake Plus from the page's query, or undefined without `?plus`. */
 export function fakePlusFromQuery(search: string): FakePlus | undefined {
   const query = new URLSearchParams(search)
-  if (!query.has('plus') && !query.has('plusLinked')) return undefined
+  // A demo that starts outside the app (no ?signedIn) starts on Mousse Plus sign-in: there is no other way in.
+  if (!query.has('plus') && !query.has('plusLinked') && query.has('signedIn')) return undefined
   const approve = Number(query.get('plusApproveMs'))
   return createFakePlus({
     linked: query.has('plusLinked'),

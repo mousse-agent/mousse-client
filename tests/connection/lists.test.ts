@@ -432,7 +432,7 @@ describe('computer store', () => {
       store.subscribe(() => states.push(`${store.view().link}:${store.view().error ?? ''}`))
       await vi.advanceTimersByTimeAsync(0)
       sessions[0].push(lists('First'))
-      // Mousse ID deploys and its relay restarts: the socket closes with 1006.
+      // The relay restarts: the socket closes with 1006.
       down = true
       sessions[0].close('lost', 'The relay closed the connection (code 1006).')
       expect(store.view()).toMatchObject({ link: 'connecting', listsState: 'saved', lists: { threads: [{ title: 'First' }] } })
@@ -457,7 +457,7 @@ describe('computer store', () => {
     }
   })
 
-  it('waits at least a minute after Mousse ID refuses a connection for the account\'s budget', async () => {
+  it('waits at least a minute after the relay refuses a connection for the account\'s budget', async () => {
     vi.useFakeTimers()
     try {
       let attempts = 0

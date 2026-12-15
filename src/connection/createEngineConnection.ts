@@ -49,7 +49,6 @@ export class ForegroundGate {
 
 export interface CreateEngineConnectionOptions {
   plugin: MousseNetPluginInterface
-  legacyConnection?: MousseConnection
   deviceName?: string
   webSocketFactory?: PipeSocketFactory
   connectWaitMs?: number
@@ -121,12 +120,12 @@ export function waitForPeerConnection(
 
 /**
  * Starts the native mousse-net engine and connects the loopback binary WebSocket.
- * Throws if the native engine library isn't bundled in this build (caller can fall back to legacy).
+ * Throws if the native engine library isn't bundled in this build.
  */
 export async function createNativeEngineConnection(
   options: CreateEngineConnectionOptions,
 ): Promise<EngineMousseConnection> {
-  const { plugin, legacyConnection, deviceName = 'Phone', webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
+  const { plugin, deviceName = 'Phone', webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
   const about = options.about ?? { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
   let pipe: LoopbackPipeClient | undefined
   let pipeConnecting: Promise<LoopbackPipeClient> | undefined
@@ -163,7 +162,6 @@ export async function createNativeEngineConnection(
   const connection = new EngineMousseConnection({
     plugin,
     openSessionLink,
-    legacyConnection,
     deviceName,
     forgotten: (identity) => appComputerPins().forget(identity),
   })

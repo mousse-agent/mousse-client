@@ -5,7 +5,7 @@ import { RECONNECTING_HINT_MS, type ComputerView } from '../../connection/comput
 import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
-import { useAccount, useAutoJoin, useComputer, useComputers, useComputerViews, useConnection, useConnectionContext, useSpeech } from '../hooks/connection'
+import { useComputer, useComputers, useComputerViews, useConnection, useConnectionContext, useSpeech } from '../hooks/connection'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter, type BotPageTab, type BotPanel, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
@@ -63,7 +63,7 @@ const NewBotSheet = lazy(() => import('../bots/NewBotSheet').then((module) => ({
 /** How often the home screen reads the account's computers again, to notice one coming online. */
 export const COMPUTERS_REFRESH_MS = 30_000
 
-/** A computer that cannot be reached right now: Mousse ID says it is offline, or the link failed. */
+/** A computer that cannot be reached right now: it is offline, or the link failed. */
 function isOffline(computer: Computer, view: ComputerView | undefined): boolean {
   return !computer.online || view?.link === 'error' || view?.link === 'closed'
 }
@@ -73,22 +73,6 @@ function lostMessage(name: string, view: ComputerView): string {
   if (view.link === 'error') return view.error ?? `Could not connect to ${name}.`
   if (view.link === 'open' && view.listsState === 'error') return `Could not load threads from ${name}: ${view.error ?? 'unknown error'}`
   return view.error ? `Lost the connection to ${name}: ${view.error}` : `Lost the connection to ${name}.`
-}
-
-/** The one quiet line about adding this phone to the account's computers. */
-function JoinLine() {
-  const join = useAutoJoin()
-  let text: string | undefined
-  if (join.state === 'joining') text = join.slow ? `Open Mousse on ${join.computer} to finish adding this phone.` : 'Adding this phone to your computers…'
-  else if (join.state === 'waiting') text = `Open Mousse on ${join.computer} to finish adding this phone.`
-  else if (join.state === 'removed') text = `${join.computer ?? 'Your computers'} removed this phone. Add it again in Settings.`
-  if (!text) return null
-  return (
-    <div className="m-sb-banner" role="status">
-      {join.state === 'joining' && !join.slow && <Spinner size={14} />}
-      <span>{text}</span>
-    </div>
-  )
 }
 
 /** The thread shown, with its page open at `panel` (ThreadPanels.tsx); in Files, at the folder `path` or the `file`. */
@@ -107,7 +91,6 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const wide = useIsWide()
   const computers = useComputers()
   const connection = useConnection()
-  const join = useAutoJoin()
   const [tab, setTab] = useState<SidebarTab>(savedTab)
   // A tab switched slides its list in from the side of that tab in the bar; Threads and Projects (one tab) crossfade.
   const listView = useRef<HTMLDivElement>(null)
@@ -128,7 +111,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
 
   const enrolled = useMemo(() => threadComputers(computers.data ?? []), [computers.data])
   const byNode = useMemo(() => new Map(enrolled.map((computer) => [computer.nodeId, computer])), [enrolled])
-  // Computers Mousse ID reports online connect and stay connected; the others show their saved lists.
+  // Computers reported online connect and stay connected; the others show their saved lists.
   const entries = useMemo(() => enrolled.map((computer) => ({ nodeId: computer.nodeId, connect: computer.online })), [enrolled])
   const views = useComputerViews(entries)
   const reload = computers.reload
@@ -144,12 +127,6 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   useEffect(() => {
     if (troubled) reload()
   }, [troubled, reload])
-  // A computer that removed this phone may mean all of them did: ask Mousse ID again.
-  const removedAny = [...views.values()].some((view) => view.link === 'removed')
-  const checkJoin = join.check
-  useEffect(() => {
-    if (removedAny) checkJoin()
-  }, [removedAny, checkJoin])
 
   const sources = useMemo(
     () => enrolled.flatMap((computer) => {
@@ -260,8 +237,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const [usageRead, setUsageRead] = useState(0)
   // A computer counts as connected only once its open session has listed, so an offline or still-loading computer
   // keeps its readings rather than losing them. One with no bots is read all the same.
-  const accountState = useAccount()
-  const usageAccount = accountState.status === 'signed-in' ? accountState.account.id : ''
+  const usageAccount = ''
   // A computer that removed this phone leaves the tab at once, with everything it told, before the inventory catches up.
   const usageComputers = useMemo((): UsageComputer[] => enrolled.filter((computer) => views.get(computer.nodeId)?.link !== 'removed').map((computer) => {
     const view = views.get(computer.nodeId)
@@ -297,7 +273,6 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
 
   const banner = (
     <>
-      <JoinLine />
       {enrolled.map((computer) => {
         const view = views.get(computer.nodeId)
         if (!view?.lists || view.link === 'removed') return null
@@ -360,10 +335,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     const anyComputer = computers.data.some((computer) => computer.kind === 'computer')
     list = (
       <>
-        <JoinLine />
-        {anyComputer || join.state === 'joining' || join.state === 'waiting'
-          ? <EmptyState title="Your threads will show here" body="They appear once this phone is added to your computers." />
-          : <EmptyState title="No computers yet" body="Open Mousse on your computer and sign in with the same Mousse ID." />}
+        {anyComputer
+          ? <EmptyState title="Your threads will show here" body="They appear once this phone can open your computers." />
+          : <EmptyState title="No computers yet" body="Pair a computer in Settings, and its threads show here." />}
       </>
     )
   } else {
@@ -382,8 +356,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     })
     list = (
       <>
-        <JoinLine />
-        {failed.map(({ computer, view }) => (
+          {failed.map(({ computer, view }) => (
           <div key={computer.nodeId} className="m-form">
             <Notice>{lostMessage(computer.name, view)}</Notice>
             <RetryButton nodeId={computer.nodeId} />
