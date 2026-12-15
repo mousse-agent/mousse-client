@@ -9,6 +9,9 @@ import { useComputer, useComputers, useComputerViews, useConnection, useConnecti
 import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter, type BotPageTab, type BotPanel, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
+import { usePlus } from '../hooks/plus'
+import { isEngineConnection } from '../../connection/createEngineConnection'
+import { AccountComputerList } from './AccountComputersScreen'
 import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ChevronLeft, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
@@ -91,6 +94,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const wide = useIsWide()
   const computers = useComputers()
   const connection = useConnection()
+  const plus = usePlus()
   const [tab, setTab] = useState<SidebarTab>(savedTab)
   // A tab switched slides its list in from the side of that tab in the bar; Threads and Projects (one tab) crossfade.
   const listView = useRef<HTMLDivElement>(null)
@@ -331,6 +335,19 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     list = computers.error
       ? <><Notice>{computers.error}</Notice><Button onClick={reload}>Try again</Button></>
       : <div className="m-loading"><Spinner label="Loading" /></div>
+  } else if (!enrolled.length && connection.accounts && plus.status?.linked) {
+    // Signed in to Mousse Plus with nothing to open yet: the account's computers, to connect to with no pairing.
+    list = (
+      <section className="m-home-computers" aria-labelledby="home-computers-title">
+        <h2 id="home-computers-title" className="m-home-computers__title">Your computers</h2>
+        <AccountComputerList
+          accounts={connection.accounts}
+          email={plus.status.linkedAccount}
+          onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
+          onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
+        />
+      </section>
+    )
   } else if (!enrolled.length) {
     const anyComputer = computers.data.some((computer) => computer.kind === 'computer')
     list = (

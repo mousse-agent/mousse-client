@@ -319,6 +319,7 @@ export function plusPlanText(status: Pick<PlusStatus, 'plan' | 'periodEndsAt'>, 
  */
 function PlusAccountSection({ status }: { status: PlusStatus }) {
   const plus = usePlus()
+  const connection = useConnection()
   const router = useRouter()
   const [signingOut, setSigningOut] = useState(false)
   const plan = status.linked ? plusPlanText(status) : undefined
@@ -354,6 +355,17 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
         testId="plus-account"
       />
       {plan && <SettingsRow title="Plan" control={<span className="m-set-row__value" data-testid="plus-plan">{plan}</span>} />}
+      {status.linked && connection.accounts && (
+        <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'computers' })} data-testid="plus-computers">
+          <span className="m-set-row__main">
+            <span className="m-set-row__text">
+              <span className="m-set-row__title">Your computers</span>
+              <span className="m-set-row__desc">Connect to your account’s computers, no pairing needed.</span>
+            </span>
+            <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
+          </span>
+        </button>
+      )}
       {/* The account shown is on the Plus it was linked through, not the address kept for the next sign-in. */}
       {status.linked && isHostedPlus(status.url) && (
         <button type="button" className="m-set-row m-set-row--link" onClick={() => void openLink(PLUS_DASHBOARD_URL)}>

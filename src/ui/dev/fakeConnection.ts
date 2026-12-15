@@ -1,6 +1,7 @@
 // A deterministic, in-memory MousseConnection for development, screenshots and
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
+import type { AccountComputersApi } from '../../connection/accountComputers'
 import { registerQuote } from '../lib/composerQuotes'
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
 import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
@@ -68,6 +69,8 @@ export interface FakeConnectionOptions {
   uploadMs?: number
   /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
+  /** The Plus account's computers (`fakeAccounts.ts`). */
+  accounts?: AccountComputersApi
 }
 
 /** Demo timestamps are relative to when the fake was created. */
@@ -312,7 +315,7 @@ export class FakeSession implements ComputerSession {
   /** What `projectBranches` answers; null as a computer without the call. */
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
-  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
+  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
@@ -824,10 +827,12 @@ export class FakeSession implements ComputerSession {
 export class FakeMousseConnection implements MousseConnection {
   private computers = initialComputers()
   private threadsByNode = new Map<string, ThreadSummary[]>()
-  private readonly opts: Required<Omit<FakeConnectionOptions, 'now'>>
+  private readonly opts: Required<Omit<FakeConnectionOptions, 'now' | 'accounts'>>
+  readonly accounts?: AccountComputersApi
 
   constructor(options: FakeConnectionOptions = {}) {
     BASE_TIME = options.now ?? Date.now()
+    if (options.accounts) this.accounts = options.accounts
     this.computers = initialComputers()
     this.opts = {
       signedIn: options.signedIn ?? false,

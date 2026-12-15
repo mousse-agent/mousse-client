@@ -25,6 +25,7 @@ use mousse_net_io::{
     store::{hex, write_atomic_checked},
     SystemClock,
 };
+use mousse_plus_client::account_client::AccountClient;
 use mousse_plus_client::{
     client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Returned, Settings,
 };
@@ -282,8 +283,12 @@ impl PlusKeyStore for FilePlusKeys {
 
 struct Opened {
     url: String,
+    dir: PathBuf,
     plus: Arc<Plus>,
     account: Arc<PhoneAccount>,
+    /// The client role of account trust (reaching the account's computers
+    /// with no pairing), opened on first use.
+    client: Mutex<Option<Arc<AccountClient>>>,
     pump: tokio::task::JoinHandle<()>,
 }
 
@@ -514,8 +519,10 @@ impl PhonePlus {
         account.start(runtime.handle());
         Ok(Opened {
             url: url.to_owned(),
+            dir,
             plus,
             account,
+            client: Mutex::new(None),
             pump,
         })
     }
@@ -646,6 +653,35 @@ impl PhonePlus {
         runtime.block_on(plus.unlink())?;
         account.signed_out();
         Ok(())
+    }
+
+    /// The account client of the open Plus URL, and that URL: what dialing
+    /// the account's computers takes. It syncs the account itself when a dial
+    /// needs it.
+    pub(crate) fn account_client(&self) -> Result<(Arc<AccountClient>, String), PlusFailure> {
+        self.current()?;
+        let opened = self.opened.lock().unwrap();
+        let opened = opened
+            .as_ref()
+            .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))?;
+        if !opened.plus.is_linked() {
+            return Err(PlusFailure::from(Failure::NotLinked));
+        }
+        let mut client = opened.client.lock().unwrap();
+        if let Some(client) = client.as_ref() {
+            return Ok((client.clone(), opened.url.clone()));
+        }
+        let agreement = opened.account.agreement_key()?;
+        let made = AccountClient::open(
+            opened.plus.clone(),
+            &opened.dir,
+            self.identity.signer(),
+            agreement,
+            Arc::new(SystemClock::new()),
+            mousse_net_io::Limits::DEFAULT,
+        );
+        *client = Some(made.clone());
+        Ok((made, opened.url.clone()))
     }
 
     /// The account of the open client, for reads: None when Plus is off or
