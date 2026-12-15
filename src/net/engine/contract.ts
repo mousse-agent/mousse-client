@@ -308,8 +308,9 @@ export interface MousseNetPluginInterface {
   plusStatus?(): Promise<PlusStatus>
   /**
    * Start a sign-in through the browser: open `browserUrl`. The browser comes back to
-   * `PLUS_RETURN_LINK`, whose code the native side hands to the engine (`plusReturn`); the result
-   * arrives as a `plusChanged` link event.
+   * `PLUS_RETURN_LINK`, whose code the native side hands to the engine (`plusReturn`; at most two
+   * returned codes count per sign-in, since any app can fire the link); the result arrives as a
+   * `plusChanged` link event.
    */
   plusLinkStart?(): Promise<PlusLinkStart>
   /** A code pasted from the sign-in page's Show code (either case, with or without the hyphen). */

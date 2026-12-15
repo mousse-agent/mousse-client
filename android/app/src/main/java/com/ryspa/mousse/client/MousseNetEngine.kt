@@ -1,6 +1,7 @@
 package com.ryspa.mousse.client
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -59,6 +60,24 @@ internal fun plusReturnCode(link: String?): String? {
         .map { it.substringAfter('=', "") }
     if (codes.size != 1 || codes[0].isEmpty() || codes[0].length > 16) return null
     return codes[0]
+}
+
+/**
+ * The code of a launch intent (its [action], [flags] and [link]) that brings Mousse Plus sign-in back, or null.
+ * A launch from Recents re-delivers the intent the activity was first started with, so it never carries a code.
+ */
+internal fun plusReturnCodeOf(action: String?, flags: Int, link: String?): String? {
+    if (action != Intent.ACTION_VIEW) return null
+    if (flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+    return plusReturnCode(link)
+}
+
+/**
+ * After a return link's code is taken: if the activity's [current] intent is still the one [taken] from, [replace]
+ * it, so a re-created activity (or a later restart from it) does not hand the code in again. A newer intent stays.
+ */
+internal fun <T : Any> forgetPlusReturn(current: T?, taken: T, replace: () -> Unit) {
+    if (current === taken) replace()
 }
 
 /**

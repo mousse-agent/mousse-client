@@ -49,14 +49,17 @@ class MousseNetPlugin : Plugin() {
      * the engine at once, before the page is ready, and the page hears how it went (`plusReturn`).
      */
     private fun takePlusReturn(intent: Intent) {
-        if (intent.action != Intent.ACTION_VIEW) return
-        val link = intent.dataString ?: return
-        val code = plusReturnCode(link) ?: return
-        if (!MousseNetEngine.takeReturn(link)) return
+        val link = intent.dataString
+        val code = plusReturnCodeOf(intent.action, intent.flags, link) ?: return
+        activity?.let { activity ->
+            forgetPlusReturn(activity.intent, intent) { activity.intent = Intent(Intent.ACTION_MAIN) }
+        }
+        if (link == null || !MousseNetEngine.takeReturn(link)) return
         val engine = MousseNetEngine.backend(context) ?: return
         MousseNetEngine.scope.launch {
             val error = try {
-                engine.call("plusLinkCode", JSONObject().put("code", code))
+                // Not plusLinkCode: any app can fire this link, so its codes are capped per sign-in.
+                engine.call("plusLinkReturned", JSONObject().put("code", code))
                 null
             } catch (error: CancellationException) {
                 throw error

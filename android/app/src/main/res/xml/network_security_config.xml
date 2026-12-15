@@ -16,7 +16,7 @@
          its own network_security_config.xml, but this app's config replaces it, so its list is copied here.
 
          Copied verbatim from org.rustls:rustls-platform-verifier 0.2.0 (res/xml/network_security_config.xml in the
-         AAR; mousse-net keeps it as crates/mousse-net-io/tests/data/rustls-platform-verifier-android-0.2.0-nsc.xml).
+         AAR; mousse-net main keeps it as crates/mousse-net-io/tests/data/rustls-platform-verifier-android-0.2.0-nsc.xml).
          It must stay in step with rustlsPlatformVerifierVersion in android/variables.gradle: copy it again on every
          bump (tests/androidNetworkSecurity.test.ts checks the version). -->
     <domain-config cleartextTrafficPermitted="true">

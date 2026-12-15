@@ -3,6 +3,7 @@ package com.ryspa.mousse.client;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
+import android.content.Intent;
 import org.junit.Test;
 
 /** The Mousse Plus return link (`com.ryspa.mousse:/plus/return?code=…`) and what the page hears about it. */
@@ -41,6 +42,31 @@ public class MousseNetPlusReturnTest {
         assertNull(MousseNetEngineKt.plusReturnError(null));
         assertEquals("code_rejected", MousseNetEngineKt.plusReturnError(new MousseNetFailure("code_rejected", "Plus did not accept that code")));
         assertEquals("local", MousseNetEngineKt.plusReturnError(new IllegalStateException("boom")));
+    }
+
+    @Test
+    public void onlyAViewLaunchThatIsNotFromRecentsGivesItsCode() {
+        String link = "com.ryspa.mousse:/plus/return?code=BCDFGHJK";
+        assertEquals("BCDFGHJK", MousseNetEngineKt.plusReturnCodeOf(Intent.ACTION_VIEW, 0, link));
+        assertEquals("BCDFGHJK", MousseNetEngineKt.plusReturnCodeOf(Intent.ACTION_VIEW, Intent.FLAG_ACTIVITY_NEW_TASK, link));
+        // A launch from Recents re-delivers the first intent: an old code is never handed in again.
+        assertNull(MousseNetEngineKt.plusReturnCodeOf(Intent.ACTION_VIEW, Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY, link));
+        assertNull(MousseNetEngineKt.plusReturnCodeOf(
+            Intent.ACTION_VIEW, Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY | Intent.FLAG_ACTIVITY_NEW_TASK, link));
+        assertNull(MousseNetEngineKt.plusReturnCodeOf(Intent.ACTION_MAIN, 0, link));
+        assertNull(MousseNetEngineKt.plusReturnCodeOf(null, 0, link));
+        assertNull(MousseNetEngineKt.plusReturnCodeOf(Intent.ACTION_VIEW, 0, "mousse://thread/abc"));
+    }
+
+    @Test
+    public void aTakenReturnIntentIsReplacedButANewerOneStays() {
+        Object taken = new Object();
+        int[] replaced = {0};
+        MousseNetEngineKt.forgetPlusReturn(taken, taken, () -> { replaced[0]++; return kotlin.Unit.INSTANCE; });
+        assertEquals(1, replaced[0]);
+        MousseNetEngineKt.forgetPlusReturn(new Object(), taken, () -> { replaced[0]++; return kotlin.Unit.INSTANCE; });
+        MousseNetEngineKt.forgetPlusReturn(null, taken, () -> { replaced[0]++; return kotlin.Unit.INSTANCE; });
+        assertEquals(1, replaced[0]);
     }
 
     @Test

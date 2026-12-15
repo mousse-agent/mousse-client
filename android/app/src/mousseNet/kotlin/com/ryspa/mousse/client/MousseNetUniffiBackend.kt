@@ -142,6 +142,8 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             "plusStatus" -> engine.plusStatus().toJson().toString()
             "plusLinkStart" -> engine.plusLinkStart().toJson().toString()
             "plusLinkCode" -> { engine.plusLinkCode(text("code")); null }
+            // Native only: the code the return link brought (MousseNetPlugin), capped per sign-in.
+            "plusLinkReturned" -> { engine.plusLinkReturned(text("code")); null }
             "plusLinkCancel" -> { engine.plusLinkCancel(); null }
             "plusUnlink" -> { engine.plusUnlink(); null }
             "accountStatus" -> engine.accountStatus().toJson().toString()

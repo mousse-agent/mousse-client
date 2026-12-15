@@ -21,6 +21,7 @@ pub mod pipe;
 mod plus;
 mod quic;
 mod routes;
+mod secret_file;
 mod session;
 mod status;
 
@@ -798,16 +799,24 @@ impl PhoneNetEngine {
 
     /// Start a sign-in through the browser. The app opens `browser_url`; the
     /// browser comes back to `com.ryspa.mousse:/plus/return?code=…`, whose
-    /// code goes to [`Self::plus_link_code`]. The result arrives as a
+    /// code goes to [`Self::plus_link_returned`]. The result arrives as a
     /// `link` Plus event.
     pub fn plus_link_start(&self) -> Result<PlusLinkStart, EngineError> {
         Ok(self.plus.link_start()?)
     }
 
-    /// The handoff code from the return link, or pasted from the page's
-    /// **Show code** (either case, with or without the hyphen).
+    /// A handoff code pasted from the page's **Show code** (either case,
+    /// with or without the hyphen). It goes out first.
     pub fn plus_link_code(&self, code: String) -> Result<(), EngineError> {
         Ok(self.plus.link_code(&code)?)
+    }
+
+    /// The handoff code the return link brought back, exactly as it
+    /// travels. Any app can fire that link, so at most two returned codes
+    /// count per sign-in, queued behind codes already taken; after that
+    /// only a pasted code does.
+    pub fn plus_link_returned(&self, code: String) -> Result<(), EngineError> {
+        Ok(self.plus.link_returned(&code)?)
     }
 
     /// Stop waiting for a sign-in and forget it.

@@ -32,10 +32,14 @@ use mousse_plus_client::{Failure, Plus};
 use serde::{Deserialize, Serialize};
 
 use crate::plus::PlusEvents;
+use crate::secret_file;
 
-/// The account state, in the Plus folder.
+/// The account state, in the Plus URL's folder.
 const ACCOUNT_FILE: &str = "account.json";
 const FILE_VERSION: u32 = 1;
+/// This phone's agreement key secret, in its own owner-only file beside
+/// the account state, kept across links.
+const AGREEMENT_FILE: &str = "account-key.json";
 
 /// While in the foreground the list is fetched again this often (§4.8).
 const FOREGROUND_REFRESH: Duration = Duration::from_secs(15 * 60);
@@ -57,8 +61,6 @@ struct StateFile {
     pin: Option<String>,
     /// Plus started a new account key chain: only a new link clears it.
     key_changed: bool,
-    /// This phone's agreement key secret (hex), kept across links.
-    agreement: Option<String>,
     /// The member statement posted for this link and its request id, and
     /// whether Plus took it.
     statement: Option<String>,
@@ -169,6 +171,7 @@ enum State {
 
 pub(crate) struct PhoneAccount {
     path: PathBuf,
+    agreement_path: PathBuf,
     signer: SharedSigner,
     plus: Arc<Plus>,
     listener: Arc<Mutex<Option<Arc<dyn PlusEvents>>>>,
@@ -207,6 +210,7 @@ impl PhoneAccount {
         listener: Arc<Mutex<Option<Arc<dyn PlusEvents>>>>,
     ) -> Arc<Self> {
         let path = dir.join(ACCOUNT_FILE);
+        let agreement_path = dir.join(AGREEMENT_FILE);
         let file = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice::<StateFile>(&b).ok())
@@ -221,6 +225,7 @@ impl PhoneAccount {
         };
         Arc::new(Self {
             path,
+            agreement_path,
             signer,
             plus,
             listener,
@@ -295,8 +300,8 @@ impl PhoneAccount {
         self.wake();
     }
 
-    /// Unlinked: the account members go; the checkpoint and agreement key
-    /// stay.
+    /// Unlinked: the account members go; the checkpoint (and the agreement
+    /// key file) stay.
     pub(crate) fn signed_out(&self) {
         let _ = self.update(|f| {
             f.members.clear();
@@ -400,15 +405,21 @@ impl PhoneAccount {
         Ok(())
     }
 
-    /// This phone's agreement key, made on first use.
+    /// This phone's agreement key, made on first use. A file that holds no
+    /// key is replaced: the next statement then names the new key.
     fn agreement(&self) -> Result<AgreementKey, Failure> {
-        if let Some(secret) = fixed::<32>(&self.snapshot().agreement) {
-            return AgreementKey::from_secret_bytes(&secret)
-                .map_err(|e| Failure::local("account_key", format!("account key: {e:?}")));
+        let failed = |e: String| Failure::local("account_key", format!("{AGREEMENT_FILE}: {e}"));
+        match secret_file::read(&self.agreement_path) {
+            secret_file::Read::Secret(secret) => {
+                if let Ok(key) = AgreementKey::from_secret_bytes(&secret) {
+                    return Ok(key);
+                }
+            }
+            secret_file::Read::Failed(e) => return Err(failed(e)),
+            secret_file::Read::None | secret_file::Read::NotAKey => {}
         }
         let key = AgreementKey::generate(&mut os_rng());
-        let secret = hex(&*key.secret_bytes());
-        self.update(|f| f.agreement = Some(secret))?;
+        secret_file::write(&self.agreement_path, &key.secret_bytes()).map_err(failed)?;
         Ok(key)
     }
 
@@ -443,7 +454,6 @@ impl PhoneAccount {
                     version: FILE_VERSION,
                     endpoint: Some(hex(&endpoint)),
                     account: Some(hex(&account_id)),
-                    agreement: f.agreement.take(),
                     checkpoint: f.checkpoint.take().filter(|_| same_account),
                     ..StateFile::default()
                 };

@@ -357,3 +357,283 @@ fn only_a_plus_origin_opens() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn engine_with(dir: &std::path::Path, key: SoftwareKey) -> Arc<PhoneNetEngine> {
+    PhoneNetEngine::new(
+        Box::new(Signer(key)),
+        dir.to_str().unwrap().into(),
+        "phone".into(),
+        "http://localhost".into(),
+        Box::new(NoEvents),
+    )
+    .unwrap()
+}
+
+/// Sign in through the browser, pasting the code, and wait for the link.
+fn sign_in(engine: &PhoneNetEngine, standin: &PlusStandIn) {
+    let link = engine.plus_link_start().unwrap();
+    assert!(standin
+        .approve(link.browser_url.as_deref().unwrap())
+        .is_some());
+    let code = standin.handoff_code(&link.user_code).unwrap();
+    engine.plus_link_code(code).unwrap();
+    wait_for("linked", || engine.plus_status().linked);
+}
+
+fn account_of(engine: &PhoneNetEngine) -> [u8; 16] {
+    let account = engine.account_status().account.unwrap();
+    mousse_net_io::store::unhex(&account)
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+/// The folders of the Plus URLs opened in `dir`.
+fn url_folders(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut folders: Vec<_> = std::fs::read_dir(dir.join("plus"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    folders.sort();
+    folders
+}
+
+fn plus_error(err: &mousse_phone_net::EngineError) -> &str {
+    match err {
+        mousse_phone_net::EngineError::Plus { code, .. } => code,
+        other => panic!("not a Plus failure: {other:?}"),
+    }
+}
+
+/// Any app can fire the return link. Codes it brings are capped per
+/// sign-in, so five wrong ones can't deny it (Plus denies at five), and an
+/// old code replayed after the sign-in does nothing.
+#[test]
+fn injected_and_replayed_return_codes_cannot_spoil_a_sign_in() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let dir = sandbox("injected");
+    let (engine, _) = engine(&dir);
+    let seen = Seen::default();
+    engine.set_plus_listener(Box::new(seen.clone()));
+    engine.plus_open(standin.url()).unwrap();
+    let link = engine.plus_link_start().unwrap();
+    // A returned code travels exactly as Plus writes it.
+    let bad = engine.plus_link_returned("bcdf-ghjk".into()).unwrap_err();
+    assert_eq!(plus_error(&bad), "bad_code");
+
+    assert!(standin
+        .approve(link.browser_url.as_deref().unwrap())
+        .is_some());
+    let right = standin.handoff_code(&link.user_code).unwrap();
+    let wrong: Vec<&str> = [
+        "BCDFGHJK", "CDFGHJKL", "DFGHJKLM", "FGHJKLMN", "GHJKLMNP", "HJKLMNPQ",
+    ]
+    .into_iter()
+    .filter(|c| *c != right)
+    .take(5)
+    .collect();
+    for code in &wrong {
+        engine.plus_link_returned((*code).into()).unwrap();
+    }
+    let rejected = || {
+        seen.plus
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.state.as_deref() == Some("code_rejected"))
+            .count()
+    };
+    wait_for("the two codes taken refused", || rejected() == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    // Not denied (2): pending, with the two wrong codes counted.
+    assert_eq!(standin.link_state(&link.user_code), Some((0, 2)));
+    assert!(engine.plus_status().link.is_some(), "still waiting");
+
+    // Over the cap even the right code counts only when pasted.
+    engine.plus_link_returned(right.clone()).unwrap();
+    engine.plus_link_code(right.clone()).unwrap();
+    wait_for("linked", || engine.plus_status().linked);
+
+    // Replayed after the sign-in: nothing is pending, nothing changes.
+    let replayed = engine.plus_link_returned(right).unwrap_err();
+    assert_eq!(plus_error(&replayed), "no_link");
+    assert!(engine.plus_status().linked);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Each Plus URL has its own folder: its own Plus key and account state.
+/// Opening another URL leaves the first one's pin and checkpoint alone, and
+/// going back finds it linked. Key files are owner-only, and the account
+/// file holds no key.
+#[test]
+fn each_plus_url_keeps_its_own_key_and_account_state() {
+    let a = PlusStandIn::start();
+    a.set_browser_returns(false);
+    let b = PlusStandIn::start();
+    b.set_browser_returns(false);
+    let computer = link_computer(&a);
+    let dir = sandbox("urls");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(a.url()).unwrap();
+    sign_in(&engine, &a);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    let folders = url_folders(&dir);
+    assert_eq!(folders.len(), 1);
+    let a_dir = folders[0].clone();
+    let a_account = std::fs::read(a_dir.join("account.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_slice(&a_account).unwrap();
+    assert!(state["pin"].is_string() && state["checkpoint"].is_object());
+    assert!(state.get("agreement").is_none(), "{state}");
+
+    #[cfg(unix)]
+    for file in ["plus-key.json", "account-key.json", "account.json"] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(a_dir.join(file))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{file}");
+    }
+
+    let status = engine.plus_open(b.url()).unwrap();
+    assert!(!status.linked);
+    engine.plus_link_start().unwrap();
+    let folders = url_folders(&dir);
+    assert_eq!(folders.len(), 2);
+    let b_dir = folders.iter().find(|f| **f != a_dir).unwrap();
+    assert_ne!(
+        std::fs::read(a_dir.join("plus-key.json")).unwrap(),
+        std::fs::read(b_dir.join("plus-key.json")).unwrap(),
+        "another Plus key per URL"
+    );
+    assert_eq!(
+        std::fs::read(a_dir.join("account.json")).unwrap(),
+        a_account,
+        "the first URL's account state is untouched"
+    );
+
+    let status = engine.plus_open(a.url()).unwrap();
+    assert!(status.linked, "the first URL is still linked");
+    wait_for("account active again", || {
+        engine.account_status().state == "active"
+    });
+    assert_eq!(engine.account_devices()[0].identity, computer);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plus starts a new account key chain (a lost key): the phone stops
+/// showing the account until it signs in again.
+#[test]
+fn a_new_account_key_chain_shows_key_changed() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    link_computer(&standin);
+    let dir = sandbox("keychanged");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    standin.new_account_chain();
+    standin.expire_account_cache();
+    engine.account_refresh().unwrap();
+    wait_for("key changed", || {
+        engine.account_status().state == "key_changed"
+    });
+    assert!(engine.account_devices().is_empty());
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A list older than the newest one the phone accepted never counts: the
+/// phone reports the error and keeps the last list.
+#[test]
+fn an_older_list_is_refused_and_the_last_one_stays() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let computer = link_computer(&standin);
+    let dir = sandbox("older");
+    let (engine, key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    drop(engine);
+
+    // The phone has seen a newer list than Plus serves now.
+    let file = url_folders(&dir)[0].join("account.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let sequence = state["checkpoint"]["sequence"].as_u64().unwrap();
+    state["checkpoint"]["sequence"] = (sequence + 1000).into();
+    std::fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let engine = engine_with(&dir, key);
+    wait_for("the older list refused", || {
+        engine.account_status().state == "error"
+    });
+    let status = engine.account_status();
+    assert!(
+        status.why.as_deref().unwrap_or("").contains("older"),
+        "{status:?}"
+    );
+    let devices = engine.account_devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].identity, computer);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Plus lost the phone's statement (a restore): the list no longer names
+/// the phone, so it posts its statement again and the next list counts.
+#[test]
+fn a_phone_plus_no_longer_lists_posts_its_statement_again() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    link_computer(&standin);
+    let dir = sandbox("notmember");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    let account = account_of(&engine);
+    let epoch = engine.account_status().epoch.unwrap();
+    let statements = standin.account_statements(account).len();
+
+    standin.restore_account_lists();
+    standin.expire_account_cache();
+    assert!(
+        standin.account_members(account).is_empty(),
+        "statements lost"
+    );
+    engine.account_refresh().unwrap();
+    wait_for("statement posted again", || {
+        standin
+            .account_members(account)
+            .iter()
+            .any(|(_, kind)| *kind == 0)
+    });
+    wait_for("active on the new epoch", || {
+        let status = engine.account_status();
+        status.state == "active" && status.epoch > Some(epoch)
+    });
+    assert_eq!(
+        standin.account_statements(account).len(),
+        1,
+        "only the phone posted again"
+    );
+    assert!(statements >= 2);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -20,7 +20,8 @@ describe('Android network security config', () => {
     const hosts = cleartext(config).filter(({ host }) => host !== '127.0.0.1')
     expect(hosts).toHaveLength(376)
     expect(hosts.every(({ sub }) => sub === 'true')).toBe(true)
-    // Mousse Plus (Let's Encrypt YR1 today) and the CRL-only CAs mousse-net probes (android_crl_hosts_blocked).
+    // Mousse Plus (Let's Encrypt YR1 today) and the CRL-only CAs that mousse-net main's android_crl_hosts_blocked
+    // probes; the engine logs its answer when TLS starts (android_tls.rs).
     for (const host of ['yr1.c.lencr.org', 'e7.c.lencr.org', 'e8.c.lencr.org', 'r12.c.lencr.org', 'r13.c.lencr.org', 'c.pki.goog']) {
       expect(hosts.map((h) => h.host)).toContain(host)
     }

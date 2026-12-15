@@ -5,6 +5,11 @@
 //! The shared `mousse-plus-client` does the work; this module gives it the
 //! phone's folder, a Plus key file and a log, and turns its events into the
 //! plugin's.
+//!
+//! Each Plus URL has its own folder (`plus/<origin hash>/`): its client
+//! state, Plus key and account state. Opening another URL leaves the first
+//! one's pin and checkpoint as they were, and the two servers never see the
+//! same Plus key.
 
 use std::{
     path::{Path, PathBuf},
@@ -12,29 +17,34 @@ use std::{
 };
 
 use mousse_net_core::identity::SoftwareKey;
-use mousse_net_io::{
-    rng::os_rng,
-    store::{hex, unhex, write_atomic},
-    SystemClock,
-};
+use mousse_net_io::{rng::os_rng, store::hex, store::write_atomic, SystemClock};
 use mousse_plus_client::{
     client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Settings,
 };
 use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::account::PhoneAccount;
 use crate::identity::MobileIdentity;
+use crate::secret_file;
 
-/// The Plus folder, inside the engine's sandbox.
+/// The Plus folder, inside the engine's sandbox: the saved URL, and a
+/// folder per Plus URL ([`url_folder`]).
 const PLUS_DIR: &str = "plus";
 /// The Plus URL the app last opened, so a cold start (the browser handing a
 /// code back to a killed app) reopens it before the app asks.
 const URL_FILE: &str = "plus-url";
-/// The phone's Plus key: a P-256 software key in an owner-only file in the
-/// non-backed-up sandbox, apart from the identity key (Plus never learns
-/// the identity key).
+/// The phone's Plus key for one Plus URL: a P-256 software key in an
+/// owner-only file in the non-backed-up sandbox, apart from the identity
+/// key (Plus never learns the identity key).
 const KEY_FILE: &str = "plus-key.json";
+
+/// The folder of a Plus URL's state, under the Plus folder: the first 16
+/// bytes of its origin's SHA-256, in hex.
+pub(crate) fn url_folder(url: &str) -> String {
+    hex(&Sha256::digest(url.as_bytes())[..16])
+}
 
 /// Account kind a phone declares on every link: a client app.
 const CLIENT_APP: u64 = 0;
@@ -230,21 +240,17 @@ impl FilePlusKeys {
     }
 }
 
-fn key_of(bytes: &[u8]) -> Option<SoftwareKey> {
-    let file: Json = serde_json::from_slice(bytes).ok()?;
-    let secret: [u8; 32] = unhex(file["secret"].as_str()?).ok()?.try_into().ok()?;
-    SoftwareKey::from_secret_bytes(&secret).ok()
-}
-
 impl PlusKeyStore for FilePlusKeys {
     fn load(&self) -> KeyLoad {
-        match std::fs::read(&self.path) {
-            Ok(bytes) => match key_of(&bytes) {
-                Some(key) => KeyLoad::Key(Arc::new(key)),
-                None => KeyLoad::Lost(format!("{KEY_FILE} is not a key")),
+        let lost = || KeyLoad::Lost(format!("{KEY_FILE} is not a key"));
+        match secret_file::read(&self.path) {
+            secret_file::Read::Secret(secret) => match SoftwareKey::from_secret_bytes(&secret) {
+                Ok(key) => KeyLoad::Key(Arc::new(key)),
+                Err(_) => lost(),
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => KeyLoad::None,
-            Err(e) => KeyLoad::Failed(format!("{KEY_FILE}: {e}")),
+            secret_file::Read::NotAKey => lost(),
+            secret_file::Read::None => KeyLoad::None,
+            secret_file::Read::Failed(e) => KeyLoad::Failed(format!("{KEY_FILE}: {e}")),
         }
     }
 
@@ -254,9 +260,7 @@ impl PlusKeyStore for FilePlusKeys {
 
     fn create(&self, _fresh: bool) -> Result<Arc<dyn PlusSigner>, String> {
         let key = SoftwareKey::generate(&mut os_rng());
-        let file = serde_json::json!({ "version": 1, "secret": hex(&*key.secret_bytes()) });
-        let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&file).map_err(|e| e.to_string())?);
-        write_atomic(&self.path, &bytes).map_err(|e| e.to_string())?;
+        secret_file::write(&self.path, &key.secret_bytes())?;
         Ok(Arc::new(key))
     }
 
@@ -313,7 +317,7 @@ impl PhonePlus {
 
     /// Open Plus at `url` (an `https://` origin), remembered for the next
     /// start. Opening the URL already open changes nothing; another URL
-    /// starts afresh (its state is kept by origin).
+    /// opens its own folder, and the first URL's folder stays as it was.
     pub(crate) fn open(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
         let url = mousse_plus_client::check_plus_url(url.trim())
             .map_err(|e| PlusFailure::new("bad_url", e))?;
@@ -359,14 +363,14 @@ impl PhonePlus {
         let runtime =
             crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
         let _entered = runtime.enter();
-        std::fs::create_dir_all(&self.dir)
-            .map_err(|e| PlusFailure::new("state_file", e.to_string()))?;
+        let dir = self.dir.join(url_folder(url));
+        std::fs::create_dir_all(&dir).map_err(|e| PlusFailure::new("state_file", e.to_string()))?;
         let (tx, mut rx) = mpsc::unbounded_channel::<Json>();
         let plus = Plus::open(
             Some(url),
-            &self.dir,
+            &dir,
             Arc::new(SystemClock::new()),
-            Box::new(FilePlusKeys::new(&self.dir)),
+            Box::new(FilePlusKeys::new(&dir)),
             Settings::default(),
             log(),
             tx,
@@ -375,7 +379,7 @@ impl PhonePlus {
         .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))?;
         plus.set_link_kind(CLIENT_APP);
         let account = PhoneAccount::new(
-            &self.dir,
+            &dir,
             self.identity.signer(),
             plus.clone(),
             self.listener.clone(),
@@ -437,10 +441,20 @@ impl PhonePlus {
         })
     }
 
-    /// The code the browser brought back (or the person pasted).
+    /// The code the person pasted from the page's **Show code**: it goes
+    /// out first.
     pub(crate) fn link_code(&self, code: &str) -> Result<(), PlusFailure> {
         let (plus, _) = self.current()?;
         Ok(plus.link_code(code)?)
+    }
+
+    /// The code the app link brought back. Any app can fire that link, so
+    /// it is taken like the desktop's loopback listener takes one: queued
+    /// behind codes already taken, and at most two per sign-in; wrong codes
+    /// can't deny it.
+    pub(crate) fn link_returned(&self, code: &str) -> Result<(), PlusFailure> {
+        let (plus, _) = self.current()?;
+        Ok(plus.link_returned(code)?)
     }
 
     pub(crate) fn link_cancel(&self) -> Result<(), PlusFailure> {
