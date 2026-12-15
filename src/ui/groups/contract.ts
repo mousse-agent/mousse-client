@@ -1,3 +1,5 @@
+import type { CreationSession } from './creation'
+
 export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number }
 export type GroupSummary = {
   groupId: string
@@ -53,7 +55,7 @@ export type Input<M extends Method> = Methods[M][0]
 export type Reply<M extends Method> = Methods[M][1]
 export type Request = <M extends Method>(method: M, input: Input<M>) => Promise<Reply<M>>
 export type Availability = { sessionId: string; writable: boolean }
-export type Session = Availability & { profileId: string; request: Request }
+export type Session = Availability & { profileId: string; request: Request; creation?: CreationSession }
 export type Changed = Group & { state: string; revision: string; unread: number }
 export type GroupsSource = {
   session(): Promise<Session | undefined>

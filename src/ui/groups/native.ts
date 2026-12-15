@@ -1,14 +1,54 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import type { Availability, Changed, GroupsSource, Input, Method, Reply } from './contract'
+import { operationId, type Availability, type Changed, type GroupsSource, type Input, type Method, type Reply } from './contract'
+import type { CreationMethod, CreationOptions, CreationSession, GroupCreationAdapter } from './creation'
 
 // This is a phone-local capability. Never send these requests through a paired computer.
 // Native rejects a stale sessionId before dispatch, including if the same profile signs in again.
 interface PhoneGroups {
-  session(): Promise<Availability & { profileId: string; channelsV1: boolean }>
+  session(): Promise<Availability & { profileId: string; channelsV1: boolean; creationV1?: CreationOptions & { displayName: string } }>
+  protectInput(args: { sessionId: string; value: string }): Promise<{ codeHandle: string }>
+  request<M extends CreationMethod>(args: {
+    sessionId: string; method: M; input: Parameters<GroupCreationAdapter[M]>[0]
+  }): Promise<Awaited<ReturnType<GroupCreationAdapter[M]>>>
   request<M extends Method>(args: { sessionId: string; method: M; input: Input<M> }): Promise<Reply<M>>
   addListener(event: 'groups.changed', callback: (event: Changed) => void): Promise<PluginListenerHandle>
   addListener(event: 'groups.availability', callback: (event: Availability) => void): Promise<PluginListenerHandle>
   addListener(event: 'sessionChanged', callback: () => void): Promise<PluginListenerHandle>
+}
+
+// Capacitor protects the value asynchronously. The UI gets a synchronous one-use
+// ticket; only the native handle crosses the typed command boundary.
+function creationPort(plugin: PhoneGroups, sessionId: string, displayName: string): CreationSession {
+  let ticket: { id: string; handle: Promise<{ codeHandle: string }> } | undefined
+  async function consume(id: string) {
+    const pending = ticket
+    if (!pending || pending.id !== id) throw new Error()
+    const { codeHandle } = await pending.handle
+    if (ticket !== pending || !codeHandle) throw new Error()
+    ticket = undefined
+    return codeHandle
+  }
+  const port: GroupCreationAdapter = {
+    displayName,
+    protectInput(value) {
+      const id = operationId()
+      ticket = { id, handle: plugin.protectInput({ sessionId, value }) }
+      return id
+    },
+    'groups.prepare': input => plugin.request({ sessionId, method: 'groups.prepare', input }),
+    'groups.connect': async input => plugin.request({
+      sessionId, method: 'groups.connect', input: { ...input, codeHandle: await consume(input.codeHandle) },
+    }),
+    'groups.confirm': async input => plugin.request({
+      sessionId, method: 'groups.confirm',
+      input: input.decision === 'sign_in' && input.codeHandle
+        ? { ...input, codeHandle: await consume(input.codeHandle) } : input,
+    }),
+    'groups.cancel': input => plugin.request({ sessionId, method: 'groups.cancel', input }),
+    'groups.create': input => plugin.request({ sessionId, method: 'groups.create', input }),
+    'groups.status': input => plugin.request({ sessionId, method: 'groups.status', input }),
+  }
+  return { port, clearInput: () => { ticket = undefined } }
 }
 
 let source: GroupsSource | undefined
@@ -32,9 +72,14 @@ export function nativeGroups(): GroupsSource | undefined {
   }
   source = {
     async session() {
-      const { profileId, sessionId, channelsV1, writable } = await plugin.session()
+      const { profileId, sessionId, channelsV1, writable, creationV1 } = await plugin.session()
       if (channelsV1 !== true || !profileId || !sessionId) return
-      return { profileId, sessionId, writable: writable === true, request: (method, input) => request(sessionId, method, input) }
+      const creation = creationV1?.displayName?.trim() ? {
+        ...creationPort(plugin, sessionId, creationV1.displayName),
+        projects: creationV1.projects,
+        agents: creationV1.agents,
+      } : undefined
+      return { profileId, sessionId, creation, writable: writable === true, request: (method, input) => request(sessionId, method, input) }
     },
     async listen(change, reset, availability) {
       const listeners: PluginListenerHandle[] = []
