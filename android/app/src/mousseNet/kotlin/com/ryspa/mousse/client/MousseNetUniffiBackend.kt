@@ -14,6 +14,7 @@ import uniffi.mousse_phone_net.EngineStart
 import uniffi.mousse_phone_net.MobileReach
 import uniffi.mousse_phone_net.PairingUpdate
 import uniffi.mousse_phone_net.ParsedPairingInput
+import uniffi.mousse_phone_net.ProofContext
 import uniffi.mousse_phone_net.PhoneNetEngine
 import uniffi.mousse_phone_net.PhoneNetEvents
 
