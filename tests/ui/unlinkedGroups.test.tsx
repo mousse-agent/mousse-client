@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { NO_ENGINE_MESSAGE } from '../../src/connection/noEngine'
+import { plusUrl, setPlusAddress } from '../../src/plus/plusAddress'
 import { App } from '../../src/ui/App'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import { createFakePlus } from '../../src/ui/dev/fakePlus'
@@ -17,6 +18,8 @@ beforeEach(() => {
   installMatchMedia()
   vi.mocked(nativeGroups).mockReset()
 })
+
+afterEach(() => setPlusAddress(''))
 
 const button = (name: string) => screen.getByRole('button', { name })
 const click = (name: string) => fireEvent.click(button(name))
@@ -241,6 +244,24 @@ it.each(['lost', 'held'] as const)('recovers a %s hosted reply in Home only afte
   expect(create).toHaveBeenCalledOnce()
   expect(status).not.toHaveBeenCalled()
   expect(check).toHaveBeenCalledExactlyOnceWith({ operationId: create.mock.calls[0][0].opId })
+})
+
+it.each(['', 'https://plus.example:8443'])('keeps the original request when Plus first reports the configured address after Back (%s)', async address => {
+  setPlusAddress(address)
+  const { create, status, plus } = await linkedCreation('lost', false, true)
+  click('Back to start')
+  await screen.findByRole('button', { name: 'Open Groups' })
+  expect((await plus.status()).url).toBeUndefined()
+  await plus.open(plusUrl())
+  await act(async () => { plus.finish('approved') })
+  fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
+  await waitFor(() => expect(button('Check Group status')).toBeEnabled())
+  expect(status).not.toHaveBeenCalled()
+  click('Check Group status')
+  click('Check status')
+  await screen.findByText('Everyone in this Group')
+  expect(status).toHaveBeenCalledExactlyOnceWith({ operationId: create.mock.calls[0][0].opId })
+  expect(create).toHaveBeenCalledOnce()
 })
 
 it.each(['lost', 'held', 'reset', 'switch', 'service'] as const)('scopes recovery when account status arrives after Back (%s)', async mode => {

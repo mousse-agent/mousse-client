@@ -5,6 +5,7 @@ import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useConnection } from './hooks/connection'
 import { PlusProvider, usePlus } from './hooks/plus'
 import type { PlusApi } from '../plus/plusApi'
+import { plusUrl } from '../plus/plusAddress'
 import { AppearanceProvider } from './hooks/useAppearance'
 import { useVisualViewport } from './hooks/useVisualViewport'
 import { RouterProvider, useRouter, type Route } from './state/router'
@@ -131,7 +132,9 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const { entry, directory } = useGroupsEntry(!admitted && !checking)
   // Groups can finish browser confirmation before Plus publishes its first
   // linked status. Carry that submission once, on the same service only.
-  const linking = useMemo<GroupHandoff>(() => ({}), [plusApi, plus.status?.url])
+  // Until the first plusOpen, sign-in uses the configured address.
+  const service = plus.status?.url ?? plusUrl()
+  const linking = useMemo<GroupHandoff>(() => ({}), [plusApi, service])
   const handoff = useMemo<GroupHandoff>(() => linked ? { ...linking } : linking, [linking, linked, plus.status?.linkedAccount])
   useLayoutEffect(() => {
     if (linked || admitted || signingIn || pairing) linking.submission = undefined
