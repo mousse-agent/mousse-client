@@ -306,6 +306,10 @@ pub(crate) struct PhonePlus {
     /// Whether the app is in the foreground, kept for a client opened
     /// later. Changed with the `opened` lock held.
     foreground: AtomicBool,
+    /// Held while the open URL is chosen: by `open`, and by a returned code
+    /// from finding its URL to handing the code in, so an `open` from the
+    /// app can't switch URLs in between.
+    selecting: Mutex<()>,
 }
 
 fn log() -> mousse_plus_client::Log {
@@ -325,6 +329,7 @@ impl PhonePlus {
             listener: Arc::new(Mutex::new(None)),
             opened: Mutex::new(None),
             foreground: AtomicBool::new(true),
+            selecting: Mutex::new(()),
         }
     }
 
@@ -343,6 +348,12 @@ impl PhonePlus {
     /// sign-in poll and account worker stop, and it writes nothing more)
     /// before the new one reads its folder.
     pub(crate) fn open(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
+        let _selecting = self.selecting.lock().unwrap();
+        self.open_selected(url)
+    }
+
+    /// [`Self::open`] with the `selecting` lock held.
+    fn open_selected(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
         let url = mousse_plus_client::check_plus_url(url.trim())
             .map_err(|e| PlusFailure::new("bad_url", e))?;
         let opened_now = {
@@ -372,10 +383,17 @@ impl PhonePlus {
                 (Ok(status), None) => Ok(status),
             }
         };
-        // The old client is gone either way: its account and devices are
-        // replaced by the new URL's (or by none).
+        // The old client is gone either way: its status, account and devices
+        // are replaced by the new URL's (or by none).
         let listener = self.listener.lock().unwrap().clone();
         if let Some(listener) = listener {
+            listener.plus_changed(PlusEvent {
+                kind: "status".into(),
+                state: None,
+                linked_account: None,
+                reachable: None,
+                since: None,
+            });
             listener.account_changed();
         }
         opened_now
@@ -513,10 +531,11 @@ impl PhonePlus {
     /// The link names no Plus: the code goes to the Plus URL whose sign-in
     /// waits for it, which opens if another one is open now.
     pub(crate) fn link_returned(&self, code: &str) -> Result<(), PlusFailure> {
+        let _selecting = self.selecting.lock().unwrap();
         if let Some(url) = self.waiting_url() {
             let open = self.opened.lock().unwrap().as_ref().map(|o| o.url.clone());
             if open.as_deref() != Some(url.as_str()) {
-                self.open(&url)?;
+                self.open_selected(&url)?;
             }
         }
         let (plus, _) = self.current()?;

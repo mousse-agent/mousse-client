@@ -742,9 +742,20 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
     assert_eq!(approved(), 0, "the closed client stopped polling");
     assert!(!engine.plus_status().linked);
 
-    // The browser brings A's code back: A opens again and links.
+    // The browser brings A's code back: A opens again and links, and the app
+    // hears that the Plus status changed (it reads the new URL's).
+    let statuses = || {
+        seen.plus
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "status")
+            .count()
+    };
+    let before = statuses();
     engine.plus_link_returned(code).unwrap();
     assert_eq!(engine.plus_status().url.as_deref(), Some(a.url().as_str()));
+    assert!(statuses() > before, "a status notice for the switch");
     wait_for("linked at A", || engine.plus_status().linked);
     // The event follows the status; it comes once (from the client opened
     // again, never from the closed one too).

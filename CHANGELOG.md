@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Mousse Plus sign-in says when the browser brought back more codes than it takes, and finishes a sign-in on the Plus address it started on.
+- Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
 - Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.
 - Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.
 - Pairing again with a computer that removed this phone now connects right away, without restarting the app.
