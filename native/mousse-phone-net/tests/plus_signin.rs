@@ -263,11 +263,57 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     // Refresh changes nothing when nothing changed.
     engine.account_refresh().unwrap();
 
+    // Connect to the account's computer with no pairing: it is listed at
+    // once, by the name the app gave, and dialled; the stand-in computer
+    // keeps no relay slot, so it never comes online.
+    let short = engine.account_short_id();
+    assert_eq!(short.len(), 16, "{short}");
+    assert!(short.chars().all(|c| c.is_ascii_hexdigit()), "{short}");
+    assert!(matches!(
+        engine.account_connect("not hex".into(), "Desk".into()),
+        Err(mousse_phone_net::EngineError::NotFound)
+    ));
+    engine.start().unwrap();
+    engine.on_foreground().unwrap();
+    engine
+        .account_connect(computer.clone(), "Desk".into())
+        .unwrap();
+    let listed = |engine: &PhoneNetEngine| {
+        engine
+            .list_computers()
+            .unwrap()
+            .computers
+            .into_iter()
+            .find(|c| c.identity == computer)
+    };
+    let shown = listed(&engine).expect("the account computer is listed");
+    assert_eq!(shown.name, "Desk");
+    assert_ne!(shown.kind, "connected");
+    wait_for("the dial to fail as offline", || {
+        listed(&engine).is_some_and(|c| c.kind == "offline")
+    });
+    // Cancel: no longer listed.
+    engine.account_disconnect(computer.clone()).unwrap();
+    assert!(listed(&engine).is_none());
+    // Signing out stops reaching the account's computers.
+    engine
+        .account_connect(computer.clone(), "Desk".into())
+        .unwrap();
+    assert!(listed(&engine).is_some());
+
     // Unlink: Plus forgets the phone, and the account view empties.
     engine.plus_unlink(None).unwrap();
     assert!(!engine.plus_status().linked);
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());
+    assert!(
+        listed(&engine).is_none(),
+        "account computers go with the account"
+    );
+    assert!(matches!(
+        engine.account_connect(computer.clone(), "Desk".into()),
+        Err(mousse_phone_net::EngineError::Plus { .. })
+    ));
     wait_for("unlinked event", || {
         seen.plus
             .lock()

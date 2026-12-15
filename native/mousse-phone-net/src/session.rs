@@ -20,6 +20,7 @@ use mousse_net_io::{
     upgrade::{direct_wins, round_trip},
     CloseReason, Connection, Limits, NetError, Reached, RouteClass, SystemClock,
 };
+use mousse_plus_client::account_client::{ComputerAccess, DialError};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -419,6 +420,8 @@ fn unix_ms() -> u64 {
 
 struct Worker {
     record: PeerRecord,
+    /// An account computer (reached through the Plus account), not a paired one.
+    account: bool,
     refresh: watch::Sender<()>,
     /// Probe direct paths now: `false` on return to the foreground, `true` when the
     /// person asked (which also lifts a flap hold-off).
@@ -433,6 +436,28 @@ struct State {
     /// When the app last came to the foreground.
     foreground_since: Option<time::Instant>,
     workers: BTreeMap<String, Worker>,
+    /// Account computers to keep a session with, by identity: reached through
+    /// the Plus account with no pairing. A paired record for the same computer
+    /// takes over from one.
+    accounts: BTreeMap<String, AccountComputer>,
+}
+
+/// What dialing one account computer takes, fresh each time it is needed:
+/// its routes and relay caller key from the account (`AccountClient::computer`).
+pub(crate) type AccountAccess = Arc<
+    dyn Fn(
+            PublicKey,
+        )
+            -> std::pin::Pin<Box<dyn Future<Output = Result<ComputerAccess, DialError>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// An account computer the app connected to.
+#[derive(Clone)]
+pub(crate) struct AccountComputer {
+    pub name: String,
+    pub access: AccountAccess,
 }
 
 impl Worker {
@@ -525,6 +550,7 @@ impl MobileSessions {
                     background: 0,
                     foreground_since: None,
                     workers: BTreeMap::new(),
+                    accounts: BTreeMap::new(),
                 }),
                 statuses,
                 events,
@@ -617,6 +643,40 @@ impl MobileSessions {
 
     pub fn peers_changed(&self) -> Result<(), PairingError> {
         self.reconcile(&mut self.book.state.lock().unwrap())
+    }
+
+    /// Keep a session with an account computer: reached through the Plus
+    /// account with no pairing, dialled again while its owner has not allowed
+    /// this phone yet. Connecting again to one already kept starts it over.
+    pub(crate) fn add_account_computer(
+        &self,
+        identity: String,
+        computer: AccountComputer,
+    ) -> Result<(), PairingError> {
+        let mut state = self.book.state.lock().unwrap();
+        state.accounts.insert(identity.clone(), computer);
+        // A new connect (after a decline, say) starts its worker over.
+        if let Some(worker) = state.workers.get(&identity).filter(|w| w.account) {
+            worker.refresh.send_replace(());
+        }
+        self.reconcile(&mut state)
+    }
+
+    /// Stop the session with an account computer (the person cancelled).
+    pub(crate) fn remove_account_computer(&self, identity: &str) -> Result<(), PairingError> {
+        let mut state = self.book.state.lock().unwrap();
+        state.accounts.remove(identity);
+        self.reconcile(&mut state)
+    }
+
+    /// Stop every account computer's session: the Plus account changed.
+    pub(crate) fn clear_account_computers(&self) -> Result<(), PairingError> {
+        let mut state = self.book.state.lock().unwrap();
+        if state.accounts.is_empty() {
+            return Ok(());
+        }
+        state.accounts.clear();
+        self.reconcile(&mut state)
     }
 
     /// Tries the computers that are not connected again now; connected ones are left alone.
@@ -883,6 +943,8 @@ impl MobileSessions {
                     ComputerStatusKind::Offline => return Err(CallFailureKind::Offline),
                     ComputerStatusKind::AccessDenied => return Err(CallFailureKind::AccessDenied),
                     ComputerStatusKind::UpdateNeeded => return Err(CallFailureKind::UpdateNeeded),
+                    // Not let in yet: nothing goes through until the owner allows this phone.
+                    ComputerStatusKind::AwaitingApproval => return Err(CallFailureKind::Offline),
                     ComputerStatusKind::Connecting => {}
                 }
                 link.changed().await.map_err(|_| CallFailureKind::Offline)?;
@@ -903,18 +965,25 @@ fn reconcile(
     state: &mut State,
 ) -> Result<(), PairingError> {
     let peers = identity.peers().load()?;
+    let paired_ids: std::collections::BTreeSet<String> =
+        peers.iter().map(|peer| peer.identity.clone()).collect();
     let rt = runtime()?;
+    let accounts = state.accounts.clone();
     state.workers.retain(|id, worker| {
         let paired = peers.iter().any(|peer| peer.identity == *id);
-        let keep = peers
-            .iter()
-            .any(|peer| peer.identity == *id && same_record(peer, &worker.record))
-            && state.foreground != worker.refresh.is_closed();
+        let wanted = if worker.account {
+            !paired && accounts.contains_key(id)
+        } else {
+            peers
+                .iter()
+                .any(|peer| peer.identity == *id && same_record(peer, &worker.record))
+        };
+        let keep = wanted && state.foreground != worker.refresh.is_closed();
         if !keep {
             worker.stop();
             let _ = book.events.send(ConnEvent {
                 identity: id.clone(),
-                kind: (paired).then_some(ComputerStatusKind::Offline),
+                kind: (paired || accounts.contains_key(id)).then_some(ComputerStatusKind::Offline),
                 path: None,
                 connection: None,
             });
@@ -953,6 +1022,54 @@ fn reconcile(
             record.identity.clone(),
             Worker {
                 record,
+                account: false,
+                refresh,
+                kick,
+                link,
+            },
+        );
+    }
+    for (id, computer) in accounts {
+        if state.workers.contains_key(&id) || paired_ids.contains(&id) {
+            continue;
+        }
+        let (refresh, signal) = watch::channel(());
+        let (kick, kicks) = watch::channel(0u64);
+        let initial = if state.foreground {
+            ComputerStatusKind::Connecting
+        } else {
+            ComputerStatusKind::Offline
+        };
+        let (link, _) = watch::channel(Link::down(initial));
+        if state.foreground {
+            rt.spawn(run_account_peer(
+                AccountPeer {
+                    caller: caller.clone(),
+                    name: name.to_owned(),
+                    identity: id.clone(),
+                    access: computer.access.clone(),
+                    link: link.clone(),
+                    book: book.clone(),
+                },
+                signal,
+                kicks,
+            ));
+        }
+        let record = PeerRecord {
+            name: computer.name.clone(),
+            identity: id.clone(),
+            role: "account".into(),
+            routes: Vec::new(),
+            last_route: None,
+            addresses: Vec::new(),
+            offered: Vec::new(),
+            paired_at: 0,
+        };
+        state.workers.insert(
+            id,
+            Worker {
+                record,
+                account: true,
                 refresh,
                 kick,
                 link,
@@ -1334,6 +1451,171 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             _ = time::sleep(if quiet { QUIET_RETRY } else { retry }), if kind == Offline && foreground => {
                 if !quiet {
                     retry = (retry * 2).min(RETRY_MAX);
+                }
+            }
+        }
+    }
+}
+
+/// An account computer's session: what its worker needs.
+struct AccountPeer {
+    caller: Arc<Caller>,
+    /// This phone's name, for the app hello.
+    name: String,
+    identity: String,
+    access: AccountAccess,
+    link: watch::Sender<Link>,
+    book: Arc<Book>,
+}
+
+impl AccountPeer {
+    fn foreground(&self) -> bool {
+        self.book.state.lock().unwrap().foreground
+    }
+}
+
+/// How long one dial of an account computer may take: its join-proof wait (up
+/// to 10 s) comes before an `AWAITING_APPROVAL`, so more than a paired dial.
+const ACCOUNT_DIAL_WITHIN: Duration = Duration::from_secs(20);
+/// While the owner has not allowed this phone yet: dial again this often.
+pub(crate) const AWAITING_RETRY: Duration = Duration::from_secs(4);
+/// Refused (blocked, or no longer allowed): dial again this seldom, so an
+/// owner who changes their mind is noticed.
+const REFUSED_RETRY: Duration = Duration::from_secs(30);
+/// Offline or unreachable: the first wait, doubled up to [`OFFLINE_RETRY_MAX`].
+const OFFLINE_RETRY_FIRST: Duration = Duration::from_secs(2);
+const OFFLINE_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// What a failed dial of an account computer shows, how long to wait before the
+/// next one, and whether to read its access again first.
+pub(crate) fn after_account_dial(
+    error: &DialError,
+    offline_wait: Duration,
+) -> (ComputerStatusKind, Duration, bool) {
+    use ComputerStatusKind::*;
+    match error {
+        DialError::AwaitingApproval => (AwaitingApproval, AWAITING_RETRY, false),
+        // The owner answered while this dial waited: the next one gets it.
+        DialError::Cancelled => (Connecting, Duration::from_millis(500), false),
+        DialError::NotAuthorized | DialError::RelayRemoved => (AccessDenied, REFUSED_RETRY, true),
+        DialError::UpdateNeeded => (UpdateNeeded, REFUSED_RETRY, false),
+        // Offline, not listed at its relay, no relay, a limit: what the routes
+        // say may change, so they are read again.
+        _ => (Offline, offline_wait, true),
+    }
+}
+
+/// Keep a session with one account computer: dial it through its relay with
+/// what the account gives, and dial again while its owner has not allowed this
+/// phone, after a refusal (seldom) or while it is offline (backing off). Nothing
+/// dials in the background.
+async fn run_account_peer(
+    peer: AccountPeer,
+    mut signal: watch::Receiver<()>,
+    mut kick: watch::Receiver<u64>,
+) {
+    use ComputerStatusKind::*;
+    let (book, link) = (&peer.book, &peer.link);
+    let Ok(pin) = mousse_net_io::store::identity_from_hex(&peer.identity) else {
+        update(book, link, Link::down(Offline));
+        return;
+    };
+    let mut access: Option<ComputerAccess> = None;
+    let mut offline_wait = OFFLINE_RETRY_FIRST;
+    loop {
+        if signal.has_changed().is_err() {
+            return;
+        }
+        signal.borrow_and_update();
+        if !peer.foreground()
+            && until_foreground(|| peer.foreground(), &mut kick, &mut signal)
+                .await
+                .is_err()
+        {
+            return;
+        }
+        // A computer already waiting for Allow keeps saying so while it is dialled again.
+        if link.borrow().kind != AwaitingApproval {
+            update(book, link, Link::down(Connecting));
+        }
+        let started = time::Instant::now();
+        let dialed = async {
+            if access.as_ref().is_none_or(|a| a.usable().is_err()) {
+                access = Some((peer.access)(pin).await?);
+            }
+            let reach = access.as_ref().expect("read just above");
+            let connection = reach.dial(&peer.caller, ACCOUNT_DIAL_WITHIN).await?;
+            let minor = hello::exchange(&connection, &peer.name)
+                .await
+                .map_err(|e| DialError::Failed(format!("hello: {e:?}")))?;
+            Ok::<_, DialError>(AppConnection::new(connection, minor))
+        };
+        let dialed = tokio::select! {
+            biased;
+            wake = signal.changed() => {
+                if wake.is_err() { return; }
+                continue;
+            }
+            dialed = dialed => dialed,
+        };
+        match dialed {
+            Ok(app) => {
+                offline_wait = OFFLINE_RETRY_FIRST;
+                let app = Arc::new(app);
+                let connect_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                crate::perf::record(
+                    "account connect",
+                    &crate::perf::short(&peer.identity),
+                    &peer.identity,
+                    "online",
+                    None,
+                );
+                update(
+                    book,
+                    link,
+                    Link {
+                        kind: Online,
+                        connection: Some(app.clone()),
+                        path: Some(MobileConnectionPath::Relay),
+                        connect_ms: Some(connect_ms),
+                        direct_failed: false,
+                        direct_kind: None,
+                        changed_at_ms: Some(unix_ms()),
+                        change: Some(MobilePathChange::Connected),
+                        direct_problem: None,
+                    },
+                );
+                tokio::select! {
+                    biased;
+                    wake = signal.changed() => {
+                        app.transport.close(ErrorCode::Cancelled);
+                        if wake.is_err() { return; }
+                    }
+                    _ = app.transport.closed() => {}
+                }
+                update(book, link, Link::down(Connecting));
+            }
+            Err(error) => {
+                let (kind, wait, read_again) = after_account_dial(&error, offline_wait);
+                if read_again {
+                    access = None;
+                }
+                if kind == Offline {
+                    offline_wait = (offline_wait * 2).min(OFFLINE_RETRY_MAX);
+                }
+                crate::perf::record(
+                    "account dial",
+                    &crate::perf::short(&peer.identity),
+                    &peer.identity,
+                    error.word(),
+                    None,
+                );
+                update(book, link, Link::down(kind));
+                // A retry ask (network change, back on screen, Try again) ends the wait.
+                tokio::select! {
+                    _ = time::sleep(wait) => {}
+                    changed = signal.changed() => if changed.is_err() { return; },
+                    changed = kick.changed() => if changed.is_err() { return; },
                 }
             }
         }
@@ -2413,5 +2695,82 @@ mod same_record_tests {
     fn a_new_pairing_of_the_same_computer_restarts_its_worker() {
         assert!(same_record(&record(1), &record(1)));
         assert!(!same_record(&record(1), &record(2)));
+    }
+}
+
+#[cfg(test)]
+mod account_dial_tests {
+    use super::*;
+
+    #[test]
+    fn each_dial_failure_shows_its_state_and_waits_its_time() {
+        let wait = Duration::from_secs(8);
+        let cases = [
+            (
+                DialError::AwaitingApproval,
+                ComputerStatusKind::AwaitingApproval,
+                AWAITING_RETRY,
+                false,
+            ),
+            (
+                DialError::Cancelled,
+                ComputerStatusKind::Connecting,
+                Duration::from_millis(500),
+                false,
+            ),
+            (
+                DialError::NotAuthorized,
+                ComputerStatusKind::AccessDenied,
+                REFUSED_RETRY,
+                true,
+            ),
+            (
+                DialError::RelayRemoved,
+                ComputerStatusKind::AccessDenied,
+                REFUSED_RETRY,
+                true,
+            ),
+            (
+                DialError::UpdateNeeded,
+                ComputerStatusKind::UpdateNeeded,
+                REFUSED_RETRY,
+                false,
+            ),
+            (
+                DialError::RelayRefused,
+                ComputerStatusKind::Offline,
+                wait,
+                true,
+            ),
+            (
+                DialError::RelayLimit,
+                ComputerStatusKind::Offline,
+                wait,
+                true,
+            ),
+            (
+                DialError::NotListed,
+                ComputerStatusKind::Offline,
+                wait,
+                true,
+            ),
+            (
+                DialError::Unreachable("down".into()),
+                ComputerStatusKind::Offline,
+                wait,
+                true,
+            ),
+            (DialError::Timeout, ComputerStatusKind::Offline, wait, true),
+        ];
+        for (error, kind, after, read_again) in cases {
+            assert_eq!(
+                after_account_dial(&error, wait),
+                (kind, after, read_again),
+                "{error:?}"
+            );
+        }
+        // Waiting for Allow asks again within seconds, well inside a dial.
+        assert!(AWAITING_RETRY <= Duration::from_secs(5));
+        assert!(OFFLINE_RETRY_FIRST < OFFLINE_RETRY_MAX);
     }
 }
