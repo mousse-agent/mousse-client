@@ -1,0 +1,88 @@
+import type { CreationSession } from './creation'
+
+export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number }
+export type GroupSummary = {
+  groupId: string
+  name: string
+  revision: string
+  myMemberId: string
+  role: 'owner' | 'admin' | 'member'
+  membersCanAddChannels: boolean
+  membersCanInvite: boolean
+  channels: ChannelSummary[]
+}
+export type GroupInfo = GroupSummary & {
+  retentionDays: number
+  members: { memberId: string; name: string; role: GroupSummary['role'] }[]
+  bots: { botId: string; name: string; ownerMemberId: string; online: boolean }[]
+}
+export type ChannelInfo = ChannelSummary & {
+  groupId: string
+  revision: string
+  memberIds: string[]
+  botIds: string[]
+  canManage: boolean
+  adminsOnly: boolean
+  muted: boolean
+}
+
+type Group = { groupId: string }
+type Channel = Group & { channelId: string }
+type Edit = Group & { opId: string; expectedRevision: string }
+type Access = Edit & { name: string; memberIds: string[]; botIds: string[] }
+type Revision = { revision: string }
+type Saved = Revision & { channelId: string }
+type Methods = {
+  'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string }]
+  'groups.info': [Group, GroupInfo]
+  'groups.channels.info': [Channel, ChannelInfo]
+  'groups.channels.create': [Access, Saved]
+  'groups.channels.update': [Access & Channel, Saved]
+  'groups.rename': [Edit & { name: string }, Revision]
+  'groups.policy.set': [Edit & { retentionDays: number }, Revision]
+  'groups.permissions': [Edit & { membersCanAddChannels: boolean; membersCanInvite: boolean }, Revision]
+  'groups.channels.posting': [Edit & Channel & { adminsOnly: boolean }, Revision]
+  'groups.channels.mute': [Channel & { opId: string; muted: boolean }, { muted: boolean }]
+  'groups.moderate': [Edit & (
+    | { action: 'member.role'; memberId: string; role: 'admin' | 'member' }
+    | { action: 'member.remove'; memberId: string }
+  ), Revision]
+  'groups.bots': [Edit & { action: 'bot.remove'; botId: string }, Revision]
+}
+
+export type Method = keyof Methods
+export type Input<M extends Method> = Methods[M][0]
+export type Reply<M extends Method> = Methods[M][1]
+export type Request = <M extends Method>(method: M, input: Input<M>) => Promise<Reply<M>>
+export type Availability = { sessionId: string; writable: boolean }
+export type Session = Availability & { profileId: string; request: Request; creation?: CreationSession }
+export type Changed = Group & { state: string; revision: string; unread: number }
+export type GroupsSource = {
+  session(): Promise<Session | undefined>
+  listen(change: (event: Changed) => void, reset: () => void, availability: (event: Availability) => void): Promise<() => void>
+}
+
+export function visibleChannels({ channels }: Pick<GroupSummary, 'channels'>) {
+  return [...channels].sort((a, b) => Number(b.isGeneral) - Number(a.isGeneral) || a.name.localeCompare(b.name))
+}
+
+export function validName(input: string) {
+  const name = input.trim().normalize('NFC')
+  return name && [...name].length <= 120 && !/[\p{Cc}\p{Cs}]/u.test(name) ? name : null
+}
+
+const fold = (value: string) => value.replace(/[A-Z]/g, letter => letter.toLowerCase())
+
+export function channelName(input: string, channels: ChannelSummary[], editing?: string) {
+  const name = validName(input)
+  if (!name || fold(name) === 'general') return null
+  return channels.some(c => c.channelId !== editing && fold(c.name) === fold(name)) ? null : name
+}
+
+export function canCreate(group: GroupSummary) {
+  return group.role !== 'member' || group.membersCanAddChannels
+}
+
+export function operationId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+}

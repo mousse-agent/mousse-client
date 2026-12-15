@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
 import { NO_ENGINE_MESSAGE } from '../connection/noEngine'
 import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useConnection } from './hooks/connection'
 import { PlusProvider, usePlus } from './hooks/plus'
 import type { PlusApi } from '../plus/plusApi'
+import { plusUrl } from '../plus/plusAddress'
 import { AppearanceProvider } from './hooks/useAppearance'
 import { useVisualViewport } from './hooks/useVisualViewport'
 import { RouterProvider, useRouter, type Route } from './state/router'
@@ -12,6 +13,8 @@ import { useIsWide } from './hooks/useMediaQuery'
 import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
 import { useOverscrollStretch } from './lib/overscroll'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
+import { GroupsScreen } from './groups/GroupsScreen'
+import { GroupHandoffContext, useGroupsEntry, type GroupHandoff } from './groups/useGroups'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
@@ -23,6 +26,7 @@ import { AccountComputersScreen, AccountConnectScreen } from './screens/AccountC
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
 import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
+import { Button, MousseLogo } from './components/primitives'
 import { ToastHost } from './toast/ToastHost'
 import { LinkMenuHost } from './links/LinkMenu'
 import './theme/fonts.css'
@@ -100,11 +104,6 @@ function RouteScreen({ route }: { route: Route }) {
   }
 }
 
-/**
- * The first screen until there is somewhere to go: Mousse Plus sign-in, with pairing a computer by a code as the other
- * way in. A phone signed in to Plus or with a paired computer goes straight in. A build without the engine (iOS for
- * now) says it can't reach a computer.
- */
 /** Settings › Sign in with Mousse Plus: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
 function PlusSignInRoute({ onClose }: { onClose(): void }) {
   const plus = usePlus()
@@ -134,6 +133,7 @@ function AccountComputersRoute() {
   )
 }
 
+/** A paired computer or a linked account admits Home. Groups has its own opt-in screen. */
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const connection = useConnection()
   const plus = usePlus()
@@ -158,14 +158,56 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const engine = isEngineConnection(connection)
   const plusApi = plus.status === null ? undefined : plus.api
 
-  if (entered || connection.hasPairedComputers() || (linked && !signingIn)) return app
-  // The engine's Plus status is a quick local read: nothing flashes before it.
-  if (plusApi && plus.status === undefined) return <main className="m-screen" aria-busy="true" />
+  const admitted = entered || connection.hasPairedComputers() || (linked && !signingIn)
+  const checking = !!plusApi && plus.status === undefined
+  const { entry, directory } = useGroupsEntry(!admitted && !checking)
+  // Groups can finish browser confirmation before Plus publishes its first
+  // linked status. Carry that submission once, on the same service only.
+  // Until the first plusOpen, sign-in uses the configured address.
+  const service = plus.status?.url ?? plusUrl()
+  const linking = useMemo<GroupHandoff>(() => ({}), [plusApi, service])
+  const handoff = useMemo<GroupHandoff>(() => linked ? { ...linking } : linking, [linking, linked, plus.status?.linkedAccount])
+  useLayoutEffect(() => {
+    if (linked || admitted || signingIn || pairing) linking.submission = undefined
+  }, [linking, linked, admitted, signingIn, pairing])
+  const groupsButton = useRef<HTMLButtonElement>(null)
+  const restoreFocus = useRef(false)
+  useLayoutEffect(() => {
+    if (!restoreFocus.current || directory) return
+    const cancel = () => { restoreFocus.current = false }
+    if (admitted || pairing || signingIn || document.activeElement !== document.body) return cancel()
+    if (groupsButton.current) {
+      cancel()
+      groupsButton.current.focus()
+      return
+    }
+    // Back can precede the foreground identity reply that restores the button.
+    document.addEventListener('focusin', cancel, { once: true })
+    return () => document.removeEventListener('focusin', cancel)
+  }, [directory, entry, admitted, pairing, signingIn])
+
+  // Share Android Back handling only. No app routes, computer views or link handlers.
+  if (entry && directory) {
+    const back = () => {
+      restoreFocus.current = true
+      entry.close(handoff)
+    }
+    return <RouterProvider><GroupsScreen directory={directory} onBack={back} /></RouterProvider>
+  }
+  if (admitted) return <GroupHandoffContext.Provider value={linked ? handoff : undefined}>{app}</GroupHandoffContext.Provider>
+  if (checking) return <main className="m-screen" aria-busy="true" />
+  const groupsEntry = entry && !pairing && !signingIn && (
+    <div className="m-plus__text">
+      <Button block ref={groupsButton} aria-describedby="groups-hint" onClick={entry.open}>Open Groups</Button>
+      <p id="groups-hint">Use your own server without signing in.</p>
+    </div>
+  )
   if (plusApi && !pairing) {
     return (
       <PlusSignInScreen
         api={plusApi}
         status={plus.status}
+        groupsEntry={groupsEntry}
         onBusy={setSigningIn}
         onPair={engine ? () => setPairing(true) : undefined}
         onDone={() => {
@@ -181,13 +223,23 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     return (
       <PairComputerScreen
         connection={connection}
+        groupsEntry={groupsEntry}
         onPaired={() => setEntered(true)}
         onClose={plusApi ? () => setPairing(false) : undefined}
       />
     )
   }
 
-  // No engine and no Mousse Plus (only a build that can't reach a computer gets here): nothing to sign in to.
+  if (groupsEntry) {
+    return (
+      <main className="m-screen m-pair">
+        <div className="m-pair__panel">
+          <div className="m-pair__brand"><MousseLogo size={64} /><h1>Mousse</h1></div>
+          {groupsEntry}
+        </div>
+      </main>
+    )
+  }
   return <main className="m-screen m-pair"><p className="m-muted">{NO_ENGINE_MESSAGE}</p></main>
 }
 

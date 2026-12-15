@@ -8,6 +8,8 @@ import type { SessionLink } from '../../src/net/session'
 import type { MousseNetPluginInterface, PlusStatus } from '../../src/net/engine/contract'
 import { createFakePlus, fakePlusFromQuery } from '../../src/ui/dev/fakePlus'
 import { resetPlusAddressCache, setPlusAddress } from '../../src/plus/plusAddress'
+import * as native from '../../src/ui/groups/native'
+import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
 
 const browser = vi.hoisted(() => ({ open: vi.fn(async (_options: { url: string }) => undefined), close: vi.fn(async () => undefined) }))
@@ -85,6 +87,29 @@ describe('the first screen', () => {
     expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
+  })
+
+  it('offers Groups beside idle pairing when Plus is unavailable and keeps pairing exclusive once started', async () => {
+    const { session } = groupCreationPreview()
+    const listen = vi.fn(async () => () => {})
+    const source = vi.spyOn(native, 'nativeGroups').mockReturnValue({ session: async () => session, listen })
+    try {
+      const plugin = engineApp('none')
+      fireEvent.click(await screen.findByRole('button', { name: 'Open Groups' }))
+      await screen.findByRole('button', { name: 'New Group' })
+      fireEvent.click(screen.getByRole('button', { name: 'Back to start' }))
+      expect(screen.getByRole('heading', { name: 'Pair a computer' })).toBeVisible()
+      expect(plugin.startPairing).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Paste link' }))
+      plugin.parsePairingInput.mockResolvedValue({ kind: 'link', requiresCode: true })
+      fireEvent.change(screen.getByLabelText('Pairing link'), { target: { value: 'sample' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await screen.findByLabelText('Pairing code')
+      expect(screen.queryByRole('button', { name: 'Open Groups' })).toBeNull()
+      expect(listen).toHaveBeenCalledOnce()
+    } finally {
+      source.mockRestore()
+    }
   })
 
   it('on an engine build with no Plus calls, offers pairing alone', async () => {

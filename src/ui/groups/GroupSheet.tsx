@@ -1,0 +1,214 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Lock } from '../components/icons'
+import { Button, Notice } from '../components/primitives'
+import { Sheet } from '../components/Sheet'
+import { ChannelEditor } from './ChannelEditor'
+import { GroupSettings, type Write } from './GroupSettings'
+import { Portrait, Roster, roster, Switch, totals } from './Roster'
+import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
+import type { Directory } from './useGroups'
+
+export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
+
+type Details = { group: GroupInfo; channel?: ChannelInfo }
+
+async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target): Promise<Details> {
+  const [group, channel] = await Promise.all([
+    request('groups.info', { groupId }),
+    channelId ? request('groups.channels.info', { groupId, channelId }) : undefined,
+  ])
+  const me = group.members.find(m => m.memberId === summary.myMemberId)
+  const members = new Set(group.members.map(m => m.memberId))
+  const bots = new Set(group.bots.map(b => b.botId))
+  if (group.groupId !== groupId || group.myMemberId !== summary.myMemberId || me?.role !== group.role || summary.role !== group.role
+    || members.size !== group.members.length || bots.size !== group.bots.length
+    || group.bots.some(b => !members.has(b.ownerMemberId))) throw { code: 'access_denied' }
+  if (group.revision !== summary.revision || (channel && channel.revision !== group.revision)) throw { code: 'stale_revision' }
+  if (channelId) {
+    const row = group.channels.find(c => c.channelId === channelId)
+    const listed = summary.channels.find(c => c.channelId === channelId)
+    if (!channel || !row || !listed || row.isGeneral !== listed.isGeneral || row.name !== listed.name
+      || channel.groupId !== groupId || channel.channelId !== channelId
+      || channel.isGeneral !== row.isGeneral || channel.name !== row.name) throw { code: 'access_denied' }
+    if (!channel.isGeneral && (!channel.memberIds.includes(group.myMemberId)
+      || channel.memberIds.some(id => !members.has(id)) || channel.botIds.some(id => !bots.has(id))
+      || new Set(channel.memberIds).size !== channel.memberIds.length
+      || new Set(channel.botIds).size !== channel.botIds.length)) throw { code: 'access_denied' }
+  }
+  return { group, channel }
+}
+
+export function GroupSheet({ directory, summary, target, show, reload, create, retryCreate }: {
+  directory: Directory
+  summary: GroupSummary
+  target: Target
+  retryCreate?: Readonly<Input<'groups.channels.create'>>
+  create(input: Input<'groups.channels.create'>): Promise<Reply<'groups.channels.create'>>
+  show(target?: Target): void
+  reload(target?: Target, message?: string): void
+}) {
+  const { request } = directory.session
+  const writable = directory.canWrite()
+  const [data, setData] = useState<Details>()
+  const [editing, setEditing] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState<() => void>()
+  const pending = useRef(false)
+  const live = useRef(false)
+  const errorBox = useRef<HTMLDivElement>(null)
+  const groupId = target.groupId
+  const channelId = target.channelId
+  const close = () => show()
+  const back = () => {
+    if (!editing || retry || busy) return close()
+    setEditing(false)
+    setError('')
+  }
+  const current = () => live.current && directory.current()
+  useLayoutEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
+  useEffect(() => { if (error) errorBox.current?.focus() }, [error])
+
+  function failure(reason: unknown) {
+    const code = (reason as { code?: string } | null)?.code
+    if (code === 'access_denied') {
+      // Do not carry the denied ID or an old general ID into the next authorized list.
+      const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
+      reload(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
+    } else if (code === 'stale_revision') reload(undefined, 'This Group changed. Review the updated list before saving again.')
+    else if (code === 'name_unavailable') setError('Choose a different name.')
+    else setError('Could not complete that change. Check your connection and try again.')
+  }
+
+  useEffect(() => {
+    let active = true
+    void details(request, summary, target).then(result => {
+      if (!active || !current()) return
+      if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
+      setData(result)
+    }, reason => {
+      if (!active || !current()) return
+      if (reason?.code === 'stale_revision' || reason?.code === 'access_denied') failure(reason)
+      else setError('Could not load these details.')
+    })
+    return () => { active = false }
+  }, [directory.current, summary, target])
+
+  const write: Write = action => {
+    if (!live.current || !directory.canWrite() || pending.current || !data) return
+    const edit = retryCreate ?? { groupId, opId: operationId(), expectedRevision: data.group.revision }
+    async function submit() {
+      if (!live.current || !directory.canWrite() || pending.current) return
+      pending.current = true
+      setBusy(true)
+      setError('')
+      setRetry(undefined)
+      try {
+        const result = await action(edit)
+        if (target.create || !current()) return
+        const saved = 'channelId' in result ? result.channelId : undefined
+        if ((channelId && saved && saved !== channelId)
+          || ('revision' in result && (typeof result.revision !== 'string' || !/^\d+$/.test(result.revision)))) {
+          return failure({ code: 'access_denied' })
+        }
+        reload({ groupId, channelId: saved ?? channelId })
+      } catch (reason) {
+        // A replacement sheet delegates the retry state to the tree.
+        if (retryCreate || !current()) return
+        if ((reason as { code?: string } | null)?.code === 'timeout') {
+          setError('No confirmation yet. Check this change again before making another.')
+          setRetry(() => submit)
+        } else failure(reason)
+      } finally {
+        pending.current = false
+        if (current()) setBusy(false)
+      }
+    }
+    void submit()
+  }
+
+  const title = target.create ? 'Create channel' : channelId
+    ? editing ? 'Manage access' : 'Channel info'
+    : editing ? 'Manage Group' : 'Group info'
+
+  function contents({ group, channel }: Details) {
+    if (retryCreate) {
+      return (
+        <>
+          <p>No confirmation yet for #{retryCreate.name} in {group.name}.</p>
+          <Button disabled={!writable} onClick={() => write(() => create(retryCreate))}>Try again</Button>
+        </>
+      )
+    }
+    if (target.create || (channel && editing && !channel.isGeneral && channel.canManage)) {
+      return (
+        <ChannelEditor group={group} channel={channel} busy={busy} writable={writable} save={draft => write(edit => channel
+          ? request('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
+          : create({ ...edit, ...draft }))} />
+      )
+    }
+    const all = roster(group)
+    const limited = channel && !channel.isGeneral
+    const people = limited ? all.people.filter(p => channel.memberIds.includes(p.id)) : all.people
+    const bots = limited ? all.bots.filter(b => channel.botIds.includes(b.id)) : all.bots
+    return (
+      <>
+        <div className="mg-hero">
+          <Portrait name={group.name} group>{limited ? <Lock /> : '#'}</Portrait>
+          <strong>{channel ? '#' + channel.name : group.name}</strong>
+          <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
+          {!channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
+          {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
+          {channel?.isGeneral && (
+            <>
+              <p>Everyone in this Group</p>
+              <Button onClick={() => show({ groupId })}>Group info</Button>
+            </>
+          )}
+        </div>
+        {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
+          <>
+            <div className="mg-card">
+              <Switch label="Mute notifications" disabled={!writable} checked={channel.muted}
+                toggle={() => write(({ opId }) => request('groups.channels.mute', {
+                  groupId, opId, channelId: channel.channelId, muted: !channel.muted,
+                }))} />
+              <Switch label="Only admins can post" checked={channel.adminsOnly} disabled={!writable || group.role === 'member'}
+                toggle={() => write(edit => request('groups.channels.posting', {
+                  ...edit, channelId: channel.channelId, adminsOnly: !channel.adminsOnly,
+                }))} />
+            </div>
+            <Roster title="People" entries={people} />
+            <Roster title="Bots" entries={bots} />
+            {limited && <p>Only these people and bots have access.</p>}
+          </>
+        )}
+      </>
+    )
+  }
+
+  return (
+    <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
+      <div className="mg-sheet">
+        {!writable && <Notice tone="info">Reconnect to make changes.</Notice>}
+        {error && (
+          <div tabIndex={-1} ref={errorBox}>
+            <Notice>{error}</Notice>
+            {retry && <Button disabled={!writable} onClick={retry}>Try again</Button>}
+            {!data && <Button onClick={() => retryCreate ? directory.refresh() : reload(target)}>Try again</Button>}
+          </div>
+        )}
+        {!data && !error && <p role="status">Loading…</p>}
+        {data && (
+          <fieldset disabled={busy || !!retry || (!writable && (editing || target.create))} className="mg-stack" key={String(editing)}>
+            {contents(data)}
+            {(editing || target.create) && <Button variant="ghost" onClick={back}>Cancel</Button>}
+          </fieldset>
+        )}
+      </div>
+    </Sheet>
+  )
+}

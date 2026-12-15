@@ -1,0 +1,83 @@
+import { useState, type ReactNode } from 'react'
+import { SearchField } from '../components/primitives'
+import { chatColor } from '../sidebar/model'
+import type { GroupInfo } from './contract'
+
+export function Portrait({ name, group = false, children }: { name: string; group?: boolean; children?: ReactNode }) {
+  return (
+    <span aria-hidden="true" className={`m-chat-avatar m-chat-color-${chatColor(name)}${group ? ' is-group' : ''}`}>
+      {children ?? [...name][0]?.toUpperCase()}
+    </span>
+  )
+}
+
+export function Switch({ label, checked, disabled, toggle, children }: {
+  label: string
+  checked: boolean
+  disabled?: boolean
+  toggle(): void
+  children?: ReactNode
+}) {
+  return (
+    <button type="button" className="mg-row" role="switch" aria-label={label} aria-checked={checked} disabled={disabled} onClick={toggle}>
+      {children ?? <span className="mg-name">{label}</span>}
+      <span className="mg-track" aria-hidden="true" />
+    </button>
+  )
+}
+
+export function roster(group: GroupInfo) {
+  const owners = new Map(group.members.map(m => [m.memberId, m.name]))
+  return {
+    people: group.members.map(m => ({
+      id: m.memberId, name: m.name, detail: m.role, self: m.memberId === group.myMemberId,
+    })),
+    bots: group.bots.map(b => ({
+      id: b.botId, name: b.name, detail: `${b.online ? 'Online' : 'Offline'} · ${owners.get(b.ownerMemberId)}`, self: false,
+    })),
+  }
+}
+
+type Entry = ReturnType<typeof roster>['people'][number] | ReturnType<typeof roster>['bots'][number]
+type Selection = { ids: string[]; set(ids: string[]): void }
+
+export function Roster({ title, entries, selection, actions }: {
+  title: 'People' | 'Bots'
+  entries: Entry[]
+  selection?: Selection
+  actions?(id: string): ReactNode
+}) {
+  const [query, setQuery] = useState('')
+  const matches = entries.filter(entry => entry.name.toLowerCase().includes(query.trim().toLowerCase()))
+  return (
+    <section aria-label={title}>
+      <h3>{title} <small>{selection && `${selection.ids.length} of `}{entries.length}</small></h3>
+      {selection && entries.length > 0 && (
+        <SearchField placeholder={`Search ${title.toLowerCase()}`} value={query} onChange={setQuery} />
+      )}
+      <div className="mg-card">
+        {matches.length === 0 && <p>{entries.length ? 'No matches' : `No ${title.toLowerCase()}`}</p>}
+        {matches.map(({ id, name, detail, self }) => {
+          const content = (
+            <>
+              <Portrait name={name} />
+              <span className="mg-name">{name}{self && ' (you)'}<small>{detail}</small></span>
+            </>
+          )
+          if (!selection) return <div key={id} className="mg-row">{content}{actions?.(id)}</div>
+          const checked = selection.ids.includes(id)
+          return (
+            <Switch key={id} label={`${name}${self ? ' (you)' : ''} · ${detail}`} checked={checked} disabled={self}
+              toggle={() => selection.set(checked ? selection.ids.filter(value => value !== id) : [...selection.ids, id])}>
+              {content}
+            </Switch>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+export function totals(people: number, bots: number) {
+  return `${people} ${people === 1 ? 'person' : 'people'} · ${bots} ${bots === 1 ? 'bot' : 'bots'}`
+}

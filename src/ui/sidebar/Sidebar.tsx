@@ -3,6 +3,8 @@
 // mousse/src/renderer/components/ThreadsSidebar.tsx and chats/ChatsSidebar.tsx.
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
+import { GroupsTree, matchingGroups } from '../groups/GroupsTree'
+import type { Directory } from '../groups/useGroups'
 import type { ListBot } from '../../connection/bots'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
@@ -641,6 +643,7 @@ function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers,
 
 export interface SidebarProps {
   lists: ComputerLists
+  directory?: Directory
   tab: SidebarTab
   selectedId?: string
   onOpenThread(thread: ListThread): void
@@ -696,7 +699,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
+export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -721,6 +724,7 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
       return next
     })
   }
+  const hasGroups = directory && (directory.status !== 'ready' || (!!directory.session.creation && !needle) || matchingGroups(directory, needle).length > 0)
   const botsOpen = searching || !chatsCollapsed.bots
   const groupsOpen = searching || !chatsCollapsed.groups
   const recentOpen = searching || !chatsCollapsed.recent
@@ -980,16 +984,17 @@ export function Sidebar({ lists, tab, selectedId, onOpenThread, onOpenChat, onNe
                 </section>
               </BotBoundary>
             )}
-            {model.groups.length + recent.length === 0 && !onOpenBot && (
+            {!hasGroups && model.groups.length + recent.length === 0 && !onOpenBot && (
               <p className="m-sb-empty">{searching ? `No chats match “${query.trim()}”.` : 'No chats yet. Start one with an agent on the computer.'}</p>
             )}
-            {searching && model.groups.length + recent.length + bots.length === 0 && onOpenBot && (
+            {searching && !hasGroups && model.groups.length + recent.length + bots.length === 0 && onOpenBot && (
               <p className="m-sb-empty">{`No chats match “${query.trim()}”.`}</p>
             )}
-            {model.groups.length > 0 && (
+            {(hasGroups || model.groups.length > 0) && (
               <section aria-label="Groups">
                 <FoldableChatHeading title="Groups" open={groupsOpen} onToggle={() => toggleChatSection('groups')} />
                 <Collapse open={groupsOpen}>
+                  {directory && <GroupsTree key={JSON.stringify([directory.session.profileId, directory.session.sessionId])} directory={directory} needle={needle} />}
                   <div className="m-chat-list">{model.groups.map((chat) => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} />)}</div>
                 </Collapse>
               </section>

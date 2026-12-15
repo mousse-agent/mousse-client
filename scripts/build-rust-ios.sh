@@ -27,14 +27,15 @@ if [[ "$PROFILE" == "release" ]]; then
   profile_dir=release
 fi
 
+node "$ROOT/scripts/prepare-spaces.mjs"
 cd "$CRATE"
 for target in aarch64-apple-ios aarch64-apple-ios-sim; do
-  cargo build --lib "${profile_flag[@]}" --target "$target"
+  cargo build --locked --lib "${profile_flag[@]}" --target "$target"
 done
 
 rm -rf "$GEN"
 mkdir -p "$GEN"
-cargo run --quiet --features bindgen --bin uniffi-bindgen -- \
+cargo run --locked --quiet --features bindgen --bin uniffi-bindgen -- \
   generate --library "$CRATE/target/aarch64-apple-ios/$profile_dir/$LIB" \
   --language swift --out-dir "$GEN"
 

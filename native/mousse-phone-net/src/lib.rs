@@ -24,6 +24,7 @@ mod quic;
 mod routes;
 mod secret_file;
 mod session;
+mod spaces;
 mod status;
 
 pub use account::{AccountDevice, AccountStatus};
@@ -41,6 +42,10 @@ pub use plus::{PlusEvent, PlusEvents, PlusLinkStart, PlusPendingLink, PlusStatus
 pub use session::{
     MobileConnectionInfo, MobileConnectionPath, MobilePathChange, MobileReach, MobileSessions,
     SessionStatuses,
+};
+pub use spaces::{
+    PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError, SpacesOperation,
+    SpacesProfileConfig, SpacesPurpose,
 };
 pub use status::*;
 

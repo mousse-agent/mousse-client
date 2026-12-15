@@ -56,7 +56,12 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/mousse-phone-net/target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock') }}
+          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock', 'scripts/prepare-spaces.mjs') }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test ../../scripts/prepare-spaces.test.mjs
+      - run: node ../../scripts/prepare-spaces.mjs
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Direct QUIC is a cargo feature: the library must build without it too.
       - run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
@@ -90,7 +95,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/mousse-phone-net/target
-          key: android-rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock', 'scripts/build-rust-android.sh') }}
+          key: android-rust-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ hashFiles('native/mousse-phone-net/Cargo.lock', 'scripts/build-rust-android.sh', 'scripts/prepare-spaces.mjs') }}
       - name: Build Rust transport for Android
         run: bash scripts/build-rust-android.sh
       - run: npm ci

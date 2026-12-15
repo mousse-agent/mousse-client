@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Capacitor } from '@capacitor/core'
 import type { PairingPhase, PairingUpdateEvent } from '../../net/engine/contract'
 import type { EngineMousseConnection } from '../../connection/engineConnection'
@@ -27,6 +27,7 @@ export async function scanPairingQr(): Promise<string> {
 
 export interface PairComputerScreenProps {
   connection: PairingEngine
+  groupsEntry?: ReactNode
   onPaired?(identity: string | undefined, name: string | undefined): void
   onClose?(): void
   /** Replaces the camera scanner; tests and the web build pass their own. */
@@ -96,7 +97,7 @@ export function typedIpCode(value: string): string {
 
 const ipCodeComplete = (code: string): boolean => code.replace(/-/g, '').length === IP_CODE_LENGTH
 
-export function PairComputerScreen({ connection, onPaired, onClose, scanQr = scanPairingQr, canScan = Capacitor.isNativePlatform() }: PairComputerScreenProps) {
+export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry, scanQr = scanPairingQr, canScan = Capacitor.isNativePlatform() }: PairComputerScreenProps) {
   const [mode, setMode] = useState<Mode>(canScan ? 'choose' : 'link')
   const [link, setLink] = useState('')
   const [pendingRaw, setPendingRaw] = useState<string>()
@@ -181,12 +182,15 @@ export function PairComputerScreen({ connection, onPaired, onClose, scanQr = sca
   }
 
   async function onScan() {
+    setBusy(true)
     setError(undefined)
     try {
       await useRaw(await scanQr(), true)
     } catch (cause) {
       setError(errorMessage(cause))
       setMode('link')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -333,6 +337,7 @@ export function PairComputerScreen({ connection, onPaired, onClose, scanQr = sca
             )}
 
             {mode === 'choose' && error && <Notice>{error}</Notice>}
+            {!busy && !link && !host && !port && !ipCode && groupsEntry}
           </>
         )}
 

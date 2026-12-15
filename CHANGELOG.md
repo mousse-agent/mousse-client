@@ -13,6 +13,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A phone unlinked in the Mousse Plus dashboard signs out by itself, and Sign out always works.
 - A computer you can't reach for a while says it may be offline or may have declined, with Stop trying.
 - Connect to your Mousse Plus computers without pairing: tap Connect, then choose Allow on the computer.
+- After signing in to create a Group, check its status from Home if the reply was interrupted.
+- On supported phones, open Groups from the welcome screen and use your own server without signing in.
+- On supported phones, create a Group from the Bots tab even without a paired computer.
+- On phones with Groups support, expand a Group in Chats to see channels and choose who can read them.
 - Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
 - Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.
 - Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.
