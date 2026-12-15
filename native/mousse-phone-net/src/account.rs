@@ -584,10 +584,25 @@ impl PhoneAccount {
     /// Under the file lock, for the round of `generation`: a stopped worker
     /// never writes a key its successor on the same folder doesn't use.
     fn agreement(&self, generation: u64) -> Result<AgreementKey, Failure> {
-        let _file = self.file.lock().unwrap();
+        let file = self.file.lock().unwrap();
         if self.generation() != generation {
             return Err(superseded());
         }
+        self.agreement_locked(&file)
+    }
+
+    /// This phone's agreement key for the account client (dialing account
+    /// computers): the same one its statements name, made on first use.
+    pub(crate) fn agreement_key(&self) -> Result<AgreementKey, Failure> {
+        let file = self.file.lock().unwrap();
+        if self.generation() == u64::MAX {
+            return Err(superseded());
+        }
+        self.agreement_locked(&file)
+    }
+
+    /// The agreement key, with the file lock held.
+    fn agreement_locked(&self, _file: &MutexGuard<'_, StateFile>) -> Result<AgreementKey, Failure> {
         let failed = |e: String| Failure::local("account_key", format!("{AGREEMENT_FILE}: {e}"));
         match secret_file::read(&self.agreement_path) {
             secret_file::Read::Secret(secret) => {

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { App } from '../../src/ui/App'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
+import { createFakeAccounts } from '../../src/ui/dev/fakeAccounts'
 import { createFakePlus } from '../../src/ui/dev/fakePlus'
 import { nativeGroups } from '../../src/ui/groups/native'
 import { groupCreationPreview } from './groupCreationPreview'
@@ -58,6 +59,22 @@ it.each(['threads', 'chats'])('opens a verified Group from %s on a linked phone 
   expect(screen.getByRole('button', { name: 'Settings' })).toBeEnabled()
   unmount()
   expect(stop).toHaveBeenCalledOnce()
+})
+
+it('keeps account computers in Threads and phone Groups in Bots without a paired computer', async () => {
+  const { create, listen } = phone()
+  renderApp({ plus: createFakePlus({ linked: true }), accounts: createFakeAccounts() })
+  expect(await screen.findByRole('button', { name: 'Connect to Mac' })).toBeEnabled()
+  fireEvent.click(await screen.findByRole('tab', { name: 'Bots' }))
+  await createGroup()
+  await screen.findByText('Everyone in this Group')
+  expect(screen.queryByRole('heading', { name: 'Your computers' })).toBeNull()
+  expect(screen.getByLabelText('Open #general')).toHaveAttribute('aria-current', 'true')
+  expect(create).toHaveBeenCalledOnce()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(screen.getByRole('tab', { name: 'Threads' }))
+  expect(await screen.findByRole('button', { name: 'Connect to Mac' })).toBeEnabled()
+  expect(listen).toHaveBeenCalledOnce()
 })
 
 it.each(['legacy', 'channels only'])('keeps the no-computer screen without creation support: %s', async mode => {

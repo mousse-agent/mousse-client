@@ -1,3 +1,4 @@
+import type { AccountComputersApi } from './accountComputers'
 import type { SecretRequestsApi } from './secretRequests'
 import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
@@ -763,6 +764,8 @@ export interface MousseConnection {
    */
   onComputerPaired?(listener: (nodeId: string) => void): () => void
   openComputer(nodeId: string): Promise<ComputerSession>
+  /** The Mousse Plus account's computers, reached with no pairing; absent where the app has none. */
+  readonly accounts?: AccountComputersApi
 }
 
 /** A project's branches for the new-thread picker. */

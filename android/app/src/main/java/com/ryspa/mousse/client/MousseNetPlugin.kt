@@ -182,6 +182,9 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun accountStatus(call: PluginCall) = run(call, "accountStatus")
     @PluginMethod fun accountDevices(call: PluginCall) = run(call, "accountDevices")
     @PluginMethod fun accountRefresh(call: PluginCall) = run(call, "accountRefresh")
+    @PluginMethod fun accountConnect(call: PluginCall) { if (needs(call, "identity", "name")) run(call, "accountConnect") }
+    @PluginMethod fun accountDisconnect(call: PluginCall) { if (needs(call, "identity")) run(call, "accountDisconnect") }
+    @PluginMethod fun accountShortId(call: PluginCall) = run(call, "accountShortId")
 }
 
 /** What a start of the activity tells the engine: foreground in picture-in-picture, where no resume follows. */

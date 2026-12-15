@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Connect to your Mousse Plus computers without pairing: tap Connect, then choose Allow on the computer.
 - After signing in to create a Group, check its status from Home if the reply was interrupted.
 - On supported phones, open Groups from the welcome screen and use your own server without signing in.
 - On supported phones, create a Group from the Bots tab even without a paired computer.

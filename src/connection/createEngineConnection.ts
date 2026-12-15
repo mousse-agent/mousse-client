@@ -119,6 +119,23 @@ export function waitForPeerConnection(
 }
 
 /**
+ * The proof port for a computer reached through the Plus account: the computer proof rides a pairing's enrollment, so
+ * with no pairing (`proofContext` refuses it) the hello is plain. The same computer paired too still proves.
+ */
+export function withoutPairing(proof: HelloProofPort): HelloProofPort {
+  return {
+    ...proof,
+    prepare: async (peer) => {
+      try {
+        return await proof.prepare(peer)
+      } catch {
+        return undefined
+      }
+    },
+  }
+}
+
+/**
  * Starts the native mousse-net engine and connects the loopback binary WebSocket.
  * Throws if the native engine library isn't bundled in this build.
  */
@@ -155,7 +172,7 @@ export async function createNativeEngineConnection(
     const activePipe = await ensurePipe()
     const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
     const client = new EngineClient(conn)
-    const answer = await client.hello(deviceName, undefined, about, proof)
+    const answer = await client.hello(deviceName, undefined, about, connection.isAccountComputer(identity) ? withoutPairing(proof) : proof)
     return new RoutedSessionLink(client, { held, ...(answer.computer ? { computer: answer.computer } : {}) })
   }
 

@@ -68,10 +68,17 @@ export interface BytePathEndpoint {
 
 export type EngineComputerStatusKind = 'offline' | 'connecting' | 'connected' | 'removed'
 
+/**
+ * Why an offline computer can't be used: `access_denied` (it removed this phone, or an account computer declined it),
+ * `update_needed`, or `awaiting_approval` (an account computer whose owner has not chosen Allow for this phone yet).
+ */
+export type EngineComputerReason = 'access_denied' | 'update_needed' | 'awaiting_approval'
+
 export interface EngineComputerStatus {
   identity: string
   name: string
   kind: EngineComputerStatusKind
+  reason?: EngineComputerReason
 }
 
 export type EngineConnectionPath = 'direct' | 'relay'
@@ -346,6 +353,17 @@ export interface MousseNetPluginInterface {
   accountDevices?(): Promise<{ devices: AccountDevice[] }>
   /** Fetch the account's device list again now. */
   accountRefresh?(): Promise<void>
+  /**
+   * Reach a computer of the Plus account with no pairing. It shows in `computersChanged` like a paired one, named
+   * `name`: `offline` with reason `awaiting_approval` until its owner chooses Allow (asked again every few seconds),
+   * `access_denied` once declined. The engine keeps none across starts: the app adds its account computers after each
+   * start. Rejects `not_linked` when the phone is signed out.
+   */
+  accountConnect?(options: { identity: string; name: string }): Promise<void>
+  /** Stop reaching an account computer (Cancel, or forgotten). */
+  accountDisconnect?(options: { identity: string }): Promise<void>
+  /** This phone's short device ID (16 hex digits), as account computers show it on their Allow prompt. */
+  accountShortId?(): Promise<{ shortId: string }>
   addListener(
     eventName: 'computersChanged',
     listener: (event: EngineComputersChangedEvent) => void,
