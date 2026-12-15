@@ -33,6 +33,9 @@ export interface PlusSignInScreenProps {
   closeBrowser?(): Promise<void>
 }
 
+/** While waiting on screen, the engine's status is read again this often. */
+const STATUS_POLL_MS = 2000
+
 async function systemBrowser(url: string): Promise<void> {
   await Browser.open({ url })
 }
@@ -81,7 +84,8 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
   }), [api])
 
   // The engine may have finished while this screen wasn't listening: before it subscribed (a sign-in approved while
-  // the app was starting) or while the page was away in the browser. Read the status once now and on every return.
+  // the app was starting) or while the page was away in the browser. Read its status (a local cache read) now, on
+  // every return, and every 2 s while waiting on screen, so the screen never depends on catching one event.
   useEffect(() => {
     if (state.step !== 'waiting') return
     let live = true
@@ -95,7 +99,12 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
     }
     check()
     document.addEventListener('visibilitychange', check)
-    return () => { live = false; document.removeEventListener('visibilitychange', check) }
+    const timer = setInterval(check, STATUS_POLL_MS)
+    return () => {
+      live = false
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', check)
+    }
   }, [api, state.step])
 
   // A sign-in left waiting past its time has expired, whether or not the engine said so yet.

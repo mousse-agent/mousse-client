@@ -234,4 +234,20 @@ describe('PlusSignInScreen', () => {
     expect(plus.calls.filter((c) => c === 'linkStart')).toHaveLength(1)
     expect(opened).toHaveLength(1)
   })
+
+  it('moves on when the status says linked, even with no event', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const plus = createFakePlus()
+      const silent = { ...plus, onChanged: () => () => undefined }
+      render(<PlusSignInScreen api={silent} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+      await screen.findByRole('heading', { name: 'Finish in your browser' })
+      plus.finish('approved')
+      await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+      expect(await screen.findByRole('heading', { name: 'Linked to alex.morgan@example.com' })).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
