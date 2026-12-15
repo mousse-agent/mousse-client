@@ -101,7 +101,7 @@
 .m-account-computers__name { font-weight: 600; overflow-wrap: anywhere; }
 .m-account-computers__detail { color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
 .m-account-computers__note { color: var(--text-secondary); font-size: 13px; text-align: center; }
-.m-account-connect__id { font-size: 26px; letter-spacing: 0.06em; }
+.m-account-connect__id { font-size: 22px; letter-spacing: 0.04em; white-space: nowrap; }
 .m-account-connect__hint { color: var(--text-secondary); font-size: 14px; text-align: center; }
 .m-plus__done--bad { color: var(--danger-text, var(--danger)); }
 .m-plus__done--muted { color: var(--text-secondary); }

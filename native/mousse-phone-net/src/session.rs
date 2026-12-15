@@ -1607,7 +1607,7 @@ async fn run_account_peer(
                     "account dial",
                     &crate::perf::short(&peer.identity),
                     &peer.identity,
-                    error.word(),
+                    &error.to_string(),
                     None,
                 );
                 update(book, link, Link::down(kind));
