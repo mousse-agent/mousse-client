@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- On supported phones, open Groups from the welcome screen and use your own server without signing in.
 - On supported phones, create a Group from the Bots tab even without a paired computer.
 - On phones with Groups support, expand a Group in Chats to see channels and choose who can read them.
 - Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.

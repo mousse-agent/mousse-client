@@ -12,6 +12,8 @@ import { useIsWide } from './hooks/useMediaQuery'
 import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
 import { useOverscrollStretch } from './lib/overscroll'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
+import { GroupsScreen } from './groups/GroupsScreen'
+import { useGroupsEntry } from './groups/useGroups'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
@@ -22,6 +24,7 @@ import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
 import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
+import { Button, MousseLogo } from './components/primitives'
 import { ToastHost } from './toast/ToastHost'
 import { LinkMenuHost } from './links/LinkMenu'
 import './theme/fonts.css'
@@ -86,11 +89,6 @@ function RouteScreen({ route }: { route: Route }) {
   }
 }
 
-/**
- * The first screen until there is somewhere to go: Mousse Plus sign-in, with pairing a computer by a code as the other
- * way in. A phone signed in to Plus or with a paired computer goes straight in. A build without the engine (iOS for
- * now) says it can't reach a computer.
- */
 /** Settings › Sign in with Mousse Plus: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
 function PlusSignInRoute({ onClose }: { onClose(): void }) {
   const plus = usePlus()
@@ -103,6 +101,7 @@ function PlusSignInRoute({ onClose }: { onClose(): void }) {
   return <PlusSignInScreen api={plus.api} status={plus.status} autoStart onClose={onClose} onDone={done} />
 }
 
+/** A paired computer or a linked account admits Home. Groups has its own opt-in screen. */
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const connection = useConnection()
   const plus = usePlus()
@@ -127,14 +126,34 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const engine = isEngineConnection(connection)
   const plusApi = plus.status === null ? undefined : plus.api
 
-  if (entered || connection.hasPairedComputers() || (linked && !signingIn)) return app
-  // The engine's Plus status is a quick local read: nothing flashes before it.
-  if (plusApi && plus.status === undefined) return <main className="m-screen" aria-busy="true" />
+  const admitted = entered || connection.hasPairedComputers() || (linked && !signingIn)
+  const checking = !!plusApi && plus.status === undefined
+  const { entry, directory } = useGroupsEntry(!admitted && !checking)
+  const groupsButton = useRef<HTMLButtonElement>(null)
+  const wasInGroups = useRef(false)
+  useLayoutEffect(() => {
+    if (wasInGroups.current && !directory) groupsButton.current?.focus()
+    wasInGroups.current = !!directory
+  }, [directory])
+
+  // Share Android Back handling only. No app routes, computer views or link handlers.
+  if (entry && directory) {
+    return <RouterProvider><GroupsScreen directory={directory} onBack={entry.close} /></RouterProvider>
+  }
+  if (admitted) return app
+  if (checking) return <main className="m-screen" aria-busy="true" />
+  const groupsEntry = entry && !pairing && !signingIn && (
+    <div className="m-plus__text">
+      <Button block ref={groupsButton} aria-describedby="groups-hint" onClick={entry.open}>Open Groups</Button>
+      <p id="groups-hint">Use your own server without signing in.</p>
+    </div>
+  )
   if (plusApi && !pairing) {
     return (
       <PlusSignInScreen
         api={plusApi}
         status={plus.status}
+        groupsEntry={groupsEntry}
         onBusy={setSigningIn}
         onPair={engine ? () => setPairing(true) : undefined}
         onDone={() => {
@@ -150,13 +169,23 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     return (
       <PairComputerScreen
         connection={connection}
+        groupsEntry={groupsEntry}
         onPaired={() => setEntered(true)}
         onClose={plusApi ? () => setPairing(false) : undefined}
       />
     )
   }
 
-  // No engine and no Mousse Plus (only a build that can't reach a computer gets here): nothing to sign in to.
+  if (groupsEntry) {
+    return (
+      <main className="m-screen m-pair">
+        <div className="m-pair__panel">
+          <div className="m-pair__brand"><MousseLogo size={64} /><h1>Mousse</h1></div>
+          {groupsEntry}
+        </div>
+      </main>
+    )
+  }
   return <main className="m-screen m-pair"><p className="m-muted">{NO_ENGINE_MESSAGE}</p></main>
 }
 

@@ -2,7 +2,7 @@
 // sign-in page (a Custom Tab on Android); after approval it comes back to the app link com.ryspa.mousse:/plus/return,
 // whose code the native side hands to the engine. The engine tells how it ended (plusChanged), and this screen
 // follows. Typing the code shown on the page is the fallback when the browser can't come back.
-import { useEffect, useId, useReducer, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Browser } from '@capacitor/browser'
 import type { PlusStatus } from '../../net/engine/contract'
 import { plusUrl } from '../../plus/plusAddress'
@@ -24,6 +24,7 @@ export interface PlusSignInScreenProps {
   onBusy?(busy: boolean): void
   /** Pair with a code instead (engine pairing); absent where pairing isn't offered. */
   onPair?(): void
+  groupsEntry?: ReactNode
   /** Opened over another screen (Settings): the sign-in starts at once, and Back or Cancel leave. */
   autoStart?: boolean
   onClose?(): void
@@ -54,7 +55,7 @@ function shortUrl(url: string): string {
   }
 }
 
-export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStart = false, onClose, openBrowser = systemBrowser, closeBrowser = closeSystemBrowser }: PlusSignInScreenProps) {
+export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, groupsEntry, autoStart = false, onClose, openBrowser = systemBrowser, closeBrowser = closeSystemBrowser }: PlusSignInScreenProps) {
   // A sign-in still pending resumes; opened from Settings, the screen starts on its way to the browser.
   const resuming = !!(status?.link && !status.linked)
   const [state, dispatch] = useReducer(signInReducer, status ?? undefined, (current): SignInStep =>
@@ -228,6 +229,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
             <p>Open files, run commands and check on agents from your phone.</p>
           </div>
           <Button variant="primary" block onClick={() => void start()}>Sign in with Mousse Plus</Button>
+          {groupsEntry}
           {onPair && <button type="button" className="m-plus__link" onClick={onPair}>Pair with a code instead</button>}
         </div>
         <section className="m-plus__advanced">

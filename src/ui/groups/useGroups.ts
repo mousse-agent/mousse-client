@@ -95,6 +95,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           // Invalidate outstanding pages immediately. A foreground identity
           // check already invalidated them and must still be allowed to finish.
           if (session) ++generation
+          else setEntry(undefined)
           setDirectory(undefined)
         },
       } : undefined)
@@ -172,7 +173,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           ...next, creation: resumeDraft ? checking : { ...next.creation, pending: same ? prior.session.creation?.pending : undefined },
         } : next
         previous.current = session?.creation ? { provider, session } : undefined
-        if (optIn && !resumeDraft) offer()
+        if (optIn && (!resumeDraft || !opened)) offer()
         else if (!session) setDirectory(undefined)
         else refresh()
       }, () => {
