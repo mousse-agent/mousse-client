@@ -130,15 +130,27 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const checking = !!plusApi && plus.status === undefined
   const { entry, directory } = useGroupsEntry(!admitted && !checking)
   const groupsButton = useRef<HTMLButtonElement>(null)
-  const wasInGroups = useRef(false)
+  const restoreFocus = useRef(false)
   useLayoutEffect(() => {
-    if (wasInGroups.current && !directory) groupsButton.current?.focus()
-    wasInGroups.current = !!directory
-  }, [directory])
+    if (!restoreFocus.current || directory) return
+    const cancel = () => { restoreFocus.current = false }
+    if (admitted || pairing || signingIn || document.activeElement !== document.body) return cancel()
+    if (groupsButton.current) {
+      cancel()
+      groupsButton.current.focus()
+      return
+    }
+    // Back can precede the foreground identity reply that restores the button.
+    document.addEventListener('focusin', cancel, { once: true })
+    return () => document.removeEventListener('focusin', cancel)
+  }, [directory, entry, admitted, pairing, signingIn])
 
   // Share Android Back handling only. No app routes, computer views or link handlers.
   if (entry && directory) {
-    return <RouterProvider><GroupsScreen directory={directory} onBack={entry.close} /></RouterProvider>
+    return <RouterProvider><GroupsScreen directory={directory} onBack={() => {
+      restoreFocus.current = true
+      entry.close()
+    }} /></RouterProvider>
   }
   if (admitted) return app
   if (checking) return <main className="m-screen" aria-busy="true" />

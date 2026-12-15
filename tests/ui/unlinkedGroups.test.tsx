@@ -187,7 +187,7 @@ it('respects offline authority without reading a hidden directory or enabling cr
   expect(create).not.toHaveBeenCalled()
 })
 
-it('keeps Groups closed when a foreground identity check finishes after Back', async () => {
+it.each(['untouched', 'moved'])('restores focus after Back during a foreground check with focus %s', async focus => {
   const { session, identify, request } = phone()
   start()
   fireEvent.click(await screen.findByRole('button', { name: 'Open Groups' }))
@@ -200,8 +200,10 @@ it('keeps Groups closed when a foreground identity check finishes after Back', a
     expect(button('New Group')).toBeDisabled()
     click('Back to start')
     expect(button(signIn)).toBeVisible()
+    if (focus === 'moved') button(signIn).focus()
     await act(async () => { finish() })
     expect(entry()).toBeEnabled()
+    expect(focus === 'moved' ? button(signIn) : entry()).toHaveFocus()
     expect(request).toHaveBeenCalledExactlyOnceWith('groups.list', {})
     expect(screen.queryByRole('button', { name: 'New Group' })).toBeNull()
   } finally {
