@@ -45,7 +45,9 @@ it('rechecks availability inside the retry callback even before the button is di
 it('requires a channel grant even for the owner', async () => {
   const group = atlas()
   const { reload } = open(group, { ...design(group), memberIds: ['jo'] })
-  await waitFor(() => expect(reload).toHaveBeenCalledWith(undefined, expect.stringContaining('access')))
+  await waitFor(() => expect(reload).toHaveBeenCalledWith(
+    { groupId: group.groupId, fallbackFor: group.myMemberId }, expect.stringContaining('access'),
+  ))
   expect(screen.queryByText('Jo')).toBeNull()
 })
 

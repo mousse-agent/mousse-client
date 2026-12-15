@@ -99,7 +99,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
     setMessage('')
     setTarget(next)
     const group = groups.find(g => g.groupId === next?.groupId)
-    if (group && next) remember(group, next.channelId ? { expanded: true, selected: next.channelId } : { expanded: true })
+    if (group && next && !next.fallbackFor) remember(group, next.channelId ? { expanded: true, selected: next.channelId } : { expanded: true })
   }
 
   useEffect(() => {
@@ -121,6 +121,14 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
           && active.channels.some(c => !c.isGeneral && c.channelId === channelId)
         show(authorized ? { groupId: active.groupId, channelId } : undefined)
       }
+      return
+    }
+    if (target?.fallbackFor) {
+      if (!directory.current()) return
+      const general = active?.channels.find(c => c.isGeneral)
+      if (active && active.myMemberId === target.fallbackFor && general) {
+        show({ groupId: active.groupId, channelId: general.channelId })
+      } else setTarget(undefined)
       return
     }
     if (!active) setTarget(undefined)
@@ -183,7 +191,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>
         </Sheet>
-      ) : target && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+      ) : target && !target.fallbackFor && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
         <GroupSheet key={JSON.stringify([directory.version, target])}
           create={create} summary={active} directory={directory} target={target} show={show}
           reload={(next, notice) => {

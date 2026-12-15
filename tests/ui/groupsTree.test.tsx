@@ -171,6 +171,55 @@ it('removing Jo from Design keeps Jo and Build in the Group', async () => {
   expect(screen.getByText('Build')).toBeInTheDocument()
 })
 
+it('uses only the refreshed general ID after a channel write is denied', async () => {
+  const { group, session, channels } = mount()
+  const send = vi.spyOn(session, 'request')
+  fireEvent.click(await screen.findByLabelText('Open #Design'))
+  const mute = await screen.findByRole('switch', { name: 'Mute notifications' })
+  group.channels[0].channelId = 'new-general'
+  channels.find(c => c.groupId === group.groupId && c.isGeneral)!.channelId = 'new-general'
+  send.mockRejectedValueOnce({ code: 'access_denied' })
+  fireEvent.click(mute)
+  await screen.findByText('Everyone in this Group')
+  expect(screen.getAllByLabelText('Open #general')[0]).toHaveAttribute('aria-current', 'true')
+  expect(send).toHaveBeenLastCalledWith('groups.channels.info', { groupId: 'atlas', channelId: 'new-general' })
+  expect(screen.queryByText('#Design')).toBeNull()
+})
+
+it.each(['removed', 'general denied'])('ends a denied channel fallback when %s', async scenario => {
+  const sample = atlasPreview()
+  const request = sample.session.request
+  const attempts: string[] = []
+  sample.session.request = (async (method: Method, input: Input<Method>) => {
+    if (method === 'groups.channels.info' && 'channelId' in input) {
+      attempts.push(input.channelId)
+      if (scenario === 'removed') sample.groups.shift()
+      if (attempts.length <= 2) throw { code: 'access_denied' }
+    }
+    return request(method, input)
+  }) as Request
+  mount(sample)
+  const design = await screen.findByLabelText('Open #Design')
+  await act(async () => { fireEvent.click(design) })
+  expect(attempts).toEqual(scenario === 'removed' ? ['d'] : ['d', 'g'])
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('ignores an old channel denial after a fresh view opens', async () => {
+  const { session, refresh } = mount()
+  const design = await screen.findByLabelText('Open #Design')
+  let deny!: () => void
+  const delayed = new Promise<never>((_, reject) => { deny = () => reject({ code: 'access_denied' }) })
+  const request = session.request
+  vi.spyOn(session, 'request').mockImplementationOnce(request).mockReturnValueOnce(delayed)
+  fireEvent.click(design)
+  refresh()
+  await screen.findByText('#Design')
+  await act(async () => { deny() })
+  expect(screen.getByText('#Design')).toBeInTheDocument()
+  expect(screen.queryByText('Everyone in this Group')).toBeNull()
+})
+
 it('disables open channel controls on disconnect, including dispatch before the next render', async () => {
   const { session, availability } = mount()
   const send = vi.spyOn(session, 'request')

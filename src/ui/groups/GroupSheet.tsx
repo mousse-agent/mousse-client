@@ -8,7 +8,7 @@ import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import type { Directory } from './useGroups'
 
-export type Target = { groupId: string; channelId?: string; create?: boolean }
+export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
 
 type Details = { group: GroupInfo; channel?: ChannelInfo }
 
@@ -73,8 +73,11 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
 
   function failure(reason: unknown) {
     const code = (reason as { code?: string } | null)?.code
-    if (code === 'access_denied') reload(undefined, 'You no longer have access. The list has been updated.')
-    else if (code === 'stale_revision') reload(undefined, 'This Group changed. Review the updated list before saving again.')
+    if (code === 'access_denied') {
+      // Do not carry the denied ID or an old general ID into the next authorized list.
+      const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
+      reload(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
+    } else if (code === 'stale_revision') reload(undefined, 'This Group changed. Review the updated list before saving again.')
     else if (code === 'name_unavailable') setError('Choose a different name.')
     else setError('Could not complete that change. Check your connection and try again.')
   }
