@@ -12,7 +12,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "MousseNet"
     public let pluginMethods: [CAPPluginMethod] = [
         "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
-        "reaches", "forgetComputer", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
+        "reaches", "forgetComputer", "proofContext", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
         "cancelPairing", "onForeground", "onBackground", "onNetworkChange", "perfSpans",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
@@ -94,6 +94,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func connectionInfo(_ call: CAPPluginCall) { run(call, "connectionInfo", needs: ["identity"]) }
     @objc func reaches(_ call: CAPPluginCall) { run(call, "reaches", needs: ["identity"]) }
     @objc func forgetComputer(_ call: CAPPluginCall) { run(call, "forgetComputer", needs: ["identity"]) }
+    @objc func proofContext(_ call: CAPPluginCall) { run(call, "proofContext", needs: ["identity"]) }
     @objc func probeDirectNow(_ call: CAPPluginCall) { run(call, "probeDirectNow", needs: ["identity"]) }
     @objc func parsePairingInput(_ call: CAPPluginCall) { run(call, "parsePairingInput", needs: ["raw"]) }
     @objc func startPairing(_ call: CAPPluginCall) { run(call, "startPairing", needs: ["raw"]) }
@@ -235,6 +236,9 @@ final class MousseNetHost: @unchecked Sendable {
             case "forgetComputer":
                 try engine.forgetComputer(identity: text("identity"))
                 return nil
+            case "proofContext":
+                let context = try engine.proofContext(identity: text("identity"))
+                return Events.encode(["endpoint": context.endpoint, "enrollment": context.enrollment])
             case "probeDirectNow":
                 try engine.probeDirectNow(identity: text("identity"))
                 return nil

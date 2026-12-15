@@ -1,0 +1,59 @@
+// The hello proof's port for the phone (`HelloProofPort`): this phone's computer key (`computerIdentity.ts`), its
+// enrollment with each pairing (native `enrollments.rs`, through `proofContext`) and the computer each pairing proved
+// (`computerPins.ts`).
+import type { HelloProofPort, MousseNetPluginInterface } from '../net/engine'
+import type { ComputerId } from '../net/ref'
+import { computerKeyStorage, computerPinStorage } from '../storage'
+import { PhoneComputerIdentity } from './computerIdentity'
+import { ComputerPins } from './computerPins'
+
+export function phoneProofPort(options: {
+  plugin: Pick<MousseNetPluginInterface, 'proofContext' | 'listComputers'>
+  identity: PhoneComputerIdentity
+  pins: ComputerPins
+  log?: (line: string) => void
+}): HelloProofPort {
+  const { plugin, identity, pins } = options
+  // Each pairing's enrollment as last read, for the downgrade check of a hello that could not prove.
+  const enrollments = new Map<string, string>()
+  return {
+    async prepare(peer) {
+      await pins.load()
+      if (!plugin.proofContext) return undefined
+      const context = await plugin.proofContext({ identity: peer })
+      enrollments.set(peer, context.enrollment)
+      const state = await identity.load()
+      const self = identity.self()
+      if (state.state !== 'ready' || !self) {
+        options.log?.(`computer key ${state.state === 'missing' ? state.reason : 'missing'}: plain hello`)
+        return undefined
+      }
+      const pinned = pins.pinned(peer, context.enrollment)
+      return { self, endpoint: context.endpoint, enrollment: context.enrollment, ...(pinned ? { pinned } : {}) }
+    },
+    requiresProof(peer, enrollment) {
+      const known = enrollment ?? enrollments.get(peer)
+      return known === undefined ? pins.wasProven(peer) : pins.pinned(peer, known) !== undefined
+    },
+    proven: (peer, enrollment, computer: ComputerId) => pins.pin(peer, enrollment, computer),
+    refused: (peer, reason) => options.log?.(`computer proof refused (${reason}) for ${peer.slice(0, 12)}…`),
+  }
+}
+
+let pins: ComputerPins | undefined
+let identity: PhoneComputerIdentity | undefined
+
+/** The app's pins: which computer id each pairing proved, read by links that name a computer by its id. */
+export function appComputerPins(): ComputerPins {
+  pins ??= new ComputerPins(computerPinStorage)
+  return pins
+}
+
+/** The app's one computer identity and pin set, over its own storage. */
+export function appComputerIdentity(plugin: Pick<MousseNetPluginInterface, 'listComputers'>): { identity: PhoneComputerIdentity; pins: ComputerPins } {
+  identity ??= new PhoneComputerIdentity(computerKeyStorage, {
+    hasPairings: async () => (await plugin.listComputers()).computers.length > 0,
+    made: (computer, replaced) => console.info(`[mousse] computer key made: ${computer}${replaced ? ` (recorded ${replaced} had no key)` : ''}`),
+  })
+  return { identity, pins: appComputerPins() }
+}

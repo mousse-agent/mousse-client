@@ -13,6 +13,7 @@
 #[cfg(target_os = "android")]
 mod android_tls;
 mod direct;
+mod enrollments;
 mod identity;
 mod pairing;
 mod perf;
@@ -122,6 +123,16 @@ pub struct EngineProtocol {
     /// `major.minor`, such as `1.4`.
     pub protocol: String,
     pub minor: u64,
+}
+
+/// What the app's hello proof needs from this side of one pairing
+/// (`docs/plans/computer-ids.md`, "Proving an id: the hello").
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ProofContext {
+    /// This phone's endpoint as computers name it (hex of its public key).
+    pub endpoint: String,
+    /// This phone's `own_enrollment` for the pairing, base64url.
+    pub enrollment: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -470,6 +481,14 @@ impl PhoneNetEngine {
     pub fn start(&self) -> Result<EngineStart, EngineError> {
         let mut running = self.running.lock().unwrap();
         if running.is_none() {
+            // Pairings made before enrollments get one before any hello signs it. A
+            // store that can't be read is left as it is: hellos then go unproven.
+            if let Ok(peers) = self.identity.peers().load() {
+                let _ = self
+                    .identity
+                    .enrollments()
+                    .backfill(peers.iter().map(|peer| peer.identity.as_str()));
+            }
             let runtime = pairing::runtime()?;
             let sessions = MobileSessions::new(
                 self.identity.clone(),
@@ -587,6 +606,24 @@ impl PhoneNetEngine {
 
     pub fn reaches(&self, identity: String) -> Result<Vec<MobileReach>, EngineError> {
         Ok(self.sessions()?.reach(identity))
+    }
+
+    /// This phone's endpoint and its enrollment with one paired computer, for the
+    /// hello proof. An enrollment is made now for a pairing that has none.
+    pub fn proof_context(&self, identity: String) -> Result<ProofContext, EngineError> {
+        let peers = self.identity.peers().load().map_err(PairingError::from)?;
+        if !peers.iter().any(|peer| peer.identity == identity) {
+            return Err(EngineError::NotFound);
+        }
+        let enrollment = self
+            .identity
+            .enrollments()
+            .get_or_make(&identity)
+            .map_err(|_| EngineError::from(PairingError::Storage))?;
+        Ok(ProofContext {
+            endpoint: self.identity.endpoint(),
+            enrollment,
+        })
     }
 
     /// Delete this phone's pin, routes and relay credentials for one computer.

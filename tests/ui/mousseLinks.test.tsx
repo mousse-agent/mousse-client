@@ -81,6 +81,18 @@ describe('linkTarget', () => {
   it('opens a thread on a computer whose lists are not read yet', () => {
     expect(linkTarget(parseMousseLink('mousse://thread/t-x')!, undefined, 'n3', [{ nodeId: 'n3', name: 'X', offline: false }])).toMatchObject({ open: { route: { nodeId: 'n3', threadId: 't-x' } } })
   })
+
+  it('reads a reference by its computer id and opens it on the pairing that proved that id', () => {
+    const studio = 'cmp_0123456789abcdefghjkmnpqrs'
+    const proven: LinkSource[] = sources.map((source) => (source.nodeId === 'n1' ? { ...source, computer: studio } : source))
+    expect(parseMousseLink(`mousse://thread/${studio}:t-1`)).toEqual({ kind: 'thread', href: `mousse://thread/${studio}:t-1`, id: 't-1', computer: studio })
+    expect(parseMousseLink(`mousse://bot/${studio}:b1`)).toMatchObject({ kind: 'bot', id: 'b1', computer: studio })
+    // Opened from the other computer's thread: the reference, not the thread it sits in, names the computer.
+    expect(linkTarget(parseMousseLink(`mousse://thread/${studio}:t-1`)!, undefined, 'n2', proven)).toMatchObject({ label: 'Relay', open: { route: { name: 'thread', nodeId: 'n1', threadId: 't-1' } } })
+    expect(linkTarget(parseMousseLink(`mousse://bot/${studio}:b1`)!, undefined, undefined, proven)).toMatchObject({ open: { route: { name: 'bot', nodeId: 'n1', botId: 'b1' } } })
+    // No pairing proved that id: never guessed from the lists, even when one lists the thread.
+    expect(linkTarget(parseMousseLink('mousse://thread/cmp_zzzzzzzzzzzzzzzzzzzzzzzzzz:t-1')!, undefined, 'n1', proven)).toMatchObject({ status: 'Other computer' })
+  })
 })
 
 describe('link chips in a thread', () => {

@@ -13,6 +13,8 @@ export interface LinkSource {
   lists?: ComputerLists
   /** The lists came from the computer just now, not from this phone's saved copy. */
   current?: boolean
+  /** The computer id it proved in its hello, once it has. */
+  computer?: string
 }
 
 export type LinkTone = 'neutral' | 'working' | 'waiting' | 'done' | 'failed'
@@ -76,6 +78,11 @@ const nodeAliases = new Map<string, string>()
  * when none does is it on another computer.
  */
 function candidates(link: MousseLink, from: string | undefined, sources: readonly LinkSource[], holds: (source: LinkSource) => boolean): LinkSource[] | 'elsewhere' {
+  // A reference names its computer by the id it proves: only the pairing that proved it, never a guess.
+  if (link.computer) {
+    const proven = sources.find((entry) => entry.computer === link.computer)
+    return proven ? [proven] : 'elsewhere'
+  }
   const node = link.node ?? from
   if (!node) return [...sources]
   const source = sources.find((entry) => entry.nodeId === (link.node ? (nodeAliases.get(link.node) ?? link.node) : node))

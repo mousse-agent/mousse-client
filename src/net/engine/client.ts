@@ -1,8 +1,20 @@
 // The phone's side of an engine connection: calls, subscriptions, blob reads and staged writes to one paired
 // computer, on the labels desktop's `EngineClient` (`src/mms/netEngine/session/client.ts`) uses.
-import { fromUtf8 } from '../bytes'
+import { b64url, fromB64url, fromUtf8 } from '../bytes'
 import { newId } from '../canonical'
+import {
+  checkProof,
+  helloProofFields,
+  newChallenge,
+  proofTranscript,
+  readHelloProof,
+  readProof,
+  type ProofRefusal,
+  type ProofSelf,
+  type ProofTranscript,
+} from '../computerProof'
 import { NetError } from '../errors'
+import type { ComputerId } from '../ref'
 import type { Envelope, StreamHead, StreamRecord, StreamSnapshot, SubscriptionHandlers } from '../session'
 import { PIPE_PRIORITY, type EngineConnection, type EngineLabel, type EngineStream, type PipePriority } from './contract'
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
@@ -17,6 +29,32 @@ export interface HelloAbout {
   version: string
   platform?: string
 }
+/**
+ * What the hello's computer proof needs (desktop `docs/plans/computer-ids.md`, "Proving an id: the hello"), with this
+ * phone as the initiator. Without it, or when `prepare` gives nothing, the hello is plain, as before proofs.
+ */
+export interface HelloProofPort {
+  /** This phone's id and key, its endpoint, and its enrollment with `peer`; undefined to say a plain hello. */
+  prepare(peer: string): Promise<{ self: ProofSelf; endpoint: string; enrollment: string; pinned?: ComputerId } | undefined>
+  /**
+   * Whether a plain answer from `peer` is refused: the pairing was proven before (under `enrollment`, or under any when
+   * this phone could not read its enrollment). Read when the answer comes, since another hello may have pinned it.
+   */
+  requiresProof(peer: string, enrollment: string | undefined): boolean
+  /** `peer` proved `computer`: pins it before this phone sends its own proof. */
+  proven(peer: string, enrollment: string, computer: ComputerId): Promise<void>
+  /** A check failed (for logs). */
+  refused?(peer: string, reason: ProofRefusal): void
+}
+
+export interface HelloAnswer {
+  name: string
+  features: string[]
+  role?: string
+  /** The computer id the other side proved in this hello. */
+  computer?: ComputerId
+}
+
 export const ENGINE_LIMITS = {
   helloDeadlineMs: 10_000,
   rpcDeadlineMs: 30_000,
@@ -245,18 +283,123 @@ export class EngineClient {
     this.markClosed(new NetError('cancelled', 'Session closed.'))
   }
 
-  async hello(name: string, deadlineMs = ENGINE_LIMITS.helloDeadlineMs, about?: HelloAbout): Promise<{ name: string; features: string[]; role?: string }> {
+  /**
+   * The `mousse.hello` exchange. With `proof`, this phone proves its computer id and checks the computer's: the hello
+   * carries `computer`, `computerKey`, `challenge` and `enrollment`, the answer's proof is checked, then `hello.proof`
+   * goes out and `hello.ok` comes back. A computer that answers plainly is an older build, and works as before, unless
+   * it proved this pairing before: that is refused (never downgraded).
+   */
+  async hello(name: string, deadlineMs = ENGINE_LIMITS.helloDeadlineMs, about?: HelloAbout, proof?: HelloProofPort): Promise<HelloAnswer> {
+    const startedAt = Date.now()
+    const peer = this.connection.peer
+    let prepared: Awaited<ReturnType<HelloProofPort['prepare']>>
+    try {
+      prepared = await proof?.prepare(peer)
+    } catch {
+      prepared = undefined
+    }
+    const proving = prepared ? { ...prepared, challenge: newChallenge() } : undefined
+    let channel: Channel | undefined
     const reply = await this.exchange(
       'mousse.hello',
-      { t: 'hello', proto: 1, name, deviceKind: 'phone', features: [...ENGINE_FEATURES], ...(about ? { version: about.version, ...(about.platform ? { platform: about.platform } : {}) } : {}) },
+      {
+        t: 'hello',
+        proto: 1,
+        name,
+        deviceKind: 'phone',
+        features: [...ENGINE_FEATURES],
+        ...(about ? { version: about.version, ...(about.platform ? { platform: about.platform } : {}) } : {}),
+        ...(proving ? helloProofFields(proving.self, proving.challenge, proving.enrollment) : {}),
+      },
       [],
-      { deadlineMs, until: 'hello', keepOpen: true },
+      {
+        deadlineMs: Math.max(1, deadlineMs - (Date.now() - startedAt)),
+        until: 'hello',
+        keepOpen: true,
+        after: (opened) => {
+          channel = opened
+        },
+      },
     )
+    const refuse = (reason: ProofRefusal): never => {
+      try {
+        proof?.refused?.(peer, reason)
+      } catch {
+        /* Logging is best effort. */
+      }
+      channel?.reset('proof_refused')
+      this.close(`proof_refused:${reason}`)
+      throw new NetError('peer_key_mismatch', 'The computer did not prove its computer id.', { details: { reason } })
+    }
+    const answer = readHelloProof(reply.header)
+    if (answer === 'malformed') return refuse('malformed')
+    let computer: ComputerId | undefined
+    if (proving && answer) {
+      const transcript: ProofTranscript = {
+        initiatorEndpoint: proving.endpoint,
+        responderEndpoint: peer,
+        initiatorComputer: proving.self.computer,
+        responderComputer: answer.computer,
+        initiatorChallenge: proving.challenge,
+        responderChallenge: answer.challenge,
+        initiatorEnrollment: fromB64url(proving.enrollment),
+        responderEnrollment: answer.mine,
+        initiatorYours: null,
+        responderYours: answer.yours,
+      }
+      const signature = readProof(reply.header.proof)
+      if (!signature) return refuse('malformed')
+      const checked = checkProof({
+        transcript,
+        signer: 'responder',
+        computerKey: answer.computerKey,
+        proof: signature,
+        self: proving.self.computer,
+        ...(proving.pinned ? { pinned: proving.pinned } : {}),
+      })
+      if (!checked.ok) return refuse(checked.reason)
+      // Pinned before this phone's proof goes out, as the desktop does: a later plain answer is then refused.
+      await proof!.proven(peer, proving.enrollment, checked.computer)
+      await this.confirmProof(channel!, proving.self.sign(proofTranscript(transcript, 'initiator')), Math.max(1, deadlineMs - (Date.now() - startedAt)))
+      computer = checked.computer
+    } else if (proof?.requiresProof(peer, prepared?.enrollment)) {
+      // A plain answer (or a proof this phone did not ask for) on a pairing proven before.
+      return refuse('proof_required')
+    }
     const features = Array.isArray(reply.header.features)
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
-    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}) }
+    return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(computer ? { computer } : {}) }
+  }
+
+  /** Sends this phone's `hello.proof` on the hello's channel and waits for `hello.ok`. */
+  private confirmProof(channel: Channel, signature: Uint8Array, deadlineMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+      const finish = (error?: Error): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        this.running.delete(lost)
+        if (!error) return resolve()
+        if (channel.isOpen()) channel.reset(error instanceof NetError ? error.code : 'internal')
+        reject(error)
+      }
+      const lost = (reason: string): void => finish(linkLost(reason))
+      this.running.add(lost)
+      const timer = setTimeout(() => finish(new NetError('deadline_exceeded')), deadlineMs)
+      channel.onMessage((message) => {
+        if (message.header.t === 'hello.ok') finish()
+        else if (message.header.t === 'error') finish(fromEngineError(message.header.error))
+      })
+      channel.onEnd((reason) => finish(linkLost(reason)))
+      try {
+        channel.send({ t: 'hello.proof', proof: b64url(signature) })
+      } catch {
+        finish(new NetError('peer_offline'))
+      }
+    })
   }
 
   rpc(method: string, params: unknown, options: EngineRpcOptions = {}): Promise<unknown> {

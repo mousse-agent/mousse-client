@@ -159,6 +159,11 @@ export interface MousseNetPluginInterface {
   connectionInfo(options: { identity: string }): Promise<EngineConnectionInfo>
   reaches(options: { identity: string }): Promise<{ reaches: EngineReach[] }>
   forgetComputer(options: { identity: string }): Promise<void>
+  /**
+   * This phone's endpoint (hex of its public key, as computers name it) and its enrollment with one paired computer,
+   * for the hello's computer proof. Absent in builds whose engine has no enrollments: their hellos stay plain.
+   */
+  proofContext?(options: { identity: string }): Promise<{ endpoint: string; enrollment: string }>
   probeDirectNow(options: { identity: string }): Promise<void>
   parsePairingInput(options: { raw: string }): Promise<ParsedPairingInput>
   startPairing(options: { raw: string; code?: string; deviceName?: string; /** True when the link came from the in-app QR scanner; required for in-person codes. */ scanned?: boolean }): Promise<{ attemptId: string }>

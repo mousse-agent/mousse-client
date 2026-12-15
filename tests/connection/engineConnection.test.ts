@@ -90,13 +90,16 @@ describe('EngineMousseConnection', () => {
   it('paints from the boot cache before the engine answers and forgets cleanly', async () => {
     const storage = memoryStorage()
     const { plugin } = fakePlugin([studio])
-    const first = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: storage })
+    const forgotten: string[] = []
+    const first = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: storage, forgotten: (identity) => void forgotten.push(identity) })
     await first.start()
     const second = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: storage })
     expect((await second.listComputers()).map((c) => c.name)).toEqual(['Studio'])
     shortcuts.forgotten = []
     await first.forgetComputer('id-studio')
     expect(plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' })
+    // Its computer id pin goes too.
+    expect(forgotten).toEqual(['id-studio'])
     expect(readBootCache(storage).computers).toEqual([])
     // Its chats leave the share sheet, and as the last computer, every shortcut goes.
     expect(shortcuts.forgotten).toEqual([['id-studio', true]])

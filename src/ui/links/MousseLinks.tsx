@@ -7,6 +7,7 @@ import { Capacitor } from '@capacitor/core'
 import { useComputers, useComputerViews } from '../hooks/connection'
 import { useRouter } from '../state/router'
 import { threadComputers } from '../lib/newThread'
+import { appComputerPins } from '../../connection/computerProofPort'
 import { parseMousseLink, type MousseLink } from '../lib/mousseLinks'
 import { launchReady, linkTarget, threadOnComputer, type LinkNotice, type LinkSource, type LinkTarget } from '../lib/linkTargets'
 import { Sheet } from '../components/Sheet'
@@ -54,7 +55,8 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
     const view = views.get(computer.nodeId)
     if (view?.link === 'removed') return []
     const offline = !computer.online || view?.link === 'error' || view?.link === 'closed'
-    return [{ nodeId: computer.nodeId, name: computer.name, offline, current: view?.listsState === 'live' || view?.listsState === 'polling', ...(view?.lists ? { lists: view.lists } : {}) }]
+    const proven = appComputerPins().computerOf(computer.nodeId)
+    return [{ nodeId: computer.nodeId, name: computer.name, offline, current: view?.listsState === 'live' || view?.listsState === 'polling', ...(view?.lists ? { lists: view.lists } : {}), ...(proven ? { computer: proven } : {}) }]
   }), [enrolled, views])
   const [notice, setNotice] = useState<LinkNotice & { href: string }>()
   const [copied, setCopied] = useState(false)

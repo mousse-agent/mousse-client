@@ -42,6 +42,8 @@ export interface EngineConnectionDeps {
   now?: () => number
   /** Saved thread contents; `null` keeps none. Defaults to the webview's IndexedDB. */
   threadCache?: ThreadCache | null
+  /** Told when a computer is forgotten here, after the engine forgot it (its computer id pin goes too). */
+  forgotten?: (identity: string) => void | Promise<void>
 }
 
 /** Engine pairings are not tied to a Mousse ID: their saved threads live under one account key. */
@@ -71,6 +73,7 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly legacy?: MousseConnection
   private readonly deviceName?: string
   private readonly storage?: BootStorage
+  private readonly forgotten?: (identity: string) => void | Promise<void>
   private readonly now: () => number
   private computers = new Map<string, EngineComputerStatus>()
   private revision = -1
@@ -88,6 +91,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.legacy = deps.legacyConnection
     this.deviceName = deps.deviceName
     this.storage = deps.bootStorage
+    this.forgotten = deps.forgotten
     this.now = deps.now ?? (() => Date.now())
     this.threads = deps.threadCache === null ? undefined : deps.threadCache ?? new ThreadCache(indexedDbThreadCacheBackend())
     // Paint from the boot cache until the engine answers.
@@ -411,6 +415,11 @@ export class EngineMousseConnection implements MousseConnection {
 
   async forgetComputer(identity: string): Promise<void> {
     await this.plugin.forgetComputer({ identity })
+    try {
+      await this.forgotten?.(identity)
+    } catch {
+      /* The pin of a forgotten pairing is only a name; the next pairing has a new enrollment anyway. */
+    }
     this.dropSession(identity)
     this.forgetHeld(identity)
     await this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity)
