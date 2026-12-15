@@ -20,7 +20,7 @@ import { fileSizeText } from '../lib/replyFiles'
 import { BUNDLED_CHANGELOG } from '../lib/changelog'
 import { usePlus } from '../hooks/plus'
 import { PlusAddressField } from '../components/PlusAddressField'
-import { PLUS_DASHBOARD_URL, usesHostedPlus } from '../../plus/plusAddress'
+import { PLUS_DASHBOARD_URL, isHostedPlus } from '../../plus/plusAddress'
 import { plusErrorText } from '../../plus/plusApi'
 import type { PlusStatus } from '../../net/engine/contract'
 import { openLink } from '../timeline/actions'
@@ -376,7 +376,8 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
         testId="plus-account"
       />
       {plan && <SettingsRow title="Plan" control={<span className="m-set-row__value" data-testid="plus-plan">{plan}</span>} />}
-      {status.linked && usesHostedPlus() && (
+      {/* The account shown is on the Plus it was linked through, not the address kept for the next sign-in. */}
+      {status.linked && isHostedPlus(status.url) && (
         <button type="button" className="m-set-row m-set-row--link" onClick={() => void openLink(PLUS_DASHBOARD_URL)}>
           <span className="m-set-row__main">
             <span className="m-set-row__text">

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { PlusSignInScreen } from '../../src/ui/screens/PlusSignInScreen'
 import { createFakePlus } from '../../src/ui/dev/fakePlus'
@@ -186,5 +187,51 @@ describe('PlusSignInScreen', () => {
     expect(opened).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('a start cancelled on its way opens no browser, and a sign-in it made after all is cancelled', async () => {
+    const plus = createFakePlus()
+    let release!: () => void
+    const opened: string[] = []
+    const api = { ...plus, open: async (url: string) => { await new Promise<void>((resolve) => { release = resolve }); return plus.open(url) } }
+    render(<PlusSignInScreen api={api} onDone={vi.fn()} openBrowser={async (url) => void opened.push(url)} closeBrowser={async () => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await act(async () => release())
+    expect(plus.calls).not.toContain('linkStart')
+    expect(opened).toEqual([])
+    expect(screen.getByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
+
+    // Cancelled while Plus was making the sign-in: it is cancelled again once made.
+    let made!: () => void
+    const late = { ...plus, linkStart: async () => { await new Promise<void>((resolve) => { made = resolve }); return plus.linkStart() } }
+    cleanup()
+    render(<PlusSignInScreen api={late} onDone={vi.fn()} openBrowser={async (url) => void opened.push(url)} closeBrowser={async () => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
+    const cancels = plus.calls.filter((c) => c === 'linkCancel').length
+    await act(async () => made())
+    await waitFor(() => expect(plus.calls.filter((c) => c === 'linkCancel').length).toBe(cancels + 1))
+    expect(opened).toEqual([])
+  })
+
+  it('leaves the waiting screen when the sign-in was approved before it listened', async () => {
+    const plus = createFakePlus()
+    await plus.open('https://api.mousse.work')
+    await plus.linkStart()
+    const pending = await plus.status()
+    // Approved while the app was starting, before the screen subscribed.
+    plus.finish('approved')
+    render(<PlusSignInScreen api={plus} status={pending} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
+    expect(await screen.findByRole('heading', { name: 'Linked to alex.morgan@example.com' })).toBeInTheDocument()
+  })
+
+  it('opened from Settings in StrictMode starts one sign-in and opens the browser once', async () => {
+    const plus = createFakePlus()
+    const opened: string[] = []
+    render(<StrictMode><PlusSignInScreen api={plus} autoStart onClose={vi.fn()} onDone={vi.fn()} openBrowser={async (url) => void opened.push(url)} closeBrowser={async () => undefined} /></StrictMode>)
+    expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
+    expect(plus.calls.filter((c) => c === 'linkStart')).toHaveLength(1)
+    expect(opened).toHaveLength(1)
   })
 })

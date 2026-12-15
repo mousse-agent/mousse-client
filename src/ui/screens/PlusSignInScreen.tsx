@@ -80,7 +80,8 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
     dispatch(event.accepted ? { type: 'returned' } : { type: 'returned', error: plusErrorText(Object.assign(new Error(), { code: event.error })) })
   }), [api])
 
-  // Back from the browser: the engine may have finished while the page was away.
+  // The engine may have finished while this screen wasn't listening: before it subscribed (a sign-in approved while
+  // the app was starting) or while the page was away in the browser. Read the status once now and on every return.
   useEffect(() => {
     if (state.step !== 'waiting') return
     let live = true
@@ -92,6 +93,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
         else if (!current.link && current.linkResult && current.linkResult !== 'approved') dispatch({ type: 'link', state: current.linkResult })
       }, () => undefined)
     }
+    check()
     document.addEventListener('visibilitychange', check)
     return () => { live = false; document.removeEventListener('visibilitychange', check) }
   }, [api, state.step])
@@ -113,16 +115,32 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
     }
   }
 
+  // Each start is an attempt; Cancel, a new start or leaving the screen ends it, and a start still on its way then
+  // changes nothing: no browser opens for it, and a sign-in it made after all is cancelled.
+  const attempt = useRef(0)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
   async function start() {
+    const mine = ++attempt.current
+    const current = () => mine === attempt.current && mounted.current
     dispatch({ type: 'start' })
     setCode('')
     setBrowserError(undefined)
     let link
     try {
       await api.open(plusUrl())
+      if (!current()) return
       link = await api.linkStart()
     } catch (cause) {
-      dispatch({ type: 'startFailed', message: plusErrorText(cause) })
+      if (current()) dispatch({ type: 'startFailed', message: plusErrorText(cause) })
+      return
+    }
+    if (!current()) {
+      await api.linkCancel().catch(() => undefined)
       return
     }
     dispatch({ type: 'started', link })
@@ -130,6 +148,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
   }
 
   async function cancel() {
+    attempt.current++
     dispatch({ type: 'cancel' })
     setCode('')
     setBrowserError(undefined)

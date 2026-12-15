@@ -28,9 +28,9 @@ export function plusUrl(): string {
   return plusAddress() || DEFAULT_PLUS_URL
 }
 
-/** Whether this phone uses the hosted service (so its dashboard is the hosted one). */
-export function usesHostedPlus(): boolean {
-  return plusUrl() === DEFAULT_PLUS_URL
+/** Whether `url` (the Plus a phone is linked to, from its status) is the hosted service, whose dashboard is the hosted one. */
+export function isHostedPlus(url: string | undefined): boolean {
+  return (url ?? DEFAULT_PLUS_URL).replace(/\/+$/, '') === DEFAULT_PLUS_URL
 }
 
 export type PlusAddressCheck = { ok: true; address: string } | { ok: false; error: string }

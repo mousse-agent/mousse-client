@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { checkPlusAddress, DEFAULT_PLUS_URL, plusAddress, plusUrl, resetPlusAddressCache, setPlusAddress, usesHostedPlus } from '../../src/plus/plusAddress'
+import { checkPlusAddress, DEFAULT_PLUS_URL, isHostedPlus, plusAddress, plusUrl, resetPlusAddressCache, setPlusAddress } from '../../src/plus/plusAddress'
 import { plusErrorText } from '../../src/plus/plusApi'
 import { cleanCode, codeReady, initialSignIn, signInReducer, type SignInStep } from '../../src/plus/signIn'
 import { plusPlanText } from '../../src/ui/screens/SettingsScreen'
@@ -17,10 +17,12 @@ describe('Mousse Plus address', () => {
   it('is the hosted service until Advanced sets another', () => {
     expect(plusAddress()).toBe('')
     expect(plusUrl()).toBe(DEFAULT_PLUS_URL)
-    expect(usesHostedPlus()).toBe(true)
     setPlusAddress('https://plus.example.test')
     expect(plusUrl()).toBe('https://plus.example.test')
-    expect(usesHostedPlus()).toBe(false)
+    // Whether an account is on the hosted service follows the Plus it is linked to, not this address.
+    expect(isHostedPlus('https://api.mousse.work')).toBe(true)
+    expect(isHostedPlus(undefined)).toBe(true)
+    expect(isHostedPlus('https://plus.example.test')).toBe(false)
   })
 
   it('keeps an https origin, and the hosted address as empty', () => {

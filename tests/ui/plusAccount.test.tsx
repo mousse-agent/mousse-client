@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App } from '../../src/ui/App'
+import { PlusProvider, usePlus } from '../../src/ui/hooks/plus'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import type { BootStorage } from '../../src/connection/bootCache'
 import type { SessionLink } from '../../src/net/session'
@@ -168,5 +169,44 @@ describe('the ?plus demo route', () => {
     expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
+  })
+})
+
+describe('the Plus status', () => {
+  it('keeps the newest read when reads finish out of order', async () => {
+    const plus = createFakePlus({ linked: true })
+    const pending: Array<(status: PlusStatus) => void> = []
+    const api = { ...plus, status: () => new Promise<PlusStatus>((resolve) => pending.push(resolve)) }
+    let refresh!: () => Promise<void>
+    function Probe() {
+      const state = usePlus()
+      refresh = state.refresh
+      return <p data-testid="linked">{state.status === undefined ? 'reading' : String(state.status?.linked)}</p>
+    }
+    render(<PlusProvider api={api}><Probe /></PlusProvider>)
+    await waitFor(() => expect(pending).toHaveLength(1))
+    act(() => void refresh())
+    await waitFor(() => expect(pending).toHaveLength(2))
+    // The newer read (after a sign-out) lands first; the older one (still linked) lands after it.
+    await act(async () => pending[1]({ linked: false, fetchedAt: 0 }))
+    await act(async () => pending[0]({ linked: true, fetchedAt: 0 }))
+    expect(screen.getByTestId('linked')).toHaveTextContent('false')
+  })
+})
+
+describe('Manage in dashboard', () => {
+  it('follows the Plus the account is linked to, not the address kept for the next sign-in', async () => {
+    setPlusAddress('https://plus.example.test')
+    renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), routes: [{ name: 'home' }, { name: 'settings' }] })
+    await screen.findByTestId('plus-account')
+    expect(screen.getByRole('button', { name: /Manage in dashboard/ })).toBeInTheDocument()
+  })
+
+  it('is not offered for an account on another Plus', async () => {
+    const plus = createFakePlus({ linked: true })
+    await plus.open('https://plus.example.test')
+    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    await screen.findByTestId('plus-account')
+    expect(screen.queryByRole('button', { name: /Manage in dashboard/ })).not.toBeInTheDocument()
   })
 })
