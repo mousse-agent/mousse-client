@@ -233,6 +233,11 @@ impl PhoneAccount {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (StateFile::default(), None),
             Err(e) => (StateFile::default(), Some(format!("{ACCOUNT_FILE}: {e}"))),
             Ok(bytes) => match serde_json::from_slice::<StateFile>(&bytes) {
+                // A checkpoint that doesn't decode would drop the replay floor.
+                Ok(f) if f.checkpoint.as_ref().is_some_and(|c| c.last().is_none()) => (
+                    StateFile::default(),
+                    Some(format!("{ACCOUNT_FILE}: bad checkpoint")),
+                ),
                 Ok(f) if f.version == FILE_VERSION => (f, None),
                 Ok(f) => (
                     StateFile::default(),
@@ -241,6 +246,11 @@ impl PhoneAccount {
                 Err(e) => (StateFile::default(), Some(format!("{ACCOUNT_FILE}: {e}"))),
             },
         };
+        // A list saved for another link (the app stopped before a round
+        // caught up with a new sign-in) stays hidden until a round has the
+        // current link's account.
+        let hidden =
+            file.endpoint.is_some() && plus.endpoint_id().map(|e| hex(&e)) != file.endpoint;
         let state = if !plus.is_linked() {
             State::SignedOut
         } else if let Some(why) = &broken {
@@ -262,7 +272,7 @@ impl PhoneAccount {
             foreground: AtomicBool::new(foreground),
             task: Mutex::new(None),
             generation: AtomicU64::new(0),
-            hidden: AtomicBool::new(false),
+            hidden: AtomicBool::new(hidden),
             broken: Mutex::new(broken),
         })
     }
@@ -353,13 +363,17 @@ impl PhoneAccount {
     /// nothing. An unreadable account file is given up: the new link
     /// starts over.
     pub(crate) fn link_changing(&self) {
-        {
+        let newly_hidden = {
             let file = self.file.lock().unwrap();
             self.next_generation(&file);
-            self.hidden.store(true, Ordering::SeqCst);
             *self.broken.lock().unwrap() = None;
+            !self.hidden.swap(true, Ordering::SeqCst)
+        };
+        // One notice for what stops showing, even when the state word
+        // stays `checking`.
+        if self.swap_state(State::Checking) || newly_hidden {
+            self.changed();
         }
-        self.set_state(State::Checking);
         self.wake();
     }
 
@@ -367,8 +381,12 @@ impl PhoneAccount {
     /// key file) stay. A link made meanwhile keeps its state: it is checked
     /// under the same lock that clears it.
     pub(crate) fn signed_out(&self) {
-        {
+        let generation = {
             let mut file = self.file.lock().unwrap();
+            if self.generation() == u64::MAX {
+                // Stopped: another client may own the folder now.
+                return;
+            }
             if self.plus.is_linked() {
                 drop(file);
                 self.wake();
@@ -376,8 +394,10 @@ impl PhoneAccount {
             }
             self.next_generation(&file);
             let _ = self.save(&mut file, false, Self::clear_view);
-        }
-        self.set_state(State::SignedOut);
+            self.generation()
+        };
+        // Not over a link made since: its round moved the generation on.
+        self.set_state_for(generation, State::SignedOut);
     }
 
     /// Plus refused this phone's link (401 after a fresh token) in the
@@ -460,16 +480,12 @@ impl PhoneAccount {
             .collect()
     }
 
-    fn set_state(&self, state: State) {
-        let changed = {
-            let mut current = self.state.lock().unwrap();
-            let changed = *current != state;
-            *current = state;
-            changed
-        };
-        if changed {
-            self.changed();
-        }
+    /// Set the state; whether it changed.
+    fn swap_state(&self, state: State) -> bool {
+        let mut current = self.state.lock().unwrap();
+        let changed = *current != state;
+        *current = state;
+        changed
     }
 
     /// [`Self::set_state`] for the round of `generation`: nothing once the
@@ -565,7 +581,13 @@ impl PhoneAccount {
 
     /// This phone's agreement key, made on first use. A file that holds no
     /// key is replaced: the next statement then names the new key.
-    fn agreement(&self) -> Result<AgreementKey, Failure> {
+    /// Under the file lock, for the round of `generation`: a stopped worker
+    /// never writes a key its successor on the same folder doesn't use.
+    fn agreement(&self, generation: u64) -> Result<AgreementKey, Failure> {
+        let _file = self.file.lock().unwrap();
+        if self.generation() != generation {
+            return Err(superseded());
+        }
         let failed = |e: String| Failure::local("account_key", format!("{AGREEMENT_FILE}: {e}"));
         match secret_file::read(&self.agreement_path) {
             secret_file::Read::Secret(secret) => {
@@ -619,18 +641,21 @@ impl PhoneAccount {
             self.set_state_for(generation, State::Checking);
         }
         // The state is this link's now: it shows again.
-        {
+        let shown_again = {
             let _file = self.file.lock().unwrap();
             if self.generation() != generation {
                 return Err(superseded());
             }
-            self.hidden.store(false, Ordering::SeqCst);
+            self.hidden.swap(false, Ordering::SeqCst)
+        };
+        if shown_again {
+            self.changed();
         }
         if self.snapshot().key_changed {
             self.set_state_for(generation, State::KeyChanged);
             return Ok(());
         }
-        let agreement = self.agreement()?;
+        let agreement = self.agreement(generation)?;
         let me = Me {
             account: AccountId(account_id),
             endpoint: EndpointId(endpoint),

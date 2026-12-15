@@ -76,4 +76,14 @@ public class MousseNetPlusReturnTest {
         assertEquals(false, MousseNetEngine.INSTANCE.takeReturn(link));
         assertEquals(true, MousseNetEngine.INSTANCE.takeReturn(link + "2"));
     }
+
+    @Test
+    public void aReturnLinkTheEngineRefusedCanBeHandedInAgain() {
+        String link = "com.ryspa.mousse:/plus/return?code=AGAINAGN" + System.nanoTime();
+        assertEquals(true, MousseNetEngine.INSTANCE.takeReturn(link));
+        MousseNetEngine.INSTANCE.forgetReturn(link + "x");
+        assertEquals(false, MousseNetEngine.INSTANCE.takeReturn(link));
+        MousseNetEngine.INSTANCE.forgetReturn(link);
+        assertEquals(true, MousseNetEngine.INSTANCE.takeReturn(link));
+    }
 }

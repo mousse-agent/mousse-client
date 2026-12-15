@@ -65,6 +65,7 @@ class MousseNetPlugin : Plugin() {
                 throw error
             } catch (error: Throwable) {
                 android.util.Log.w("MousseNet", "the returned sign-in code was not taken: ${(error as? MousseNetFailure)?.code ?: error.javaClass.simpleName}")
+                MousseNetEngine.forgetReturn(link)
                 error
             }
             val event = JSObject().put("accepted", error == null)

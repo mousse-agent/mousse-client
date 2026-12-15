@@ -129,6 +129,12 @@ internal object MousseNetEngine {
         return true
     }
 
+    /** The engine did not take [link]'s code: the same link may be handed in again (after a repair). */
+    @Synchronized
+    fun forgetReturn(link: String) {
+        if (link == lastReturn) lastReturn = null
+    }
+
     private var backend: MousseNetBackend? = null
     private var loaded = false
     private var warm: Deferred<String?>? = null

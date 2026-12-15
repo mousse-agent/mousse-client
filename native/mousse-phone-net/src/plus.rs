@@ -20,7 +20,11 @@ use std::{
 };
 
 use mousse_net_core::identity::SoftwareKey;
-use mousse_net_io::{rng::os_rng, store::hex, store::write_atomic, SystemClock};
+use mousse_net_io::{
+    rng::os_rng,
+    store::{hex, write_atomic_checked},
+    SystemClock,
+};
 use mousse_plus_client::{
     client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Settings,
 };
@@ -326,35 +330,49 @@ impl PhonePlus {
     /// start. Opening the URL already open changes nothing; another URL
     /// opens its own folder, and the first URL's folder stays as it was.
     ///
-    /// The URL is saved first: if that fails the open client stays, and on
-    /// success a restart opens what this call opened. The old client stops
-    /// writing before the new one reads its folder.
+    /// The URL is saved first. If the save fails before the file is
+    /// replaced, the open client stays; once the file names the new URL,
+    /// the new URL opens (and the save error is still reported), so a
+    /// restart opens what this call left open. The old client's account
+    /// worker stops writing before the new one reads its folder. (Its Plus
+    /// sign-in poll can't be stopped yet: `mousse-plus-client` has no stop.)
     pub(crate) fn open(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
         let url = mousse_plus_client::check_plus_url(url.trim())
             .map_err(|e| PlusFailure::new("bad_url", e))?;
-        let status = {
+        let opened_now = {
             let mut opened = self.opened.lock().unwrap();
             if opened.as_ref().is_some_and(|o| o.url == url) {
                 return Ok(PlusStatus::of(&opened.as_ref().unwrap().plus.status()));
             }
-            std::fs::create_dir_all(&self.dir)
+            let saved = std::fs::create_dir_all(&self.dir)
+                .map_err(|e| (e.to_string(), false))
                 .and_then(|()| {
-                    write_atomic(&self.dir.join(URL_FILE), url.as_bytes())
-                        .map_err(std::io::Error::other)
-                })
-                .map_err(|e| PlusFailure::new("state_file", e.to_string()))?;
+                    write_atomic_checked(&self.dir.join(URL_FILE), url.as_bytes())
+                        .map_err(|f| (f.error.to_string(), f.in_place))
+                });
+            let save_error = match saved {
+                Ok(()) => None,
+                Err((e, true)) => Some(PlusFailure::new("state_file", e)),
+                Err((e, false)) => return Err(PlusFailure::new("state_file", e)),
+            };
             *opened = None;
-            let made = self.make(&url)?;
-            let status = PlusStatus::of(&made.plus.status());
-            *opened = Some(made);
-            status
+            let made = self.make(&url).map(|made| {
+                let status = PlusStatus::of(&made.plus.status());
+                *opened = Some(made);
+                status
+            });
+            match (made, save_error) {
+                (Ok(_), Some(e)) | (Err(e), _) => Err(e),
+                (Ok(status), None) => Ok(status),
+            }
         };
-        // Another URL: its account and devices replace the old ones.
+        // The old client is gone either way: its account and devices are
+        // replaced by the new URL's (or by none).
         let listener = self.listener.lock().unwrap().clone();
         if let Some(listener) = listener {
             listener.account_changed();
         }
-        Ok(status)
+        opened_now
     }
 
     /// The open client, reopening the URL saved by an earlier run.

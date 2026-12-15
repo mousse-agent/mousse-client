@@ -656,19 +656,23 @@ fn an_unreadable_account_file_is_kept_and_shows_an_error() {
     });
     drop(engine);
     let file = url_folders(&dir)[0].join("account.json");
-    let broken = b"{\"version\":1,\"pin\":".to_vec();
-    std::fs::write(&file, &broken).unwrap();
-
-    let engine = engine_with(&dir, key);
-    let status = engine.account_status();
-    assert_eq!(status.state, "error", "{status:?}");
-    assert!(status.why.unwrap().contains("account.json"));
-    engine.account_refresh().unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(engine.account_status().state, "error");
-    assert!(engine.account_devices().is_empty());
-    assert_eq!(std::fs::read(&file).unwrap(), broken, "the file is kept");
-    drop(engine);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut bad_checkpoint = saved.clone();
+    bad_checkpoint["checkpoint"]["digest"] = "00".into();
+    let truncated = b"{\"version\":1,\"pin\":".to_vec();
+    for broken in [truncated, serde_json::to_vec(&bad_checkpoint).unwrap()] {
+        std::fs::write(&file, &broken).unwrap();
+        let engine = engine_with(&dir, key.clone());
+        let status = engine.account_status();
+        assert_eq!(status.state, "error", "{status:?}");
+        assert!(status.why.unwrap().contains("account.json"));
+        engine.account_refresh().unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(engine.account_status().state, "error");
+        assert!(engine.account_devices().is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), broken, "the file is kept");
+        drop(engine);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
