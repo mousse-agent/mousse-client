@@ -56,13 +56,13 @@ export type CreationSession = CreationOptions & {
 }
 
 export async function bounded<T>(reply: Promise<T>) {
-  let timer: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([reply, new Promise<never>((_, reject) => {
-      timer = window.setTimeout(() => reject(new Error()), 10_000)
+      timer = setTimeout(() => reject(new Error()), 10_000)
     })])
   } finally {
-    window.clearTimeout(timer)
+    clearTimeout(timer)
   }
 }
 

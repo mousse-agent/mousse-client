@@ -74,7 +74,12 @@ export function nativeGroups(): GroupsSource | undefined {
     async session() {
       const { profileId, sessionId, channelsV1, writable, creationV1 } = await plugin.session()
       if (channelsV1 !== true || !profileId || !sessionId) return
-      const creation = creationV1?.displayName?.trim() ? {
+      const validChoices = (rows?: { id: string; name: string }[]) => rows === undefined || (Array.isArray(rows)
+        && rows.every(row => typeof row?.id === 'string' && row.id && typeof row.name === 'string' && row.name.trim())
+        && new Set(rows.map(row => row.id)).size === rows.length)
+      const creation = typeof creationV1?.displayName === 'string' && creationV1.displayName.trim()
+        && validChoices(creationV1.projects) && validChoices(creationV1.agents)
+        && (creationV1.agents ?? []).every(agent => typeof agent.available === 'boolean') ? {
         ...creationPort(plugin, sessionId, creationV1.displayName),
         projects: creationV1.projects,
         agents: creationV1.agents,

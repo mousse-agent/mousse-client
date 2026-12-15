@@ -144,7 +144,9 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
 
     function availability({ sessionId, writable }: Availability) {
       if (!live) return
-      if (!session) return reset()
+      // Availability may arrive while a foreground identity check is in flight.
+      // Re-read that identity without treating a reconnect as a sign-out.
+      if (!session) return identify()
       if (sessionId !== session.sessionId || session.writable === writable) return
       session = { ...session, writable: writable === true }
       // Advance the generation in this callback, before React can render or

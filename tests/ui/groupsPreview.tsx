@@ -6,8 +6,11 @@ import '../../src/ui/sidebar/sidebar.css'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlasPreview } from './atlasPreview'
+import { groupCreationPreview } from './groupCreationPreview'
 
 const { session } = atlasPreview()
+const mode = new URLSearchParams(location.search).get('create')
+if (mode) Object.assign(session, groupCreationPreview(mode).session)
 const source = { session: async () => session, listen: async () => () => {} }
 
 function Preview() {
