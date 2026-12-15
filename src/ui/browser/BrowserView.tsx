@@ -403,6 +403,15 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
   )
 }
 
+/** Resume: lets the agent go on from its ask on this page; the page is then given back. */
+function ResumeButton({ resume }: { resume: { busy: boolean; run(): void } }) {
+  return (
+    <button type="button" className="m-browser__resume" aria-label="Resume: let the agent go on from here" disabled={resume.busy} onClick={resume.run}>
+      {resume.busy ? 'Resuming…' : 'Resume'}
+    </button>
+  )
+}
+
 export interface BrowserViewProps {
   state: BrowserState
   live?: boolean
@@ -427,9 +436,11 @@ export interface BrowserViewProps {
   onPip?: () => void
   /** The tab operations this phone may ask (`BrowserTabs.tsx`); without them the tabs are only listed. */
   tabs?: TabOpsHandle
+  /** The deliberate Resume of the agent's ask on the page this phone holds, when the computer offers it for that ask. */
+  resume?: { busy: boolean; run(): void }
 }
 
-export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control, pip = false, onPip, tabs }: BrowserViewProps) {
+export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control, pip = false, onPip, tabs, resume }: BrowserViewProps) {
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const decoded = useShownPicture(picture)
   // A decoded bitmap counts as shown only after the canvas drew it (a WebView without a canvas, or a draw that threw,
@@ -523,7 +534,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
                   Wider page
                 </button>
               )}
-              {control && <BrowserControlButton handle={control} asks={Boolean(state.asks)} />}
+              {resume && <ResumeButton resume={resume} />}{control && <BrowserControlButton handle={control} asks={Boolean(state.asks) && state.tabOperations === undefined} />}
               {pipButton}
               {fullscreenButton}
             </span>
@@ -557,7 +568,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
       }} />
       <PickerSheet picker={held ? touch.picker : undefined} onPick={touch.pick} onClose={touch.closePicker} />
       {showsPage && control && <BrowserKeyboard control={controller} usable={Boolean(held && control.state.typable)} focus={control.state.focus} focusChecks={control.focusChecks} focusPending={control.state.focusPending === true} {...(control.state.tabEpoch !== undefined ? { tabEpoch: control.state.tabEpoch } : {})} />}
-      {fullscreen && fullscreenButton && <div className="m-browser__exit">{control && <BrowserControlButton handle={control} asks={Boolean(state.asks)} />}{fullscreenButton}</div>}
+      {fullscreen && fullscreenButton && <div className="m-browser__exit">{resume && <ResumeButton resume={resume} />}{control && <BrowserControlButton handle={control} asks={Boolean(state.asks) && state.tabOperations === undefined} />}{fullscreenButton}</div>}
     </div>
   )
 }

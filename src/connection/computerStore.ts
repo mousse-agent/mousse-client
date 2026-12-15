@@ -619,6 +619,9 @@ export class ComputerStore {
       sendBrowser: (botId, viewId, holdId, inputs) => calls.sendBrowser(botId, viewId, holdId, inputs),
       // Older sessions have no tab operations: the tabs are only listed.
       browserTabs: () => (calls.browserTabs ? calls.browserTabs() : Promise.resolve(false)),
+      browserResume: () => (calls.browserResume ? calls.browserResume() : Promise.resolve(false)),
+      // An action: only on a link open now, never queued, retried or replayed.
+      resumeBrowser: (botId, viewId, holdId, requestId) => calls.resumeBrowser!(botId, viewId, holdId, requestId),
       // An action: only on a link open now, never queued or replayed.
       tabBrowser: (botId, viewId, request) => calls.tabBrowser!(botId, viewId, request),
       watchBrowser: (botId, need, listener) => {

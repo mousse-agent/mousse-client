@@ -45,7 +45,7 @@ export interface BotBrowsers extends BrowserSource {
 }
 
 /** The reads of a bot's browser, which wait for the link while it reconnects (`liveApi`'s `waits`). */
-export const BOT_BROWSER_READS: ReadonlySet<string> = new Set(['offered', 'browser', 'browserControl', 'browserFocusChecks', 'browserTabs'])
+export const BOT_BROWSER_READS: ReadonlySet<string> = new Set(['offered', 'browser', 'browserControl', 'browserFocusChecks', 'browserTabs', 'browserResume'])
 
 export class SessionBotBrowsers implements BotBrowsers {
   constructor(
@@ -96,6 +96,15 @@ export class SessionBotBrowsers implements BotBrowsers {
 
   async sendBrowser(botId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
     return sendAnswerOf(answer(await this.rpc('bots.browser.send', { botId, viewId, holdId, inputs }), 'bots.browser.send'))
+  }
+
+  async browserResume(): Promise<boolean> {
+    return (await this.version('bots.browser.resume')) >= 1
+  }
+
+  async resumeBrowser(botId: string, viewId: string, holdId: string, requestId: string): Promise<{ state: BrowserState }> {
+    const result = answer(await this.rpc('bots.browser.resume', { botId, viewId, holdId, requestId }), 'bots.browser.resume')
+    return { state: browserStateOf(isObject(result.browser) ? result.browser : answer(undefined, 'bots.browser.resume')) }
   }
 
   async browserTabs(): Promise<boolean> {

@@ -108,6 +108,20 @@ export function numberedDialog(before: BrowserDialog | undefined, next: BrowserD
 
 export interface BrowserTab { id: string; url: string; title: string }
 
+/** An agent's open ask for a person on one page (`WatchedBrowserHostAsk`). */
+export interface BrowserHostAsk { tabId: string; requestId: string; reason: string }
+/** The open ask on the shown page, as its Resume names it (`WatchedBrowserAskRef`). */
+export interface BrowserAskRef { tabId: string; requestId: string }
+
+function hostAsksOf(value: unknown): BrowserHostAsk[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.flatMap((entry) => (isObject(entry) && typeof entry.tabId === 'string' && typeof entry.requestId === 'string'
+    ? [{ tabId: entry.tabId, requestId: entry.requestId, reason: typeof entry.reason === 'string' ? entry.reason : '' }] : []))
+}
+function askRefOf(value: unknown): BrowserAskRef | undefined {
+  return isObject(value) && typeof value.tabId === 'string' && typeof value.requestId === 'string' ? { tabId: value.tabId, requestId: value.requestId } : undefined
+}
+
 /** A person's tab operation in a view (`WatchedBrowserTabRequest`): show one, open a new one, close one. */
 export type BrowserTabOp = 'show' | 'new' | 'close'
 export const BROWSER_TAB_OPS: readonly BrowserTabOp[] = ['show', 'new', 'close']
@@ -142,8 +156,15 @@ export interface BrowserState {
   tabId?: string
   tabs: BrowserTab[]
   loading: boolean
-  /** The agent asked for a person, and why. */
+  /** The agent asked for a person on the shown page, and why. */
   asks?: string
+  /**
+   * Every open ask for a person on a computer with shared pages (`hostAsks`, oldest first), whichever page it is on.
+   * Absent from an older computer.
+   */
+  hostAsks?: BrowserHostAsk[]
+  /** The open ask on the page this view shows, which its Resume names (told only to a view that may use the page). */
+  ask?: BrowserAskRef
   /** Why its pictures cannot reach a view now. */
   stalled?: string
   /** What its page ran into, in the computer's words. */
@@ -329,7 +350,7 @@ export type PanelOffer = true | string | undefined
  * One browser's live view and control, whoever it belongs to: a thread agent's (`ThreadPanelsApi`, by thread id) or a
  * bot's (`SessionBotBrowsers`, by bot id). The Browser screen reads nothing else, so it shows either the same way.
  */
-export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts' | 'browserAccess'>
+export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts' | 'browserAccess' | 'browserResume' | 'resumeBrowser'>
 
 export interface ThreadPanelsApi {
   /** Whether this computer offers the panel to this phone, asked once per thread. */
@@ -376,6 +397,13 @@ export interface ThreadPanelsApi {
    * refusal says why. Asked again by each new session (a changed role ends the old one).
    */
   browserAccess?(): Promise<BrowserAccess>
+  /** Whether this computer takes a deliberate Resume of an ask (`browser.view.resume`). Absent where the phone never asks. */
+  browserResume?(): Promise<boolean>
+  /**
+   * Lets the agent go on from its ask `requestId` on the page this view holds with `holdId` (`browser.view.resume`). The
+   * hold stays: giving it back is the caller's next step. Never queued, retried or replayed.
+   */
+  resumeBrowser?(threadId: string, viewId: string, holdId: string, requestId: string): Promise<{ state: BrowserState }>
   /** Whether a close may answer the page's leave question (`answer`): a thread's browser only, never a bot's. */
   readonly answersClosePrompts?: boolean
   /** Shows, opens or closes a tab for this view (`browser.view.tab`). Never queued, never replayed. */
@@ -648,6 +676,16 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     return this.access
   }
 
+  async browserResume(): Promise<boolean> {
+    const routed = await this.routed()
+    return Boolean(routed && 'browser.view.resume' in routed)
+  }
+
+  async resumeBrowser(threadId: string, viewId: string, holdId: string, requestId: string): Promise<{ state: BrowserState }> {
+    const result = await routedRead(this.link, 'browser.view.resume', { threadId, viewId, holdId, requestId })
+    return { state: browserStateOf(isObject(result.browser) ? result.browser : bad('browser.view.resume')) }
+  }
+
   async browserTabs(): Promise<boolean> {
     const routed = await this.routed()
     return Boolean(routed && BROWSER_TAB_ROW in routed)
@@ -713,6 +751,8 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     tabs: browserTabsOf(view.tabs),
     loading: view.loading === true,
     ...(text(view.asks) ? { asks: view.asks as string } : {}),
+    ...(hostAsksOf(view.hostAsks) ? { hostAsks: hostAsksOf(view.hostAsks)! } : {}),
+    ...(askRefOf(view.ask) ? { ask: askRefOf(view.ask)! } : {}),
     ...(text(view.stalled) ? { stalled: view.stalled as string } : {}),
     ...(problem ? { problem } : {}),
     ...(view.behind === true ? { behind: true } : {}),
@@ -794,7 +834,7 @@ const UNCONFIRMED = '\u0000unconfirmed:'
  * What an update says of one page (of the tab the stream is on), not of the whole browser: as the desktop's view reads
  * it (`watchedBrowserStore.ts` PAGE_FIELDS). Tabs, holds, offers and stalls are the browser's and always apply.
  */
-const PAGE_FIELDS = ['dialog', 'chooser', 'focus', 'loading', 'problem', 'behind', 'tab'] as const
+const PAGE_FIELDS = ['dialog', 'chooser', 'focus', 'loading', 'problem', 'behind', 'tab', 'ask', 'asks'] as const
 /** What the view keeps of one page (its address too): a late answer leaves it as the stream said it. */
 const PAGE_STATE = PAGE_FIELDS
 
@@ -828,6 +868,15 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   if (event.behind === true) next.behind = true
   else if (event.behind === false) delete next.behind
   if (typeof event.stalled === 'string') next.stalled = event.stalled
+  // Asks: a list replaces the open ones (`[]`: none); `null` clears the shown page's ask and its reason.
+  const hostAsks = hostAsksOf(event.hostAsks)
+  if (hostAsks) next.hostAsks = hostAsks
+  // An ask is of a page still open: one of a page no longer listed went with it.
+  if (next.hostAsks && Array.isArray(event.tabs)) next.hostAsks = next.hostAsks.filter((ask) => next.tabs.some((tab) => tab.id === ask.tabId))
+  if (event.ask === null) delete next.ask
+  else if (askRefOf(event.ask)) next.ask = askRefOf(event.ask)!
+  if (event.asks === null) delete next.asks
+  else if (typeof event.asks === 'string') next.asks = event.asks
   if (event.live === true) delete next.stalled
   if (focusOf(event.focus)) next.focus = focusOf(event.focus)!
   // Another tab followed: its focus is not known until the computer says it.
@@ -977,7 +1026,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     this.awaitListing.clear()
     if (next.state) {
       const { tab: _tab, tabId: _tabId, closePrompt: _prompt, ...rest } = next.state
-      const cleared = { ...rest, open: false, loading: false, tabs: [] } as BrowserState
+      const cleared = { ...rest, open: false, loading: false, tabs: [], ...(rest.hostAsks ? { hostAsks: [] } : {}) } as BrowserState
       for (const key of PAGE_STATE) delete (cleared as unknown as Record<string, unknown>)[key]
       next.state = cleared
     }

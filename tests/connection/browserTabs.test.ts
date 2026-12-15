@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { SessionBotBrowsers } from '../../src/connection/botBrowser'
-import { BrowserControl, type HoldRequest } from '../../src/connection/browserControl'
+import { BrowserControl, CONTROL_VIEW_ONLY_TEXT, RESUME_UNKNOWN_TEXT, type HoldRequest } from '../../src/connection/browserControl'
 import { browserStateOf, offeredTabOps, SessionThreadPanels, showsOtherPage, ThreadBrowserWatch, type LiveBrowser } from '../../src/connection/threadPanels'
 import type { ThreadViewHandlers } from '../../src/net/engine/threadView'
 
@@ -768,5 +768,140 @@ describe('closing and opening against renewals and replies in either order', () 
     expect(see(s2.last())).toEqual([true, 't2', 3])
     s.watch.stop()
     s2.watch.stop()
+  })
+})
+
+describe('asks for a person and a deliberate Resume', () => {
+  const ops = ['show', 'new', 'close']
+  const T1 = { id: 't1', url: 'https://a.test/', title: 'A' }
+  const T2 = { id: 't2', url: 'https://b.test/', title: 'B' }
+  const asks = [{ tabId: 't1', requestId: 'r1', reason: 'Sign in' }, { tabId: 't2', requestId: 'r2', reason: 'Sign in' }]
+  const view = (extra: Record<string, unknown> = {}) => ({ open: true, control: 'owner', tabOperations: ops, tabs: [T1, T2], tabId: 't1', tab: { url: T1.url, title: 'A', pageKey: 'k1' }, hostAsks: asks, ask: { tabId: 't1', requestId: 'r1' }, asks: 'Sign in', ...extra })
+
+  it('reads every open ask (two with the same reason too), the shown page’s ask, and their changes and clearing', async () => {
+    const full = browserStateOf(view())
+    expect([full.hostAsks?.map((a) => a.requestId), full.ask, full.asks]).toEqual([['r1', 'r2'], { tabId: 't1', requestId: 'r1' }, 'Sign in'])
+    expect(browserStateOf(view({ ask: undefined })).ask).toBeUndefined()
+    const { watch, handlers, seen } = watched(view())
+    await Promise.resolve()
+    handlers().update({ loading: false })
+    expect(seen.at(-1)!.state!.hostAsks).toHaveLength(2)
+    handlers().update({ hostAsks: [asks[1]], ask: null, asks: null })
+    expect([seen.at(-1)!.state!.hostAsks, seen.at(-1)!.state!.ask, seen.at(-1)!.state!.asks]).toEqual([[asks[1]], undefined, undefined])
+    // A page no longer listed takes its ask with it; the last close clears them all.
+    handlers().update({ tabs: [T1] })
+    expect(seen.at(-1)!.state!.hostAsks).toEqual([])
+    handlers().update({ hostAsks: [asks[0]] })
+    handlers().update({ tabs: [], tabOperations: ops })
+    expect(seen.at(-1)!.state!.hostAsks).toEqual([])
+    handlers().update({ hostAsks: [] })
+    expect(seen.at(-1)!.state!.hostAsks).toEqual([])
+    watch.stop()
+  })
+
+  it('never puts the page before’s ask on a page this view just showed', async () => {
+    const { watch, handlers, seen } = watched(view())
+    await Promise.resolve()
+    watch.adopt(browserStateOf(view({ tabId: 't2', tab: { url: T2.url, title: 'B', pageKey: 'k2' }, ask: undefined, asks: undefined })), watch.mark())
+    handlers().update({ ask: { tabId: 't1', requestId: 'r1' }, asks: 'Sign in' })
+    expect([seen.at(-1)!.state!.tabId, seen.at(-1)!.state!.ask]).toEqual(['t2', undefined])
+    watch.stop()
+  })
+
+  it('names the resume row by its route on each computer, and calls it with the view, hold and ask', async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    let routed: Record<string, number> = { 'browser.view.get': 1 }
+    const link = { rpc: vi.fn(async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params })
+      if (method === 'net.info') return { routed }
+      return { ok: true, result: { browser: view({ hostAsks: [asks[1]], ask: undefined }) } }
+    }) }
+    expect(await new SessionThreadPanels(link).browserResume()).toBe(false)
+    routed = { 'browser.view.get': 1, 'browser.view.resume': 1 }
+    const panels = new SessionThreadPanels(link)
+    expect(await panels.browserResume()).toBe(true)
+    const answer = await panels.resumeBrowser('th1', 'v1', 'h1', 'r1')
+    expect(calls.at(-1)).toEqual({ method: 'routed.browser.view.resume', params: { threadId: 'th1', viewId: 'v1', holdId: 'h1', requestId: 'r1' } })
+    expect(answer.state.hostAsks).toEqual([asks[1]])
+    const botCalls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const bots = new SessionBotBrowsers(async (method, params) => { botCalls.push({ method, params }); return { browser: view() } }, async () => ({ 'bots.browser.get': 1, 'bots.browser.resume': 1 }))
+    expect(await bots.browserResume()).toBe(true)
+    await bots.resumeBrowser('b1', 'v1', 'h1', 'r1')
+    expect(botCalls).toEqual([{ method: 'bots.browser.resume', params: { botId: 'b1', viewId: 'v1', holdId: 'h1', requestId: 'r1' } }])
+    expect(await new SessionBotBrowsers(async () => undefined, async () => ({ 'bots.browser.get': 1 })).browserResume()).toBe(false)
+  })
+})
+
+describe('BrowserControl.resume', () => {
+  function control(sendDelay?: Promise<void>) {
+    const holds: HoldRequest[] = []
+    const order: string[] = []
+    const made = new BrowserControl({
+      transport: {
+        hold: async (r) => { holds.push(r); order.push(`hold:${r.op}`); return r.op === 'take' ? { hold: { id: 'h1', lastSeq: 0 } } : {} },
+        send: async (_h, inputs) => { if (sendDelay) await sendDelay; order.push('send'); return { acks: inputs.map((i) => ({ seq: i.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)!.seq } },
+      },
+      listener: () => undefined,
+    })
+    return { made, holds, order }
+  }
+
+  it('answers input already taken first, then resumes with this hold, then gives back that same hold', async () => {
+    let letGo: () => void = () => undefined
+    const { made, holds, order } = control(new Promise<void>((done) => { letGo = done }))
+    await made.take()
+    made.setInputReady(true)
+    made.send({ kind: 'reload' })
+    const call = vi.fn(async (holdId: string) => { order.push(`resume:${holdId}`) })
+    const resumed = made.resume('r1', call)
+    await new Promise((done) => setTimeout(done, 30))
+    expect(call).not.toHaveBeenCalled()
+    letGo()
+    expect(await resumed).toBe(true)
+    expect(order).toEqual(['hold:take', 'send', 'resume:h1', 'hold:release'])
+    expect(holds.at(-1)).toEqual({ op: 'release', holdId: 'h1' })
+    expect(made.current.phase).toBe('view')
+  })
+
+  it('keeps control and says why on a refusal or an unknown outcome, and never sends it again', async () => {
+    for (const [error, note, phase] of [
+      [new NetError('stale_ask'), 'The agent no longer asks on this page.', 'held'],
+      [new NetError('deadline_exceeded'), RESUME_UNKNOWN_TEXT, 'held'],
+      [new NetError('forbidden'), CONTROL_VIEW_ONLY_TEXT, 'held'],
+      [new NetError('hold_ended'), undefined, 'view'],
+    ] as const) {
+      const { made, holds } = control()
+      await made.take()
+      const call = vi.fn(async () => { throw error })
+      expect(await made.resume('r1', call)).toBe(false)
+      expect(call).toHaveBeenCalledTimes(1)
+      expect([made.current.phase, made.current.note]).toEqual([phase, note])
+      expect(holds.filter((h) => h.op === 'release')).toEqual([])
+      made.dispose()
+    }
+  })
+
+  it('gives back nothing when the link dropped or another hold replaced this one while the Resume was on its way', async () => {
+    for (const how of ['dropped', 'replaced'] as const) {
+      const { made, holds } = control()
+      await made.take()
+      let answer: () => void = () => undefined
+      const resumed = made.resume('r1', () => new Promise<void>((done) => { answer = done }))
+      await new Promise((done) => setTimeout(done, 0))
+      if (how === 'dropped') made.disconnected()
+      else made.adoptHold({ id: 'h2', lastSeq: 0 })
+      answer()
+      expect(await resumed).toBe(true)
+      expect(holds.filter((h) => h.op === 'release')).toEqual([])
+      // A second Resume while one is on its way is not sent.
+      made.dispose()
+    }
+    const { made } = control()
+    await made.take()
+    const call = vi.fn(() => new Promise<void>(() => undefined))
+    void made.resume('r1', call)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(await made.resume('r1', call)).toBe(false)
+    expect(call).toHaveBeenCalledTimes(1)
   })
 })

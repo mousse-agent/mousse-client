@@ -82,6 +82,7 @@ export const CONTROL_END_TEXT: Record<ControlEnd, string> = {
 }
 
 export const RECONNECT_PASSIVE_TEXT = 'Back online. Take control again to use the page.'
+export const RESUME_UNKNOWN_TEXT = 'Couldn’t tell whether the agent went on. Check the page before trying again.'
 export const CONTROL_UPDATE_TEXT = 'Update Mousse on this computer to use the page from the phone.'
 export const CONTROL_VIEW_ONLY_TEXT = 'This computer lets this phone view the page only.'
 
@@ -109,6 +110,8 @@ export class BrowserControl {
   /** A tab operation is on its way: no input of any kind goes until it answers (the tab it lands on is not known). */
   private switching = false
   private passiveReconnect = false
+  /** A Resume is on its way: another waits for it to settle. */
+  private resuming = false
   /** The hold this view had when the link dropped, until the link is back. */
   private dropped?: string
   /** That hold's release on its way: a take waits for it. */
@@ -195,6 +198,44 @@ export class BrowserControl {
     if (!this.hold && this.state.phase !== 'taking') return
     this.wanted = false
     this.end('closed', true)
+  }
+
+  /**
+   * The person's deliberate Resume of the agent's ask `requestId` on the page this hold shows. Input already taken is
+   * answered first; then `call` names this hold. On success the ask is over and this same hold is given back (never a
+   * newer one). Nothing is retried, queued or replayed: a refusal or an unknown outcome leaves control as it is and says
+   * why. Answers `true` once the agent may go on.
+   */
+  async resume(requestId: string, call: (holdId: string) => Promise<unknown>): Promise<boolean> {
+    const hold = this.hold
+    if (!hold || this.state.phase !== 'held' || this.resuming) return false
+    const generation = this.generation
+    this.resuming = true
+    this.publish({ note: undefined })
+    try {
+      await this.sender?.drained()
+      if (generation !== this.generation || this.hold?.id !== hold.id) return false
+      try {
+        await call(hold.id)
+      } catch (error) {
+        if (generation !== this.generation) return false
+        const code = error instanceof NetError ? error.code : undefined
+        if (code === 'hold_ended') { this.wanted = false; this.end('expired', false); return false }
+        if (isForbidden(error)) { this.publish({ note: CONTROL_VIEW_ONLY_TEXT }); return false }
+        if (code === 'stale_ask') { this.publish({ note: 'The agent no longer asks on this page.' }); return false }
+        // Sent, and no answer: whether the agent goes on is not known; nothing is sent again.
+        this.publish({ note: RESUME_UNKNOWN_TEXT })
+        return false
+      }
+      // The agent goes on: the hold it was resumed with is given back, never another one taken since.
+      if (generation === this.generation && this.hold?.id === hold.id) {
+        this.wanted = false
+        this.end('released', true)
+      }
+      return true
+    } finally {
+      this.resuming = false
+    }
   }
 
   /** The person's Hand back. */

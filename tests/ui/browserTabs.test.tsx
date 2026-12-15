@@ -212,7 +212,7 @@ describe('the Browser screen’s tab picker', () => {
     expect(within(tabs()).getByRole('button', { name: 'Open a new tab' })).toBeEnabled()
   })
 
-  it('takes the hold a new tab gives, and shows a compact Resume agent while the agent asked for a person', async () => {
+  it('takes the hold a new tab gives; on shared pages its Hand back never claims to resume the agent', async () => {
     const fake = source()
     mount(fake.panels)
     await waitFor(() => expect(fake.needs).toHaveLength(1))
@@ -220,10 +220,10 @@ describe('the Browser screen’s tab picker', () => {
     fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
     const opened = { ...PILOT, asks: 'Sign in, please', tabId: 't3', tabs: [...TABS, { id: 't3', url: 'about:blank', title: '' }], tab: { url: 'about:blank', title: '', pageKey: 'c' } }
     await act(async () => fake.answers[0]!.resolve({ state: opened, hold: { id: 'h-new', lastSeq: 0 } }))
-    const resume = await screen.findByRole('button', { name: 'Resume agent: hand the page back' })
-    expect(resume).toHaveTextContent('Resume agent')
+    const back = await screen.findByRole('button', { name: 'Hand back' })
+    expect(screen.queryByRole('button', { name: /Resume/ })).toBeNull()
     expect(within(tabs()).getByRole('button', { name: 'about:blank, shown' })).toBeInTheDocument()
-    fireEvent.click(resume)
+    fireEvent.click(back)
     await waitFor(() => expect(fake.holds).toContainEqual({ op: 'release', holdId: 'h-new' }))
   })
 
@@ -913,5 +913,108 @@ describe('the Browser screen’s tab picker', () => {
     await act(async () => { answers.shift()!(); await Promise.resolve() })
     expect(await screen.findByText(/browser is closed/)).toBeInTheDocument()
     await waitFor(() => expect(holds).toEqual([{ op: 'release', holdId: 'h-new' }]))
+  })
+
+  describe('Resume of the agent’s ask', () => {
+    const ASKS = [{ tabId: 't1', requestId: 'r1', reason: 'Sign in' }, { tabId: 't2', requestId: 'r2', reason: 'Sign in' }]
+    const ASKING: BrowserState = { ...PILOT, asks: 'Sign in', hostAsks: ASKS, ask: { tabId: 't1', requestId: 'r1' } }
+    /** A pilot source that takes Resume (`route`), recording each Resume and answering it by hand. */
+    function resumable(route = true, access: 'use' | 'view' = 'use') {
+      const fake = source({ access })
+      const resumes: Array<{ viewId: string; holdId: string; requestId: string }> = []
+      const results: Array<{ resolve(state: BrowserState): void; reject(error: unknown): void }> = []
+      fake.panels.browserResume = async () => route
+      fake.panels.resumeBrowser = (_id, viewId, holdId, requestId) => {
+        resumes.push({ viewId, holdId, requestId })
+        return new Promise((resolve, reject) => results.push({ resolve: (state) => resolve({ state }), reject }))
+      }
+      return { ...fake, resumes, results }
+    }
+    async function holding(fake: ReturnType<typeof resumable>, state: BrowserState = ASKING) {
+      mount(fake.panels)
+      await waitFor(() => expect(fake.needs).toHaveLength(1))
+      fake.emit(answered(state))
+      fireEvent.click((await screen.findAllByRole('button', { name: 'Take control' }))[0]!)
+      await screen.findByRole('button', { name: 'Hand back' })
+    }
+    const resumeButton = () => screen.queryByRole('button', { name: 'Resume: let the agent go on from here' })
+
+    it('offers Resume for the held page’s live ask, marks the other waiting page, and resumes that ask with this hold before giving it back', async () => {
+      const fake = resumable()
+      await holding(fake)
+      expect(within(tabs()).getByRole('button', { name: 'Show Beta, the agent needs you' })).toBeInTheDocument()
+      expect(within(tabs()).getByRole('button', { name: 'Alpha, shown, the agent needs you' })).toBeInTheDocument()
+      fireEvent.click(resumeButton()!)
+      await waitFor(() => expect(fake.resumes).toEqual([{ viewId: 'view-1', holdId: 'h-take', requestId: 'r1' }]))
+      expect(fake.holds.filter((h) => h.op === 'release')).toEqual([])
+      expect(resumeButton()).toBeDisabled()
+      await act(async () => fake.results[0]!.resolve({ ...ASKING, hostAsks: [ASKS[1]], ask: undefined, asks: undefined }))
+      await waitFor(() => expect(fake.holds.at(-1)).toEqual({ op: 'release', holdId: 'h-take' }))
+      expect(screen.getAllByRole('button', { name: 'Take control' }).length).toBeGreaterThan(0)
+      expect(resumeButton()).toBeNull()
+      // Only that ask went: the other page still waits.
+      expect(within(tabs()).getByRole('button', { name: 'Show Beta, the agent needs you' })).toBeInTheDocument()
+    })
+
+    it('never resumes on Hand back, and offers no Resume without a live ask for this page, the route, control or use', async () => {
+      const fake = resumable()
+      await holding(fake)
+      fireEvent.click(screen.getByRole('button', { name: 'Hand back' }))
+      await waitFor(() => expect(fake.holds.at(-1)).toMatchObject({ op: 'release' }))
+      expect(fake.resumes).toEqual([])
+      expect(resumeButton()).toBeNull()
+      cleanup()
+      // The ask goes (a delta), or names another page, or is not among the open ones: no Resume.
+      for (const state of [{ ...ASKING, ask: undefined }, { ...ASKING, ask: { tabId: 't2', requestId: 'r2' } }, { ...ASKING, hostAsks: [ASKS[1]] }]) {
+        const other = resumable()
+        await holding(other, state)
+        expect(resumeButton()).toBeNull()
+        cleanup()
+      }
+      const noRoute = resumable(false)
+      await holding(noRoute)
+      expect(resumeButton()).toBeNull()
+      cleanup()
+      const viewOnly = resumable(true, 'view')
+      mount(viewOnly.panels)
+      await waitFor(() => expect(viewOnly.needs).toHaveLength(1))
+      viewOnly.emit(answered({ ...ASKING, tabOperations: [] }))
+      await screen.findByText(CONTROL_VIEW_ONLY_TEXT)
+      expect(resumeButton()).toBeNull()
+      // Not held yet: none either.
+      cleanup()
+      const watching = resumable()
+      mount(watching.panels)
+      await waitFor(() => expect(watching.needs).toHaveLength(1))
+      watching.emit(answered(ASKING))
+      await screen.findAllByRole('button', { name: 'Take control' })
+      expect(resumeButton()).toBeNull()
+    })
+
+    it('hides Resume as soon as the stream says the ask went, and keeps control on a refusal without sending again', async () => {
+      const fake = resumable()
+      await holding(fake)
+      act(() => { fake.emit({ ...fake.current(), state: { ...fake.current().state!, ask: undefined, asks: undefined, hostAsks: [ASKS[1]] } }) })
+      expect(resumeButton()).toBeNull()
+      act(() => { fake.emit({ ...fake.current(), state: ASKING }) })
+      fireEvent.click(resumeButton()!)
+      await waitFor(() => expect(fake.results).toHaveLength(1))
+      await act(async () => fake.results[0]!.reject(new NetError('stale_ask')))
+      expect(await screen.findByText('The agent no longer asks on this page.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Hand back' })).toBeInTheDocument()
+      expect(fake.resumes).toHaveLength(1)
+      expect(fake.holds.filter((h) => h.op === 'release')).toEqual([])
+    })
+
+    it('keeps an older computer’s Resume agent on Hand back, which resumes there as before', async () => {
+      const fake = source({ access: 'use' })
+      mount(fake.panels)
+      await waitFor(() => expect(fake.needs).toHaveLength(1))
+      const { tabOperations: _ops, ...older } = PILOT
+      fake.emit(answered({ ...older, asks: 'Sign in' }))
+      fireEvent.click((await screen.findAllByRole('button', { name: 'Take control' }))[0]!)
+      fireEvent.click(await screen.findByRole('button', { name: 'Resume agent: hand the page back' }))
+      await waitFor(() => expect(fake.holds.at(-1)).toMatchObject({ op: 'release' }))
+    })
   })
 })

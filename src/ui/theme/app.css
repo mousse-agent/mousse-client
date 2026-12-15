@@ -2117,6 +2117,10 @@ span.m-browser__tab-show { min-height: 44px; }
 .m-browser__tabs[data-picker] li[aria-current] .m-browser__tab-show:disabled { opacity: 1; }
 .m-browser__tabs[data-picker] > .m-browser__note { margin-top: 4px; }
 .m-browser__open-tab { min-height: 44px; min-width: 44px; }
+/* A page the agent asks for a person on: a small dot before its name. */
+.m-browser__tab-waiting { flex: none; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--warning, var(--accent)); }
+.m-browser__resume { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; min-height: 32px; }
+.m-browser__resume:disabled { opacity: .6; }
 .m-browser__close-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; padding: 8px 10px; border-radius: 12px; background: color-mix(in srgb, var(--warning, var(--accent)) 14%, transparent); }
 .m-browser__close-prompt > .m-browser__note { flex: 1 1 180px; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .m-browser__close-actions { display: flex; gap: 8px; }

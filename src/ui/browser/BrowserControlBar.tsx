@@ -156,7 +156,8 @@ export function BrowserControlButton({ handle, asks = false }: { handle: Browser
 export function BrowserControlChip({ handle }: { handle: BrowserControlHandle }) {
   const { state } = handle
   let line: string | undefined
-  if (state.phase === 'held') line = state.health === 'unreachable' ? 'Can’t reach the page' : 'You have control'
+  // While held, a Resume that did not go says why (the person still has control).
+  if (state.phase === 'held') line = state.health === 'unreachable' ? 'Can’t reach the page' : state.note ?? 'You have control'
   else if (state.phase === 'elsewhere') line = 'Someone else is using the page. Take over to use it here.'
   else if (state.note) line = state.note
   else if (state.ended) line = CONTROL_END_TEXT[state.ended]

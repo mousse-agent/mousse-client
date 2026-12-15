@@ -190,6 +190,9 @@ export function useTabOps(
   return { offered, ...(pending ? { pending } : {}), ...(error ? { error } : {}), ...(blocked ? { blocked } : {}), run, canAnswer: Boolean(answerable) && !blocked && !pending, answerClose }
 }
 
+/** The pages an agent asks for a person on (`hostAsks`). */
+const waitingOn = (state: BrowserState): ReadonlySet<string> => new Set((state.hostAsks ?? []).map((ask) => ask.tabId))
+
 const tabName = (tab: { title: string; url: string }): string => tab.title || tab.url || 'New tab'
 
 /**
@@ -204,7 +207,10 @@ export function BrowserTabs({ state, ops }: { state: BrowserState; ops?: TabOpsH
       <section className="m-browser__tabs" aria-label="Tabs">
         <ul>
           {state.tabs.map((tab) => (
-            <li key={tab.id} aria-current={tab.id === state.tabId || undefined} title={tab.url}>{tab.title || tab.url}</li>
+            <li key={tab.id} aria-current={tab.id === state.tabId || undefined} title={tab.url} data-waiting={waitingOn(state).has(tab.id) || undefined}>
+              {tab.title || tab.url}
+              {waitingOn(state).has(tab.id) && <span className="m-browser__tab-waiting"><span className="m-sr-only">, the agent needs you</span></span>}
+            </li>
           ))}
         </ul>
       </section>
@@ -250,12 +256,15 @@ function TabPicker({ state, ops, offered }: { state: BrowserState; ops: TabOpsHa
         {state.tabs.map((tab) => {
           const name = tabName(tab)
           const current = tab.id === state.tabId
+          // The agent asks for a person on this page (any page, shown or not): the strip says so.
+          const waiting = waitingOn(state).has(tab.id)
           return (
-            <li key={tab.id} className="m-browser__tab" data-tab-id={tab.id} aria-current={current || undefined}>
+            <li key={tab.id} className="m-browser__tab" data-tab-id={tab.id} aria-current={current || undefined} data-waiting={waiting || undefined}>
               {offered.has('show')
                 ? (
                   <button type="button" className="m-browser__tab-show" title={tab.url} aria-pressed={current} disabled={disabled || dialog}
-                    aria-label={current ? `${name}, shown` : `Show ${name}`} onClick={() => { if (!current) ops?.run({ op: 'show', tabId: tab.id }) }}>
+                    aria-label={`${current ? `${name}, shown` : `Show ${name}`}${waiting ? ', the agent needs you' : ''}`} onClick={() => { if (!current) ops?.run({ op: 'show', tabId: tab.id }) }}>
+                    {waiting && <span className="m-browser__tab-waiting" aria-hidden="true" />}
                     <span className="m-browser__tab-name">{pending?.op === 'show' && pending.tabId === tab.id ? 'Opening…' : name}</span>
                   </button>
                 )

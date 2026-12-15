@@ -161,6 +161,11 @@ export class BrowserInputSender {
     return { seq: entry.seq, done: entry.done }
   }
 
+  /** Settles once every input taken so far is answered (or refused): what a Resume waits for first. */
+  drained(): Promise<void> {
+    return Promise.all(this.entries.filter((entry) => entry.input).map((entry) => entry.done)).then(() => undefined)
+  }
+
   /** The hold ended or the link dropped: everything waiting is refused here and nothing more is sent, ever. */
   close(text = 'You don’t have control now'): void {
     if (this.closed) return

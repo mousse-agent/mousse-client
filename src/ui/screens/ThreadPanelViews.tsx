@@ -387,6 +387,47 @@ function useBrowserFullscreen(threadId: string, showable: boolean): [boolean, (o
   return [on, setFullscreen]
 }
 
+/** Whether `panels` (one session) takes a deliberate Resume; undefined until it says. */
+function useResumeRoute(panels: BrowserSource): boolean | undefined {
+  const [known, setKnown] = useState<{ panels: BrowserSource; yes: boolean }>()
+  useEffect(() => {
+    let current = true
+    if (!panels.browserResume || !panels.resumeBrowser) { setKnown({ panels, yes: false }); return undefined }
+    panels.browserResume().then((yes) => { if (current) setKnown({ panels, yes }) }, () => { if (current) setKnown({ panels, yes: false }) })
+    return () => { current = false }
+  }, [panels])
+  return known?.panels === panels ? known.yes : undefined
+}
+
+/**
+ * The Resume of the agent's ask on the shown page, offered only when all hold: the computer takes it on this session,
+ * this phone may use the page, the view holds the shown page now, and the computer names a live ask for that page
+ * (`ask`, still among `hostAsks`). It names that ask and this hold; on success that hold is given back.
+ */
+function useResume(panels: BrowserSource, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, control: ReturnType<typeof useTakeControl>, adopt: (state: BrowserState, viewId: string, sentAt?: number) => void, mark: (viewId: string) => number | undefined, usable: boolean): { busy: boolean; run(): void } | undefined {
+  const route = useResumeRoute(panels)
+  const [busy, setBusy] = useState(false)
+  const state = live?.state
+  const ask = state?.ask
+  const live_ = Boolean(ask && state && state.tabId === ask.tabId && state.hostAsks?.some((entry) => entry.requestId === ask.requestId && entry.tabId === ask.tabId))
+  const held = control.state.phase === 'held' && control.viewId === viewId && Boolean(control.control)
+  if (!route || !usable || !viewId || !ask || !live_ || !held || !panels.resumeBrowser) return undefined
+  const controller = control.control!
+  const requestId = ask.requestId
+  return {
+    busy,
+    run: () => {
+      if (busy) return
+      setBusy(true)
+      const sentAt = mark(viewId)
+      void controller.resume(requestId, async (holdId) => {
+        const answer = await panels.resumeBrowser!(threadId, viewId, holdId, requestId)
+        adopt(answer.state, viewId, sentAt)
+      }).finally(() => setBusy(false))
+    },
+  }
+}
+
 export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar }: { panels: BrowserSource; threadId: string; threadTitle: string; computerName?: string; bar: PanelBar }) {
   // The box the page fills: the page is laid out at its size.
   const box = useRef<HTMLDivElement>(null)
@@ -407,6 +448,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const takeControl = useTakeControl(panels, threadId, viewId, live, shown, control === true)
   const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control === undefined ? undefined : control === true, mark)
   const holding = takeControl.state.phase === 'held' && takeControl.viewId === viewId
+  const resume = useResume(panels, threadId, viewId, live, takeControl, adopt, mark, control === true)
   // Only this watch's own answer counts: a state carried over from the watch before is not this computer's word.
   const olderAnswer = live?.connected === true && live.state !== undefined && live.state.tabOperations === undefined
   useEffect(() => setSizedView(viewId && (holding || olderAnswer) ? viewId : undefined), [holding, olderAnswer, viewId])
@@ -456,7 +498,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
     else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
   } else if (live?.state) {
     body = live.state.open
-      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} tabs={tabOps} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
+      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} tabs={tabOps} {...(resume ? { resume } : {})} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
       : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')
