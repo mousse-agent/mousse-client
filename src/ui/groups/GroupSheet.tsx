@@ -20,13 +20,15 @@ async function details(request: Request, summary: GroupSummary, { groupId, chann
   const me = group.members.find(m => m.memberId === summary.myMemberId)
   const members = new Set(group.members.map(m => m.memberId))
   const bots = new Set(group.bots.map(b => b.botId))
-  if (group.groupId !== groupId || group.myMemberId !== summary.myMemberId || me?.role !== group.role
+  if (group.groupId !== groupId || group.myMemberId !== summary.myMemberId || me?.role !== group.role || summary.role !== group.role
     || members.size !== group.members.length || bots.size !== group.bots.length
     || group.bots.some(b => !members.has(b.ownerMemberId))) throw { code: 'access_denied' }
   if (group.revision !== summary.revision || (channel && channel.revision !== group.revision)) throw { code: 'stale_revision' }
   if (channelId) {
     const row = group.channels.find(c => c.channelId === channelId)
-    if (!channel || !row || channel.groupId !== groupId || channel.channelId !== channelId
+    const listed = summary.channels.find(c => c.channelId === channelId)
+    if (!channel || !row || !listed || row.isGeneral !== listed.isGeneral || row.name !== listed.name
+      || channel.groupId !== groupId || channel.channelId !== channelId
       || channel.isGeneral !== row.isGeneral || channel.name !== row.name) throw { code: 'access_denied' }
     if (!channel.isGeneral && (!channel.memberIds.includes(group.myMemberId)
       || channel.memberIds.some(id => !members.has(id)) || channel.botIds.some(id => !bots.has(id))
@@ -102,7 +104,10 @@ export function GroupSheet({ directory, summary, target, show, reload }: {
         const result = await action(edit)
         if (!current()) return
         const saved = 'channelId' in result ? result.channelId : undefined
-        if ((channelId && saved && saved !== channelId) || (target.create && !saved)) return failure({ code: 'access_denied' })
+        if ((channelId && saved && saved !== channelId) || (target.create && !saved)
+          || ('revision' in result && (typeof result.revision !== 'string' || !/^\d+$/.test(result.revision)))) {
+          return failure({ code: 'access_denied' })
+        }
         reload({ groupId, channelId: saved ?? channelId })
       } catch (reason) {
         if (!current()) return

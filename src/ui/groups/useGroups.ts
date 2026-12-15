@@ -4,6 +4,7 @@ import { nativeGroups } from './native'
 
 export type Directory = {
   session: Session
+  version: number
   groups: GroupSummary[]
   status: 'loading' | 'ready' | 'failed'
   current(): boolean
@@ -19,8 +20,12 @@ async function list(session: Session, current: () => boolean) {
     const page = await session.request('groups.list', cursor ? { cursor } : {})
     if (!current()) return []
     for (const group of page.groups) {
-      if (!group.groupId || groups.has(group.groupId) || typeof group.revision !== 'string'
-        || group.channels.filter(c => c.isGeneral).length !== 1) throw new Error()
+      if (!group.groupId || !group.myMemberId || groups.has(group.groupId)
+        || typeof group.revision !== 'string' || !/^\d+$/.test(group.revision)
+        || !['owner', 'admin', 'member'].includes(group.role)
+        || group.channels.filter(c => c.isGeneral).length !== 1
+        || new Set(group.channels.map(c => c.channelId)).size !== group.channels.length
+        || group.channels.some(c => !c.channelId || !Number.isSafeInteger(c.unread) || c.unread < 0)) throw new Error()
       groups.set(group.groupId, group)
     }
     cursor = page.next
@@ -35,6 +40,7 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
   useEffect(() => {
     setDirectory(undefined)
     if (!enabled || !source) return
+    const provider = source
     let live = true
     let generation = 0
     let stop: (() => void) | undefined
@@ -44,7 +50,7 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       if (!live || !session) return
       const version = ++generation
       const current = () => live && version === generation
-      const directory = { session, groups: [], current, refresh }
+      const directory = { session, version, groups: [], current, refresh }
       setDirectory({ ...directory, status: 'loading' })
       void list(session, current).then(groups => {
         if (current()) setDirectory({ ...directory, groups, status: 'ready' })
@@ -58,7 +64,7 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       const version = ++generation
       session = undefined
       setDirectory(undefined)
-      void source!.session().then(next => {
+      void provider.session().then(next => {
         if (!live || version !== generation) return
         session = next
         refresh()

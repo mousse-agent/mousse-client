@@ -13,14 +13,27 @@ interface PhoneGroups {
 let source: GroupsSource | undefined
 
 export function nativeGroups(): GroupsSource | undefined {
-  if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('MousseGroups')) return
+  if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable?.('MousseGroups')) return
   if (source) return source
   const plugin = registerPlugin<PhoneGroups>('MousseGroups')
+  async function request<M extends Method>(sessionId: string, method: M, input: Input<M>): Promise<Reply<M>> {
+    let timer: number | undefined
+    try {
+      return await Promise.race([
+        plugin.request({ sessionId, method, input }),
+        new Promise<never>((_, reject) => {
+          timer = window.setTimeout(() => reject({ code: 'timeout' }), 30_000)
+        }),
+      ])
+    } finally {
+      window.clearTimeout(timer)
+    }
+  }
   source = {
     async session() {
       const { profileId, sessionId, channelsV1 } = await plugin.session()
       if (channelsV1 !== true || !profileId || !sessionId) return
-      return { profileId, sessionId, request: (method, input) => plugin.request({ sessionId, method, input }) }
+      return { profileId, sessionId, request: (method, input) => request(sessionId, method, input) }
     },
     async listen(change, reset) {
       const session = await plugin.addListener('sessionChanged', reset)
