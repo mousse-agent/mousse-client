@@ -633,6 +633,13 @@ export class ComputerStore {
       browserFocusChecks: () => calls.browserFocusChecks(),
       holdBrowser: (botId, viewId, request) => calls.holdBrowser(botId, viewId, request),
       sendBrowser: (botId, viewId, holdId, inputs) => calls.sendBrowser(botId, viewId, holdId, inputs),
+      // Older sessions have no tab operations: the tabs are only listed.
+      browserTabs: () => (calls.browserTabs ? calls.browserTabs() : Promise.resolve(false)),
+      browserResume: () => (calls.browserResume ? calls.browserResume() : Promise.resolve(false)),
+      // An action: only on a link open now, never queued, retried or replayed.
+      resumeBrowser: (botId, viewId, holdId, requestId) => calls.resumeBrowser!(botId, viewId, holdId, requestId),
+      // An action: only on a link open now, never queued or replayed.
+      tabBrowser: (botId, viewId, request) => calls.tabBrowser!(botId, viewId, request),
       watchBrowser: (botId, need, listener) => {
         // A session whose bots' browsers open no view streams of their own (no engine link) watches as it can.
         const latest = this.latestSession()?.bots?.browsers

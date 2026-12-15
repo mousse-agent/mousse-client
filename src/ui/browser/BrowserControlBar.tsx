@@ -9,58 +9,93 @@ export interface BrowserControlHandle {
   control?: BrowserControl
   /** The computer checks the focus typed text was made for (`browser.view.send` version 2 or higher). */
   focusChecks?: boolean
+  /** The watch (`viewId`) this control is of: a state shown before the next watch's control is made is of the last. */
+  viewId?: string
 }
 
 const VIEW: ControlState = { phase: 'view', health: 'ok', usable: false, typable: false }
 
 /**
- * The control of the browser this Browser screen watches as `viewId`, while it is shown and the computer offers it. The
- * app going to the background (`shown` false) gives it back; so does the screen closing.
+ * What this phone may do with the page through `panels` (one session): `true` (use it), `'update'` (the computer's
+ * Mousse has no control rows), `'view'` (the computer says view only), or undefined until both answers came for this
+ * session. The one access decision of the Browser screen.
  */
-export function useBrowserControl(panels: BrowserSource, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, shown: boolean): BrowserControlHandle {
-  const [offered, setOffered] = useState(false)
-  const [focusChecks, setFocusChecks] = useState<boolean>()
+export type BrowserUse = true | 'update' | 'view'
+export function useBrowserAccess(panels: BrowserSource): BrowserUse | undefined {
+  const [known, setKnown] = useState<{ panels: BrowserSource; use: BrowserUse }>()
+  useEffect(() => {
+    let current = true
+    void Promise.all([
+      panels.browserControl().catch(() => undefined),
+      // Access unknown (an older computer, no answer) lets the rows decide; a refusal then says why.
+      panels.browserAccess ? panels.browserAccess().catch(() => 'unknown' as const) : Promise.resolve('unknown' as const),
+    ]).then(([rows, access]) => {
+      if (!current || rows === undefined) return
+      setKnown({ panels, use: !rows ? 'update' : access === 'view' ? 'view' : true })
+    })
+    return () => { current = false }
+  }, [panels])
+  return known?.panels === panels ? known.use : undefined
+}
+
+/**
+ * The control of the browser this Browser screen watches as `viewId` through `panels`, while it is shown and `allowed`
+ * (`useBrowserAccess` said `true` for this session). The app going to the background (`shown` false) gives it back; so
+ * does the screen closing. Everything here belongs to one session and view: a new session (another `panels`) starts
+ * passive, with nothing wanted, held or sent from the one before.
+ */
+export function useBrowserControl(panels: BrowserSource, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, shown: boolean, allowed = false): BrowserControlHandle {
+  const [focusChecks, setFocusChecks] = useState<{ panels: BrowserSource; yes: boolean }>()
   const [state, setState] = useState<ControlState>(VIEW)
-  const [control, setControl] = useState<BrowserControl>()
-  const wanted = useRef(false)
+  const [made, setMade] = useState<{ panels: BrowserSource; viewId: string; control: BrowserControl }>()
+  // Whether the person wants control, for this session only: a new watch of the same session (Refresh, Wider page)
+  // takes it anew; another session never does.
+  const wanted = useRef<{ panels: BrowserSource; value: boolean }>({ panels, value: false })
 
   useEffect(() => {
     let current = true
-    panels.browserControl().then((yes) => current && setOffered(yes), () => current && setOffered(false))
-    panels.browserFocusChecks().then((yes) => current && setFocusChecks(yes), () => current && setFocusChecks(false))
-    return () => {
-      current = false
-    }
+    panels.browserFocusChecks().then((yes) => current && setFocusChecks({ panels, yes }), () => current && setFocusChecks({ panels, yes: false }))
+    return () => { current = false }
   }, [panels])
 
   useEffect(() => {
-    if (!offered || !viewId) return undefined
-    const made = new BrowserControl({
+    if (wanted.current.panels !== panels) wanted.current = { panels, value: false }
+    if (!allowed || !viewId) return undefined
+    const control = new BrowserControl({
       transport: {
         hold: (request) => panels.holdBrowser(threadId, viewId, request),
         send: (holdId, inputs) => panels.sendBrowser(threadId, viewId, holdId, inputs),
       },
       listener: (next) => {
-        wanted.current = next.phase === 'held' || next.phase === 'taking'
+        wanted.current = { panels, value: next.phase === 'held' || next.phase === 'taking' }
         setState(next)
       },
     })
-    setControl(made)
-    setState(made.current)
-    // A new watch of the same screen (Refresh, Wider page) has a new view: control held on the old one is taken anew.
-    if (wanted.current) void made.take()
+    setMade({ panels, viewId, control })
+    setState(control.current)
+    if (wanted.current.panels === panels && wanted.current.value) void control.take()
     return () => {
-      const keep = made.current.phase === 'held' || made.current.phase === 'taking'
-      made.dispose()
-      wanted.current = keep
+      const keep = control.current.phase === 'held' || control.current.phase === 'taking'
+      control.dispose()
+      wanted.current = { panels, value: keep }
     }
-  }, [offered, panels, threadId, viewId])
+  }, [allowed, panels, threadId, viewId])
+
+  // Only this session's and this view's control counts; until it is made, the page is watched only.
+  const control = made && made.panels === panels && made.viewId === viewId && allowed ? made.control : undefined
+  const checks = focusChecks?.panels === panels ? focusChecks.yes : undefined
+
+  // The browser closed (the last tab): control and input end with it.
+  const closed = live?.state?.open === false
+  useEffect(() => { if (closed) control?.closed() }, [control, closed])
 
   useEffect(() => {
     if (!shown) control?.background()
   }, [control, shown])
 
-  const asks = Boolean(live?.state?.asks)
+  // The idle give-back waits only for an ask on the page shown (one that names another page is said on its tab).
+  const asked = live?.state
+  const asks = Boolean(asked?.asks) && (!asked?.ask || asked.ask.tabId === asked.tabId)
   useEffect(() => control?.setAsks(asks), [control, asks])
 
 
@@ -94,17 +129,22 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
     seenLost.current = lost
     control?.disconnected()
   }, [control, lost])
+  // Shared pages (the computer names tab operations): a reconnect watches only; an older computer's is taken again.
+  const shared = live?.state?.tabOperations !== undefined
+  useEffect(() => control?.setPassiveReconnect(shared), [control, shared])
   useEffect(() => {
     if (back) control?.reconnected(holder)
   }, [control, back, holder])
 
-  return { state: offered ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}), ...(focusChecks !== undefined ? { focusChecks } : {}) }
+  return { state: control ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}), ...(checks !== undefined ? { focusChecks: checks } : {}), ...(control && made ? { viewId: made.viewId } : {}) }
 }
 
 /** The top bar's Take control / Hand back / Take over. */
-export function BrowserControlButton({ handle }: { handle: BrowserControlHandle }) {
+export function BrowserControlButton({ handle, asks = false }: { handle: BrowserControlHandle; asks?: boolean }) {
   const { state, control } = handle
   if (!control || state.phase === 'unsupported') return null
+  // The agent asked for a person: it waits for this explicit Resume, never for idle time or a dropped link.
+  if (state.phase === 'held' && asks) return <button type="button" className="m-browser__control" aria-label="Resume agent: hand the page back" onClick={() => control.release()}>Resume agent</button>
   if (state.phase === 'held') return <button type="button" className="m-browser__control" onClick={() => control.release()}>Hand back</button>
   if (state.phase === 'elsewhere') return <button type="button" className="m-browser__control" onClick={() => void control.takeOver()}>Take over</button>
   return (
@@ -118,7 +158,8 @@ export function BrowserControlButton({ handle }: { handle: BrowserControlHandle 
 export function BrowserControlChip({ handle }: { handle: BrowserControlHandle }) {
   const { state } = handle
   let line: string | undefined
-  if (state.phase === 'held') line = state.health === 'unreachable' ? 'Can’t reach the page' : 'You have control'
+  // While held, a Resume that did not go says why (the person still has control).
+  if (state.phase === 'held') line = state.health === 'unreachable' ? 'Can’t reach the page' : state.note ?? 'You have control'
   else if (state.phase === 'elsewhere') line = 'Someone else is using the page. Take over to use it here.'
   else if (state.note) line = state.note
   else if (state.ended) line = CONTROL_END_TEXT[state.ended]

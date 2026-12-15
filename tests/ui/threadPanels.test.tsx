@@ -374,7 +374,9 @@ describe('a thread’s page', () => {
     it('shows the live picture of the page with its title, address and tabs', async () => {
       const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
       expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Address: http://localhost:5173/' })).toHaveTextContent('localhost:5173/')
+      // This demo computer offers no control rows: the address reads, and is no button.
+      expect(document.querySelector('span.m-browser__url')).toHaveTextContent('localhost:5173/')
+      expect(screen.queryByRole('button', { name: /^Address/ })).toBeNull()
       expect(screen.getByRole('img', { name: 'The page “Mousse” in the thread’s browser' })).toHaveAttribute('src', expect.stringMatching(/^blob:page-/))
       expect(screen.getByText('Live')).toBeInTheDocument()
       expect(screen.getByText('The agent uses it')).toBeInTheDocument()

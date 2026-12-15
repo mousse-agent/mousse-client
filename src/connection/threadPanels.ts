@@ -108,6 +108,48 @@ export function numberedDialog(before: BrowserDialog | undefined, next: BrowserD
 
 export interface BrowserTab { id: string; url: string; title: string }
 
+/** An agent's open ask for a person on one page (`WatchedBrowserHostAsk`). */
+export interface BrowserHostAsk { tabId: string; requestId: string; reason: string }
+/** The open ask on the shown page, as its Resume names it (`WatchedBrowserAskRef`). */
+export interface BrowserAskRef { tabId: string; requestId: string }
+
+const revisionOf = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined)
+
+function hostAsksOf(value: unknown): BrowserHostAsk[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return value.flatMap((entry) => (isObject(entry) && typeof entry.tabId === 'string' && typeof entry.requestId === 'string'
+    ? [{ tabId: entry.tabId, requestId: entry.requestId, reason: typeof entry.reason === 'string' ? entry.reason : '' }] : []))
+}
+function askRefOf(value: unknown): BrowserAskRef | undefined {
+  return isObject(value) && typeof value.tabId === 'string' && typeof value.requestId === 'string' ? { tabId: value.tabId, requestId: value.requestId } : undefined
+}
+
+/** A person's tab operation in a view (`WatchedBrowserTabRequest`): show one, open a new one, close one. */
+export type BrowserTabOp = 'show' | 'new' | 'close'
+export const BROWSER_TAB_OPS: readonly BrowserTabOp[] = ['show', 'new', 'close']
+export type BrowserTabRequest =
+  | { op: 'show'; tabId: string }
+  | { op: 'new'; url?: string; platform: 'other' }
+  | { op: 'close'; tabId: string }
+  /** A thread browser's close that answers the page's leave question it asked this view (`closePrompt`). Never a bot's. */
+  | { op: 'close'; tabId: string; answer: { promptId: string; leave: boolean } }
+
+/**
+ * A close this view asked for that has not finished (`WatchedBrowserClosePrompt`): the page asks to leave (with
+ * `promptId` only for this view's own question), it did not answer in time, or the close was given up. None is a close.
+ */
+export interface BrowserClosePrompt {
+  tabId: string
+  reason: 'beforeunload' | 'stalled' | 'cancelled'
+  promptId?: string
+}
+
+/** A tab operation's answer (`browser.view.tab`, `bots.browser.tab`): the view after it, and a hold it gave this view. */
+export interface BrowserTabAnswer {
+  state: BrowserState
+  hold?: BrowserHold
+}
+
 export interface BrowserState {
   open: boolean
   control: 'bot' | 'owner'
@@ -116,8 +158,20 @@ export interface BrowserState {
   tabId?: string
   tabs: BrowserTab[]
   loading: boolean
-  /** The agent asked for a person, and why. */
+  /** The agent asked for a person on the shown page, and why. */
   asks?: string
+  /**
+   * Every open ask for a person on a computer with shared pages (`hostAsks`, oldest first), whichever page it is on.
+   * Absent from an older computer.
+   */
+  hostAsks?: BrowserHostAsk[]
+  /** The open ask on the page this view shows, which its Resume names (told only to a view that may use the page). */
+  ask?: BrowserAskRef
+  /**
+   * The revision of `tabs` (a computer with shared pages numbers each list, always going up): a list numbered lower than
+   * the one shown is older and never replaces it. Absent from other computers.
+   */
+  tabRevision?: number
   /** Why its pictures cannot reach a view now. */
   stalled?: string
   /** What its page ran into, in the computer's words. */
@@ -136,6 +190,22 @@ export interface BrowserState {
    * dialog (`bots.browser.files` and the thread's are the desktop app's alone).
    */
   chooser?: { multiple: boolean; site?: string }
+  /**
+   * The tab operations this view may ask of the computer (`tabOperations`), each with this view's own selection (a
+   * computer that runs shared pages). Absent from an older computer: its tabs are listed only, never switched here.
+   */
+  tabOperations?: BrowserTabOp[]
+  /** A close this view asked for that has not finished; cleared by the computer (`null`) once it has. */
+  closePrompt?: BrowserClosePrompt
+}
+
+/**
+ * The tab operations this view offers: those the computer says it supports for the view, and only when it accepts the
+ * tab row at all (`methodAvailable`). An older computer (no `tabOperations`) offers none.
+ */
+export function offeredTabOps(state: BrowserState | undefined, methodAvailable: boolean | undefined): ReadonlySet<BrowserTabOp> {
+  if (!methodAvailable || !state?.tabOperations) return new Set()
+  return new Set(state.tabOperations)
 }
 
 /** The page's size the Browser screen asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
@@ -240,6 +310,8 @@ export interface LiveBrowser {
   stale?: boolean
   /** Pictures can arrive now. */
   live: boolean
+  /** The stream is open and its watch was answered since it last dropped: actions can go now (an open page or not). */
+  connected?: boolean
   /** Why there is no live view (an older Mousse, a link without one): the panel reads the state instead. */
   unsupported?: string
   /** Why the first watch failed; it is tried again. */
@@ -256,6 +328,16 @@ export interface BrowserWatch {
   readonly viewId?: string
   /** The panel's size changed: the watch asks for this from now on. */
   resize(need: BrowserNeed): void
+  /**
+   * A tab operation's answer: the browser as the computer says it now, for this view. It replaces the state at once, so
+   * a picture of the tab before is not shown (or aimed at) as the new one; the stream's next answer replaces it again.
+   */
+  adopt?(state: BrowserState, sentAt?: number): void
+  /**
+   * A mark of where the stream is now, taken as a tab call goes: its answer (`adopt`) then knows whether the stream
+   * said more of the answered tab's page since, which the answer must not undo.
+   */
+  mark?(): number
   stop(): void
 }
 
@@ -275,7 +357,7 @@ export type PanelOffer = true | string | undefined
  * One browser's live view and control, whoever it belongs to: a thread agent's (`ThreadPanelsApi`, by thread id) or a
  * bot's (`SessionBotBrowsers`, by bot id). The Browser screen reads nothing else, so it shows either the same way.
  */
-export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser'>
+export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts' | 'browserAccess' | 'browserResume' | 'resumeBrowser'>
 
 export interface ThreadPanelsApi {
   /** Whether this computer offers the panel to this phone, asked once per thread. */
@@ -311,13 +393,39 @@ export interface ThreadPanelsApi {
   holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }>
   /** Sends numbered inputs of a hold (`browser.view.send`). Never queued, never replayed. */
   sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
+  /**
+   * Whether this computer accepts a view's tab operations (`browser.view.tab`). Which ones it does for a browser is that
+   * browser's `tabOperations`; without both, the tabs are only listed. Absent where the phone never asks.
+   */
+  browserTabs?(): Promise<boolean>
+  /**
+   * What this computer lets this phone do with its threads now (`bridge.access.mine`): `use` (work on threads, so take
+   * and use a browser), `view` (read only), or `unknown` (an older computer, or no answer): then the rows decide and a
+   * refusal says why. Asked again by each new session (a changed role ends the old one).
+   */
+  browserAccess?(): Promise<BrowserAccess>
+  /** Whether this computer takes a deliberate Resume of an ask (`browser.view.resume`). Absent where the phone never asks. */
+  browserResume?(): Promise<boolean>
+  /**
+   * Lets the agent go on from its ask `requestId` on the page this view holds with `holdId` (`browser.view.resume`). The
+   * hold stays: giving it back is the caller's next step. Never queued, retried or replayed.
+   */
+  resumeBrowser?(threadId: string, viewId: string, holdId: string, requestId: string): Promise<{ state: BrowserState }>
+  /** Whether a close may answer the page's leave question (`answer`): a thread's browser only, never a bot's. */
+  readonly answersClosePrompts?: boolean
+  /** Shows, opens or closes a tab for this view (`browser.view.tab`). Never queued, never replayed. */
+  tabBrowser?(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer>
 }
+
+export type BrowserAccess = 'use' | 'view' | 'unknown'
 
 /** The `browser.view.send` version with focus checks (`focus` on typed text, the `focus-changed` refusal). */
 export const BROWSER_FOCUS_CHECKS_VERSION = 2
 
 /** The rows a device needs to use the page, not only watch it. */
 export const BROWSER_CONTROL_ROWS = ['browser.view.hold', 'browser.view.send'] as const
+/** The row of a view's tab operations. */
+export const BROWSER_TAB_ROW = 'browser.view.tab'
 
 /** The rows each panel needs. */
 export const PANEL_ROWS = {
@@ -563,9 +671,48 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     return holdAnswerOf(await routedRead(this.link, 'browser.view.hold', { threadId, viewId, request }))
   }
 
+  readonly answersClosePrompts = true
+
+  private access?: Promise<BrowserAccess>
+  browserAccess(): Promise<BrowserAccess> {
+    this.access ??= this.link.rpc('bridge.access.mine', {}).then(
+      (mine) => (isObject(mine) && typeof mine.work === 'boolean' ? (mine.work ? 'use' : 'view') : 'unknown'),
+      // No answer is not a refusal: asked again next time.
+      () => { this.access = undefined; return 'unknown' as const },
+    )
+    return this.access
+  }
+
+  async browserResume(): Promise<boolean> {
+    const routed = await this.routed()
+    return Boolean(routed && 'browser.view.resume' in routed)
+  }
+
+  async resumeBrowser(threadId: string, viewId: string, holdId: string, requestId: string): Promise<{ state: BrowserState }> {
+    const result = await routedRead(this.link, 'browser.view.resume', { threadId, viewId, holdId, requestId })
+    return { state: browserStateOf(isObject(result.browser) ? result.browser : bad('browser.view.resume')) }
+  }
+
+  async browserTabs(): Promise<boolean> {
+    const routed = await this.routed()
+    return Boolean(routed && BROWSER_TAB_ROW in routed)
+  }
+
+  async tabBrowser(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer> {
+    return tabAnswerOf(await routedRead(this.link, BROWSER_TAB_ROW, { threadId, viewId, request }), BROWSER_TAB_ROW)
+  }
+
   async sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
     return sendAnswerOf(await routedRead(this.link, 'browser.view.send', { threadId, viewId, holdId, inputs }))
   }
+}
+
+/** A tab operation's answer: the view after it (required), and a hold it gave this view. */
+export function tabAnswerOf(result: Record<string, unknown>, method: string): BrowserTabAnswer {
+  if (!isObject(result.browser)) bad(method)
+  const state = browserStateOf(result.browser as Record<string, unknown>)
+  const { hold } = holdAnswerOf(result)
+  return { state, ...(hold ? { hold } : {}) }
 }
 
 /** A hold's answer (`browser.view.hold`, `bots.browser.hold`): the hold, and where the keyboard is as it begins. */
@@ -611,6 +758,9 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     tabs: browserTabsOf(view.tabs),
     loading: view.loading === true,
     ...(text(view.asks) ? { asks: view.asks as string } : {}),
+    ...(hostAsksOf(view.hostAsks) ? { hostAsks: hostAsksOf(view.hostAsks)! } : {}),
+    ...(askRefOf(view.ask) ? { ask: askRefOf(view.ask)! } : {}),
+    ...(revisionOf(view.tabRevision) !== undefined ? { tabRevision: revisionOf(view.tabRevision)! } : {}),
     ...(text(view.stalled) ? { stalled: view.stalled as string } : {}),
     ...(problem ? { problem } : {}),
     ...(view.behind === true ? { behind: true } : {}),
@@ -619,7 +769,23 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     ...(dialogOf(view.dialog) ? { dialog: dialogOf(view.dialog)! } : {}),
     ...(focusOf(view.focus) ? { focus: focusOf(view.focus)! } : {}),
     ...(chooserOf(view.chooser) ? { chooser: chooserOf(view.chooser)! } : {}),
+    ...(tabOperationsOf(view.tabOperations) ? { tabOperations: tabOperationsOf(view.tabOperations)! } : {}),
+    ...(closePromptOf(view.closePrompt) ? { closePrompt: closePromptOf(view.closePrompt)! } : {}),
   }
+}
+
+/** A close that did not finish, as the computer says it; undefined when it is not one. */
+function closePromptOf(value: unknown): BrowserClosePrompt | undefined {
+  if (!isObject(value) || typeof value.tabId !== 'string') return undefined
+  const reason = value.reason
+  if (reason !== 'beforeunload' && reason !== 'stalled' && reason !== 'cancelled') return undefined
+  return { tabId: value.tabId, reason, ...(typeof value.promptId === 'string' && value.promptId ? { promptId: value.promptId } : {}) }
+}
+
+/** The tab operations a computer names, known ones only; undefined when it names none (an older computer). */
+function tabOperationsOf(value: unknown): BrowserTabOp[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return BROWSER_TAB_OPS.filter((op) => value.includes(op))
 }
 
 /** A page's request for files as the computer says it; undefined when it is not one. */
@@ -670,6 +836,30 @@ const clampNeed = (need: BrowserNeed): BrowserNeed => ({
 })
 const sameNeed = (a: BrowserNeed, b: BrowserNeed): boolean => a.width === b.width && a.fps === b.fps && samePageSize(a.page, b.page)
 /** A view's id, as the computer takes one (`[A-Za-z0-9_-]{1,64}`). */
+/** The page key of a state whose own key is not known yet (`ThreadBrowserWatch.checked`): no picture names it. */
+const UNCONFIRMED = '\u0000unconfirmed:'
+/**
+ * What an update says of one page (of the tab the stream is on), not of the whole browser: as the desktop's view reads
+ * it (`watchedBrowserStore.ts` PAGE_FIELDS). Tabs, holds, offers and stalls are the browser's and always apply.
+ */
+const PAGE_FIELDS = ['dialog', 'chooser', 'focus', 'loading', 'problem', 'behind', 'tab', 'ask', 'asks'] as const
+/** What the view keeps of one page (its address too): a late answer leaves it as the stream said it. */
+const PAGE_STATE = PAGE_FIELDS
+
+/** An update without what it says of one page (set or cleared). */
+function withoutTabBound(event: Record<string, unknown>): Record<string, unknown> {
+  if (!PAGE_FIELDS.some((key) => key in event)) return event
+  const rest = { ...event }
+  // An ask names its own tab (`ask.tabId`): it is never another page's news, and its reason goes with it. It is shown
+  // only on its page (`ask.tabId` is the shown tab), and goes with a close or `ask: null`.
+  const named = askRefOf(event.ask) !== undefined || event.ask === null
+  for (const key of PAGE_FIELDS) if (!(named && (key === 'ask' || key === 'asks'))) delete rest[key]
+  return rest
+}
+
+/** The page keys remembered per tab, and in all (`ThreadBrowserWatch.remember`). */
+const PAGE_KEYS_PER_TAB = 4
+const PAGE_KEYS_MAX = 256
 const newViewId = (): string => `v${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
 
 /** The state after one update of the browser, as the desktop's viewer applies it (`watchedBrowserStore.ts`). */
@@ -689,6 +879,16 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   if (event.behind === true) next.behind = true
   else if (event.behind === false) delete next.behind
   if (typeof event.stalled === 'string') next.stalled = event.stalled
+  // Asks: a list replaces the open ones (`[]`: none); `null` clears the shown page's ask and its reason.
+  if (Array.isArray(event.tabs) && revisionOf(event.tabRevision) !== undefined) next.tabRevision = revisionOf(event.tabRevision)!
+  const hostAsks = hostAsksOf(event.hostAsks)
+  if (hostAsks) next.hostAsks = hostAsks
+  // An ask is of a page still open: one of a page no longer listed went with it.
+  if (next.hostAsks && Array.isArray(event.tabs)) next.hostAsks = next.hostAsks.filter((ask) => next.tabs.some((tab) => tab.id === ask.tabId))
+  if (event.ask === null) delete next.ask
+  else if (askRefOf(event.ask)) next.ask = askRefOf(event.ask)!
+  if (event.asks === null) delete next.asks
+  else if (typeof event.asks === 'string') next.asks = event.asks
   if (event.live === true) delete next.stalled
   if (focusOf(event.focus)) next.focus = focusOf(event.focus)!
   // Another tab followed: its focus is not known until the computer says it.
@@ -700,6 +900,17 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   else if (dialogOf(event.dialog)) next.dialog = numberedDialog(undefined, dialogOf(event.dialog)!)
   const holder = holderOf(event.holder)
   if (holder) next.holder = holder
+  const operations = tabOperationsOf(event.tabOperations)
+  if (operations) next.tabOperations = operations
+  // A computer with shared pages lists no tab any more: its last tab closed, so nothing is open (the next answer says so
+  // too). Older computers' browsers keep their own word for it.
+  if (Array.isArray(event.tabs) && next.tabs.length === 0 && next.tabOperations !== undefined) {
+    next.open = false
+    delete next.tab
+    delete next.tabId
+  }
+  if (event.closePrompt === null) delete next.closePrompt
+  else if (closePromptOf(event.closePrompt)) next.closePrompt = closePromptOf(event.closePrompt)!
   return next
 }
 
@@ -740,6 +951,194 @@ export class ThreadBrowserWatch implements BrowserWatch {
     if (this.stream && this.current.state) void this.renew()
   }
 
+  mark(): number {
+    return ++this.clock
+  }
+
+  adopt(state: BrowserState, sentAt?: number): void {
+    if (this.stopped || !this.current.state) return
+    const shown = this.current.state
+    // A computer that numbers its tab lists (`tabRevision`) settles which list is newer; the guesses below are for one
+    // that does not.
+    if (state.tabRevision !== undefined) {
+      if (this.tabRev !== undefined && state.tabRevision < this.tabRev) {
+        // An older list: the tabs, the shown one and its page stay as the newer list left them; who holds it is the reply's.
+        this.set({ ...this.current, state: { ...shown, ...(state.holder ? { holder: state.holder } : {}), control: state.control } })
+        return
+      }
+      this.tabRev = state.tabRevision
+      this.awaitListing.clear()
+      this.closedNow = state.tabOperations !== undefined && state.tabs.length === 0
+      if (this.closedNow) {
+        const next: LiveBrowser = { ...this.current, state: { ...state } }
+        this.closeAll(next)
+        this.set(next)
+        return
+      }
+    } else if (state.tabOperations !== undefined && state.tabs.length === 0) {
+      // A last close answered after a tab this call never knew opened (a reopen elsewhere, a New): the newer page stays.
+      // The same tabs retitled or renamed meanwhile are no newer page: the close stands.
+      if (shown.tabs.some((tab) => (this.firstSeen.get(tab.id) ?? 0) > (sentAt ?? 0))) {
+        this.set({ ...this.current, state: { ...shown, ...(state.holder ? { holder: state.holder } : {}), control: state.control } })
+        return
+      }
+      const next: LiveBrowser = { ...this.current, state: { ...state } }
+      this.closeAll(next)
+      this.set(next)
+      return
+    }
+    // Tabs this answer lists that the stream has not listed yet (a New): until it does, its older lists close nothing.
+    if (state.tabRevision === undefined && state.tabOperations !== undefined && state.tabs.length > 0) {
+      const known = new Set(shown.tabs.map((tab) => tab.id))
+      for (const tab of state.tabs) if (!known.has(tab.id)) this.awaitListing.add(tab.id)
+      // Answers to watches sent until now may be older than this: they do not remove these tabs.
+      if (this.awaitListing.size) this.awaitUntilWatch = this.watchesSent
+      this.closedNow = false
+      this.seen(state.tabs.map((tab) => tab.id))
+    }
+    // The stream already named this tab and said more of its page after the call went (its document, picture, dialog):
+    // the answer, older than that, keeps the page as the stream left it and takes only what is the browser's. An answer
+    // without a mark counts as sent before anything the stream said (the stream is the newer word on the page).
+    const reached = state.tabId !== undefined && this.streamTab === state.tabId && this.pageAt > (sentAt ?? 0) && shown.tabId === state.tabId
+    if (reached) {
+      const merged: BrowserState = { ...state }
+      for (const key of PAGE_STATE) {
+        if (shown[key] !== undefined) (merged as unknown as Record<string, unknown>)[key] = shown[key]
+        else delete (merged as unknown as Record<string, unknown>)[key]
+      }
+      // The stream is on this tab: nothing is chosen ahead of it.
+      if (this.chosen?.tabId === state.tabId) this.chosen = undefined
+      this.set({ ...this.current, state: merged })
+      return
+    }
+    const before = shown.dialog
+    const next = this.checked(state.dialog ? { ...state, dialog: numberedDialog(before, state.dialog) } : state)
+    // Another tab shown: the picture on screen is of the tab before, so it takes no input until a new one comes.
+    const switched = next.tabId !== shown.tabId
+    // The person's choice stands over what the stream sent before the computer made it (`honoured`), until the computer
+    // names this tab itself or answers a watch asked after it (the next renewal at the latest).
+    // An answer that keeps the same tab (Close of another, Show of the shown one) chooses nothing new: the stream's
+    // events for this tab go on applying as they come.
+    if (switched) this.chosen = next.tabId !== undefined ? { tabId: next.tabId, after: this.watchesSent } : undefined
+    this.set({ ...this.current, state: next, ...(switched && this.current.picture ? { stale: true } : {}) })
+  }
+
+  /** Tabs closed for good, and their pages' keys: what they still send late is dropped. Cleared with the stream. */
+  private readonly dead = { tabs: new Set<string>(), keys: new Set<string>() }
+  /** The last tab closed and nothing is listed again yet. */
+  private closedNow = false
+  /** Tabs a newer answer listed that the stream has not listed yet. */
+  private readonly awaitListing = new Set<string>()
+  /** The newest tab list revision taken (`tabRevision`); undefined from a computer that does not number them. */
+  private tabRev?: number
+  /** Answers to watches numbered up to this are older than the tabs `awaitListing` waits for. */
+  private awaitUntilWatch = 0
+  /** The watches sent on this stream and not answered yet, in order (the stream answers them in that order). */
+  private readonly unanswered: number[] = []
+  /** When each tab was first seen (listed, named or answered): a reply older than that knew nothing of it. */
+  private readonly firstSeen = new Map<string, number>()
+
+  private seen(ids: Iterable<string>): void {
+    for (const id of ids) if (!this.firstSeen.has(id)) this.firstSeen.set(id, ++this.clock)
+    while (this.firstSeen.size > 256) this.firstSeen.delete(this.firstSeen.keys().next().value as string)
+  }
+
+  /** The last tab closed: the browser shows closed, with no tab, picture, page news, prompt or choice left of it. */
+  private closeAll(next: LiveBrowser): void {
+    const before = this.current.state
+    for (const tab of before?.tabs ?? []) this.dead.tabs.add(tab.id)
+    if (before?.tabId) this.dead.tabs.add(before.tabId)
+    for (const [key, owner] of this.pageTabs) if (this.dead.tabs.has(owner)) this.dead.keys.add(key)
+    if (this.current.picture?.pageKey) this.dead.keys.add(this.current.picture.pageKey)
+    // Bounded: only the newest few hundred are kept.
+    for (const set of [this.dead.tabs, this.dead.keys]) while (set.size > 256) set.delete(set.values().next().value as string)
+    this.closedNow = true
+    this.chosen = undefined
+    this.awaitListing.clear()
+    if (next.state) {
+      const { tab: _tab, tabId: _tabId, closePrompt: _prompt, ...rest } = next.state
+      const cleared = { ...rest, open: false, loading: false, tabs: [], ...(rest.hostAsks ? { hostAsks: [] } : {}) } as BrowserState
+      for (const key of PAGE_STATE) delete (cleared as unknown as Record<string, unknown>)[key]
+      next.state = cleared
+    }
+    delete next.picture
+    delete next.stale
+  }
+
+  /** A count the stream's page news and tab calls are numbered by (`mark`). */
+  private clock = 0
+  /** The tab the ordered stream last named, and when it last said something of a page. */
+  private streamTab?: string
+  private pageAt = 0
+
+  /** The tab this view chose last (a tab operation's answer), and the watches asked before it. */
+  private chosen?: { tabId: string; after: number }
+  /** How many watches this stream was asked; an answer to one asked after a choice is the computer's word after it. */
+  private watchesSent = 0
+  /** The newest watch answer as the computer sent it, applied whole once the choice it was held back for is over. */
+  private lastAnswer?: BrowserState
+
+  /**
+   * The state with the person's choice kept: while it stands, a tab the stream names other than the chosen one is from
+   * before the computer made the choice, so the chosen tab stays shown (the rest of the state still applies). The
+   * computer naming the chosen tab itself ends the wait.
+   */
+  private honoured(state: BrowserState, named: string | undefined): BrowserState {
+    const chosen = this.chosen
+    // Only a tab the computer names now is evidence: a partial update (loading, live, a picture) names none.
+    if (!chosen || named === undefined) return state
+    if (named === chosen.tabId) {
+      this.chosen = undefined
+      return state
+    }
+    // Named for another tab: what belongs to one tab (its dialog, file picker, focus) is that tab's, never the chosen one's.
+    const shown = this.current.state
+    const { tab: _tab, tabId: _tabId, focus: _focus, dialog: _dialog, chooser: _chooser, ...rest } = state
+    return {
+      ...rest,
+      ...(shown?.tab ? { tab: shown.tab } : {}),
+      ...(shown?.tabId ? { tabId: shown.tabId } : {}),
+      ...(shown?.dialog ? { dialog: shown.dialog } : {}),
+      ...(shown?.chooser ? { chooser: shown.chooser } : {}),
+      ...(shown?.focus ? { focus: shown.focus } : {}),
+    }
+  }
+
+  /** Which tab each page key was seen with: a key the computer names for another tab is not this tab's page. */
+  private readonly pageTabs = new Map<string, string>()
+
+  /** Remembers `key` as `tabId`'s, keeping the few newest keys of each listed tab only. */
+  private remember(key: string, tabId: string, tabs: BrowserTab[]): void {
+    this.pageTabs.delete(key)
+    this.pageTabs.set(key, tabId)
+    const listed = new Set(tabs.map((tab) => tab.id))
+    const perTab = new Map<string, number>()
+    // Newest first: a tab's older pages, a closed tab's, and anything past the cap are forgotten.
+    for (const [known, owner] of [...this.pageTabs].reverse()) {
+      const count = (perTab.get(owner) ?? 0) + 1
+      perTab.set(owner, count)
+      const gone = listed.size > 0 && !listed.has(owner) && owner !== tabId
+      if (gone || count > PAGE_KEYS_PER_TAB) this.pageTabs.delete(known)
+    }
+    while (this.pageTabs.size > PAGE_KEYS_MAX) this.pageTabs.delete(this.pageTabs.keys().next().value as string)
+  }
+
+  /**
+   * The state with a page key that belongs to it: one the computer names for a tab it named with another tab before (an
+   * answer that selects B with A's key) is replaced by a key no picture has, so A's picture is never shown, or aimed
+   * at, as B's. B's own first picture confirms its key (`heard`).
+   */
+  private checked(state: BrowserState): BrowserState {
+    const key = state.tab?.pageKey
+    const tabId = state.tabId
+    if (!key || !tabId || !state.tab) return state
+    if (key.startsWith(UNCONFIRMED)) return state
+    const owner = this.pageTabs.get(key)
+    if (owner !== undefined && owner !== tabId) return { ...state, tab: { ...state.tab, pageKey: `${UNCONFIRMED}${tabId}` } }
+    this.remember(key, tabId, state.tabs)
+    return state
+  }
+
   stop(): void {
     if (this.stopped) return
     this.stopped = true
@@ -777,6 +1176,8 @@ export class ThreadBrowserWatch implements BrowserWatch {
     clearTimeout(this.renewTimer)
     const stream = this.stream
     if (!stream || this.stopped) return
+    const asked = ++this.watchesSent
+    this.unanswered.push(asked)
     try {
       // The answer itself is heard on the stream (`answered`), in order with the updates around it.
       await stream.watch({ ...this.need, viewId: this.viewId })
@@ -785,6 +1186,12 @@ export class ThreadBrowserWatch implements BrowserWatch {
       return
     }
     if (this.stream !== stream || this.stopped) return
+    // Answered after the person's choice: the computer's word now stands, whichever tab it names.
+    if (this.chosen && asked > this.chosen.after) {
+      this.chosen = undefined
+      const answer = this.lastAnswer
+      if (answer && this.current.state && answer.tabId !== this.current.state.tabId) this.set({ ...this.current, state: this.checked(answer), ...(this.current.picture ? { stale: true } : {}) })
+    }
     // One renewal at a time, whichever watch (a resize's, the last renewal's) answered last.
     clearTimeout(this.renewTimer)
     this.renewTimer = setTimeout(() => void this.renew(), THREAD_VIEW_RENEW_MS)
@@ -800,25 +1207,127 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const fresh = browserStateOf(browser)
     // A dialog still open across an answer (the watch renewed) is the same opening: it keeps its number.
     const before = this.current.state?.dialog
-    const state = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
-    // The answer says whether pictures can reach the panel now.
+    const whole = fresh.dialog ? { ...fresh, dialog: numberedDialog(before, fresh.dialog) } : fresh
+    this.lastAnswer = whole
+    const ordinal = this.unanswered.shift()
     const { error: _error, ...rest } = this.current
-    this.set({ ...rest, state, live: state.open && !state.windowed && !state.stalled })
+    const shown = this.current.state
+    // An answer to a watch sent before a reply opened tabs it does not list: older than that reply. It keeps those tabs,
+    // the shown one and its page; the rest of it stands. Any other answer is the computer's whole word on the tabs.
+    // With numbered lists (`tabRevision`) the number alone says so; without, the watch's order and the tabs it knew do.
+    const older = shown !== undefined && (whole.tabRevision !== undefined
+      ? this.tabRev !== undefined && whole.tabRevision < this.tabRev
+      : this.awaitListing.size > 0 && ordinal !== undefined && ordinal <= this.awaitUntilWatch
+        && [...this.awaitListing].some((id) => !whole.tabs.some((tab) => tab.id === id)))
+    if (older) {
+      const kept: BrowserState = { ...whole, open: shown.open, tabs: shown.tabs }
+      for (const key of ['tab', 'tabId', ...PAGE_STATE] as const) {
+        if (shown[key] !== undefined) (kept as unknown as Record<string, unknown>)[key] = shown[key]
+        else delete (kept as unknown as Record<string, unknown>)[key]
+      }
+      this.set({ ...rest, state: kept, live: kept.open && !kept.windowed && !kept.stalled, connected: true })
+      return
+    }
+    this.lastAnswer = whole
+    if (whole.tabId !== undefined) this.streamTab = whole.tabId
+    if (whole.tabRevision !== undefined) this.tabRev = whole.tabRevision
+    this.awaitListing.clear()
+    this.seen(whole.tabs.map((tab) => tab.id))
+    const state = this.checked(this.honoured(whole, whole.tabId))
+    const next: LiveBrowser = { ...rest, state, live: state.open && !state.windowed && !state.stalled, connected: true }
+    // A closed answer (no tab) from a computer with shared pages: what was shown of the closed pages goes too.
+    if (whole.tabOperations !== undefined && whole.tabs.length === 0) {
+      if (shown && (shown.tabs.length || this.current.picture)) this.closeAll(next)
+      this.closedNow = true
+    } else if (whole.tabOperations !== undefined) this.closedNow = false
+    this.set(next)
   }
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
-    const next: LiveBrowser = { ...this.current, ...(state ? { state: updatedState(state, event) } : {}) }
+    // A numbered tab list (`tabRevision`) older than the one shown never replaces it; a newer one is the computer's word.
+    const revision = Array.isArray(event.tabs) ? revisionOf(event.tabRevision) : undefined
+    if (revision !== undefined) {
+      if (this.tabRev !== undefined && revision < this.tabRev) {
+        const { tabs: _older, tabRevision: _number, ...rest } = event
+        event = rest
+      } else {
+        this.tabRev = revision
+        this.awaitListing.clear()
+      }
+    }
+    const listed = Array.isArray(event.tabs) ? (event.tabs as unknown[]) : undefined
+    // What a tab closed for good still sends, late (its name, page news, a picture of its page), is not applied.
+    if (typeof event.tabId === 'string' && this.dead.tabs.has(event.tabId)) {
+      const { tabId: _late, ...rest } = withoutTabBound(event)
+      event = rest
+    }
+    if (picture?.pageKey && this.dead.keys.has(picture.pageKey)) picture = undefined
+    // A list sent before the close still names closed tabs: they are not listed again (and do not open the browser).
+    if (listed && this.dead.tabs.size) {
+      const alive = listed.filter((entry) => !(isObject(entry) && typeof entry.id === 'string' && this.dead.tabs.has(entry.id)))
+      if (alive.length !== listed.length) event = { ...event, tabs: alive }
+      if (alive.length === 0 && listed.length > 0) {
+        const { tabs: _stale, ...rest } = event
+        event = rest
+      }
+    }
+    // The stream naming a tab a newer answer opened is past that answer: its lists are current from here.
+    if (typeof event.tabId === 'string' && this.awaitListing.has(event.tabId)) this.awaitListing.clear()
+    // A stream list that lacks tabs a newer answer opened (New) is from before it: it closes nothing.
+    if (listed && this.awaitListing.size) {
+      const ids = new Set(browserTabsOf(listed).map((tab) => tab.id))
+      if ([...this.awaitListing].every((id) => ids.has(id))) this.awaitListing.clear()
+      else {
+        const { tabs: _older, ...rest } = event
+        event = rest
+      }
+    }
+    const reopened = Array.isArray(event.tabs) && (event.tabs as unknown[]).length > 0
+    if (reopened) this.closedNow = false
+    // Closed, and nothing listed anew: a picture is of the page that closed.
+    if (this.closedNow && picture) picture = undefined
+    const named = typeof event.tabId === 'string' ? event.tabId : undefined
+    if (named !== undefined) this.streamTab = named
+    if (named !== undefined || picture || PAGE_FIELDS.some((key) => event[key] !== undefined)) this.pageAt = ++this.clock
+    if (Array.isArray(event.tabs)) this.seen(browserTabsOf(event.tabs).map((tab) => tab.id))
+    if (named !== undefined) this.seen([named])
+    // Until the stream names the tab this view chose, what it says of one page (a dialog, a file picker, focus, loading,
+    // a problem, the address, or their clearing) is of the tab the stream is still on: never applied to the chosen tab. The stream names the chosen tab once the
+    // computer made the choice, and a renewal answers whole (the chosen tab's own dialog included) at the latest.
+    const unattributed = this.chosen !== undefined && named !== this.chosen.tabId
+    const applied = unattributed ? withoutTabBound(event) : event
+    const next: LiveBrowser = { ...this.current, ...(state ? { state: this.checked(this.honoured(updatedState(state, applied), named)) } : {}) }
+    // The shown tab's key was not known (`checked`): its first picture under a key no other tab has is its page.
+    const unconfirmed = next.state?.tab?.pageKey?.startsWith(UNCONFIRMED)
+    if (picture?.pageKey && unconfirmed && next.state?.tab && next.state.tabId) {
+      const owner = this.pageTabs.get(picture.pageKey)
+      if (owner === undefined || owner === next.state.tabId) {
+        this.remember(picture.pageKey, next.state.tabId, next.state.tabs)
+        next.state = { ...next.state, tab: { ...next.state.tab, pageKey: picture.pageKey } }
+      }
+    }
     // A picture is of an open browser, and one shown here (not in a window on the computer): an agent that opened its
     // browser after the panel did shows it at once, not at the next answer.
     if (picture && next.state) next.state = { ...next.state, open: true, windowed: false }
+    // Tabs listed again after a last close: the browser is open again (its tab and picture follow).
+    if (reopened && next.state && !next.state.open && next.state.tabOperations !== undefined) next.state = { ...next.state, open: true }
+    // The last tab closed (the computer lists none): everything of the closed pages goes.
+    if (next.state && Array.isArray(event.tabs) && next.state.tabs.length === 0 && next.state.tabOperations !== undefined) {
+      this.closeAll(next)
+      this.set(next)
+      return
+    }
     if (picture) {
       // The page it shows: the computer's key for it, else the page shown now (its update names the page when it changed).
       const shown = pageIdentity(next.state ?? { ...(browserTabOf(event.tab) ? { tab: browserTabOf(event.tab)! } : {}), ...(text(event.tabId) ? { tabId: event.tabId as string } : {}) })
       const page = picture.pageKey ?? shown
       const kept = this.current.picture
       // A late picture of the page before never replaces a current one of the page shown now, as on the desktop.
-      const late = page !== shown && kept !== undefined && !this.current.stale && kept.pageKey === shown
+      // So is a picture of a page known to be another tab's (a frame that left before this view's Show was made).
+      const owner = picture.pageKey ? this.pageTabs.get(picture.pageKey) : undefined
+      const otherTab = owner !== undefined && next.state?.tabId !== undefined && owner !== next.state.tabId
+      const late = otherTab || (page !== shown && kept !== undefined && !this.current.stale && kept.pageKey === shown)
       if (!late) {
         // One record: the picture with its number, page, stillness and the page's size it shows.
         next.picture = {
@@ -854,8 +1363,23 @@ export class ThreadBrowserWatch implements BrowserWatch {
       const { focus: _focus, ...state } = this.current.state
       this.current = { ...this.current, state }
     }
+    // What this stream said is over: the next answer is the computer's word, whole.
+    this.chosen = undefined
+    this.streamTab = undefined
+    this.pageAt = 0
+    this.dead.tabs.clear()
+    this.dead.keys.clear()
+    this.closedNow = false
+    this.awaitListing.clear()
+    this.unanswered.length = 0
+    this.firstSeen.clear()
+    this.tabRev = undefined
+    this.lastAnswer = undefined
+    this.pageTabs.clear()
     // Every loss, a refusal too, is told: control held through it is gone.
     const lost = (this.current.lost ?? 0) + 1
+    const { connected: _connected, ...kept } = this.current
+    this.current = kept
     const code = error instanceof NetError ? error.code : undefined
     // The picture stays, as what the page was: it is current again only once a next stream sends one.
     const stale = this.current.picture ? { stale: true } : {}

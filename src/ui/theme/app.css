@@ -2102,6 +2102,29 @@ button.m-browser__url { text-align: left; height: 30px; padding: 0 10px; border:
 .m-browser__tabs ul { display: flex; gap: 6px; margin: 2px 0 0; padding: 0; list-style: none; overflow-x: auto; scrollbar-width: none; }
 .m-browser__tabs li { flex: none; max-width: 180px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary, inherit); }
 .m-browser__tabs li[aria-current] { border-color: var(--accent); color: inherit; }
+/* The tab picker (BrowserTabs.tsx): each tab a 44 px target to show it, its own 44 px Close beside it, and + for a new one. */
+.m-browser__tabs[data-picker] ul { align-items: center; }
+.m-browser__tabs[data-picker] li.m-browser__tab { display: inline-flex; align-items: center; max-width: 220px; padding: 0 0 0 4px; }
+.m-browser__tab-row { display: flex; align-items: center; gap: 6px; }
+.m-browser__tab-row > ul { flex: 1; min-width: 0; margin: 0; }
+.m-browser__tab-new { flex: none; display: inline-grid; place-items: center; width: 44px; height: 44px; border: 1px dashed var(--border); border-radius: 999px; background: transparent; color: inherit; }
+.m-browser__tab-new:disabled { opacity: .55; }
+.m-browser__tab-show { flex: 1; min-width: 44px; min-height: 44px; justify-content: center; padding: 0 8px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; }
+span.m-browser__tab-show { min-height: 44px; }
+.m-browser__tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-browser__tab-close { flex: none; display: inline-grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 999px; background: transparent; color: inherit; }
+.m-browser__tab-show:disabled, .m-browser__tab-close:disabled { opacity: .55; }
+.m-browser__tabs[data-picker] li[aria-current] .m-browser__tab-show:disabled { opacity: 1; }
+.m-browser__tabs[data-picker] > .m-browser__note { margin-top: 4px; }
+.m-browser__open-tab { min-height: 44px; min-width: 44px; }
+/* A page the agent asks for a person on: a small dot before its name. */
+.m-browser__tab-waiting { flex: none; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--warning, var(--accent)); }
+.m-browser__resume { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; min-height: 32px; }
+.m-browser__resume:disabled { opacity: .6; }
+.m-browser__close-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; padding: 8px 10px; border-radius: 12px; background: color-mix(in srgb, var(--warning, var(--accent)) 14%, transparent); }
+.m-browser__close-prompt > .m-browser__note { flex: 1 1 180px; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.m-browser__close-actions { display: flex; gap: 8px; }
+.m-browser__close-actions > .m-browser__control { min-height: 44px; min-width: 64px; margin: 0; padding: 0 14px; font-size: 14px; }
 .m-browser__notes { display: flex; flex-direction: column; gap: 6px; padding: 0 14px; }
 .m-browser__notes:not(:empty) { padding-bottom: 6px; }
 .m-browser__note { margin: 0; font-size: 12px; }

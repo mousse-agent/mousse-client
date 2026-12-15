@@ -27,6 +27,10 @@ class Session {
       offered: vi.fn(async () => true),
       browser: vi.fn(async () => ({ open: true, control: 'bot', tabs: [], loading: false, windowed: false })),
       holdBrowser: vi.fn(async () => ({})),
+      browserTabs: vi.fn(async () => true),
+      tabBrowser: vi.fn(async () => ({ state: { open: true, control: 'bot', tabs: [], loading: false, windowed: false } })),
+      browserResume: vi.fn(async () => true),
+      resumeBrowser: vi.fn(async () => ({ state: { open: true, control: 'bot', tabs: [], loading: false, windowed: false } })),
     },
     send: vi.fn(async (botId: string, text: string, _replyTo?: string, key?: string): Promise<BotChatMessage> => {
       const failure = this.sendFails.shift()
@@ -213,6 +217,36 @@ describe('what screens hold across a reconnect', () => {
     expect(sessions[0]!.bots.browsers.offered).not.toHaveBeenCalled()
     expect(sessions[1]!.bots.browsers.offered).toHaveBeenCalled()
     expect(sessions[1]!.bots.browsers.holdBrowser).not.toHaveBeenCalled()
+    store.dispose()
+  })
+
+  it('reads a bot browser’s tab capability through the link, and changes a tab only on a link open now, never later', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const browsers = store.bots()!.browsers!
+    sessions[0]!.close('lost')
+    const capable = browsers.browserTabs!()
+    const shown = browsers.tabBrowser!('bot-1', 'v1', { op: 'show', tabId: 't2' }).catch((error: unknown) => error)
+    expect(isLinkDown(await shown)).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(capable).resolves.toBe(true)
+    expect(sessions[1]!.bots.browsers.tabBrowser).not.toHaveBeenCalled()
+    await browsers.tabBrowser!('bot-1', 'v1', { op: 'close', tabId: 't2' })
+    expect(sessions[1]!.bots.browsers.tabBrowser).toHaveBeenCalledWith('bot-1', 'v1', { op: 'close', tabId: 't2' })
+    store.dispose()
+  })
+
+  it('reads a bot browser’s Resume route through the link, and resumes only on a link open now, never later', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const browsers = store.bots()!.browsers!
+    sessions[0]!.close('lost')
+    const route = browsers.browserResume!()
+    const resumed = browsers.resumeBrowser!('bot-1', 'v1', 'h1', 'r1').catch((error: unknown) => error)
+    expect(isLinkDown(await resumed)).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(route).resolves.toBe(true)
+    expect(sessions[1]!.bots.browsers.resumeBrowser).not.toHaveBeenCalled()
     store.dispose()
   })
 

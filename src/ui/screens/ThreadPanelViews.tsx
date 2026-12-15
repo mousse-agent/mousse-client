@@ -3,7 +3,7 @@
 // a link in the thread names: its state, checks, reviews and comments, and the size of the change), Browser (the
 // thread agent's browser, watched live: a picture of its page with its address, title and tabs; view only) and Side
 // chats (the thread's side chats, each opened as a thread).
-import { useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
+import { useBrowserAccess, useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi, BrowserSource } from '../../connection/threadPanels'
 import { panelMessage } from '../../connection/threadPanels'
@@ -11,6 +11,8 @@ import { Capacitor } from '@capacitor/core'
 import { StatusBar } from '@capacitor/status-bar'
 import { useAutoPip, usePipSupported } from '../browser/BrowserPip'
 import { enterPip, setImmersive, useInPictureInPicture, useShownInPictureInPicture } from '../lib/pictureInPicture'
+import { OpenTabButton, useTabOps, useTabRow } from '../browser/BrowserTabs'
+import { CONTROL_VIEW_ONLY_TEXT } from '../../connection/browserControl'
 import { BrowserView, useLiveBrowser, type BrowserLayout } from '../browser/BrowserView'
 import { useBackLayer } from '../state/backLayers'
 import { useComputer } from '../hooks/connection'
@@ -385,18 +387,45 @@ function useBrowserFullscreen(threadId: string, showable: boolean): [boolean, (o
   return [on, setFullscreen]
 }
 
-/** Whether the computer lets this phone use the page, not only watch it; undefined until it says. */
-function useBrowserControl(panels: BrowserSource): boolean | undefined {
-  const [held, setHeld] = useState<{ panels: BrowserSource; control: boolean }>()
+/** Whether `panels` (one session) takes a deliberate Resume; undefined until it says. */
+function useResumeRoute(panels: BrowserSource): boolean | undefined {
+  const [known, setKnown] = useState<{ panels: BrowserSource; yes: boolean }>()
   useEffect(() => {
     let current = true
-    panels.browserControl().then(
-      (control) => { if (current) setHeld({ panels, control }) },
-      () => undefined,
-    )
+    if (!panels.browserResume || !panels.resumeBrowser) { setKnown({ panels, yes: false }); return undefined }
+    panels.browserResume().then((yes) => { if (current) setKnown({ panels, yes }) }, () => { if (current) setKnown({ panels, yes: false }) })
     return () => { current = false }
   }, [panels])
-  return held?.panels === panels ? held.control : undefined
+  return known?.panels === panels ? known.yes : undefined
+}
+
+/**
+ * The Resume of the agent's ask on the shown page, offered only when all hold: the computer takes it on this session,
+ * this phone may use the page, the view holds the shown page now, and the computer names a live ask for that page
+ * (`ask`, still among `hostAsks`). It names that ask and this hold; on success that hold is given back.
+ */
+function useResume(panels: BrowserSource, threadId: string, viewId: string | undefined, live: LiveBrowser | undefined, control: ReturnType<typeof useTakeControl>, adopt: (state: BrowserState, viewId: string, sentAt?: number) => void, mark: (viewId: string) => number | undefined, usable: boolean): { busy: boolean; run(): void } | undefined {
+  const route = useResumeRoute(panels)
+  const [busy, setBusy] = useState(false)
+  const state = live?.state
+  const ask = state?.ask
+  const live_ = Boolean(ask && state && state.tabId === ask.tabId && state.hostAsks?.some((entry) => entry.requestId === ask.requestId && entry.tabId === ask.tabId))
+  const held = control.state.phase === 'held' && control.viewId === viewId && Boolean(control.control)
+  if (!route || !usable || !viewId || !ask || !live_ || !held || !panels.resumeBrowser) return undefined
+  const controller = control.control!
+  const requestId = ask.requestId
+  return {
+    busy,
+    run: () => {
+      if (busy) return
+      setBusy(true)
+      const sentAt = mark(viewId)
+      void controller.resume(requestId, async (holdId) => {
+        const answer = await panels.resumeBrowser!(threadId, viewId, holdId, requestId)
+        adopt(answer.state, viewId, sentAt)
+      }).finally(() => setBusy(false))
+    },
+  }
 }
 
 export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar }: { panels: BrowserSource; threadId: string; threadTitle: string; computerName?: string; bar: PanelBar }) {
@@ -407,10 +436,22 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const pipSupported = usePipSupported()
   // The page laid out at the phone's width, or twice it for a site made for computers.
   const [layout, setLayout] = useState<BrowserLayout>(1)
-  const { live, restart, boxChanged, viewId } = useLiveBrowser(panels, threadId, box, shown, layout, pip)
+  // Whether the computer takes tab operations. The watch does not wait for it: until it is known the watch asks no page
+  // size (as for shared pages), and an older computer's page is sized as soon as it is.
+  const tabRow = useTabRow(panels)
+  // The watch whose page this screen may size: the one it holds, or one whose own answer named no tab operations.
+  const [sizedView, setSizedView] = useState<string>()
+  const { live, restart, boxChanged, viewId, adopt, mark } = useLiveBrowser(panels, threadId, box, shown, layout, pip, { always: tabRow === false, ...(sizedView ? { viewId: sizedView } : {}) })
   // Control follows the page's shown signal: the app in the background hands it back (Android PiP counts as shown).
-  const takeControl = useTakeControl(panels, threadId, viewId, live, shown)
-  const control = useBrowserControl(panels)
+  // The one access decision for this session: control is made only where it says so.
+  const control = useBrowserAccess(panels)
+  const takeControl = useTakeControl(panels, threadId, viewId, live, shown, control === true)
+  const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control === undefined ? undefined : control === true, mark)
+  const holding = takeControl.state.phase === 'held' && takeControl.viewId === viewId
+  const resume = useResume(panels, threadId, viewId, live, takeControl, adopt, mark, control === true)
+  // Only this watch's own answer counts: a state carried over from the watch before is not this computer's word.
+  const olderAnswer = live?.connected === true && live.state !== undefined && live.state.tabOperations === undefined
+  useEffect(() => setSizedView(viewId && (holding || olderAnswer) ? viewId : undefined), [holding, olderAnswer, viewId])
   // The page can show full screen: watched live, open, and not in a window on the computer.
   const showable = live?.unsupported === undefined && live?.state?.open === true && !live.state.windowed
   const [fullscreen, setFullscreen] = useBrowserFullscreen(threadId, showable)
@@ -435,8 +476,14 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
     return () => window.clearInterval(timer)
   }, [reload, reading, shown])
 
-  const closed = <Empty icon={<Globe size={28} aria-hidden="true" />}>The thread’s browser is closed. It opens when the agent browses.</Empty>
-  const viewOnly = control === false ? `Update Mousse on ${computerName || 'the computer'} to use the page from the phone.` : undefined
+  const closed = (
+    <div className="m-files__state">
+      <Globe size={28} aria-hidden="true" />
+      <p>The thread’s browser is closed. It opens when the agent browses.</p>
+      <OpenTabButton ops={tabOps} />
+    </div>
+  )
+  const viewOnly = control === 'update' ? `Update Mousse on ${computerName || 'the computer'} to use the page from the phone.` : control === 'view' ? CONTROL_VIEW_ONLY_TEXT : undefined
   const liveOpen = !reading && live?.state?.open === true
   // Leaving the app while a live page shows shrinks it into picture-in-picture (Android), at the page's shape.
   const pageShape = live?.picture ? { width: live.picture.width, height: live.picture.height } : undefined
@@ -451,7 +498,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
     else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
   } else if (live?.state) {
     body = live.state.open
-      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
+      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} tabs={tabOps} {...(resume ? { resume } : {})} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
       : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')
