@@ -400,6 +400,13 @@ fn ended(step: &PairingStep) -> bool {
     )
 }
 
+/// An identity as the peer store and the workers name it: lowercase hex of a
+/// valid key, so a paired computer and the same account computer meet.
+fn canonical_identity(identity: &str) -> Result<String, EngineError> {
+    let key = mousse_net_io::store::identity_from_hex(identity.trim()).map_err(|_| EngineError::NotFound)?;
+    Ok(mousse_net_io::store::hex(key.as_bytes()))
+}
+
 /// What reaching an account computer takes: from the last account sync,
 /// or (the computer not in it yet, or its slot moved on) from a fresh one.
 async fn account_access(
@@ -920,9 +927,13 @@ impl PhoneNetEngine {
 
     /// Unlink this phone from its Plus account (Plus stops serving it).
     pub fn plus_unlink(&self, url: Option<String>) -> Result<(), EngineError> {
-        self.plus.unlink(url.as_deref())?;
-        self.forget_account_computers();
-        Ok(())
+        let unlinked = self.plus.unlink(url.as_deref());
+        // Plus may have taken the unlink even when saving it here failed:
+        // whatever left the link stops reaching the account's computers.
+        if unlinked.is_ok() || !self.plus.status().linked {
+            self.forget_account_computers();
+        }
+        Ok(unlinked?)
     }
 
     /// Reach a computer of this phone's Plus account with no pairing. Its
@@ -934,18 +945,28 @@ impl PhoneNetEngine {
     /// the foreground, like paired ones; the app re-adds its computers
     /// after each start.
     pub fn account_connect(&self, identity: String, name: String) -> Result<(), EngineError> {
-        mousse_net_io::store::identity_from_hex(&identity).map_err(|_| EngineError::NotFound)?;
+        let identity = canonical_identity(&identity)?;
         let sessions = self.sessions()?;
         let (client, _url) = self.plus.account_client()?;
+        let dialler = client.clone();
         let access: session::AccountAccess = Arc::new(move |computer| {
-            let client = client.clone();
+            let client = dialler.clone();
             Box::pin(async move { account_access(&client, computer).await })
         });
-        Ok(sessions.add_account_computer(identity, session::AccountComputer { name, access })?)
+        sessions.add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
+        // A sign-out or another Plus URL while this ran cleared the account
+        // computers before this one went in: it goes too.
+        let current = self.plus.account_client().ok();
+        if !current.is_some_and(|(now, _)| Arc::ptr_eq(&now, &client)) {
+            sessions.remove_account_computer(&identity)?;
+            return Err(plus::PlusFailure::new("not_linked", "this phone signed out meanwhile").into());
+        }
+        Ok(())
     }
 
     /// Stop reaching an account computer (Cancel, or the app forgot it).
     pub fn account_disconnect(&self, identity: String) -> Result<(), EngineError> {
+        let identity = canonical_identity(&identity)?;
         Ok(self.sessions()?.remove_account_computer(&identity)?)
     }
 

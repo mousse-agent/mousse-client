@@ -654,12 +654,24 @@ impl MobileSessions {
         computer: AccountComputer,
     ) -> Result<(), PairingError> {
         let mut state = self.book.state.lock().unwrap();
-        state.accounts.insert(identity.clone(), computer);
-        // A new connect (after a decline, say) starts its worker over.
-        if let Some(worker) = state.workers.get(&identity).filter(|w| w.account) {
+        let name = computer.name.clone();
+        let before = state.accounts.insert(identity.clone(), computer);
+        if let Err(e) = self.reconcile(&mut state) {
+            // A connect that failed keeps nothing.
+            match before {
+                Some(before) => state.accounts.insert(identity, before),
+                None => state.accounts.remove(&identity),
+            };
+            return Err(e);
+        }
+        // A new connect (after a decline, say) starts its worker over, under
+        // the name it gives now.
+        if let Some(worker) = state.workers.get_mut(&identity).filter(|w| w.account) {
+            worker.record.name = name;
             worker.refresh.send_replace(());
         }
-        self.reconcile(&mut state)
+        self.book.publish(&state);
+        Ok(())
     }
 
     /// Stop the session with an account computer (the person cancelled).
@@ -964,7 +976,29 @@ fn reconcile(
     book: &Arc<Book>,
     state: &mut State,
 ) -> Result<(), PairingError> {
-    let peers = identity.peers().load()?;
+    let peers = match identity.peers().load() {
+        Ok(peers) => peers,
+        Err(e) => {
+            // Account computers no longer wanted stop anyway: their removal
+            // does not depend on the paired store.
+            let accounts = &state.accounts;
+            state.workers.retain(|id, worker| {
+                let keep = !worker.account || accounts.contains_key(id);
+                if !keep {
+                    worker.stop();
+                    let _ = book.events.send(ConnEvent {
+                        identity: id.clone(),
+                        kind: None,
+                        path: None,
+                        connection: None,
+                    });
+                }
+                keep
+            });
+            book.publish(state);
+            return Err(e.into());
+        }
+    };
     let paired_ids: std::collections::BTreeSet<String> =
         peers.iter().map(|peer| peer.identity.clone()).collect();
     let rt = runtime()?;
@@ -1542,13 +1576,18 @@ async fn run_account_peer(
         let dialed = async {
             if access.as_ref().is_none_or(|a| a.usable().is_err()) {
                 access = Some((peer.access)(pin).await?);
+                // The app may have gone away while the account was read: no
+                // dial starts in the background.
+                if !peer.foreground() {
+                    return Ok(None);
+                }
             }
             let reach = access.as_ref().expect("read just above");
             let connection = reach.dial(&peer.caller, ACCOUNT_DIAL_WITHIN).await?;
             let minor = hello::exchange(&connection, &peer.name)
                 .await
                 .map_err(|e| DialError::Failed(format!("hello: {e:?}")))?;
-            Ok::<_, DialError>(AppConnection::new(connection, minor))
+            Ok::<_, DialError>(Some(AppConnection::new(connection, minor)))
         };
         let dialed = tokio::select! {
             biased;
@@ -1559,7 +1598,9 @@ async fn run_account_peer(
             dialed = dialed => dialed,
         };
         match dialed {
-            Ok(app) => {
+            // Back to the top: it waits for the foreground.
+            Ok(None) => continue,
+            Ok(Some(app)) => {
                 offline_wait = OFFLINE_RETRY_FIRST;
                 let app = Arc::new(app);
                 let connect_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;

@@ -47,6 +47,25 @@ export function saveAccountComputers(list: readonly AccountComputer[], storage =
   }
 }
 
+/** The Plus URL the saved account computers were connected through. */
+export const ACCOUNT_COMPUTERS_URL_KEY = 'mousse.accountComputers.url'
+
+export function loadAccountUrl(storage = defaultStorage()): string | undefined {
+  try {
+    return storage?.getItem(ACCOUNT_COMPUTERS_URL_KEY) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function saveAccountUrl(url: string, storage = defaultStorage()): void {
+  try {
+    storage?.setItem(ACCOUNT_COMPUTERS_URL_KEY, url)
+  } catch {
+    /* As for the list: kept until the app stops. */
+  }
+}
+
 /**
  * A name for an account computer. Plus's device list names no device, only its platform (`macOS arm64`), so the name
  * comes from that: `Mac`, `Windows PC`, `Linux computer`, or `Computer`.

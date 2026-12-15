@@ -8,6 +8,7 @@ import {
   saveAccountComputers,
 } from '../../src/connection/accountComputers'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
+import { withoutPairing } from '../../src/connection/createEngineConnection'
 import type { EngineComputerStatus, MousseNetPluginInterface, PlusChangedEvent } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
 
@@ -56,17 +57,23 @@ describe('account computers', () => {
   })
 })
 
-function plugin(options: { connectFails?: string } = {}) {
+function plugin(options: { connectFails?: string; paired?: boolean; slowConnect?: Promise<void> } = {}) {
   const order: string[] = []
+  const plusState = { url: 'https://api.mousse.work' }
   let computers: EngineComputerStatus[] = []
   const plus = new Set<(e: PlusChangedEvent) => void>()
   const p = {
     start: vi.fn(async () => ({ protocol: '1.4', minor: 4, bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } })),
     stop: vi.fn(async () => undefined),
     listComputers: vi.fn(async () => { order.push('list'); return { revision: 1, computers } }),
-    forgetComputer: vi.fn(async () => { order.push('forget') }),
+    forgetComputer: vi.fn(async () => {
+      order.push('forget')
+      if (!options.paired) throw Object.assign(new Error('not found'), { code: 'NotFound' })
+    }),
+    plusStatus: vi.fn(async () => ({ url: plusState.url, linked: true })),
     accountConnect: vi.fn(async ({ identity, name }: { identity: string; name: string }) => {
       order.push(`connect ${identity}`)
+      await options.slowConnect
       if (options.connectFails) throw Object.assign(new Error('signed out'), { code: options.connectFails })
       computers = [...computers.filter((c) => c.identity !== identity), { identity, name, kind: 'offline', reason: 'awaiting_approval' }]
     }),
@@ -85,7 +92,13 @@ function plugin(options: { connectFails?: string } = {}) {
       return { remove: async () => undefined }
     }),
   }
-  return { plugin: p as unknown as MousseNetPluginInterface & typeof p, order, unlinked: () => { for (const l of plus) l({ kind: 'link', state: 'unlinked' }) } }
+  return {
+    plugin: p as unknown as MousseNetPluginInterface & typeof p,
+    order,
+    plusState,
+    unlinked: () => { for (const l of plus) l({ kind: 'link', state: 'unlinked' }) },
+    status: () => { for (const l of plus) l({ kind: 'status' }) },
+  }
 }
 
 function connection(p: MousseNetPluginInterface, storage = memoryStorage()) {
@@ -114,14 +127,13 @@ describe('EngineMousseConnection account computers', () => {
     expect(again.accounts.status(DESK)).toEqual({ identity: DESK, name: 'Mac', kind: 'offline', reason: 'awaiting_approval' })
   })
 
-  it('forgets an account computer by disconnecting it, not as a pairing', async () => {
+  it('forgets an account computer by disconnecting it (a pairing forget is only tried)', async () => {
     const { plugin: p, order } = plugin()
     const conn = connection(p)
     await conn.start()
     await conn.accounts.connect(DESK, 'Mac')
     await conn.forgetComputer(DESK)
     expect(order).toContain(`disconnect ${DESK}`)
-    expect(order).not.toContain('forget')
     expect(conn.accounts.has(DESK)).toBe(false)
   })
 
@@ -151,5 +163,60 @@ describe('EngineMousseConnection account computers', () => {
     unlinked()
     expect(conn.accounts.has(DESK)).toBe(false)
     expect(loadAccountComputers(storage)).toEqual([])
+  })
+
+  it('forgets the pairing too when the account computer is also paired', async () => {
+    const { plugin: p, order } = plugin({ paired: true })
+    const conn = connection(p)
+    await conn.start()
+    await conn.accounts.connect(DESK, 'Mac')
+    await conn.forgetComputer(DESK)
+    expect(order).toEqual(expect.arrayContaining([`disconnect ${DESK}`, 'forget']))
+    expect(conn.accounts.has(DESK)).toBe(false)
+  })
+
+  it('runs a Cancel made during a Connect after it, so the computer stays forgotten', async () => {
+    let finish!: () => void
+    const slowConnect = new Promise<void>((resolve) => { finish = resolve })
+    const storage = memoryStorage()
+    const { plugin: p, order } = plugin({ slowConnect })
+    const conn = connection(p, storage)
+    await conn.start()
+    const connecting = conn.accounts.connect(DESK, 'Mac')
+    const cancelling = conn.accounts.disconnect(DESK)
+    finish()
+    await Promise.all([connecting, cancelling])
+    expect(order.filter((o) => o !== 'list')).toEqual([`connect ${DESK}`, `disconnect ${DESK}`])
+    expect(conn.accounts.has(DESK)).toBe(false)
+    expect(loadAccountComputers(storage)).toEqual([])
+  })
+
+  it('forgets the account computers when another Plus URL opens, here or before a start', async () => {
+    const storage = memoryStorage()
+    const first = plugin()
+    const conn = connection(first.plugin, storage)
+    await conn.start()
+    await conn.accounts.connect(DESK, 'Mac')
+    first.plusState.url = 'https://plus.example.com'
+    first.status()
+    await vi.waitFor(() => expect(conn.accounts.has(DESK)).toBe(false))
+
+    await conn.accounts.connect(DESK, 'Mac')
+    const second = plugin()
+    second.plusState.url = 'https://api.mousse.work'
+    const again = connection(second.plugin, storage)
+    await again.start()
+    expect(second.order).toEqual(['list'])
+    expect(again.accounts.has(DESK)).toBe(false)
+  })
+})
+
+describe('the hello to an account computer', () => {
+  it('is plain without a pairing, and still proves with one', async () => {
+    const proof = { prepare: vi.fn(async () => { throw new Error('not found') }), requiresProof: vi.fn(() => false), proven: vi.fn() }
+    expect(await withoutPairing(proof as never).prepare('peer')).toBeUndefined()
+    const prepared = { self: {}, endpoint: 'e', enrollment: 'n' }
+    proof.prepare.mockResolvedValueOnce(prepared as never)
+    expect(await withoutPairing(proof as never).prepare('peer')).toBe(prepared)
   })
 })

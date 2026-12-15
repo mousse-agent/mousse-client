@@ -292,8 +292,22 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     wait_for("the dial to fail as offline", || {
         listed(&engine).is_some_and(|c| c.kind == "offline")
     });
+    // The same computer in uppercase hex is the same computer, and a new
+    // connect gives it the new name.
+    engine
+        .account_connect(computer.to_uppercase(), "Office".into())
+        .unwrap();
+    let named: Vec<_> = engine
+        .list_computers()
+        .unwrap()
+        .computers
+        .into_iter()
+        .filter(|c| c.identity.eq_ignore_ascii_case(&computer))
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].name, "Office");
     // Cancel: no longer listed.
-    engine.account_disconnect(computer.clone()).unwrap();
+    engine.account_disconnect(computer.to_uppercase()).unwrap();
     assert!(listed(&engine).is_none());
     // Signing out stops reaching the account's computers.
     engine

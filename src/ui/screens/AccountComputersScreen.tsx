@@ -13,6 +13,7 @@ import {
 } from '../../connection/accountComputers'
 import { Button, IconButton, MousseLogo, Notice, Spinner, StatusDot, TopBar } from '../components/primitives'
 import { AlertTriangle, ChevronLeft, CircleCheck, CircleX, Monitor, RefreshCw, WifiOff } from '../components/icons'
+import { useBackLayer } from '../state/backLayers'
 import '../theme/plus.css'
 
 /** What a list row says of a computer: its platform, and where connecting to it stands when it does. */
@@ -192,6 +193,9 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
     await accounts.disconnect(identity).catch(() => undefined)
     onBack()
   }
+
+  // Android's Back leaves as the Back icon does: while not connected, it stops asking.
+  useBackLayer(true, () => (state === 'connected' ? onBack() : void cancel()))
 
   const cancelLink = <button type="button" className="m-plus__link m-plus__link--accent" disabled={leaving} onClick={() => void cancel()}>Cancel</button>
   const back = <IconButton label="Back" onClick={() => (state === 'connected' ? onBack() : void cancel())}><ChevronLeft size={22} /></IconButton>

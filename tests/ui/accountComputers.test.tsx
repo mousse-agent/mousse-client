@@ -132,3 +132,29 @@ describe('Settings › Account', () => {
     expect(screen.getByRole('button', { name: 'Connect to Linux computer' })).toBeTruthy()
   })
 })
+
+describe('Android Back on the connect screen', () => {
+  it('stops asking, as Cancel does', async () => {
+    const { closeTopLayer } = await import('../../src/ui/state/backLayers')
+    const { accounts, onBack } = connectScreen()
+    await screen.findByText('Waiting for Mac to allow this phone')
+    act(() => { closeTopLayer() })
+    await waitFor(() => expect(onBack).toHaveBeenCalled())
+    expect(accounts.calls).toContain(`disconnect ${MAC}`)
+  })
+})
+
+describe('the demo computer', () => {
+  it('keeps an answer given before it starts waiting', async () => {
+    vi.useFakeTimers()
+    try {
+      const accounts = createFakeAccounts({ answerAfterMs: 1000 })
+      await accounts.connect(MAC, 'Mac')
+      accounts.answer(MAC, 'allow')
+      vi.advanceTimersByTime(2000)
+      expect(accounts.status(MAC)?.kind).toBe('connected')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

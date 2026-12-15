@@ -81,6 +81,7 @@ export function createFakeAccounts(options: FakeAccountsOptions = {}): FakeAccou
       return () => { listeners.delete(listener) }
     },
     answer(identity, answer) {
+      clearTimeout(timers.get(identity))
       if (answer === 'allow') set(identity, 'connected')
       else set(identity, 'offline', 'access_denied')
     },
