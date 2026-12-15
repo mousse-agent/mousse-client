@@ -110,6 +110,8 @@ export class BrowserControl {
   /** A tab operation is on its way: no input of any kind goes until it answers (the tab it lands on is not known). */
   private switching = false
   private passiveReconnect = false
+  /** The link dropped and is not back yet (`disconnected`, until `reconnected`). */
+  private dropping = false
   /** A Resume is on its way: another waits for it to settle. */
   private resuming = false
   /** The hold this view had when the link dropped, until the link is back. */
@@ -325,6 +327,7 @@ export class BrowserControl {
 
   /** The link or the view stream dropped: the generation goes on at once; what waits is dropped. */
   disconnected(): void {
+    this.dropping = true
     // The hold this view had: the computer may still keep it for this view after the link is back.
     if (this.hold) this.dropped = this.hold.id
     this.generation += 1
@@ -342,6 +345,9 @@ export class BrowserControl {
 
   /** Back after a drop: a person who still wants control takes a fresh hold, unless someone else has it. */
   reconnected(holder?: string): void {
+    // Only after a drop: a holder heard while a take is on its way (or at any other time) is no reconnect.
+    if (!this.dropping) return
+    this.dropping = false
     if (!this.wanted || this.hold || this.disposed) return
     // Shared pages: a reconnect watches only. Control is taken again by the person, never by itself.
     if (this.passiveReconnect) {

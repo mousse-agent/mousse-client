@@ -1028,3 +1028,21 @@ describe('numbered tab lists (tabRevision)', () => {
     s.watch.stop()
   })
 })
+
+describe('a holder heard while Take control is on its way', () => {
+  it('is no reconnect: the take completes with no note, on shared pages and older computers', async () => {
+    for (const passive of [true, false]) {
+      let answer: (value: { hold: { id: string; lastSeq: number } }) => void = () => undefined
+      const holds: HoldRequest[] = []
+      const control = new BrowserControl({ transport: { hold: (r) => { holds.push(r); return r.op === 'take' ? new Promise((done) => { answer = done }) : Promise.resolve({}) }, send: async () => ({ acks: [], lastSeq: 0 }) }, listener: () => undefined })
+      control.setPassiveReconnect(passive)
+      const taking = control.take()
+      // The stream says this view holds it before the take's own answer arrives.
+      control.reconnected('this-view')
+      answer({ hold: { id: 'h1', lastSeq: 0 } })
+      await taking
+      expect([control.current.phase, control.current.note ?? null, holds.map((h) => h.op)]).toEqual(['held', null, ['take']])
+      control.dispose()
+    }
+  })
+})
