@@ -28,7 +28,45 @@ internal interface MousseNetBackend {
 internal interface MousseNetEvents {
     fun computersChanged(json: String)
     fun pairingUpdate(json: String)
+    fun plusChanged(json: String)
+    fun accountChanged()
 }
+
+/**
+ * A failed engine call with the contract's error code (a `PlusErrorCode` for the Mousse Plus calls), so the
+ * plugin rejects with that code rather than an exception class name.
+ */
+internal class MousseNetFailure(val code: String, message: String) : Exception(message)
+
+/** The app's return link for sign-in through the browser (`PLUS_RETURN_LINK` in the contract). */
+internal const val PLUS_RETURN_LINK = "com.ryspa.mousse:/plus/return"
+
+/**
+ * The `code` of a return link `com.ryspa.mousse:/plus/return?code=<code>` (the browser coming back from Mousse
+ * Plus sign-in), or null for any other link. The engine checks the code itself. Same rules as `plusReturnCode` in
+ * `src/net/engine/contract.ts`.
+ */
+internal fun plusReturnCode(link: String?): String? {
+    val text = link?.trim() ?: return null
+    val colon = text.indexOf(':')
+    if (colon < 0 || !text.substring(0, colon).equals("com.ryspa.mousse", ignoreCase = true)) return null
+    val rest = text.substring(colon + 1).substringBefore('#')
+    val question = rest.indexOf('?')
+    if (question < 0 || rest.substring(0, question) != "/plus/return") return null
+    val codes = rest.substring(question + 1)
+        .split('&')
+        .filter { it.substringBefore('=') == "code" }
+        .map { it.substringAfter('=', "") }
+    if (codes.size != 1 || codes[0].isEmpty() || codes[0].length > 16) return null
+    return codes[0]
+}
+
+/**
+ * The `error` of the `plusReturn` event after the engine was handed a returned code: null when it took the code,
+ * otherwise its `PlusErrorCode` (`local` for a failure that has none).
+ */
+internal fun plusReturnError(error: Throwable?): String? =
+    if (error == null) null else (error as? MousseNetFailure)?.code ?: "local"
 
 /**
  * One engine per process. MainActivity pre-warms it in onCreate so the Rust transport starts while the
@@ -51,6 +89,25 @@ internal object MousseNetEngine {
         override fun pairingUpdate(json: String) {
             listener?.pairingUpdate(json)
         }
+
+        override fun plusChanged(json: String) {
+            listener?.plusChanged(json)
+        }
+
+        override fun accountChanged() {
+            listener?.accountChanged()
+        }
+    }
+
+    /** The last return link handed to the engine, so a re-delivered launch intent does not send its code twice. */
+    private var lastReturn: String? = null
+
+    /** Whether [link] is a return link not yet handed in; remembers it. */
+    @Synchronized
+    fun takeReturn(link: String): Boolean {
+        if (link == lastReturn) return false
+        lastReturn = link
+        return true
     }
 
     private var backend: MousseNetBackend? = null

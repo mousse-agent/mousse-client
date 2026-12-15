@@ -23,13 +23,16 @@ bindgen = ["uniffi/cli"]
 quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 
 [dependencies]
-# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at c9d71d6:
-# the observation fixes (#90), per-attempt punch reports (#91, #92) and the mux
-# liveness fix (#93), same wire; at 5b50337 (#96) QUIC keeps a path alive every
-# 20 s within a 60 s idle timeout. Move the phone and the desktop to a new engine
-# together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "5b50337ba1110bc76cdd1df1b4477bad7c7680d0" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "5b50337ba1110bc76cdd1df1b4477bad7c7680d0" }
+# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at bbfe6fd:
+# account trust (#97-#103), one Plus wire in mousse-plus-client (#107) and
+# sign-in through the browser with the app's own return link (#108, #113, #114),
+# plus 1cf4973, which keeps libdbus out of Android builds (move to its merge
+# commit on main once it lands).
+# Move the phone and the desktop to a new engine together.
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "1cf49734ef3849ab0f9ae0b5f71f12dcb079af38" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "1cf49734ef3849ab0f9ae0b5f71f12dcb079af38" }
+# Mousse Plus: link, tokens, account trust routes (shared with the helper).
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "1cf49734ef3849ab0f9ae0b5f71f12dcb079af38" }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -47,6 +50,8 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
+# The Plus test stand-in, for the sign-in and account tests.
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "1cf49734ef3849ab0f9ae0b5f71f12dcb079af38", features = ["standin"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"
@@ -57,3 +62,4 @@ strip = "debuginfo"
 lto = "thin"
 opt-level = "z"
 codegen-units = 1
+

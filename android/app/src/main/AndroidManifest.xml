@@ -45,6 +45,16 @@
                 <data android:scheme="mousse" />
             </intent-filter>
 
+            <!-- Mousse Plus sign-in through the browser comes back to com.ryspa.mousse:/plus/return?code=…;
+                 MousseNetPlugin hands the code to the engine (plusReturnCode). A link with no host matches by
+                 scheme alone, so the path is documentation here and the plugin checks it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.ryspa.mousse" android:path="/plus/return" />
+            </intent-filter>
+
             <!-- Mousse in other apps' share sheets: photos, videos, files, text or links go into a thread or bot
                  chat's composer (MousseSharePlugin, src/ui/share). -->
             <intent-filter>

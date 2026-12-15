@@ -2,7 +2,7 @@
 
 `mousse-client` embeds `mousse-net` using a thin Rust transport crate (`native/mousse-phone-net`) and a two-channel Capacitor bridge:
 
-1. **Control plane (`MousseNetPlugin` via UniFFI):** lifecycle, pairing, identity/trust store, connection status, direct probing, and `MoussePerf` diagnostics. Stable (~17 methods); never changes when desktop adds new RPCs.
+1. **Control plane (`MousseNetPlugin` via UniFFI):** lifecycle, pairing, identity/trust store, connection status, direct probing, `MoussePerf` diagnostics, and Mousse Plus sign-in and account trust. Stable; never changes when desktop adds new RPCs.
 2. **Data plane (loopback binary WebSocket on `127.0.0.1:<port>/bytes?t=<token>`):** carries all `mousse-net` labeled streams (`mousse.hello`, `mousse.rpc`, `mousse.botrpc`, `mousse.sub`, `mousse.botsub`, `mousse.blob`, `mousse.put`, `mousse.botview`, `mousse.tunnel`) directly between Rust and TypeScript `EngineClient` with zero JSON/base64 overhead.
 
 ## Loopback WebSocket Security Rules
@@ -28,8 +28,18 @@ Every WebSocket binary message begins with `[u8 version = 1][u8 op]`:
 | `PONG` | `0x08` | Both | `[u64 seq]` |
 
 ## Engine Pin
-- `mousse-net-core` and `mousse-net-io` are pinned to tag `v1.4.2` (`4c64e64383592695aa45b372845a2322b23b070f`, wire protocol `1.4`: Pair with IP, and direct QUIC with its `mousse-punch` engine stream). The phone and the desktop move to a new engine together.
+- `mousse-net-core`, `mousse-net-io` and `mousse-plus-client` are pinned to mousse-net main at `bbfe6fd` (wire protocol `1.4`: Pair with IP and direct QUIC; account trust; one Plus wire; sign-in through the browser). The phone and the desktop move to a new engine together.
 - Pair with IP needs desktop `v0.2.0` or newer; older desktops answer it with `UNSUPPORTED_VERSION`.
 - Direct QUIC is built in (cargo feature `quic`, on by default) and always on when built in; it is not a user setting. Building with `--no-default-features` leaves it out, and that is the kill switch: the phone then makes no UDP socket and its relay dials offer relay version 1 only. A punched path shows as `path: direct` in `CONN_STATE` and `directKind: 'quic'` in `connectionInfo`.
 - Android ships the engine. The iOS Xcode project does not link `MoussePhoneNet.xcframework` yet, so iOS builds answer every call with "unavailable" and use Mousse ID.
 - Minimum platforms: Android `minSdk 24` (`arm64-v8a`, `x86_64`), iOS `15.0`.
+
+## Mousse Plus
+
+The engine runs the shared `mousse-plus-client`, so the phone and the desktop helper speak one Plus wire. All calls are optional in `MousseNetPluginInterface` (Android has them; iOS answers unimplemented) and reject with a `PlusErrorCode`: the Plus client's error word (`plus_off`, `not_linked`, `unreachable`, `no_link`, `bad_code`, `code_rejected`, or Plus's own code), or for a local failure its reason code (`plus_key_create`, `plus_key_load`, `state_file`, `account_key`, ...).
+
+- `plusOpen({ url })` picks the Plus URL (`https://api.mousse.work`); the engine keeps it in its sandbox and reopens it on the next start, so a sign-in survives the app being killed while the browser is open. `plusStatus()` reads the cached state: linked, the pending sign-in, `linkedAccount` (the email the sign-in was approved in), plan, and since when Plus has not answered.
+- **Sign-in through the browser:** `plusLinkStart()` declares the phone a client app (account kind 0) and asks Plus for a return link to `com.ryspa.mousse:/plus/return` with a fresh verifier. The app opens `browserUrl` (it carries the verifier after `#v=`; never log it). After approval the browser opens `com.ryspa.mousse:/plus/return?code=<code>`; `MousseNetPlugin` takes the code from the intent before the page is ready, hands it to the engine and sends `plusReturn` (`{ accepted, error? }`). A code pasted from the page's **Show code** goes through `plusLinkCode({ code })`. The result arrives as a `plusChanged` link event (`approved` with `linkedAccount`, `denied`, `expired`, `gone`, `code_rejected`). An older Plus with no return links answers with no `browserUrl`; the person then types `userCode` at `verifyUrl`. `plusLinkCancel()` forgets a pending sign-in.
+- **Account trust** (mousse-net `docs/account-trust-design.md`): once linked, the engine posts the phone's member statement (signed by its identity key, with an agreement key kept in its sandbox) and fetches the account's signed device list, checked with mousse-net's `verify_list` against the account key pinned on first use. It fetches on start, sign-in, foreground, network change, every 15 minutes in the foreground and on `accountRefresh()`. `accountStatus()` gives the state (`signed_out`, `unsupported`, `checking`, `active`, `stale`, `key_changed`, `error`); `accountDevices()` the account's other devices (computers and other phones) from the last list that verified. `accountChanged` says to read them again. The phone enforces nothing; computers grant access. Dialling an account computer is not wired yet.
+- `plusUnlink()` unlinks the phone at Plus and clears its account view.
+- The Plus key is a P-256 software key in an owner-only file in the engine's non-backed-up sandbox, apart from the identity key, so Plus never learns the identity key.

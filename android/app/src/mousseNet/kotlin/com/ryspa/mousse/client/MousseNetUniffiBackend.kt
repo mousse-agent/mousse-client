@@ -5,9 +5,12 @@ import android.os.Build
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.mousse_phone_net.AccountDevice
+import uniffi.mousse_phone_net.AccountStatus
 import uniffi.mousse_phone_net.BytePathEndpoint
 import uniffi.mousse_phone_net.EngineComputersChanged
 import uniffi.mousse_phone_net.EngineConnectionInfo
+import uniffi.mousse_phone_net.EngineException
 import uniffi.mousse_phone_net.EnginePerfSpan
 import uniffi.mousse_phone_net.EngineProtocol
 import uniffi.mousse_phone_net.EngineStart
@@ -16,6 +19,11 @@ import uniffi.mousse_phone_net.PairingUpdate
 import uniffi.mousse_phone_net.ParsedPairingInput
 import uniffi.mousse_phone_net.PhoneNetEngine
 import uniffi.mousse_phone_net.PhoneNetEvents
+import uniffi.mousse_phone_net.PlusEvent
+import uniffi.mousse_phone_net.PlusEvents
+import uniffi.mousse_phone_net.PlusLinkStart
+import uniffi.mousse_phone_net.PlusPendingLink
+import uniffi.mousse_phone_net.PlusStatus
 
 /** Loads the Rust library and hands rustls-platform-verifier the Android context it needs. */
 internal object MousseNetTls {
@@ -63,9 +71,27 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             },
         )
         engine.setLocalNetworkBrowser(MousseNetLanBrowser(context))
+        engine.setPlusListener(
+            object : PlusEvents {
+                override fun plusChanged(event: PlusEvent) {
+                    events.plusChanged(event.toJson().toString())
+                }
+
+                override fun accountChanged() {
+                    events.accountChanged()
+                }
+            },
+        )
     }
 
-    override suspend fun call(method: String, options: JSONObject): String? {
+    override suspend fun call(method: String, options: JSONObject): String? = try {
+        dispatch(method, options)
+    } catch (error: EngineException.Plus) {
+        // Mousse Plus failures reject with their contract code (`PlusErrorCode`).
+        throw MousseNetFailure(error.code, error.detail)
+    }
+
+    private fun dispatch(method: String, options: JSONObject): String? {
         fun text(key: String): String = options.getString(key)
         fun optional(key: String): String? = if (options.isNull(key)) null else options.optString(key)
         return when (method) {
@@ -112,6 +138,18 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 "spans",
                 JSONArray(engine.perfSpans().map(EnginePerfSpan::toJson)),
             ).toString()
+            "plusOpen" -> engine.plusOpen(text("url")).toJson().toString()
+            "plusStatus" -> engine.plusStatus().toJson().toString()
+            "plusLinkStart" -> engine.plusLinkStart().toJson().toString()
+            "plusLinkCode" -> { engine.plusLinkCode(text("code")); null }
+            "plusLinkCancel" -> { engine.plusLinkCancel(); null }
+            "plusUnlink" -> { engine.plusUnlink(); null }
+            "accountStatus" -> engine.accountStatus().toJson().toString()
+            "accountDevices" -> JSONObject().put(
+                "devices",
+                JSONArray(engine.accountDevices().map(AccountDevice::toJson)),
+            ).toString()
+            "accountRefresh" -> { engine.accountRefresh(); null }
             else -> throw IllegalArgumentException("unknown method $method")
         }
     }
@@ -197,5 +235,55 @@ private fun EnginePerfSpan.toJson() = JSONObject()
     .put("bytesIn", bytesIn.toLong())
     .put("bytesOut", bytesOut.toLong())
     .put("notes", JSONArray(notes))
+
+private fun PlusPendingLink.toJson() = JSONObject()
+    .put("userCode", userCode)
+    .put("verifyUrl", verifyUrl)
+    .put("expiresAt", expiresAt.toLong())
+    .apply { browserUrl?.let { put("browserUrl", it) } }
+
+private fun PlusStatus.toJson() = JSONObject()
+    .put("linked", linked)
+    .put("fetchedAt", fetchedAt.toLong())
+    .apply {
+        url?.let { put("url", it) }
+        link?.let { put("link", it.toJson()) }
+        linkResult?.let { put("linkResult", it) }
+        linkedAccount?.let { put("linkedAccount", it) }
+        plan?.let { put("plan", it) }
+        periodEndsAt?.let { put("periodEndsAt", it.toLong()) }
+        unreachableSince?.let { put("unreachableSince", it.toLong()) }
+    }
+
+private fun PlusLinkStart.toJson() = JSONObject()
+    .put("userCode", userCode)
+    .put("verifyUrl", verifyUrl)
+    .put("expiresAt", expiresAt.toLong())
+    .apply { browserUrl?.let { put("browserUrl", it) } }
+
+private fun PlusEvent.toJson() = JSONObject()
+    .put("kind", kind)
+    .apply {
+        state?.let { put("state", it) }
+        linkedAccount?.let { put("linkedAccount", it) }
+        reachable?.let { put("reachable", it) }
+        since?.let { put("since", it.toLong()) }
+    }
+
+private fun AccountStatus.toJson() = JSONObject()
+    .put("state", state)
+    .apply {
+        account?.let { put("account", it) }
+        epoch?.let { put("epoch", it.toLong()) }
+        sequence?.let { put("sequence", it.toLong()) }
+        notAfter?.let { put("notAfter", it.toLong()) }
+        why?.let { put("why", it) }
+    }
+
+private fun AccountDevice.toJson() = JSONObject()
+    .put("identity", identity)
+    .put("endpoint", endpoint)
+    .put("kind", kind)
+    .put("platform", platform)
 
 private val ENDED = setOf("paired", "failed", "cancelled")

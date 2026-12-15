@@ -5,7 +5,11 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import type { MousseNetPluginInterface } from './contract'
 
+export { PLUS_RETURN_LINK, plusReturnCode } from './contract'
 export type {
+  AccountDevice,
+  AccountState,
+  AccountStatus,
   BytePathEndpoint,
   EngineComputerStatus,
   EngineComputerStatusKind,
@@ -22,6 +26,13 @@ export type {
   PairingPhase,
   PairingUpdateEvent,
   ParsedPairingInput,
+  PlusChangedEvent,
+  PlusErrorCode,
+  PlusLinkStart,
+  PlusLinkState,
+  PlusPendingLink,
+  PlusReturnEvent,
+  PlusStatus,
 } from './contract'
 
 const MousseNet = registerPlugin<MousseNetPluginInterface>('MousseNet')

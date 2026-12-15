@@ -10,6 +10,7 @@
 //! No app view-models live here: the app protocol (`mousse.hello`, RPC,
 //! subscriptions, blobs) runs in TypeScript over the pipe.
 
+mod account;
 #[cfg(target_os = "android")]
 mod android_tls;
 mod direct;
@@ -17,11 +18,13 @@ mod identity;
 mod pairing;
 mod perf;
 pub mod pipe;
+mod plus;
 mod quic;
 mod routes;
 mod session;
 mod status;
 
+pub use account::{AccountDevice, AccountStatus};
 pub use direct::{
     LocalNetworkBrowse, LocalNetworkBrowser, LocalNetworkOutcome, MobileDirectKind,
     MobileDirectProblem,
@@ -32,6 +35,7 @@ pub use pairing::{
     PairingStatus, PairingStep,
 };
 pub use perf::*;
+pub use plus::{PlusEvent, PlusEvents, PlusLinkStart, PlusPendingLink, PlusStatus};
 pub use session::{
     MobileConnectionInfo, MobileConnectionPath, MobilePathChange, MobileReach, MobileSessions,
     SessionStatuses,
@@ -66,6 +70,20 @@ pub enum EngineError {
     NotFound,
     /// The loopback pipe could not start.
     Io { detail: String },
+    /// A Mousse Plus call failed. `code` is the Plus client's error word
+    /// (`plus_off`, `not_linked`, `unreachable`, `bad_code`,
+    /// `code_rejected`, `no_link`, a Plus error code) or, for a local
+    /// failure, its reason code (`plus_key_create`, `state_file`, ...).
+    Plus { code: String, detail: String },
+}
+
+impl From<plus::PlusFailure> for EngineError {
+    fn from(failure: plus::PlusFailure) -> Self {
+        Self::Plus {
+            code: failure.code,
+            detail: failure.detail,
+        }
+    }
 }
 
 impl std::fmt::Display for EngineError {
@@ -247,6 +265,8 @@ pub struct PhoneNetEngine {
     app_foreground: std::sync::atomic::AtomicBool,
     running: Mutex<Option<Running>>,
     attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
+    /// Mousse Plus: sign-in, status and account trust.
+    plus: plus::PhonePlus,
 }
 
 fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
@@ -445,7 +465,8 @@ impl PhoneNetEngine {
         webview_origin: String,
         events: Box<dyn PhoneNetEvents>,
     ) -> Result<Arc<Self>, EngineError> {
-        let identity = MobileIdentity::new(signer, sandbox)?;
+        let identity = MobileIdentity::new(signer, sandbox.clone())?;
+        let plus = plus::PhonePlus::new(identity.clone(), std::path::Path::new(&sandbox));
         let pairing = MobilePairing::new(identity.clone())?;
         let quic = Arc::new(quic::DirectQuic::default());
         if quic::DirectQuic::built() {
@@ -462,12 +483,15 @@ impl PhoneNetEngine {
             app_foreground: std::sync::atomic::AtomicBool::new(true),
             running: Mutex::new(None),
             attempts: Arc::new(Mutex::new(HashMap::new())),
+            plus,
         }))
     }
 
     /// Start sessions to every paired computer and the loopback pipe. Starting
     /// again returns the running pipe.
     pub fn start(&self) -> Result<EngineStart, EngineError> {
+        // A sign-in the app left for the browser polls again.
+        self.plus.resume();
         let mut running = self.running.lock().unwrap();
         if running.is_none() {
             let runtime = pairing::runtime()?;
@@ -722,16 +746,19 @@ impl PhoneNetEngine {
 
     pub fn on_foreground(&self) -> Result<(), EngineError> {
         self.app_foreground.store(true, Ordering::SeqCst);
+        self.plus.set_foreground(true);
         Ok(self.sessions()?.set_foreground(true)?)
     }
 
     /// Connections stay up for a grace period, so a quick return needs no handshake.
     pub fn on_background(&self) -> Result<(), EngineError> {
         self.app_foreground.store(false, Ordering::SeqCst);
+        self.plus.set_foreground(false);
         Ok(self.sessions()?.set_foreground(false)?)
     }
 
     pub fn on_network_change(&self) {
+        self.plus.nudge();
         if let Ok(sessions) = self.sessions() {
             sessions.network_changed();
         }
@@ -751,6 +778,70 @@ impl PhoneNetEngine {
         if let Ok(sessions) = self.sessions() {
             sessions.set_local_network_browser(Some(browser));
         }
+    }
+
+    /// Where Plus and account events go (`plusChanged`, `accountChanged`).
+    pub fn set_plus_listener(&self, listener: Box<dyn PlusEvents>) {
+        self.plus.set_listener(Arc::from(listener));
+    }
+
+    /// Use Mousse Plus at `url` (`https://api.mousse.work`), remembered for
+    /// the next start. Reads nothing from the network.
+    pub fn plus_open(&self, url: String) -> Result<PlusStatus, EngineError> {
+        Ok(self.plus.open(&url)?)
+    }
+
+    /// The cached Plus status; `url` is None until Plus is opened.
+    pub fn plus_status(&self) -> PlusStatus {
+        self.plus.status()
+    }
+
+    /// Start a sign-in through the browser. The app opens `browser_url`; the
+    /// browser comes back to `com.ryspa.mousse:/plus/return?code=…`, whose
+    /// code goes to [`Self::plus_link_code`]. The result arrives as a
+    /// `link` Plus event.
+    pub fn plus_link_start(&self) -> Result<PlusLinkStart, EngineError> {
+        Ok(self.plus.link_start()?)
+    }
+
+    /// The handoff code from the return link, or pasted from the page's
+    /// **Show code** (either case, with or without the hyphen).
+    pub fn plus_link_code(&self, code: String) -> Result<(), EngineError> {
+        Ok(self.plus.link_code(&code)?)
+    }
+
+    /// Stop waiting for a sign-in and forget it.
+    pub fn plus_link_cancel(&self) -> Result<(), EngineError> {
+        Ok(self.plus.link_cancel()?)
+    }
+
+    /// Unlink this phone from its Plus account (Plus stops serving it).
+    pub fn plus_unlink(&self) -> Result<(), EngineError> {
+        Ok(self.plus.unlink()?)
+    }
+
+    /// Account trust: this phone's view of its Plus account.
+    pub fn account_status(&self) -> AccountStatus {
+        self.plus
+            .account()
+            .map_or_else(AccountStatus::off, |account| account.status())
+    }
+
+    /// The account's other devices, as the last verified list named them.
+    pub fn account_devices(&self) -> Vec<AccountDevice> {
+        self.plus
+            .account()
+            .map(|account| account.devices())
+            .unwrap_or_default()
+    }
+
+    /// Fetch the account's device list again now.
+    pub fn account_refresh(&self) -> Result<(), EngineError> {
+        let account = self.plus.account().ok_or_else(|| {
+            plus::PlusFailure::new("plus_off", "Plus is not set up on this device")
+        })?;
+        account.wake();
+        Ok(())
     }
 
     pub fn perf_spans(&self) -> Vec<EnginePerfSpan> {
