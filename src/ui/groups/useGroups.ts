@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Availability, GroupSummary, GroupsSource, Session } from './contract'
+import { bounded } from './creation'
 import { nativeGroups } from './native'
 
 export type Directory = {
@@ -11,14 +12,16 @@ export type Directory = {
   current(): boolean
   canWrite(): boolean
   refresh(): void
+  revalidate(): Promise<Directory | undefined>
 }
 
 // Collect a complete authorized list before deciding that a saved selection disappeared.
-async function list(session: Session, current: () => boolean) {
+async function list(session: Session, current: () => boolean, pageLimit = Infinity) {
   const groups = new Map<string, GroupSummary>()
   const cursors = new Set<string>()
   let cursor: string | undefined
   do {
+    if (cursors.size >= pageLimit) throw new Error()
     const page = await session.request('groups.list', cursor ? { cursor } : {})
     if (!current()) return []
     for (const group of page.groups) {
@@ -50,6 +53,10 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
     let session: Session | undefined
 
     function refresh() {
+      void reload(false)
+    }
+
+    async function reload(verify: boolean): Promise<Directory | undefined> {
       if (!live || !session) return
       const version = ++generation
       const current = () => live && version === generation
@@ -71,13 +78,21 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
         session: scopedSession(false), sessionVersion, version, groups: [], current,
         canWrite: () => false,
         refresh: () => { if (current()) refresh() },
+        revalidate: async () => current() && canWrite() ? reload(true) : undefined,
       }
       setDirectory({ ...directory, status: 'loading' })
-      void list(sourceSession, current).then(groups => {
-        if (current()) setDirectory({ ...directory, session: scopedSession(true), canWrite, groups, status: 'ready' })
-      }, () => {
+      let expired = false
+      try {
+        const pages = list(sourceSession, () => !expired && current(), verify ? 32 : Infinity)
+        const groups = await (verify ? bounded(pages) : pages)
+        if (!current()) return
+        const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, status: 'ready' }
+        setDirectory(ready)
+        return ready
+      } catch {
+        expired = true
         if (current()) setDirectory({ ...directory, status: 'failed' })
-      })
+      }
     }
 
     function reset() {
@@ -88,7 +103,7 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       setDirectory(undefined)
       void provider.session().then(next => {
         if (!live || version !== generation) return
-        session = next
+        session = next?.creation ? { ...next, creation: { ...next.creation, pending: undefined } } : next
         refresh()
       }, () => { /* An unavailable capability leaves existing chats alone. */ })
     }
