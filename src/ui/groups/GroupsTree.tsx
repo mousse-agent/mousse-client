@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
@@ -53,15 +53,16 @@ export function GroupsTree(props: TreeProps) {
 }
 
 type Creation = {
+  opId: string
   memberId: string
   version: number
   saved?: Reply<'groups.channels.create'>
-  checking?: boolean
   failed?: boolean
 }
 
 function SessionTree({ directory, needle = '' }: TreeProps) {
   const [creation, setCreation] = useState<Creation>()
+  const revalidation = useRef<{ opId: string; version: number }>()
   const [target, setTarget] = useState<Target>()
   const [message, setMessage] = useState('')
   const [choices, setChoices] = useState(new Map<string, Choice>())
@@ -80,7 +81,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   // Navigation drops the operation token so a late reply cannot select anything.
   async function create(input: Input<'groups.channels.create'>) {
     if (!active || creation || !directory.canWrite()) throw new Error()
-    const operation = { memberId: active.myMemberId, version: directory.version }
+    const operation = { opId: input.opId, memberId: active.myMemberId, version: directory.version }
     setCreation(operation)
     try {
       const saved = await session.request('groups.channels.create', input)
@@ -103,7 +104,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   }
 
   useEffect(() => {
-    if (status !== 'ready') return
+    if (status !== 'ready' || !directory.current()) return
     for (const group of groups) {
       const selected = choice(group).selected
       if (selected && !group.channels.some(c => c.channelId === selected)) remember(group, { selected: undefined })
@@ -111,10 +112,16 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
     if (creation) {
       if (!active || active.myMemberId !== creation.memberId || !canCreate(active) || creation.failed) {
         show()
-      } else if (creation.saved && !creation.checking) {
-        setCreation({ ...creation, checking: true })
-        directory.refresh()
-      } else if (creation.saved && creation.checking && directory.current()) {
+      } else if (creation.saved) {
+        // A fast list can render before React commits a state update from this effect.
+        // Claim this operation synchronously and only trust a list started after its reply.
+        const check = revalidation.current
+        if (!check || check.opId !== creation.opId) {
+          revalidation.current = { opId: creation.opId, version: directory.version }
+          directory.refresh()
+          return
+        }
+        if (directory.version <= check.version) return
         const { channelId, revision } = creation.saved
         const authorized = typeof revision === 'string' && /^\d+$/.test(revision)
           && BigInt(active.revision) >= BigInt(revision)
@@ -124,7 +131,6 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
       return
     }
     if (target?.fallbackFor) {
-      if (!directory.current()) return
       const general = active?.channels.find(c => c.isGeneral)
       if (active && active.myMemberId === target.fallbackFor && general) {
         show({ groupId: active.groupId, channelId: general.channelId })

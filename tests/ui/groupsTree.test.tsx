@@ -46,14 +46,28 @@ it('keeps same-name Groups independent, navigates with arrows and restores focus
   expect(general).toHaveFocus()
 })
 
+// A fast list can otherwise starve even the test timeout if creation loops.
+function boundedAtlas() {
+  const sample = atlasPreview()
+  const request = sample.session.request
+  let reads = 0
+  sample.session.request = (method, input) => {
+    if (method === 'groups.list' && ++reads > 3) throw new Error('Unexpected fourth Group list read')
+    return request(method, input)
+  }
+  return { ...sample, listReads: () => reads }
+}
+
 it('creates a channel, opens the saved selection and returns to general on access loss', async () => {
-  const { group, session, refresh } = mount()
+  const sample = boundedAtlas()
+  const { group, session, refresh } = mount(sample)
   const send = vi.spyOn(session, 'request')
   fireEvent.click((await screen.findAllByText('Add channel'))[0])
   fireEvent.change(await screen.findByLabelText('Channel name'), { target: { value: 'Release' } })
   fireEvent.click(screen.getByRole('switch', { name: /Notes/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Create channel' }))
   await screen.findByRole('button', { name: 'Manage access' })
+  expect(sample.listReads()).toBe(2) // Initial list and one post-reply check.
   expect(send).toHaveBeenCalledWith('groups.channels.create', {
     groupId: 'atlas', expectedRevision: '9007199254740993', opId: expect.any(String),
     name: 'Release', memberIds: ['mina'], botIds: ['notes'],
@@ -66,11 +80,26 @@ it('creates a channel, opens the saved selection and returns to general on acces
   expect(screen.queryByText('#Release')).toBeNull()
   await screen.findByText('Everyone in this Group')
   expect(screen.getAllByLabelText('Open #general')[0]).toHaveAttribute('aria-current', 'true')
+  expect(sample.listReads()).toBe(3)
+})
+
+it('revalidates exactly once per fast create without reusing the previous check', async () => {
+  const sample = boundedAtlas()
+  mount(sample)
+  for (const name of ['Release', 'Planning']) {
+    fireEvent.click((await screen.findAllByText('Add channel'))[0])
+    fireEvent.change(await screen.findByLabelText('Channel name'), { target: { value: name } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create channel' }))
+    await screen.findByText(`#${name}`)
+    expect(screen.getByLabelText(`Open #${name}`)).toHaveAttribute('aria-current', 'true')
+    fireEvent.click(screen.getByLabelText('Close'))
+  }
+  expect(sample.listReads()).toBe(3)
 })
 
 // Commit the write in the fixture, but deliver the change notification before its reply.
 async function delayedCreate() {
-  const sample = atlasPreview()
+  const sample = boundedAtlas()
   const request = sample.session.request
   let release!: () => void
   const waiting = new Promise<void>(resolve => { release = resolve })
@@ -96,7 +125,7 @@ it('selects the returned channel only after rechecking its Group when a change b
   const before = lists()
   await reply()
   await screen.findByText('#Release')
-  expect(lists()).toBeGreaterThan(before)
+  expect(lists()).toBe(before + 1)
   expect(screen.getByLabelText('Open #Release')).toHaveAttribute('aria-current', 'true')
   expect(send.mock.calls.filter(([method]) => method === 'groups.channels.create')).toHaveLength(1)
 })
