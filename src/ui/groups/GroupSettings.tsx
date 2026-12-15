@@ -8,9 +8,10 @@ import { validName, type GroupInfo, type Input, type Request } from './contract'
 type Edit = Pick<Input<'groups.rename'>, 'groupId' | 'opId' | 'expectedRevision'>
 export type Write = (action: (edit: Edit) => Promise<{ revision: string; channelId?: string } | { muted: boolean }>) => void
 
-export function GroupSettings({ group, manage, write, request }: {
+export function GroupSettings({ group, manage, write, request, writable }: {
   group: GroupInfo
   manage: boolean
+  writable: boolean
   write: Write
   request: Request
 }) {
@@ -45,9 +46,9 @@ export function GroupSettings({ group, manage, write, request }: {
       )}
       {!manage && (
         <div className="mg-card">
-          <Switch label="Members can add channels" disabled={!admin} checked={group.membersCanAddChannels}
+          <Switch label="Members can add channels" disabled={!writable || !admin} checked={group.membersCanAddChannels}
             toggle={() => permissions(!group.membersCanAddChannels, group.membersCanInvite)} />
-          <Switch label="Members can invite people" disabled={!admin} checked={group.membersCanInvite}
+          <Switch label="Members can invite people" disabled={!writable || !admin} checked={group.membersCanInvite}
             toggle={() => permissions(group.membersCanAddChannels, !group.membersCanInvite)} />
           <div className="mg-row">Message retention <span>{group.retentionDays} days</span></div>
         </div>
@@ -69,7 +70,7 @@ export function GroupSettings({ group, manage, write, request }: {
       {member && (
         <Sheet open title={leave ? `Leave ${group.name}?` : member.name} onClose={close}>
           {!leave && group.role === 'owner' && (
-            <Button onClick={() => {
+            <Button disabled={!writable} onClick={() => {
               close()
               write(edit => request('groups.moderate', {
                 ...edit, action: 'member.role', memberId: member.memberId, role: member.role === 'admin' ? 'member' : 'admin',
@@ -78,7 +79,7 @@ export function GroupSettings({ group, manage, write, request }: {
           )}
           <p>{leave ? 'You' : member.name} will lose access to {group.name} and all its channels on every device.
             Bots {leave ? 'you run' : 'they run'} will lose access too.</p>
-          <Button variant="danger" onClick={() => {
+          <Button variant="danger" disabled={!writable} onClick={() => {
             close()
             write(edit => request('groups.moderate', { ...edit, action: 'member.remove', memberId: member.memberId }))
           }}>{leave ? 'Confirm leave' : `Remove ${member.name} from Group`}</Button>
@@ -88,7 +89,7 @@ export function GroupSettings({ group, manage, write, request }: {
       {bot && (
         <Sheet open title="Remove bot?" onClose={close}>
           <p>{bot.name} will lose access to {group.name} and all its channels.</p>
-          <Button variant="danger" onClick={() => {
+          <Button variant="danger" disabled={!writable} onClick={() => {
             close()
             write(edit => request('groups.bots', { ...edit, action: 'bot.remove', botId: bot.botId }))
           }}>Remove bot</Button>

@@ -11,11 +11,12 @@ function open(group = atlas(), channel?: ChannelInfo) {
   const request = vi.fn().mockResolvedValueOnce(group)
   if (channel) request.mockResolvedValueOnce(channel)
   const reload = vi.fn()
+  const canWrite = vi.fn(() => true)
   render(<GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }}
-    create={vi.fn()} directory={{ sessionVersion: 1, version: 1, groups: [group], status: 'ready', refresh: vi.fn(), current: () => true,
-      session: { profileId: 'p', sessionId: 's', request: request as Request } }}
+    create={vi.fn()} directory={{ sessionVersion: 1, version: 1, groups: [group], status: 'ready', refresh: vi.fn(), current: () => true, canWrite,
+      session: { profileId: 'p', sessionId: 's', writable: true, request: request as Request } }}
     show={vi.fn()} reload={reload} />)
-  return { request, reload }
+  return { request, reload, canWrite }
 }
 
 it('sends both permissions with the revision shown and the same operation ID on a timeout', async () => {
@@ -29,6 +30,16 @@ it('sends both permissions with the revision shown and the same operation ID on 
   fireEvent.click(await screen.findByText('Try again'))
   await waitFor(() => expect(reload).toHaveBeenCalledOnce())
   expect(request.mock.calls[2]).toEqual(request.mock.calls[1])
+})
+
+it('rechecks availability inside the retry callback even before the button is disabled', async () => {
+  const { request, canWrite } = open()
+  request.mockRejectedValueOnce({ code: 'timeout' })
+  fireEvent.click(await screen.findByRole('switch', { name: 'Members can invite people' }))
+  const retry = await screen.findByText('Try again')
+  canWrite.mockReturnValue(false)
+  fireEvent.click(retry)
+  expect(request).toHaveBeenCalledTimes(2)
 })
 
 it('requires a channel grant even for the owner', async () => {

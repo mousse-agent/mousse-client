@@ -6,11 +6,12 @@ import { Roster, roster, totals } from './Roster'
 
 type Draft = Pick<Input<'groups.channels.create'>, 'name' | 'memberIds' | 'botIds'>
 
-export function ChannelEditor({ group, channel, save, busy }: {
+export function ChannelEditor({ group, channel, save, busy, writable = true }: {
   group: GroupInfo
   channel?: ChannelInfo
   save(draft: Draft): void
   busy: boolean
+  writable?: boolean
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState(channel?.name ?? '')
@@ -55,7 +56,7 @@ export function ChannelEditor({ group, channel, save, busy }: {
       {review && (
         <Sheet open title="Remove access?" onClose={() => setReview(false)}>
           <p>Remove {removed.join(', ')} from #{channel?.name} in {group.name}? They will stay in the Group.</p>
-          <Button variant="danger" onClick={() => submit(true)}>Remove and save</Button>
+          <Button variant="danger" disabled={!writable} onClick={() => submit(true)}>Remove and save</Button>
           <Button onClick={() => setReview(false)}>Cancel</Button>
         </Sheet>
       )}

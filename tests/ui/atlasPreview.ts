@@ -54,6 +54,6 @@ export function atlasPreview() {
     current.revision = String(BigInt(current.revision) + 1n)
     return 'memberIds' in input ? { revision: current.revision, channelId } : { revision: current.revision }
   }
-  const session: Session = { profileId: 'sample', sessionId: 'preview', request: request as Request }
+  const session: Session = { profileId: 'sample', sessionId: 'preview', writable: true, request: request as Request }
   return { session, group, second, groups, channels }
 }

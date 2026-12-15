@@ -52,11 +52,12 @@ export type Method = keyof Methods
 export type Input<M extends Method> = Methods[M][0]
 export type Reply<M extends Method> = Methods[M][1]
 export type Request = <M extends Method>(method: M, input: Input<M>) => Promise<Reply<M>>
-export type Session = { profileId: string; sessionId: string; request: Request }
+export type Availability = { sessionId: string; writable: boolean }
+export type Session = Availability & { profileId: string; request: Request }
 export type Changed = Group & { state: string; revision: string; unread: number }
 export type GroupsSource = {
   session(): Promise<Session | undefined>
-  listen(change: (event: Changed) => void, reset: () => void): Promise<() => void>
+  listen(change: (event: Changed) => void, reset: () => void, availability: (event: Availability) => void): Promise<() => void>
 }
 
 export function visibleChannels({ channels }: Pick<GroupSummary, 'channels'>) {

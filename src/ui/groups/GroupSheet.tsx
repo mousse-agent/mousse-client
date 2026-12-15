@@ -47,6 +47,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
   reload(target?: Target, message?: string): void
 }) {
   const { request } = directory.session
+  const writable = directory.canWrite()
   const [data, setData] = useState<Details>()
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -90,13 +91,13 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
       else setError('Could not load these details.')
     })
     return () => { active = false }
-  }, [directory, summary, target])
+  }, [directory.current, summary, target])
 
   const write: Write = action => {
-    if (!current() || pending.current || !data) return
+    if (!live.current || !directory.canWrite() || pending.current || !data) return
     const edit = { groupId, opId: operationId(), expectedRevision: data.group.revision }
     async function submit() {
-      if (!current() || pending.current) return
+      if (!live.current || !directory.canWrite() || pending.current) return
       pending.current = true
       setBusy(true)
       setError('')
@@ -131,7 +132,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
   function contents({ group, channel }: Details) {
     if (target.create || (channel && editing && !channel.isGeneral && channel.canManage)) {
       return (
-        <ChannelEditor group={group} channel={channel} busy={busy} save={draft => write(edit => channel
+        <ChannelEditor group={group} channel={channel} busy={busy} writable={writable} save={draft => write(edit => channel
           ? request('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
           : create({ ...edit, ...draft }))} />
       )
@@ -146,8 +147,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
           <Portrait name={group.name} group>{limited ? <Lock /> : '#'}</Portrait>
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
-          {!channel && !editing && <Button onClick={() => setEditing(true)}>Manage Group</Button>}
-          {limited && channel.canManage && <Button onClick={() => setEditing(true)}>Manage access</Button>}
+          {!channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
+          {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
           {channel?.isGeneral && (
             <>
               <p>Everyone in this Group</p>
@@ -155,14 +156,14 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
             </>
           )}
         </div>
-        {!channel ? <GroupSettings group={group} manage={editing} write={write} request={request} /> : (
+        {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
           <>
             <div className="mg-card">
-              <Switch label="Mute notifications" checked={channel.muted}
+              <Switch label="Mute notifications" disabled={!writable} checked={channel.muted}
                 toggle={() => write(({ opId }) => request('groups.channels.mute', {
                   groupId, opId, channelId: channel.channelId, muted: !channel.muted,
                 }))} />
-              <Switch label="Only admins can post" checked={channel.adminsOnly} disabled={group.role === 'member'}
+              <Switch label="Only admins can post" checked={channel.adminsOnly} disabled={!writable || group.role === 'member'}
                 toggle={() => write(edit => request('groups.channels.posting', {
                   ...edit, channelId: channel.channelId, adminsOnly: !channel.adminsOnly,
                 }))} />
@@ -179,16 +180,17 @@ export function GroupSheet({ directory, summary, target, show, reload, create }:
   return (
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
+        {!writable && <Notice tone="info">Reconnect to make changes.</Notice>}
         {error && (
           <div tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
-            {retry && <Button onClick={retry}>Try again</Button>}
+            {retry && <Button disabled={!writable} onClick={retry}>Try again</Button>}
             {!data && <Button onClick={() => reload(target)}>Try again</Button>}
           </div>
         )}
         {!data && !error && <p role="status">Loading…</p>}
         {data && (
-          <fieldset disabled={busy || !!retry} className="mg-stack" key={String(editing)}>
+          <fieldset disabled={busy || !!retry || (!writable && (editing || target.create))} className="mg-stack" key={String(editing)}>
             {contents(data)}
             {(editing || target.create) && <Button variant="ghost" onClick={back}>Cancel</Button>}
           </fieldset>

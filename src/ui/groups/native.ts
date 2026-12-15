@@ -1,12 +1,13 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import type { Changed, GroupsSource, Input, Method, Reply } from './contract'
+import type { Availability, Changed, GroupsSource, Input, Method, Reply } from './contract'
 
 // This is a phone-local capability. Never send these requests through a paired computer.
 // Native rejects a stale sessionId before dispatch, including if the same profile signs in again.
 interface PhoneGroups {
-  session(): Promise<{ profileId: string; sessionId: string; channelsV1: boolean }>
+  session(): Promise<Availability & { profileId: string; channelsV1: boolean }>
   request<M extends Method>(args: { sessionId: string; method: M; input: Input<M> }): Promise<Reply<M>>
   addListener(event: 'groups.changed', callback: (event: Changed) => void): Promise<PluginListenerHandle>
+  addListener(event: 'groups.availability', callback: (event: Availability) => void): Promise<PluginListenerHandle>
   addListener(event: 'sessionChanged', callback: () => void): Promise<PluginListenerHandle>
 }
 
@@ -31,17 +32,20 @@ export function nativeGroups(): GroupsSource | undefined {
   }
   source = {
     async session() {
-      const { profileId, sessionId, channelsV1 } = await plugin.session()
+      const { profileId, sessionId, channelsV1, writable } = await plugin.session()
       if (channelsV1 !== true || !profileId || !sessionId) return
-      return { profileId, sessionId, request: (method, input) => request(sessionId, method, input) }
+      return { profileId, sessionId, writable: writable === true, request: (method, input) => request(sessionId, method, input) }
     },
-    async listen(change, reset) {
-      const session = await plugin.addListener('sessionChanged', reset)
+    async listen(change, reset, availability) {
+      const listeners: PluginListenerHandle[] = []
+      const stop = () => { for (const listener of listeners) void listener.remove() }
       try {
-        const groups = await plugin.addListener('groups.changed', change)
-        return () => { void session.remove(); void groups.remove() }
+        listeners.push(await plugin.addListener('sessionChanged', reset))
+        listeners.push(await plugin.addListener('groups.changed', change))
+        listeners.push(await plugin.addListener('groups.availability', availability))
+        return stop
       } catch (error) {
-        await session.remove()
+        stop()
         throw error
       }
     },

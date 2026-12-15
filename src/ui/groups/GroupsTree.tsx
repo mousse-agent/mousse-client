@@ -79,7 +79,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   // A list invalidation replaces the sheet, but need not cancel a submitted create.
   // Navigation drops the operation token so a late reply cannot select anything.
   async function create(input: Input<'groups.channels.create'>) {
-    if (!active || creation || !directory.current()) throw new Error()
+    if (!active || creation || !directory.canWrite()) throw new Error()
     const operation = { memberId: active.myMemberId, version: directory.version }
     setCreation(operation)
     try {
@@ -169,7 +169,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
                     </div>
                   ))}
                   {canCreate(group) && (
-                    <button className="mg-link" onClick={() => show({ groupId, create: true })}>
+                    <button className="mg-link" disabled={!directory.canWrite()} onClick={() => show({ groupId, create: true })}>
                       <Plus size={16} />Add channel
                     </button>
                   )}

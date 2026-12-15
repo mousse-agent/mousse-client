@@ -27,7 +27,8 @@
 .mg-branches { margin: 0 0 8px 27px; padding-left: 8px; border-left: 1px solid var(--ui-line-strong); }
 .mg-branches .mg-link { font-size: 15px; }
 .mg-branches :is(b, svg) { width: 16px; text-align: center; color: var(--text-secondary); flex: none; }
-.mg-link:active, button.mg-row:enabled:active { background-color: var(--ui-pressed); }
+.mg-link:disabled { opacity: 0.55; }
+.mg-link:enabled:active, button.mg-row:enabled:active { background-color: var(--ui-pressed); }
 .mg-link .m-chat-avatar, .mg-row .m-chat-avatar { width: 34px; height: 34px; font-size: 15px; border-radius: 11px; }
 
 html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {

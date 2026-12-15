@@ -10,9 +10,11 @@ afterEach(() => { cleanup(); localStorage.clear() })
 function mount(sample = atlasPreview()) {
   let changed!: () => void
   let reset!: () => void
+  let availability!: (writable: boolean) => void
   const source: GroupsSource = {
     session: async () => sample.session,
-    listen: async (notify, switched) => {
+    listen: async (notify, switched, update) => {
+      availability = writable => update({ sessionId: sample.session.sessionId, writable })
       reset = switched
       changed = () => notify({ groupId: sample.group.groupId, state: 'changed', revision: sample.group.revision, unread: 0 })
       return () => {}
@@ -23,7 +25,7 @@ function mount(sample = atlasPreview()) {
     return directory && <GroupsTree directory={directory} />
   }
   render(<Chats />)
-  return { ...sample, refresh: () => act(changed), reset: () => act(reset) }
+  return { ...sample, availability, refresh: () => act(changed), reset: () => act(reset) }
 }
 
 it('keeps same-name Groups independent, navigates with arrows and restores focus on Escape', async () => {
@@ -167,6 +169,56 @@ it('removing Jo from Design keeps Jo and Build in the Group', async () => {
   fireEvent.click(screen.getAllByLabelText('Group info for Atlas')[0])
   await screen.findByText('Jo')
   expect(screen.getByText('Build')).toBeInTheDocument()
+})
+
+it('disables open channel controls on disconnect, including dispatch before the next render', async () => {
+  const { session, availability } = mount()
+  const send = vi.spyOn(session, 'request')
+  fireEvent.click(await screen.findByLabelText('Open #Design'))
+  const mute = await screen.findByRole('switch', { name: 'Mute notifications' })
+  const posting = screen.getByRole('switch', { name: 'Only admins can post' })
+  act(() => {
+    availability(false)
+    fireEvent.click(mute)
+    fireEvent.click(posting)
+  })
+  expect(mute).toBeDisabled()
+  expect(posting).toBeDisabled()
+  expect(screen.getByText('Manage access').closest('button')).toBeDisabled()
+  expect(screen.getByText('Notes')).toBeInTheDocument()
+  expect(screen.getAllByText('Add channel')[0]).toBeDisabled()
+  act(() => availability(true))
+  expect(mute).toBeEnabled()
+  expect(send).not.toHaveBeenCalledWith('groups.channels.mute', expect.anything())
+  expect(send).not.toHaveBeenCalledWith('groups.channels.posting', expect.anything())
+})
+
+it('preserves an open Group but blocks both permission edits while offline', async () => {
+  const { session, availability } = mount()
+  const send = vi.spyOn(session, 'request')
+  fireEvent.click((await screen.findAllByLabelText('Group info for Atlas'))[0])
+  await screen.findByText('Manage Group')
+  act(() => availability(false))
+  for (const control of screen.getAllByRole('switch')) {
+    expect(control).toBeDisabled()
+    fireEvent.click(control)
+  }
+  expect(screen.getByText('Reconnect to make changes.')).toBeInTheDocument()
+  expect(send).not.toHaveBeenCalledWith('groups.permissions', expect.anything())
+})
+
+it('disables a removal confirmation already open over the channel form', async () => {
+  const { session, availability } = mount()
+  const send = vi.spyOn(session, 'request')
+  fireEvent.click(await screen.findByLabelText('Open #Design'))
+  fireEvent.click(await screen.findByText('Manage access'))
+  fireEvent.click(screen.getByRole('switch', { name: /^Jo / }))
+  fireEvent.click(screen.getByText('Save changes'))
+  const confirm = screen.getByRole('button', { name: 'Remove and save' })
+  act(() => availability(false))
+  expect(confirm).toBeDisabled()
+  fireEvent.click(confirm)
+  expect(send).not.toHaveBeenCalledWith('groups.channels.update', expect.anything())
 })
 
 it('blocks members from creating channels when the Group disallows it', async () => {

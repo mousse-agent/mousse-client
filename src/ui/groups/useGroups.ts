@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { GroupSummary, GroupsSource, Session } from './contract'
+import type { Availability, GroupSummary, GroupsSource, Session } from './contract'
 import { nativeGroups } from './native'
 
 export type Directory = {
@@ -9,6 +9,7 @@ export type Directory = {
   groups: GroupSummary[]
   status: 'loading' | 'ready' | 'failed'
   current(): boolean
+  canWrite(): boolean
   refresh(): void
 }
 
@@ -55,11 +56,12 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       const epoch = sessionVersion
       const directory = {
         session, sessionVersion, version, groups: [], current,
+        canWrite: () => current() && session?.writable === true,
         refresh: () => { if (epoch === sessionVersion) refresh() },
       }
       setDirectory({ ...directory, status: 'loading' })
       void list(session, current).then(groups => {
-        if (current()) setDirectory({ ...directory, groups, status: 'ready' })
+        if (current() && session) setDirectory({ ...directory, session, groups, status: 'ready' })
       }, () => {
         if (current()) setDirectory({ ...directory, status: 'failed' })
       })
@@ -73,15 +75,34 @@ export function useGroups(enabled: boolean, source: GroupsSource | undefined = e
       setDirectory(undefined)
       void provider.session().then(next => {
         if (!live || version !== generation) return
-        session = next
+        if (!next) return
+        session = {
+          ...next,
+          request(method, input) {
+            if ('opId' in input && (!live || version !== sessionVersion || !session?.writable)) {
+              return Promise.reject({ code: 'offline' })
+            }
+            return next.request(method, input)
+          },
+        }
         refresh()
       }, () => { /* An unavailable capability leaves existing chats alone. */ })
+    }
+
+    function availability({ sessionId, writable }: Availability) {
+      if (!live) return
+      if (!session) return reset()
+      if (sessionId !== session.sessionId) return
+      // Invalidate dispatch synchronously, even for callbacks held by an open confirmation.
+      const next = { ...session, writable: writable === true }
+      session = next
+      setDirectory(previous => previous?.current() ? { ...previous, session: next } : previous)
     }
 
     function foreground() {
       if (document.visibilityState === 'visible') reset()
     }
-    void source.listen(refresh, reset).then(remove => {
+    void source.listen(refresh, reset, availability).then(remove => {
       if (!live) return remove()
       stop = remove
       document.addEventListener('visibilitychange', foreground)

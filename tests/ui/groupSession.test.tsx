@@ -23,7 +23,7 @@ it('paginates, invalidates immediately and discards a late page after switching 
     .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     .mockResolvedValueOnce({ groups: [] })
   const source: GroupsSource = {
-    session: async () => ({ profileId, sessionId: profileId, request: request as Request }),
+    session: async () => ({ profileId, sessionId: profileId, writable: true, request: request as Request }),
     listen: async (changed, switched) => {
       change = changed
       reset = switched
