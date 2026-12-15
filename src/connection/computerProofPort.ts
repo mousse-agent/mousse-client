@@ -35,7 +35,10 @@ export function phoneProofPort(options: {
       const known = enrollment ?? enrollments.get(peer)
       return known === undefined ? pins.wasProven(peer) : pins.pinned(peer, known) !== undefined
     },
-    proven: (peer, enrollment, computer: ComputerId) => pins.pin(peer, enrollment, computer),
+    proven: async (peer, enrollment, computer: ComputerId) => {
+      if (pins.pinned(peer, enrollment) !== computer) options.log?.(`computer ${computer} proven for ${peer.slice(0, 12)}…`)
+      await pins.pin(peer, enrollment, computer)
+    },
     refused: (peer, reason) => options.log?.(`computer proof refused (${reason}) for ${peer.slice(0, 12)}…`),
   }
 }
