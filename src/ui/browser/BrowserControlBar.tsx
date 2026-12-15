@@ -93,7 +93,9 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
     if (!shown) control?.background()
   }, [control, shown])
 
-  const asks = Boolean(live?.state?.asks)
+  // The idle give-back waits only for an ask on the page shown (one that names another page is said on its tab).
+  const asked = live?.state
+  const asks = Boolean(asked?.asks) && (!asked?.ask || asked.ask.tabId === asked.tabId)
   useEffect(() => control?.setAsks(asks), [control, asks])
 
 

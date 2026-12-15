@@ -520,3 +520,30 @@ describe('what an unanswered text input says', () => {
     expect(notTypedText({ seq: 1, status: 'refused', reason: 'dropped', text: NOT_SENT_TEXT })).toMatch(/^Not typed/)
   })
 })
+
+describe('the idle give-back and an ask', () => {
+  it('waits for an ask on the page shown, and not for one that names another page', async () => {
+    const { renderHook } = await import('@testing-library/react')
+    const { useBrowserControl } = await import('../../src/ui/browser/BrowserControlBar')
+    const { IDLE_GIVE_BACK_MS } = await import('../../src/connection/browserControl')
+    for (const [askTab, keeps] of [['tab_1', true], ['tab_2', false]] as const) {
+      const holds: string[] = []
+      const panels = {
+        browserControl: async () => true,
+        browserFocusChecks: async () => true,
+        holdBrowser: async (_t: string, _v: string, r: { op: string }) => { holds.push(r.op); return r.op === 'take' ? { hold: { id: 'h', lastSeq: 0 } } : {} },
+        sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
+      } as never
+      const live = { live: true, state: { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false, tabId: 'tab_1', asks: 'Check the form', ask: { tabId: askTab, requestId: 'r' } } }
+      const hook = renderHook(() => useBrowserControl(panels, 't', 'v', live, true, true))
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      vi.useFakeTimers()
+      await act(async () => { await hook.result.current.control!.take() })
+      await act(async () => { vi.advanceTimersByTime(IDLE_GIVE_BACK_MS + 100) })
+      vi.useRealTimers()
+      expect(hook.result.current.state.phase).toBe(keeps ? 'held' : 'view')
+      expect(holds.includes('release')).toBe(!keeps)
+      hook.unmount()
+    }
+  })
+})

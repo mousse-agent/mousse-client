@@ -942,3 +942,89 @@ describe('an ask told before the stream names the tab it is on', () => {
     watch.stop()
   })
 })
+
+describe('numbered tab lists (tabRevision)', () => {
+  const ops = ['show', 'new', 'close']
+  const A = { id: 'tA', url: 'http://127.0.0.1/a', title: 'A' }
+  const B = { id: 'tB', url: 'http://127.0.0.1/b', title: 'B' }
+  const page = (tab: typeof A, rev: number, extra: Record<string, unknown> = {}) => ({ open: true, control: 'bot', tabOperations: ops, tabs: [tab], tabRevision: rev, tabId: tab.id, tab: { url: tab.url, title: tab.title, pageKey: `k${tab.title}` }, ...extra })
+  const closed = (rev: number) => ({ open: false, control: 'bot', tabs: [], tabOperations: ops, tabRevision: rev })
+  const pic = (key: string, n: number) => ({ bytes: new Uint8Array([n]), type: 'image/jpeg', width: 400, height: 300, at: n, id: n, pageKey: key, viewport: { width: 400, height: 300 } })
+  function stream(first: Record<string, unknown>) {
+    let h: ThreadViewHandlers | undefined
+    const seen: LiveBrowser[] = []
+    const answers: Array<(view: Record<string, unknown>) => void> = []
+    const watch = new ThreadBrowserWatch('th1', { width: 400, fps: 5 }, (l) => seen.push(l), (_t, _w, handlers) => {
+      h = handlers
+      return { watch: () => new Promise<void>((done) => answers.push((view) => { handlers.answer(view); done() })), close: () => undefined } as never
+    })
+    const answer = async (view: Record<string, unknown>) => { answers.shift()!(view); await Promise.resolve(); await Promise.resolve() }
+    return { watch, last: () => seen.at(-1)!, update: (e: Record<string, unknown>, p?: ReturnType<typeof pic>) => h!.update(e, p), answer, first: () => answer(first) }
+  }
+  const see = (l: LiveBrowser) => [l.state!.open, l.state!.tabs.map((t) => t.id), l.state!.tabId ?? null]
+
+  it('never takes an older list from an update, and takes a newer one at once', async () => {
+    const s = stream(page(A, 5))
+    await s.first()
+    s.update({ tabs: [], tabRevision: 4, tabOperations: ops })
+    expect(see(s.last())).toEqual([true, ['tA'], 'tA'])
+    s.update({ tabs: [A, B], tabRevision: 6 })
+    expect(see(s.last())).toEqual([true, ['tA', 'tB'], 'tA'])
+    s.watch.stop()
+  })
+
+  it('never takes an older list from a full answer (a renewal sent before New), and a newer closed one closes', async () => {
+    const s = stream(closed(1))
+    await s.first()
+    s.watch.resize({ width: 600, fps: 5 })
+    s.watch.adopt(browserStateOf(page(A, 2)), s.watch.mark())
+    await s.answer(closed(1))
+    expect(see(s.last())).toEqual([true, ['tA'], 'tA'])
+    s.update({ tabId: 'tA' }, pic('kA', 1))
+    s.watch.resize({ width: 700, fps: 5 })
+    await s.answer(closed(3))
+    expect([...see(s.last()), s.last().picture ?? null]).toEqual([false, [], null, null])
+    s.watch.stop()
+  })
+
+  it('keeps an empty list from before a New out, and a late list that still names a closed tab', async () => {
+    const s = stream(closed(1))
+    await s.first()
+    s.watch.adopt(browserStateOf(page(B, 3)), s.watch.mark())
+    s.update({ tabs: [], tabRevision: 2, tabOperations: ops })
+    expect(see(s.last())).toEqual([true, ['tB'], 'tB'])
+    s.update({ tabs: [], tabRevision: 4, tabOperations: ops })
+    expect(see(s.last())[0]).toBe(false)
+    s.update({ tabs: [B], tabRevision: 3, tabOperations: ops })
+    expect(see(s.last())).toEqual([false, [], null])
+    s.watch.stop()
+  })
+
+  it('weighs a late Close reply by its number: a retitle before it does not stop it, a reopen after it does', async () => {
+    const s = stream(page(A, 1))
+    await s.first()
+    const sent = s.watch.mark()
+    s.update({ tabs: [{ ...A, title: 'changed' }], tabRevision: 2 })
+    s.watch.adopt(browserStateOf(closed(3)), sent)
+    expect(see(s.last())).toEqual([false, [], null])
+    const s2 = stream(page(A, 1))
+    await s2.first()
+    const sent2 = s2.watch.mark()
+    s2.update({ tabs: [], tabRevision: 2, tabOperations: ops })
+    s2.update({ tabs: [B], tabRevision: 3, tabId: 'tB', tab: { url: B.url, title: 'B', pageKey: 'kB' } }, pic('kB', 4))
+    s2.watch.adopt(browserStateOf(closed(2)), sent2)
+    expect([...see(s2.last()), s2.last().picture?.id]).toEqual([true, ['tB'], 'tB', 4])
+    s.watch.stop()
+    s2.watch.stop()
+  })
+
+  it('forgets the number with the stream: the next stream’s first list stands whatever its number', async () => {
+    const s = stream(page(A, 9))
+    await s.first()
+    ;(s.watch as unknown as { lost(error: unknown): void }).lost(new NetError('peer_offline'))
+    await new Promise((done) => setTimeout(done, 1100))
+    await s.answer(page(B, 1))
+    expect(see(s.last())).toEqual([true, ['tB'], 'tB'])
+    s.watch.stop()
+  })
+})

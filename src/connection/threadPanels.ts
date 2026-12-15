@@ -113,6 +113,8 @@ export interface BrowserHostAsk { tabId: string; requestId: string; reason: stri
 /** The open ask on the shown page, as its Resume names it (`WatchedBrowserAskRef`). */
 export interface BrowserAskRef { tabId: string; requestId: string }
 
+const revisionOf = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined)
+
 function hostAsksOf(value: unknown): BrowserHostAsk[] | undefined {
   if (!Array.isArray(value)) return undefined
   return value.flatMap((entry) => (isObject(entry) && typeof entry.tabId === 'string' && typeof entry.requestId === 'string'
@@ -165,6 +167,11 @@ export interface BrowserState {
   hostAsks?: BrowserHostAsk[]
   /** The open ask on the page this view shows, which its Resume names (told only to a view that may use the page). */
   ask?: BrowserAskRef
+  /**
+   * The revision of `tabs` (a computer with shared pages numbers each list, always going up): a list numbered lower than
+   * the one shown is older and never replaces it. Absent from other computers.
+   */
+  tabRevision?: number
   /** Why its pictures cannot reach a view now. */
   stalled?: string
   /** What its page ran into, in the computer's words. */
@@ -753,6 +760,7 @@ export function browserStateOf(view: Record<string, unknown>): BrowserState {
     ...(text(view.asks) ? { asks: view.asks as string } : {}),
     ...(hostAsksOf(view.hostAsks) ? { hostAsks: hostAsksOf(view.hostAsks)! } : {}),
     ...(askRefOf(view.ask) ? { ask: askRefOf(view.ask)! } : {}),
+    ...(revisionOf(view.tabRevision) !== undefined ? { tabRevision: revisionOf(view.tabRevision)! } : {}),
     ...(text(view.stalled) ? { stalled: view.stalled as string } : {}),
     ...(problem ? { problem } : {}),
     ...(view.behind === true ? { behind: true } : {}),
@@ -872,6 +880,7 @@ function updatedState(state: BrowserState, event: Record<string, unknown>): Brow
   else if (event.behind === false) delete next.behind
   if (typeof event.stalled === 'string') next.stalled = event.stalled
   // Asks: a list replaces the open ones (`[]`: none); `null` clears the shown page's ask and its reason.
+  if (Array.isArray(event.tabs) && revisionOf(event.tabRevision) !== undefined) next.tabRevision = revisionOf(event.tabRevision)!
   const hostAsks = hostAsksOf(event.hostAsks)
   if (hostAsks) next.hostAsks = hostAsks
   // An ask is of a page still open: one of a page no longer listed went with it.
@@ -949,7 +958,24 @@ export class ThreadBrowserWatch implements BrowserWatch {
   adopt(state: BrowserState, sentAt?: number): void {
     if (this.stopped || !this.current.state) return
     const shown = this.current.state
-    if (state.tabOperations !== undefined && state.tabs.length === 0) {
+    // A computer that numbers its tab lists (`tabRevision`) settles which list is newer; the guesses below are for one
+    // that does not.
+    if (state.tabRevision !== undefined) {
+      if (this.tabRev !== undefined && state.tabRevision < this.tabRev) {
+        // An older list: the tabs, the shown one and its page stay as the newer list left them; who holds it is the reply's.
+        this.set({ ...this.current, state: { ...shown, ...(state.holder ? { holder: state.holder } : {}), control: state.control } })
+        return
+      }
+      this.tabRev = state.tabRevision
+      this.awaitListing.clear()
+      this.closedNow = state.tabOperations !== undefined && state.tabs.length === 0
+      if (this.closedNow) {
+        const next: LiveBrowser = { ...this.current, state: { ...state } }
+        this.closeAll(next)
+        this.set(next)
+        return
+      }
+    } else if (state.tabOperations !== undefined && state.tabs.length === 0) {
       // A last close answered after a tab this call never knew opened (a reopen elsewhere, a New): the newer page stays.
       // The same tabs retitled or renamed meanwhile are no newer page: the close stands.
       if (shown.tabs.some((tab) => (this.firstSeen.get(tab.id) ?? 0) > (sentAt ?? 0))) {
@@ -962,7 +988,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
       return
     }
     // Tabs this answer lists that the stream has not listed yet (a New): until it does, its older lists close nothing.
-    if (state.tabOperations !== undefined && state.tabs.length > 0) {
+    if (state.tabRevision === undefined && state.tabOperations !== undefined && state.tabs.length > 0) {
       const known = new Set(shown.tabs.map((tab) => tab.id))
       for (const tab of state.tabs) if (!known.has(tab.id)) this.awaitListing.add(tab.id)
       // Answers to watches sent until now may be older than this: they do not remove these tabs.
@@ -1003,6 +1029,8 @@ export class ThreadBrowserWatch implements BrowserWatch {
   private closedNow = false
   /** Tabs a newer answer listed that the stream has not listed yet. */
   private readonly awaitListing = new Set<string>()
+  /** The newest tab list revision taken (`tabRevision`); undefined from a computer that does not number them. */
+  private tabRev?: number
   /** Answers to watches numbered up to this are older than the tabs `awaitListing` waits for. */
   private awaitUntilWatch = 0
   /** The watches sent on this stream and not answered yet, in order (the stream answers them in that order). */
@@ -1186,8 +1214,11 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const shown = this.current.state
     // An answer to a watch sent before a reply opened tabs it does not list: older than that reply. It keeps those tabs,
     // the shown one and its page; the rest of it stands. Any other answer is the computer's whole word on the tabs.
-    const older = this.awaitListing.size > 0 && ordinal !== undefined && ordinal <= this.awaitUntilWatch && shown !== undefined
-      && [...this.awaitListing].some((id) => !whole.tabs.some((tab) => tab.id === id))
+    // With numbered lists (`tabRevision`) the number alone says so; without, the watch's order and the tabs it knew do.
+    const older = shown !== undefined && (whole.tabRevision !== undefined
+      ? this.tabRev !== undefined && whole.tabRevision < this.tabRev
+      : this.awaitListing.size > 0 && ordinal !== undefined && ordinal <= this.awaitUntilWatch
+        && [...this.awaitListing].some((id) => !whole.tabs.some((tab) => tab.id === id)))
     if (older) {
       const kept: BrowserState = { ...whole, open: shown.open, tabs: shown.tabs }
       for (const key of ['tab', 'tabId', ...PAGE_STATE] as const) {
@@ -1199,6 +1230,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     }
     this.lastAnswer = whole
     if (whole.tabId !== undefined) this.streamTab = whole.tabId
+    if (whole.tabRevision !== undefined) this.tabRev = whole.tabRevision
     this.awaitListing.clear()
     this.seen(whole.tabs.map((tab) => tab.id))
     const state = this.checked(this.honoured(whole, whole.tabId))
@@ -1213,6 +1245,17 @@ export class ThreadBrowserWatch implements BrowserWatch {
 
   private heard(event: Record<string, unknown>, picture?: ThreadViewPicture): void {
     const state = this.current.state
+    // A numbered tab list (`tabRevision`) older than the one shown never replaces it; a newer one is the computer's word.
+    const revision = Array.isArray(event.tabs) ? revisionOf(event.tabRevision) : undefined
+    if (revision !== undefined) {
+      if (this.tabRev !== undefined && revision < this.tabRev) {
+        const { tabs: _older, tabRevision: _number, ...rest } = event
+        event = rest
+      } else {
+        this.tabRev = revision
+        this.awaitListing.clear()
+      }
+    }
     const listed = Array.isArray(event.tabs) ? (event.tabs as unknown[]) : undefined
     // What a tab closed for good still sends, late (its name, page news, a picture of its page), is not applied.
     if (typeof event.tabId === 'string' && this.dead.tabs.has(event.tabId)) {
@@ -1330,6 +1373,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     this.awaitListing.clear()
     this.unanswered.length = 0
     this.firstSeen.clear()
+    this.tabRev = undefined
     this.lastAnswer = undefined
     this.pageTabs.clear()
     // Every loss, a refusal too, is told: control held through it is gone.
