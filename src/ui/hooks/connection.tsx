@@ -218,6 +218,16 @@ export function ConnectionProvider({ connection, listsCache, computersCache, joi
     })
   }, [connection, closeAll, computers, cache, savedComputers])
   useEffect(() => closeAll, [closeAll])
+  // A new pairing with a computer that removed this phone is a new grant: its store connects again, without a restart.
+  useEffect(() => connection.onComputerPaired?.((nodeId) => {
+    for (const store of stores.current.values()) {
+      if (store.view().nodeId !== nodeId || store.view().link !== 'removed') continue
+      const pending = sessions.current.get(nodeId)
+      sessions.current.delete(nodeId)
+      void pending?.then((opened) => opened.close(), () => undefined)
+      store.paired()
+    }
+  }), [connection])
 
   const value = useMemo<ConnectionContextValue>(() => {
     const session = (nodeId: string): Promise<ComputerSession> => {

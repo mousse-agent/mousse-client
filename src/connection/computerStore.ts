@@ -377,6 +377,22 @@ export class ComputerStore {
     }
   }
 
+  /**
+   * This phone was paired with the computer again: a removal seen before belonged to the old pairing, so the link starts
+   * over and connects while a screen shows the computer. A removal not followed by a new pairing stays final.
+   */
+  paired(): void {
+    if (this.disposed || this.current.link !== 'removed') return
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    this.attempts = 0
+    this.quietUntil = undefined
+    this.quietRenewed = false
+    this.notBefore = 0
+    this.set({ link: 'idle', error: undefined })
+    if (this.listeners.size) this.connect()
+  }
+
   /** Connects unless connected, already opening, or removed from the computer. */
   connect(): void {
     if (this.disposed || this.inFlight || ['open', 'removed'].includes(this.current.link)) return

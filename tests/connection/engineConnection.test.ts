@@ -176,6 +176,21 @@ describe('EngineMousseConnection', () => {
     expect(open).toHaveBeenCalledTimes(2)
   })
 
+  it('tells of a computer paired again once the engine lists it, so a session can open to it', async () => {
+    const { plugin, emitPairing, emitComputers } = fakePlugin([{ ...studio, kind: 'removed' }])
+    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
+    await conn.start()
+    const paired = vi.fn()
+    conn.onComputerPaired(paired)
+    emitPairing({ attemptId: 'a1', phase: 'paired', identity: 'id-studio', computerName: 'Studio' })
+    expect(paired).not.toHaveBeenCalled()
+    emitComputers({ revision: 2, computers: [studio] })
+    expect(paired).toHaveBeenCalledExactlyOnceWith('id-studio')
+    await expect(conn.openComputer('id-studio')).resolves.toBeDefined()
+    emitComputers({ revision: 3, computers: [studio] })
+    expect(paired).toHaveBeenCalledOnce()
+  })
+
   it('opens a paired computer once over the injected session link', async () => {
     const { plugin } = fakePlugin([studio])
     const open = vi.fn(async () => fakeLink())
