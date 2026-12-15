@@ -39,6 +39,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <!-- The registered redirect is com.ryspa.mousse:/oauth/callback.
                      The appUrlOpen handler validates the exact callback path.
+                     Mousse Plus sign-in through the browser comes back to com.ryspa.mousse:/plus/return?code=…;
+                     MousseNetPlugin hands the code to the engine (plusReturnCodeOf).
                      mousse://thread/... and mousse://bot/... open that thread or bot chat
                      (src/ui/links/MousseLinks.tsx). -->
                 <data android:scheme="com.ryspa.mousse" />

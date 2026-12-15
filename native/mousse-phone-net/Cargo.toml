@@ -23,13 +23,17 @@ bindgen = ["uniffi/cli"]
 quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 
 [dependencies]
-# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at c9d71d6:
-# the observation fixes (#90), per-attempt punch reports (#91, #92) and the mux
-# liveness fix (#93), same wire; at 5b50337 (#96) QUIC keeps a path alive every
-# 20 s within a 60 s idle timeout. Move the phone and the desktop to a new engine
-# together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "5b50337ba1110bc76cdd1df1b4477bad7c7680d0" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "5b50337ba1110bc76cdd1df1b4477bad7c7680d0" }
+# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at 8230f2d:
+# account trust (#97-#103), one Plus wire in mousse-plus-client (#107),
+# sign-in through the browser with the app's own return link (#108, #113, #114),
+# #115, which keeps libdbus and keyring out of Android builds, #116's
+# android_crl_hosts_blocked check (#117: `None` below API 24), and #118's
+# capped Plus::link_returned for the app link's codes.
+# Move the phone and the desktop to a new engine together.
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "8230f2da447d8bef8a006c600f2223288b6ecf57" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "8230f2da447d8bef8a006c600f2223288b6ecf57" }
+# Mousse Plus: link, tokens, account trust routes (shared with the helper).
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "8230f2da447d8bef8a006c600f2223288b6ecf57" }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -39,6 +43,8 @@ tokio-util = "=0.7.20"
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 zeroize = "=1.9.2"
+# The folder name of each Plus URL's state (the version mousse-net uses).
+sha2 = "=0.11.1"
 # This phone's LAN addresses as punch candidates (the version mousse-net-io uses).
 if-addrs = { version = "=0.15.0", optional = true }
 # quinn logs through `tracing`, which the phone never collects: compiled out of
@@ -47,6 +53,8 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 
 [dev-dependencies]
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
+# The Plus test stand-in, for the sign-in and account tests.
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "8230f2da447d8bef8a006c600f2223288b6ecf57", features = ["standin"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"
@@ -57,3 +65,4 @@ strip = "debuginfo"
 lto = "thin"
 opt-level = "z"
 codegen-units = 1
+

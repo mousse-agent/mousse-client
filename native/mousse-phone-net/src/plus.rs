@@ -1,0 +1,621 @@
+//! Mousse Plus on the phone: sign-in through the browser with the app's own
+//! return link (`com.ryspa.mousse:/plus/return`), the cached Plus status,
+//! unlink, and the account trust state ([`crate::account`]).
+//!
+//! The shared `mousse-plus-client` does the work; this module gives it the
+//! phone's folder, a Plus key file and a log, and turns its events into the
+//! plugin's.
+//!
+//! Each Plus URL has its own folder (`plus/<origin hash>/`): its client
+//! state, Plus key and account state. Opening another URL leaves the first
+//! one's pin and checkpoint as they were, and the two servers never see the
+//! same Plus key.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+};
+
+use mousse_net_core::identity::SoftwareKey;
+use mousse_net_io::{
+    rng::os_rng,
+    store::{hex, write_atomic_checked},
+    SystemClock,
+};
+use mousse_plus_client::{
+    client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Settings,
+};
+use serde_json::Value as Json;
+use sha2::{Digest, Sha256};
+use tokio::sync::mpsc;
+
+use crate::account::PhoneAccount;
+use crate::identity::MobileIdentity;
+use crate::secret_file;
+
+/// The Plus folder, inside the engine's sandbox: the saved URL, and a
+/// folder per Plus URL ([`url_folder`]).
+const PLUS_DIR: &str = "plus";
+/// The Plus URL the app last opened, so a cold start (the browser handing a
+/// code back to a killed app) reopens it before the app asks.
+const URL_FILE: &str = "plus-url";
+/// The phone's Plus key for one Plus URL: a P-256 software key in an
+/// owner-only file in the non-backed-up sandbox, apart from the identity
+/// key (Plus never learns the identity key).
+const KEY_FILE: &str = "plus-key.json";
+
+/// The folder of a Plus URL's state, under the Plus folder: the first 16
+/// bytes of its origin's SHA-256, in hex.
+pub(crate) fn url_folder(url: &str) -> String {
+    hex(&Sha256::digest(url.as_bytes())[..16])
+}
+
+/// Account kind a phone declares on every link: a client app.
+const CLIENT_APP: u64 = 0;
+
+/// Why a Plus call failed, as the plugin reports it: `code` is the shared
+/// client's error word, or for a local failure its reason code
+/// (`plus_key_create`, `state_file`, ...).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlusFailure {
+    pub code: String,
+    pub detail: String,
+}
+
+impl From<Failure> for PlusFailure {
+    fn from(failure: Failure) -> Self {
+        let code = failure
+            .local_code()
+            .map(str::to_owned)
+            .unwrap_or_else(|| failure.word());
+        Self {
+            code,
+            detail: failure.to_string(),
+        }
+    }
+}
+
+impl PlusFailure {
+    pub(crate) fn new(code: &str, detail: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// A Plus event, as the plugin forwards it.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusEvent {
+    /// `link` (a sign-in ended or the phone was unlinked), `status` (account
+    /// and usage refreshed) or `reach` (Plus reachable again, or not).
+    pub kind: String,
+    /// `link`: `approved`, `denied`, `expired`, `gone`, `unlinked` or
+    /// `code_rejected`.
+    pub state: Option<String>,
+    /// `link` approved: the account it was approved in (its email).
+    pub linked_account: Option<String>,
+    /// `reach`: whether Plus answers.
+    pub reachable: Option<bool>,
+    /// `reach` false: since when (Unix seconds).
+    pub since: Option<u64>,
+}
+
+/// The Plus and account events the plugin listens to. Called on engine
+/// threads; must return at once.
+#[uniffi::export(callback_interface)]
+pub trait PlusEvents: Send + Sync {
+    fn plus_changed(&self, event: PlusEvent);
+    /// The account status or its devices changed: read them again.
+    fn account_changed(&self);
+}
+
+/// A sign-in through the browser, started.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusLinkStart {
+    /// The page to open in the browser (it holds the verifier: never log
+    /// it). None from an older Plus that takes no return link: the person
+    /// types `user_code` at `verify_url` instead.
+    pub browser_url: Option<String>,
+    pub user_code: String,
+    pub verify_url: String,
+    pub expires_at: u64,
+}
+
+/// A sign-in waiting for the browser.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusPendingLink {
+    pub user_code: String,
+    pub verify_url: String,
+    pub expires_at: u64,
+    pub browser_url: Option<String>,
+}
+
+/// What the phone knows of Plus now, from its cache (no network).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusStatus {
+    /// The Plus URL, or None when the app has not opened Plus.
+    pub url: Option<String>,
+    pub linked: bool,
+    pub link: Option<PlusPendingLink>,
+    /// The last sign-in result: `approved`, `denied`, `expired` or `gone`.
+    pub link_result: Option<String>,
+    /// The account the phone was linked in (its email), when Plus named it.
+    pub linked_account: Option<String>,
+    /// `active`, `past_due`, `cancelled` or `none`; None before the first
+    /// refresh.
+    pub plan: Option<String>,
+    pub period_ends_at: Option<u64>,
+    /// When account and usage were last fetched (Unix seconds, 0 never).
+    pub fetched_at: u64,
+    /// Plus has not answered since then (Unix seconds).
+    pub unreachable_since: Option<u64>,
+}
+
+impl PlusStatus {
+    pub(crate) fn off() -> Self {
+        Self {
+            url: None,
+            linked: false,
+            link: None,
+            link_result: None,
+            linked_account: None,
+            plan: None,
+            period_ends_at: None,
+            fetched_at: 0,
+            unreachable_since: None,
+        }
+    }
+
+    /// The shared client's status JSON (`Plus::status`) as a record.
+    pub(crate) fn of(status: &Json) -> Self {
+        let text = |v: &Json| v.as_str().map(str::to_owned);
+        let link = status
+            .get("link")
+            .filter(|l| l.is_object())
+            .map(|l| PlusPendingLink {
+                user_code: text(&l["user_code"]).unwrap_or_default(),
+                verify_url: text(&l["verify_url"]).unwrap_or_default(),
+                expires_at: l["expires_at"].as_u64().unwrap_or(0),
+                browser_url: text(&l["browser_url"]),
+            });
+        Self {
+            url: text(&status["url"]),
+            linked: status["linked"].as_bool().unwrap_or(false),
+            link,
+            link_result: text(&status["link_result"]),
+            linked_account: text(&status["linked_account"]),
+            plan: text(&status["account"]["plan"]),
+            period_ends_at: status["account"]["period_ends_at"].as_u64(),
+            fetched_at: status["fetched_at"].as_u64().unwrap_or(0),
+            unreachable_since: status["unreachable_since"].as_u64(),
+        }
+    }
+}
+
+/// A shared-client event (`plus.link`, `plus.status`, `plus.reach`) as a
+/// plugin event; None for one the app does not need.
+pub(crate) fn event_of(event: &Json) -> Option<PlusEvent> {
+    let text = |key: &str| event[key].as_str().map(str::to_owned);
+    let kind = match event["ev"].as_str()? {
+        "plus.link" => "link",
+        "plus.status" => "status",
+        "plus.reach" => "reach",
+        _ => return None,
+    };
+    Some(PlusEvent {
+        kind: kind.into(),
+        state: if kind == "link" { text("state") } else { None },
+        linked_account: if kind == "link" {
+            text("linked_account")
+        } else {
+            None
+        },
+        reachable: event["reachable"].as_bool(),
+        since: event["since"].as_u64(),
+    })
+}
+
+/// The Plus key in an owner-only file.
+pub(crate) struct FilePlusKeys {
+    path: PathBuf,
+}
+
+impl FilePlusKeys {
+    pub(crate) fn new(dir: &Path) -> Self {
+        Self {
+            path: dir.join(KEY_FILE),
+        }
+    }
+
+    fn set_aside_paths(&self) -> impl Iterator<Item = PathBuf> {
+        let prefix = format!("{KEY_FILE}.lost-");
+        let dir = self
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(move |e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|e| e.path())
+    }
+}
+
+impl PlusKeyStore for FilePlusKeys {
+    fn load(&self) -> KeyLoad {
+        let lost = || KeyLoad::Lost(format!("{KEY_FILE} is not a key"));
+        match secret_file::read(&self.path) {
+            secret_file::Read::Secret(secret) => match SoftwareKey::from_secret_bytes(&secret) {
+                Ok(key) => KeyLoad::Key(Arc::new(key)),
+                Err(_) => lost(),
+            },
+            secret_file::Read::NotAKey => lost(),
+            secret_file::Read::None => KeyLoad::None,
+            secret_file::Read::Failed(e) => KeyLoad::Failed(format!("{KEY_FILE}: {e}")),
+        }
+    }
+
+    fn has_set_aside(&self) -> bool {
+        self.set_aside_paths().next().is_some()
+    }
+
+    fn create(&self, _fresh: bool) -> Result<Arc<dyn PlusSigner>, String> {
+        let key = SoftwareKey::generate(&mut os_rng());
+        secret_file::write(&self.path, &key.secret_bytes())?;
+        Ok(Arc::new(key))
+    }
+
+    fn set_aside(&self, now: u64) -> Result<(), String> {
+        let aside = self.path.with_file_name(format!("{KEY_FILE}.lost-{now}"));
+        std::fs::rename(&self.path, aside).map_err(|e| e.to_string())
+    }
+}
+
+struct Opened {
+    url: String,
+    plus: Arc<Plus>,
+    account: Arc<PhoneAccount>,
+    pump: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.pump.abort();
+        self.account.stop();
+    }
+}
+
+/// The phone's Plus client, opened for one Plus URL at a time.
+pub(crate) struct PhonePlus {
+    dir: PathBuf,
+    identity: Arc<MobileIdentity>,
+    listener: Arc<Mutex<Option<Arc<dyn PlusEvents>>>>,
+    opened: Mutex<Option<Opened>>,
+    /// Whether the app is in the foreground, kept for a client opened
+    /// later. Changed with the `opened` lock held.
+    foreground: AtomicBool,
+}
+
+fn log() -> mousse_plus_client::Log {
+    Arc::new(|line: &str| {
+        #[cfg(debug_assertions)]
+        eprintln!("mousse-plus: {line}");
+        #[cfg(not(debug_assertions))]
+        let _ = line;
+    })
+}
+
+impl PhonePlus {
+    pub(crate) fn new(identity: Arc<MobileIdentity>, sandbox: &Path) -> Self {
+        Self {
+            dir: sandbox.join(PLUS_DIR),
+            identity,
+            listener: Arc::new(Mutex::new(None)),
+            opened: Mutex::new(None),
+            foreground: AtomicBool::new(true),
+        }
+    }
+
+    pub(crate) fn set_listener(&self, listener: Arc<dyn PlusEvents>) {
+        *self.listener.lock().unwrap() = Some(listener);
+    }
+
+    /// Open Plus at `url` (an `https://` origin), remembered for the next
+    /// start. Opening the URL already open changes nothing; another URL
+    /// opens its own folder, and the first URL's folder stays as it was.
+    ///
+    /// The URL is saved first. If the save fails before the file is
+    /// replaced, the open client stays; once the file names the new URL,
+    /// the new URL opens (and the save error is still reported), so a
+    /// restart opens what this call left open. The old client's account
+    /// worker stops writing before the new one reads its folder. (Its Plus
+    /// sign-in poll can't be stopped yet: `mousse-plus-client` has no stop.)
+    pub(crate) fn open(&self, url: &str) -> Result<PlusStatus, PlusFailure> {
+        let url = mousse_plus_client::check_plus_url(url.trim())
+            .map_err(|e| PlusFailure::new("bad_url", e))?;
+        let opened_now = {
+            let mut opened = self.opened.lock().unwrap();
+            if opened.as_ref().is_some_and(|o| o.url == url) {
+                return Ok(PlusStatus::of(&opened.as_ref().unwrap().plus.status()));
+            }
+            let saved = std::fs::create_dir_all(&self.dir)
+                .map_err(|e| (e.to_string(), false))
+                .and_then(|()| {
+                    write_atomic_checked(&self.dir.join(URL_FILE), url.as_bytes())
+                        .map_err(|f| (f.error.to_string(), f.in_place))
+                });
+            let save_error = match saved {
+                Ok(()) => None,
+                Err((e, true)) => Some(PlusFailure::new("state_file", e)),
+                Err((e, false)) => return Err(PlusFailure::new("state_file", e)),
+            };
+            *opened = None;
+            let made = self.make(&url).map(|made| {
+                let status = PlusStatus::of(&made.plus.status());
+                *opened = Some(made);
+                status
+            });
+            match (made, save_error) {
+                (Ok(_), Some(e)) | (Err(e), _) => Err(e),
+                (Ok(status), None) => Ok(status),
+            }
+        };
+        // The old client is gone either way: its account and devices are
+        // replaced by the new URL's (or by none).
+        let listener = self.listener.lock().unwrap().clone();
+        if let Some(listener) = listener {
+            listener.account_changed();
+        }
+        opened_now
+    }
+
+    /// The open client, reopening the URL saved by an earlier run.
+    fn current(&self) -> Result<(Arc<Plus>, Arc<PhoneAccount>), PlusFailure> {
+        let mut opened = self.opened.lock().unwrap();
+        if opened.is_none() {
+            if let Some(url) = self.saved_url() {
+                *opened = Some(self.make(&url)?);
+            }
+        }
+        opened
+            .as_ref()
+            .map(|o| (o.plus.clone(), o.account.clone()))
+            .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))
+    }
+
+    fn saved_url(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join(URL_FILE)).ok()?;
+        mousse_plus_client::check_plus_url(text.trim()).ok()
+    }
+
+    /// Reopen the saved Plus (a pending sign-in polls again), if any.
+    pub(crate) fn resume(&self) {
+        let _ = self.current();
+    }
+
+    fn make(&self, url: &str) -> Result<Opened, PlusFailure> {
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        let _entered = runtime.enter();
+        let dir = self.dir.join(url_folder(url));
+        std::fs::create_dir_all(&dir).map_err(|e| PlusFailure::new("state_file", e.to_string()))?;
+        let (tx, mut rx) = mpsc::unbounded_channel::<Json>();
+        let plus = Plus::open(
+            Some(url),
+            &dir,
+            Arc::new(SystemClock::new()),
+            Box::new(FilePlusKeys::new(&dir)),
+            Settings::default(),
+            log(),
+            tx,
+        )
+        .map_err(|e| PlusFailure::new("bad_url", e))?
+        .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))?;
+        plus.set_link_kind(CLIENT_APP);
+        let account = PhoneAccount::new(
+            &dir,
+            self.identity.signer(),
+            plus.clone(),
+            self.listener.clone(),
+            self.foreground.load(Ordering::SeqCst),
+        );
+        {
+            let account = Arc::downgrade(&account);
+            plus.on_link_change(Arc::new(move || {
+                if let Some(account) = account.upgrade() {
+                    account.link_changing();
+                }
+            }));
+        }
+        let listener = self.listener.clone();
+        let account_events = Arc::downgrade(&account);
+        let pump = runtime.spawn(async move {
+            while let Some(event) = rx.recv().await {
+                if event["ev"] == "plus.link" {
+                    if let Some(account) = account_events.upgrade() {
+                        account.wake();
+                    }
+                }
+                let Some(event) = event_of(&event) else {
+                    continue;
+                };
+                let listener = listener.lock().unwrap().clone();
+                if let Some(listener) = listener {
+                    listener.plus_changed(event);
+                }
+            }
+        });
+        plus.start();
+        account.start(runtime.handle());
+        Ok(Opened {
+            url: url.to_owned(),
+            plus,
+            account,
+            pump,
+        })
+    }
+
+    pub(crate) fn status(&self) -> PlusStatus {
+        match self.current() {
+            Ok((plus, _)) => PlusStatus::of(&plus.status()),
+            Err(_) => PlusStatus::off(),
+        }
+    }
+
+    /// Start a sign-in through the browser that returns to the app link.
+    pub(crate) fn link_start(&self) -> Result<PlusLinkStart, PlusFailure> {
+        let (plus, _) = self.current()?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        let link = runtime.block_on(plus.link_start_to(ReturnTarget::AppLink))?;
+        Ok(PlusLinkStart {
+            browser_url: link.browser_url,
+            user_code: link.user_code,
+            verify_url: link.verify_url,
+            expires_at: link.expires_at,
+        })
+    }
+
+    /// The code the person pasted from the page's **Show code**: it goes
+    /// out first.
+    pub(crate) fn link_code(&self, code: &str) -> Result<(), PlusFailure> {
+        let (plus, _) = self.current()?;
+        Ok(plus.link_code(code)?)
+    }
+
+    /// The code the app link brought back. Any app can fire that link, so
+    /// it is taken like the desktop's loopback listener takes one: queued
+    /// behind codes already taken, and at most two per sign-in; wrong codes
+    /// can't deny it.
+    pub(crate) fn link_returned(&self, code: &str) -> Result<(), PlusFailure> {
+        let (plus, _) = self.current()?;
+        Ok(plus.link_returned(code)?)
+    }
+
+    pub(crate) fn link_cancel(&self) -> Result<(), PlusFailure> {
+        let (plus, _) = self.current()?;
+        Ok(plus.link_cancel()?)
+    }
+
+    /// Unlink this phone: Plus stops serving it, and its account state goes
+    /// (unless a sign-in approved meanwhile linked it again).
+    pub(crate) fn unlink(&self) -> Result<(), PlusFailure> {
+        let (plus, account) = self.current()?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime.block_on(plus.unlink())?;
+        account.signed_out();
+        Ok(())
+    }
+
+    /// The account of the open client, for reads: None when Plus is off or
+    /// can't be reopened.
+    pub(crate) fn account(&self) -> Option<Arc<PhoneAccount>> {
+        self.current_account().ok()
+    }
+
+    /// The account of the open client, or why there is none (`plus_off`,
+    /// or the saved URL's folder that could not be opened).
+    pub(crate) fn current_account(&self) -> Result<Arc<PhoneAccount>, PlusFailure> {
+        self.current().map(|(_, account)| account)
+    }
+
+    /// The app came to the foreground or the network changed: the account
+    /// list is fetched again.
+    pub(crate) fn nudge(&self) {
+        if let Ok(guard) = self.opened.lock() {
+            if let Some(opened) = guard.as_ref() {
+                opened.account.wake();
+            }
+        }
+    }
+
+    pub(crate) fn set_foreground(&self, foreground: bool) {
+        if let Ok(guard) = self.opened.lock() {
+            self.foreground.store(foreground, Ordering::SeqCst);
+            if let Some(opened) = guard.as_ref() {
+                opened.account.set_foreground(foreground);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_failures_report_their_reason_code() {
+        let failure = PlusFailure::from(Failure::local("plus_key_create", "keystore refused"));
+        assert_eq!(failure.code, "plus_key_create");
+        assert_eq!(failure.detail, "keystore refused");
+        assert_eq!(PlusFailure::from(Failure::BadCode).code, "bad_code");
+        assert_eq!(PlusFailure::from(Failure::NotConfigured).code, "plus_off");
+    }
+
+    #[test]
+    fn shared_client_events_map_to_plugin_events() {
+        let approved = event_of(&serde_json::json!({
+            "ev": "plus.link", "state": "approved", "linked_account": "a@b.c"
+        }))
+        .unwrap();
+        assert_eq!(approved.kind, "link");
+        assert_eq!(approved.state.as_deref(), Some("approved"));
+        assert_eq!(approved.linked_account.as_deref(), Some("a@b.c"));
+        let reach = event_of(&serde_json::json!({
+            "ev": "plus.reach", "reachable": false, "since": 7
+        }))
+        .unwrap();
+        assert_eq!(
+            (reach.kind.as_str(), reach.reachable, reach.since),
+            ("reach", Some(false), Some(7))
+        );
+        assert!(event_of(&serde_json::json!({"ev": "account"})).is_none());
+    }
+
+    #[test]
+    fn a_status_reads_the_shared_client_cache() {
+        let status = PlusStatus::of(&serde_json::json!({
+            "url": "https://api.mousse.work",
+            "linked": true,
+            "link": null,
+            "link_result": "approved",
+            "linked_account": "a@b.c",
+            "account": {"plan": "active", "period_ends_at": 99},
+            "usage": null,
+            "fetched_at": 5,
+            "unreachable_since": null,
+        }));
+        assert!(status.linked);
+        assert_eq!(status.linked_account.as_deref(), Some("a@b.c"));
+        assert_eq!(status.plan.as_deref(), Some("active"));
+        assert_eq!(status.period_ends_at, Some(99));
+        assert_eq!(status.link, None);
+    }
+
+    #[test]
+    fn the_plus_key_file_keeps_one_key_and_sets_a_lost_one_aside() {
+        let dir = std::env::temp_dir().join(hex(&mousse_net_io::rng::random_bytes::<8>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = FilePlusKeys::new(&dir);
+        assert!(matches!(keys.load(), KeyLoad::None));
+        let made = keys.create(false).unwrap().public_key();
+        match keys.load() {
+            KeyLoad::Key(k) => assert_eq!(k.public_key(), made),
+            _ => panic!("the key made is loaded"),
+        }
+        std::fs::write(dir.join(KEY_FILE), b"{}").unwrap();
+        assert!(matches!(keys.load(), KeyLoad::Lost(_)));
+        assert!(!keys.has_set_aside());
+        keys.set_aside(42).unwrap();
+        assert!(keys.has_set_aside());
+        assert!(matches!(keys.load(), KeyLoad::None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

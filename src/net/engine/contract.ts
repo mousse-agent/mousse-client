@@ -142,12 +142,148 @@ export interface EngineComputersChangedEvent {
   computers: EngineComputerStatus[]
 }
 
+/** The phone app's return link for sign-in through the browser (mousse-net `APP_RETURN_TARGET`). */
+export const PLUS_RETURN_LINK = 'com.ryspa.mousse:/plus/return' as const
+
+/** Mousse Plus as the engine last saw it: its cache, no network. */
+export interface PlusStatus {
+  /** The Plus URL; absent until `plusOpen`. */
+  url?: string
+  linked: boolean
+  /** A sign-in waiting for the browser. */
+  link?: PlusPendingLink
+  /** The last sign-in result. */
+  linkResult?: 'approved' | 'denied' | 'expired' | 'gone'
+  /** The account this phone was signed in to (its email), when Plus named it. */
+  linkedAccount?: string
+  plan?: 'active' | 'past_due' | 'cancelled' | 'none'
+  /** Unix seconds. */
+  periodEndsAt?: number
+  /** When account and usage were last fetched (Unix seconds, 0 never). */
+  fetchedAt: number
+  /** Plus has not answered since then (Unix seconds). */
+  unreachableSince?: number
+}
+
+export interface PlusPendingLink {
+  userCode: string
+  verifyUrl: string
+  /** Unix seconds. */
+  expiresAt: number
+  browserUrl?: string
+}
+
+/** A sign-in through the browser, started. */
+export interface PlusLinkStart {
+  /**
+   * The page to open in the browser. It carries the verifier after `#v=`: never log it or send it
+   * anywhere else. Absent from an older Plus that takes no return link; the person then types
+   * `userCode` at `verifyUrl`.
+   */
+  browserUrl?: string
+  userCode: string
+  verifyUrl: string
+  /** Unix seconds. */
+  expiresAt: number
+}
+
+/**
+ * Why a Plus call failed: the rejected call's `code`. Local failures carry their reason code
+ * (`plus_key_create`, `plus_key_load`, `state_file`, `account_key`, ...); Plus's own error codes pass
+ * through unchanged.
+ */
+export type PlusErrorCode =
+  | 'plus_off'
+  | 'bad_url'
+  | 'not_linked'
+  | 'unreachable'
+  | 'bad_answer'
+  | 'no_link'
+  | 'bad_code'
+  | 'code_rejected'
+  | 'plus_error'
+  | (string & {})
+
+export type PlusLinkState = 'approved' | 'denied' | 'expired' | 'gone' | 'unlinked' | 'code_rejected'
+
+export type PlusChangedEvent =
+  /** A sign-in ended, or this phone was unlinked. */
+  | { kind: 'link'; state: PlusLinkState; linkedAccount?: string }
+  /** Account and usage were refreshed: read `plusStatus` again. */
+  | { kind: 'status' }
+  /** Plus answers again, or has not answered since `since` (Unix seconds). */
+  | { kind: 'reach'; reachable: boolean; since?: number }
+
+/**
+ * The browser came back to the app link and its code went to the engine. `accepted` says the engine
+ * received the code, not that it counts: past two returned codes per sign-in it is dropped (only a
+ * pasted code counts then), and a wrong code is refused by Plus later. Whether the sign-in went
+ * through comes only as a `plusChanged` link event.
+ */
+export interface PlusReturnEvent {
+  accepted: boolean
+  /** Not accepted: a `PlusErrorCode`. */
+  error?: PlusErrorCode
+}
+
+export type AccountState =
+  | 'off'
+  | 'signed_out'
+  | 'unsupported'
+  | 'checking'
+  | 'active'
+  | 'stale'
+  | 'key_changed'
+  | 'error'
+
+/** Account trust: this phone's view of its Mousse Plus account (its signed device list). */
+export interface AccountStatus {
+  state: AccountState
+  /** The account id (hex). */
+  account?: string
+  epoch?: number
+  sequence?: number
+  /** When the device list shown stops counting (Unix seconds). */
+  notAfter?: number
+  /** `error`: what failed. */
+  why?: string
+}
+
+/** Another device on the account, as the last verified device list named it. */
+export interface AccountDevice {
+  /** Identity key (hex, SEC1). */
+  identity: string
+  /** Plus endpoint id (hex). */
+  endpoint: string
+  kind: 'computer' | 'client'
+  /** Display only, from Plus (`macOS arm64`). */
+  platform: string
+}
+
+/** The `code` a return link `com.ryspa.mousse:/plus/return?code=…` carries, or undefined for any other link. */
+export function plusReturnCode(link: string): string | undefined {
+  const trimmed = link.trim()
+  const colon = trimmed.indexOf(':')
+  if (colon < 0 || trimmed.slice(0, colon).toLowerCase() !== 'com.ryspa.mousse') return undefined
+  const rest = trimmed.slice(colon + 1).split('#')[0]
+  const question = rest.indexOf('?')
+  if (question < 0 || rest.slice(0, question) !== '/plus/return') return undefined
+  const codes = rest
+    .slice(question + 1)
+    .split('&')
+    .filter((pair) => pair.split('=')[0] === 'code')
+    // A bare `code` (no `=`) has an empty value, so it is refused below.
+    .map((pair) => (pair.includes('=') ? pair.slice(pair.indexOf('=') + 1) : ''))
+  if (codes.length !== 1 || codes[0].length === 0 || codes[0].length > 16) return undefined
+  return codes[0]
+}
+
 export interface MousseNetListenerHandle {
   remove(): Promise<void>
 }
 
 /**
- * Stable control-plane Capacitor plugin interface (~17 methods).
+ * Stable control-plane Capacitor plugin interface (~17 methods, plus the optional Mousse Plus ones).
  * Never changes when desktop adds new RPCs — all app traffic rides the loopback binary WebSocket.
  */
 export interface MousseNetPluginInterface {
@@ -168,6 +304,30 @@ export interface MousseNetPluginInterface {
   onBackground(): Promise<void>
   onNetworkChange(): Promise<void>
   perfSpans(): Promise<{ spans: EnginePerfSpan[] }>
+  /**
+   * Mousse Plus and account trust. Optional: a build without them (iOS for now) answers
+   * unimplemented. Failures reject with a `PlusErrorCode` as the code.
+   *
+   * Use Plus at `url` (`https://api.mousse.work`); the engine remembers it for the next start.
+   */
+  plusOpen?(options: { url: string }): Promise<PlusStatus>
+  plusStatus?(): Promise<PlusStatus>
+  /**
+   * Start a sign-in through the browser: open `browserUrl`. The browser comes back to
+   * `PLUS_RETURN_LINK`, whose code the native side hands to the engine (`plusReturn`; at most two
+   * returned codes count per sign-in, since any app can fire the link); the result arrives as a
+   * `plusChanged` link event.
+   */
+  plusLinkStart?(): Promise<PlusLinkStart>
+  /** A code pasted from the sign-in page's Show code (either case, with or without the hyphen). */
+  plusLinkCode?(options: { code: string }): Promise<void>
+  plusLinkCancel?(): Promise<void>
+  /** Unlink this phone from its Plus account. */
+  plusUnlink?(): Promise<void>
+  accountStatus?(): Promise<AccountStatus>
+  accountDevices?(): Promise<{ devices: AccountDevice[] }>
+  /** Fetch the account's device list again now. */
+  accountRefresh?(): Promise<void>
   addListener(
     eventName: 'computersChanged',
     listener: (event: EngineComputersChangedEvent) => void,
@@ -175,6 +335,16 @@ export interface MousseNetPluginInterface {
   addListener(
     eventName: 'pairingUpdate',
     listener: (event: PairingUpdateEvent) => void,
+  ): Promise<MousseNetListenerHandle>
+  addListener(
+    eventName: 'plusChanged',
+    listener: (event: PlusChangedEvent) => void,
+  ): Promise<MousseNetListenerHandle>
+  /** The account status or its devices changed: read them again. */
+  addListener(eventName: 'accountChanged', listener: () => void): Promise<MousseNetListenerHandle>
+  addListener(
+    eventName: 'plusReturn',
+    listener: (event: PlusReturnEvent) => void,
   ): Promise<MousseNetListenerHandle>
 }
 
