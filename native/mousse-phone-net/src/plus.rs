@@ -413,6 +413,32 @@ impl PhonePlus {
             .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))
     }
 
+    /// The open client, when it is for `expected` (the Plus URL the app
+    /// means; none: whichever is open). A returned code may have switched
+    /// URLs since the app read them: then this fails as `plus_switched`
+    /// instead of acting on another URL. Checked under the `selecting`
+    /// lock; a switch after it closes the client returned, so its calls
+    /// fail instead of reaching the other URL.
+    fn current_for(
+        &self,
+        expected: Option<&str>,
+    ) -> Result<(Arc<Plus>, Arc<PhoneAccount>), PlusFailure> {
+        let _selecting = self.selecting.lock().unwrap();
+        let found = self.current()?;
+        if let Some(expected) = expected {
+            let expected = mousse_plus_client::check_plus_url(expected.trim())
+                .map_err(|e| PlusFailure::new("bad_url", e))?;
+            let open = self.opened.lock().unwrap().as_ref().map(|o| o.url.clone());
+            if open.as_deref() != Some(expected.as_str()) {
+                return Err(PlusFailure::new(
+                    "plus_switched",
+                    "Mousse Plus switched to another address",
+                ));
+            }
+        }
+        Ok(found)
+    }
+
     fn saved_url(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.dir.join(URL_FILE)).ok()?;
         mousse_plus_client::check_plus_url(text.trim()).ok()
@@ -502,8 +528,8 @@ impl PhonePlus {
     }
 
     /// Start a sign-in through the browser that returns to the app link.
-    pub(crate) fn link_start(&self) -> Result<PlusLinkStart, PlusFailure> {
-        let (plus, _) = self.current()?;
+    pub(crate) fn link_start(&self, expected: Option<&str>) -> Result<PlusLinkStart, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
         let runtime =
             crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
         let link = runtime.block_on(plus.link_start_to(ReturnTarget::AppLink))?;
@@ -517,8 +543,8 @@ impl PhonePlus {
 
     /// The code the person pasted from the page's **Show code**: it goes
     /// out first.
-    pub(crate) fn link_code(&self, code: &str) -> Result<(), PlusFailure> {
-        let (plus, _) = self.current()?;
+    pub(crate) fn link_code(&self, code: &str, expected: Option<&str>) -> Result<(), PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
         Ok(plus.link_code(code)?)
     }
 
@@ -562,8 +588,16 @@ impl PhonePlus {
             .as_ref()
             .map(|o| o.url.clone())
             .or_else(|| self.saved_url());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // An expired sign-in waits for nothing any more.
+        let waiting = |folder: &Path, url: &str| {
+            Plus::pending_return_link(folder, url).filter(|link| link.expires_at > now)
+        };
         if let Some(url) = &current {
-            if Plus::pending_return_link(&self.dir.join(url_folder(url)), url).is_some() {
+            if waiting(&self.dir.join(url_folder(url)), url).is_some() {
                 return Some(url.clone());
             }
         }
@@ -578,22 +612,22 @@ impl PhonePlus {
                 if folder.file_name()?.to_str()? != url_folder(&url) {
                     return None;
                 }
-                let link = Plus::pending_return_link(&folder, &url)?;
+                let link = waiting(&folder, &url)?;
                 Some((link.expires_at, url))
             })
             .max()
             .map(|(_, url)| url)
     }
 
-    pub(crate) fn link_cancel(&self) -> Result<(), PlusFailure> {
-        let (plus, _) = self.current()?;
+    pub(crate) fn link_cancel(&self, expected: Option<&str>) -> Result<(), PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
         Ok(plus.link_cancel()?)
     }
 
     /// Unlink this phone: Plus stops serving it, and its account state goes
     /// (unless a sign-in approved meanwhile linked it again).
-    pub(crate) fn unlink(&self) -> Result<(), PlusFailure> {
-        let (plus, account) = self.current()?;
+    pub(crate) fn unlink(&self, expected: Option<&str>) -> Result<(), PlusFailure> {
+        let (plus, account) = self.current_for(expected)?;
         let runtime =
             crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
         runtime.block_on(plus.unlink())?;

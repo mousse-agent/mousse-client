@@ -290,4 +290,27 @@ describe('PlusSignInScreen', () => {
     unmount()
     await waitFor(() => expect(plus.calls).toContain('linkCancel'))
   })
+
+  it('names its Plus URL on every call, so a switch meanwhile fails instead of acting on another URL', async () => {
+    const plus = createFakePlus()
+    const seen: Array<[string, string | undefined]> = []
+    const api = {
+      ...plus,
+      linkStart: (url?: string) => { seen.push(['start', url]); return plus.linkStart(url) },
+      linkCode: (code: string, url?: string) => { seen.push(['code', url]); return plus.linkCode(code, url) },
+      linkCancel: (url?: string) => { seen.push(['cancel', url]); return plus.linkCancel(url) },
+    }
+    render(<PlusSignInScreen api={api} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    await screen.findByRole('heading', { name: 'Finish in your browser' })
+    // A returned code switched the engine to another Plus URL: the code typed here no longer reaches it.
+    await plus.open('https://plus.example.test')
+    fireEvent.click(screen.getByRole('button', { name: 'Enter a code instead' }))
+    fireEvent.change(screen.getByLabelText('Code from the page'), { target: { value: 'BCDFGHJK' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText(/switched to another address/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(seen.map(([call]) => call)).toEqual(['start', 'code', 'cancel']))
+    expect(seen.every(([, url]) => url === 'https://api.mousse.work')).toBe(true)
+  })
 })

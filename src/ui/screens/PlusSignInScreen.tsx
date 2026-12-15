@@ -128,6 +128,8 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
   // changes nothing: no browser opens for it, and a sign-in it made after all is cancelled. A new start waits for the
   // one before it to settle, so that cleanup cancels on the Plus it started on, never the new sign-in.
   const attempt = useRef(0)
+  // The Plus URL of the sign-in shown: the one resumed, or the one the last start opened.
+  const attemptUrl = useRef<string | undefined>(status?.url)
   const mounted = useRef(false)
   const inflight = useRef<Promise<void>>()
   // Leaving the screen while a sign-in made here waits (Android's Back from Settings) cancels it, as Cancel does.
@@ -141,7 +143,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
       mounted.current = false
       // React's development checks unmount and mount again at once: only a screen still gone a moment later left.
       setTimeout(() => {
-        if (!mounted.current && waitingNow.current) void apiRef.current.linkCancel().catch(() => undefined)
+        if (!mounted.current && waitingNow.current) void apiRef.current.linkCancel(attemptUrl.current).catch(() => undefined)
       }, 0)
     }
   }, [])
@@ -156,17 +158,21 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
     const run = (async () => {
       await previous
       if (!current()) return
+      // Every call of this attempt names its Plus URL: a code the browser brings back for another sign-in may switch
+      // the open one meanwhile, and then the call fails instead of reaching that one.
+      const target = plusUrl()
+      attemptUrl.current = target
       let link
       try {
-        await api.open(plusUrl())
+        await api.open(target)
         if (!current()) return
-        link = await api.linkStart()
+        link = await api.linkStart(target)
       } catch (cause) {
         if (current()) dispatch({ type: 'startFailed', message: plusErrorText(cause) })
         return
       }
       if (!current()) {
-        await api.linkCancel().catch(() => undefined)
+        await api.linkCancel(target).catch(() => undefined)
         return
       }
       dispatch({ type: 'started', link })
@@ -182,7 +188,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
     setCode('')
     setBrowserError(undefined)
     onClose?.()
-    await api.linkCancel().catch(() => undefined)
+    await api.linkCancel(attemptUrl.current).catch(() => undefined)
     await closeBrowser().catch(() => undefined)
   }
 
@@ -200,7 +206,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, autoStar
     if (!codeReady(code)) return
     dispatch({ type: 'codeSent' })
     try {
-      await api.linkCode(code)
+      await api.linkCode(code, attemptUrl.current)
     } catch (cause) {
       dispatch({ type: 'codeFailed', message: plusErrorText(cause) })
     }

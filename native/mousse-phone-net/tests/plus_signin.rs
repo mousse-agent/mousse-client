@@ -185,7 +185,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
 
     assert_eq!(engine.plus_status().url, None, "not opened yet");
     assert_eq!(engine.account_status().state, "off");
-    let err = engine.plus_link_start().unwrap_err();
+    let err = engine.plus_link_start(None).unwrap_err();
     assert!(
         matches!(&err, mousse_phone_net::EngineError::Plus { code, .. } if code == "plus_off"),
         "{err:?}"
@@ -198,7 +198,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
         engine.account_status().state == "signed_out"
     });
 
-    let link = engine.plus_link_start().unwrap();
+    let link = engine.plus_link_start(None).unwrap();
     assert_eq!(
         standin.return_target(&link.user_code).as_deref(),
         Some("com.ryspa.mousse:/plus/return")
@@ -209,7 +209,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     assert_eq!(pending.browser_url.as_deref(), Some(url.as_str()));
 
     // A code that is not one is refused before it goes anywhere.
-    let bad = engine.plus_link_code("nope".into()).unwrap_err();
+    let bad = engine.plus_link_code("nope".into(), None).unwrap_err();
     assert!(
         matches!(&bad, mousse_phone_net::EngineError::Plus { code, .. } if code == "bad_code"),
         "{bad:?}"
@@ -218,7 +218,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     standin.set_account_email("ana@example.com");
     assert!(standin.approve(&url).is_some());
     let code = standin.handoff_code(&link.user_code).unwrap();
-    engine.plus_link_code(code).unwrap();
+    engine.plus_link_code(code, None).unwrap();
     wait_for("approved event", || {
         seen.plus
             .lock()
@@ -264,7 +264,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     engine.account_refresh().unwrap();
 
     // Unlink: Plus forgets the phone, and the account view empties.
-    engine.plus_unlink().unwrap();
+    engine.plus_unlink(None).unwrap();
     assert!(!engine.plus_status().linked);
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());
@@ -288,7 +288,7 @@ fn a_fresh_engine_reopens_the_saved_plus_for_the_returned_code() {
     let dir = sandbox("cold");
     let (first, key) = engine(&dir);
     first.plus_open(standin.url()).unwrap();
-    let link = first.plus_link_start().unwrap();
+    let link = first.plus_link_start(None).unwrap();
     drop(first);
     let url = link.browser_url.unwrap();
     assert!(standin.approve(&url).is_some());
@@ -323,16 +323,16 @@ fn an_older_plus_gives_a_typed_code_and_cancel_forgets_it() {
     let dir = sandbox("typed");
     let (engine, _) = engine(&dir);
     engine.plus_open(standin.url()).unwrap();
-    let link = engine.plus_link_start().unwrap();
+    let link = engine.plus_link_start(None).unwrap();
     assert_eq!(link.browser_url, None);
     assert!(!link.user_code.is_empty());
     assert!(engine.plus_status().link.is_some());
-    let none = engine.plus_link_code("BCDF-GHJK".into()).unwrap_err();
+    let none = engine.plus_link_code("BCDF-GHJK".into(), None).unwrap_err();
     assert!(
         matches!(&none, mousse_phone_net::EngineError::Plus { code, .. } if code == "no_link"),
         "{none:?}"
     );
-    engine.plus_link_cancel().unwrap();
+    engine.plus_link_cancel(None).unwrap();
     assert_eq!(engine.plus_status().link, None);
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
@@ -373,12 +373,12 @@ fn engine_with(dir: &std::path::Path, key: SoftwareKey) -> Arc<PhoneNetEngine> {
 
 /// Sign in through the browser, pasting the code, and wait for the link.
 fn sign_in(engine: &PhoneNetEngine, standin: &PlusStandIn) {
-    let link = engine.plus_link_start().unwrap();
+    let link = engine.plus_link_start(None).unwrap();
     assert!(standin
         .approve(link.browser_url.as_deref().unwrap())
         .is_some());
     let code = standin.handoff_code(&link.user_code).unwrap();
-    engine.plus_link_code(code).unwrap();
+    engine.plus_link_code(code, None).unwrap();
     wait_for("linked", || engine.plus_status().linked);
 }
 
@@ -421,7 +421,7 @@ fn injected_and_replayed_return_codes_cannot_spoil_a_sign_in() {
     let seen = Seen::default();
     engine.set_plus_listener(Box::new(seen.clone()));
     engine.plus_open(standin.url()).unwrap();
-    let link = engine.plus_link_start().unwrap();
+    let link = engine.plus_link_start(None).unwrap();
     // A returned code travels exactly as Plus writes it.
     let bad = engine.plus_link_returned("bcdf-ghjk".into()).unwrap_err();
     assert_eq!(plus_error(&bad), "bad_code");
@@ -465,7 +465,7 @@ fn injected_and_replayed_return_codes_cannot_spoil_a_sign_in() {
     // Over the cap even the right code counts only when pasted.
     let over = engine.plus_link_returned(right.clone()).unwrap_err();
     assert_eq!(plus_error(&over), "code_dropped");
-    engine.plus_link_code(right.clone()).unwrap();
+    engine.plus_link_code(right.clone(), None).unwrap();
     wait_for("linked", || engine.plus_status().linked);
 
     // Replayed after the sign-in: nothing is pending, nothing changes.
@@ -514,7 +514,7 @@ fn each_plus_url_keeps_its_own_key_and_account_state() {
 
     let status = engine.plus_open(b.url()).unwrap();
     assert!(!status.linked);
-    engine.plus_link_start().unwrap();
+    engine.plus_link_start(None).unwrap();
     let folders = url_folders(&dir);
     assert_eq!(folders.len(), 2);
     let b_dir = folders.iter().find(|f| **f != a_dir).unwrap();
@@ -723,7 +723,7 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
     let seen = Seen::default();
     engine.set_plus_listener(Box::new(seen.clone()));
     engine.plus_open(a.url()).unwrap();
-    let link = engine.plus_link_start().unwrap();
+    let link = engine.plus_link_start(None).unwrap();
     engine.plus_open(b.url()).unwrap();
     assert_eq!(engine.plus_status().url.as_deref(), Some(b.url().as_str()));
 
@@ -762,10 +762,49 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
     wait_for("approved event", || approved() >= 1);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(approved(), 1);
+    // A call that still means B (read before the switch) fails instead of
+    // acting on A.
+    let start = engine.plus_link_start(Some(b.url())).unwrap_err();
+    assert_eq!(plus_error(&start), "plus_switched");
+    let unlink = engine.plus_unlink(Some(b.url())).unwrap_err();
+    assert_eq!(plus_error(&unlink), "plus_switched");
+    assert!(engine.plus_status().linked, "A stays linked");
     // Every URL's folder names its URL.
     for folder in url_folders(&dir) {
         assert!(folder.join("url").is_file(), "{folder:?}");
     }
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sign-in that expired waits for nothing: a code the browser brings back
+/// later doesn't switch to its Plus URL.
+#[test]
+fn an_expired_sign_in_does_not_take_a_returned_code() {
+    let a = PlusStandIn::start();
+    a.set_browser_returns(false);
+    let b = PlusStandIn::start();
+    let dir = sandbox("expired");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(a.url()).unwrap();
+    let link = engine.plus_link_start(None).unwrap();
+    engine.plus_open(b.url()).unwrap();
+    assert!(a.approve(link.browser_url.as_deref().unwrap()).is_some());
+    let code = a.handoff_code(&link.user_code).unwrap();
+    // A's sign-in runs out (its folder's state says so).
+    let folder = url_folders(&dir)
+        .into_iter()
+        .find(|f| std::fs::read_to_string(f.join("url")).ok().as_deref() == Some(a.url().as_str()))
+        .unwrap();
+    let path = folder.join("plus.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["link"]["expires_at"] = 1.into();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let err = engine.plus_link_returned(code).unwrap_err();
+    assert_eq!(plus_error(&err), "no_link");
+    assert_eq!(engine.plus_status().url.as_deref(), Some(b.url().as_str()));
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }

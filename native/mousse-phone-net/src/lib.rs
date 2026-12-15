@@ -838,14 +838,18 @@ impl PhoneNetEngine {
     /// browser comes back to `com.ryspa.mousse:/plus/return?code=…`, whose
     /// code goes to [`Self::plus_link_returned`]. The result arrives as a
     /// `link` Plus event.
-    pub fn plus_link_start(&self) -> Result<PlusLinkStart, EngineError> {
-        Ok(self.plus.link_start()?)
+    ///
+    /// `url` (here and on the code, cancel and unlink calls): the Plus URL
+    /// the app means; when a returned code switched URLs since, the call
+    /// fails as `plus_switched` instead of acting on another one.
+    pub fn plus_link_start(&self, url: Option<String>) -> Result<PlusLinkStart, EngineError> {
+        Ok(self.plus.link_start(url.as_deref())?)
     }
 
     /// A handoff code pasted from the page's **Show code** (either case,
     /// with or without the hyphen). It goes out first.
-    pub fn plus_link_code(&self, code: String) -> Result<(), EngineError> {
-        Ok(self.plus.link_code(&code)?)
+    pub fn plus_link_code(&self, code: String, url: Option<String>) -> Result<(), EngineError> {
+        Ok(self.plus.link_code(&code, url.as_deref())?)
     }
 
     /// The handoff code the return link brought back, exactly as it
@@ -859,13 +863,13 @@ impl PhoneNetEngine {
     }
 
     /// Stop waiting for a sign-in and forget it.
-    pub fn plus_link_cancel(&self) -> Result<(), EngineError> {
-        Ok(self.plus.link_cancel()?)
+    pub fn plus_link_cancel(&self, url: Option<String>) -> Result<(), EngineError> {
+        Ok(self.plus.link_cancel(url.as_deref())?)
     }
 
     /// Unlink this phone from its Plus account (Plus stops serving it).
-    pub fn plus_unlink(&self) -> Result<(), EngineError> {
-        Ok(self.plus.unlink()?)
+    pub fn plus_unlink(&self, url: Option<String>) -> Result<(), EngineError> {
+        Ok(self.plus.unlink(url.as_deref())?)
     }
 
     /// Account trust: this phone's view of its Plus account.

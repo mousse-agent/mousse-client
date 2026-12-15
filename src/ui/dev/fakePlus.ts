@@ -50,6 +50,10 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
     fetchedAt: linked ? Math.floor(Date.now() / 1000) : 0,
   })
   const emit = (event: PlusChangedEvent) => { for (const listener of [...changed]) listener(event) }
+  // A call naming a Plus URL other than the open one fails, as the engine's does after a switch.
+  const meant = (target?: string) => {
+    if (target && url && target !== url) throw failure('plus_switched', 'Mousse Plus switched to another address')
+  }
 
   const fake: FakePlus = {
     calls,
@@ -61,8 +65,9 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
     async status() {
       return status()
     },
-    async linkStart() {
+    async linkStart(target) {
       calls.push('linkStart')
+      meant(target)
       if (options.offline) throw failure('unreachable', 'Plus did not answer')
       link = {
         userCode: 'BCDF-GHJK',
@@ -76,19 +81,22 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       }
       return link
     },
-    async linkCode(code) {
+    async linkCode(code, target) {
       calls.push(`linkCode ${code}`)
+      meant(target)
       if (!link) throw failure('no_link', 'No sign-in is waiting')
       if (code.replace(/-/g, '').length < 8) throw failure('bad_code', 'Not a code')
       setTimeout(() => fake.finish('approved'), 0)
     },
-    async linkCancel() {
+    async linkCancel(target) {
       calls.push('linkCancel')
+      meant(target)
       clearTimeout(timer)
       link = undefined
     },
-    async unlink() {
+    async unlink(target) {
       calls.push('unlink')
+      meant(target)
       linked = false
       emit({ kind: 'link', state: 'unlinked' })
     },
