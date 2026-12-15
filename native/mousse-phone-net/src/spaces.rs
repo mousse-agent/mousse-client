@@ -207,3 +207,6 @@ impl PhoneSpacesProfile {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
