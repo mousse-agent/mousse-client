@@ -1,0 +1,134 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { AccountComputerList, AccountConnectScreen } from '../../src/ui/screens/AccountComputersScreen'
+import { createFakeAccounts, DEMO_ACCOUNT_DEVICES } from '../../src/ui/dev/fakeAccounts'
+import { createFakePlus } from '../../src/ui/dev/fakePlus'
+import { installMatchMedia, renderApp } from './helpers'
+
+beforeEach(() => installMatchMedia())
+
+const MAC = DEMO_ACCOUNT_DEVICES[0].identity
+
+function connectScreen(accounts = createFakeAccounts()) {
+  const onDone = vi.fn()
+  const onBack = vi.fn()
+  render(<AccountConnectScreen accounts={accounts} identity={MAC} name="Mac" onDone={onDone} onBack={onBack} />)
+  return { accounts, onDone, onBack }
+}
+
+describe('Your computers', () => {
+  it('lists the account’s computers with Connect, and the way to pair instead', async () => {
+    const onConnect = vi.fn()
+    const onPair = vi.fn()
+    render(<AccountComputerList accounts={createFakeAccounts()} email="alex@example.com" onConnect={onConnect} onPair={onPair} />)
+    expect(await screen.findByText('Mac')).toBeTruthy()
+    expect(screen.getByText('macOS arm64')).toBeTruthy()
+    expect(screen.getByText('Linux computer')).toBeTruthy()
+    expect(screen.getByText('alex@example.com')).toBeTruthy()
+    expect(screen.getByText(/you’ll need to approve this phone on your computer/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect to Mac' }))
+    expect(onConnect).toHaveBeenCalledWith(MAC, 'Mac')
+    fireEvent.click(screen.getByRole('button', { name: 'Pair with a code instead' }))
+    expect(onPair).toHaveBeenCalled()
+  })
+
+  it('says where to sign in when the account has no computers, and refreshes', async () => {
+    const accounts = createFakeAccounts({ devices: [] })
+    render(<AccountComputerList accounts={accounts} onConnect={vi.fn()} />)
+    expect(await screen.findByText('No computers yet.')).toBeTruthy()
+    expect(screen.getByText('Sign in on your computer in Mousse → Settings → Devices.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(accounts.calls).toContain('refresh'))
+  })
+
+  it('shows a computer already connected without Connect', async () => {
+    const accounts = createFakeAccounts()
+    await accounts.connect(MAC, 'Mac')
+    accounts.answer(MAC, 'allow')
+    render(<AccountComputerList accounts={accounts} onConnect={vi.fn()} />)
+    expect(await screen.findByText('macOS arm64 · Connected')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Connect to Mac' })).toBeNull()
+  })
+})
+
+describe('Connecting to an account computer', () => {
+  it('waits for Allow with this phone’s ID to compare, then says it is connected', async () => {
+    const { accounts, onDone } = connectScreen()
+    expect(screen.getByText('Connecting to Mac…')).toBeTruthy()
+    expect(await screen.findByText('Waiting for Mac to allow this phone')).toBeTruthy()
+    expect(screen.getByTestId('account-short-id').textContent).toContain('3f9a 0c7e 12b4 5d68')
+    expect(screen.getByText('Choose Allow on Mac only if it shows this ID.')).toBeTruthy()
+    expect(accounts.calls).toEqual([`connect ${MAC}`])
+    act(() => accounts.answer(MAC, 'allow'))
+    expect(screen.getByText('You’re connected')).toBeTruthy()
+    expect(screen.getByText('You can now use Mac from this phone.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onDone).toHaveBeenCalled()
+  })
+
+  it('Cancel stops asking and goes back', async () => {
+    const { accounts, onBack } = connectScreen()
+    await screen.findByText('Waiting for Mac to allow this phone')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(onBack).toHaveBeenCalled())
+    expect(accounts.calls).toContain(`disconnect ${MAC}`)
+    expect(accounts.has(MAC)).toBe(false)
+  })
+
+  it('says a decline plainly, and can ask again or go back', async () => {
+    const { accounts, onBack } = connectScreen()
+    await screen.findByText('Waiting for Mac to allow this phone')
+    act(() => accounts.answer(MAC, 'decline'))
+    expect(screen.getByText('Request declined')).toBeTruthy()
+    expect(screen.getByText('Mac didn’t allow this phone.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }))
+    await waitFor(() => expect(accounts.calls.filter((c) => c.startsWith('connect'))).toHaveLength(2))
+    act(() => accounts.answer(MAC, 'decline'))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your computers' }))
+    await waitFor(() => expect(onBack).toHaveBeenCalled())
+  })
+
+  it('tells to open Mousse on a computer that can’t be reached', async () => {
+    connectScreen(createFakeAccounts({ offline: true }))
+    expect(await screen.findByText('Can’t reach Mac')).toBeTruthy()
+    expect(screen.getByText('Make sure Mousse is open on Mac and it’s online.')).toBeTruthy()
+  })
+
+  it('asks for an update when the computer is too old', async () => {
+    const accounts = createFakeAccounts()
+    const update = { ...accounts, status: (id: string) => (accounts.has(id) ? { identity: id, name: 'Mac', kind: 'offline' as const, reason: 'update_needed' as const } : undefined) }
+    connectScreen(update)
+    expect(await screen.findByText('Mac needs an update')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+  })
+
+  it('says why a connect could not start', async () => {
+    const accounts = createFakeAccounts()
+    const failing = { ...accounts, connect: async () => { throw new Error('This phone isn’t signed in to Mousse Plus.') } }
+    connectScreen(failing)
+    expect(await screen.findByText('Couldn’t connect to Mac')).toBeTruthy()
+    expect(screen.getByText('This phone isn’t signed in to Mousse Plus.')).toBeTruthy()
+  })
+})
+
+describe('the app signed in to Mousse Plus with nothing paired', () => {
+  it('shows Your computers on the home screen and connects one through to the computer', async () => {
+    const accounts = createFakeAccounts({ answerAfterMs: 50 })
+    renderApp({ plus: createFakePlus({ linked: true }), accounts })
+    expect(await screen.findByRole('heading', { name: 'Your computers' })).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect to Mac' }))
+    expect(await screen.findByText('Waiting for Mac to allow this phone')).toBeTruthy()
+    expect(await screen.findByText('You’re connected')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(screen.queryByText('You’re connected')).toBeNull())
+  })
+})
+
+describe('Settings › Account', () => {
+  it('opens Your computers', async () => {
+    renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), accounts: createFakeAccounts(), routes: [{ name: 'home' }, { name: 'settings' }] })
+    fireEvent.click(await screen.findByTestId('plus-computers'))
+    expect(await screen.findByText('Mac')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect to Linux computer' })).toBeTruthy()
+  })
+})

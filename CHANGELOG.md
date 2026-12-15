@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Connect to your Mousse Plus computers without pairing: tap Connect, then choose Allow on the computer.
 - Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
 - Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.
 - Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.

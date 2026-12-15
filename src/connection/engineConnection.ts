@@ -13,7 +13,14 @@ import type {
   PairingUpdateEvent,
 } from '../net/engine/contract'
 import { HeldThreads } from '../net/engine/heldThreads'
-import { pluginPlusApi, type PlusApi } from '../plus/plusApi'
+import { plusErrorCode, pluginPlusApi, type PlusApi } from '../plus/plusApi'
+import {
+  loadAccountComputers,
+  saveAccountComputers,
+  type AccountComputer,
+  type AccountComputerStorage,
+  type AccountComputersApi,
+} from './accountComputers'
 import type { SessionLink } from '../net/session'
 import { readBootCache, updateBootCache, type BootStorage } from './bootCache'
 import { RealComputerSession } from './computerSession'
@@ -41,7 +48,12 @@ export interface EngineConnectionDeps {
   threadCache?: ThreadCache | null
   /** Told when a computer is forgotten here, after the engine forgot it (its computer id pin goes too). */
   forgotten?: (identity: string) => void | Promise<void>
+  /** Where the connected account computers are kept; the webview's localStorage by default. */
+  accountStorage?: AccountComputerStorage
 }
+
+/** An account computer added again at start that the engine refuses for good: the phone is signed out. */
+const SIGNED_OUT_CODES = new Set(['not_linked', 'plus_off'])
 
 /** Saved threads live under one account key. */
 export const ENGINE_CACHE_ACCOUNT = 'engine'
@@ -81,6 +93,12 @@ export class EngineMousseConnection implements MousseConnection {
   private started?: Promise<void>
   /** Mousse Plus sign-in and status, through the same plugin (src/ui/hooks/plus.tsx). */
   readonly plus: PlusApi
+  /** The Plus account's computers, reached with no pairing (accountComputers.ts). */
+  readonly accounts: AccountComputersApi
+  private readonly accountStorage?: AccountComputerStorage
+  /** The account computers connected here, added to the engine again after each start. */
+  private accountComputers: AccountComputer[]
+  private readonly accountListeners = new Set<() => void>()
 
   constructor(deps: EngineConnectionDeps) {
     this.plugin = deps.plugin
@@ -91,6 +109,9 @@ export class EngineMousseConnection implements MousseConnection {
     this.forgotten = deps.forgotten
     this.now = deps.now ?? (() => Date.now())
     this.threads = deps.threadCache === null ? undefined : deps.threadCache ?? new ThreadCache(indexedDbThreadCacheBackend())
+    this.accountStorage = deps.accountStorage
+    this.accountComputers = loadAccountComputers(this.accountStorage)
+    this.accounts = this.accountApi()
     // Paint from the boot cache until the engine answers.
     for (const c of readBootCache(this.storage).computers) {
       this.computers.set(c.nodeId, { identity: c.nodeId, name: c.name, kind: 'offline' })
@@ -112,6 +133,18 @@ export class EngineMousseConnection implements MousseConnection {
         for (const listener of this.pairingListeners) listener(event)
         this.announcePaired()
       }))
+      // A build without account trust has nothing to tell.
+      await Promise.resolve()
+        .then(() => this.plugin.addListener('accountChanged', () => this.announceAccounts()))
+        .then((handle) => { if (handle) this.handles.push(handle) }, () => undefined)
+      // Signed out: the engine stops reaching the account's computers, and they are forgotten here too.
+      await Promise.resolve()
+        .then(() => this.plugin.addListener('plusChanged', (event) => {
+          if (event.kind === 'link' && event.state === 'unlinked') this.forgetAccountComputers()
+        }))
+        .then((handle) => { if (handle) this.handles.push(handle) }, () => undefined)
+      // Before the list is read: the engine lists account computers only once they are added again.
+      await this.readdAccountComputers()
       const listed = await this.plugin.listComputers()
       this.applyComputers(listed.revision, listed.computers, true)
     })
@@ -140,14 +173,86 @@ export class EngineMousseConnection implements MousseConnection {
       }
     }
     // The engine's own list is the truth: a computer no longer paired keeps nothing on the phone.
-    if (force && this.threads) void this.threads.retainComputers(ENGINE_CACHE_ACCOUNT, new Set(this.computers.keys()))
+    if (force && this.threads) {
+      const kept = new Set([...this.computers.keys(), ...this.accountComputers.map((c) => c.identity)])
+      void this.threads.retainComputers(ENGINE_CACHE_ACCOUNT, kept)
+    }
     updateBootCache((cache) => {
       const threads: typeof cache.threads = {}
       for (const id of this.computers.keys()) if (cache.threads[id]) threads[id] = cache.threads[id]
       return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected' })), threads }
     }, this.storage)
     for (const listener of this.computerListeners) listener()
+    this.announceAccounts()
     this.announcePaired()
+  }
+
+  // --- Account computers ---
+
+  private announceAccounts(): void {
+    for (const listener of [...this.accountListeners]) listener()
+  }
+
+  private saveAccounts(next: AccountComputer[]): void {
+    this.accountComputers = next
+    saveAccountComputers(next, this.accountStorage)
+  }
+
+  private forgetAccountComputers(): void {
+    const gone = this.accountComputers
+    if (!gone.length) return
+    this.saveAccounts([])
+    for (const computer of gone) this.dropSession(computer.identity)
+    this.announceAccounts()
+  }
+
+  /** The saved account computers go to the engine again; one it refuses as signed out is forgotten. */
+  private async readdAccountComputers(): Promise<void> {
+    if (!this.plugin.accountConnect) return
+    for (const computer of [...this.accountComputers]) {
+      try {
+        await this.plugin.accountConnect({ identity: computer.identity, name: computer.name })
+      } catch (cause) {
+        const code = plusErrorCode(cause)
+        if (code && SIGNED_OUT_CODES.has(code)) this.saveAccounts(this.accountComputers.filter((c) => c.identity !== computer.identity))
+      }
+    }
+  }
+
+  private accountApi(): AccountComputersApi {
+    const need = <K extends 'accountConnect' | 'accountDisconnect' | 'accountShortId' | 'accountDevices' | 'accountRefresh'>(name: K) => {
+      const method = this.plugin[name]
+      if (typeof method !== 'function') throw Object.assign(new Error('Your account’s computers aren’t in this version of the app.'), { code: 'UNIMPLEMENTED' })
+      return method.bind(this.plugin) as NonNullable<MousseNetPluginInterface[K]>
+    }
+    return {
+      devices: async () => (await need('accountDevices')()).devices.filter((d) => d.kind === 'computer'),
+      refresh: async () => { await need('accountRefresh')() },
+      shortId: async () => (await need('accountShortId')()).shortId,
+      connect: async (identity, name) => {
+        await need('accountConnect')({ identity, name })
+        this.dropSession(identity)
+        this.saveAccounts([...this.accountComputers.filter((c) => c.identity !== identity), { identity, name }])
+        this.announceAccounts()
+      },
+      disconnect: async (identity) => {
+        await need('accountDisconnect')({ identity })
+        this.saveAccounts(this.accountComputers.filter((c) => c.identity !== identity))
+        this.dropSession(identity)
+        this.announceAccounts()
+      },
+      status: (identity) => this.computers.get(identity),
+      has: (identity) => this.accountComputers.some((c) => c.identity === identity),
+      onChange: (listener) => {
+        this.accountListeners.add(listener)
+        return () => { this.accountListeners.delete(listener) }
+      },
+    }
+  }
+
+  /** Whether `identity` is reached through the Plus account rather than a pairing. */
+  isAccountComputer(identity: string): boolean {
+    return this.accounts.has(identity)
   }
 
   private dropSession(identity: string) {
@@ -318,7 +423,9 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   async forgetComputer(identity: string): Promise<void> {
-    await this.plugin.forgetComputer({ identity })
+    // An account computer has no pairing to forget: the engine stops reaching it.
+    if (this.isAccountComputer(identity)) await this.accounts.disconnect(identity)
+    else await this.plugin.forgetComputer({ identity })
     try {
       await this.forgotten?.(identity)
     } catch {

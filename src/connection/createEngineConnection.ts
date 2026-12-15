@@ -155,7 +155,8 @@ export async function createNativeEngineConnection(
     const activePipe = await ensurePipe()
     const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
     const client = new EngineClient(conn)
-    const answer = await client.hello(deviceName, undefined, about, proof)
+    // An account computer's hello is plain: the computer proof rides a pairing's enrollment.
+    const answer = await client.hello(deviceName, undefined, about, connection.isAccountComputer(identity) ? undefined : proof)
     return new RoutedSessionLink(client, { held, ...(answer.computer ? { computer: answer.computer } : {}) })
   }
 

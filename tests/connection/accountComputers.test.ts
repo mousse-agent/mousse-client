@@ -1,0 +1,155 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  ACCOUNT_COMPUTERS_KEY,
+  accountComputerName,
+  accountConnectState,
+  groupedShortId,
+  loadAccountComputers,
+  saveAccountComputers,
+} from '../../src/connection/accountComputers'
+import { EngineMousseConnection } from '../../src/connection/engineConnection'
+import type { EngineComputerStatus, MousseNetPluginInterface, PlusChangedEvent } from '../../src/net/engine/contract'
+import type { SessionLink } from '../../src/net/session'
+
+vi.mock('../../src/ui/share/shareShortcuts', async (original) => ({
+  ...(await original<typeof import('../../src/ui/share/shareShortcuts')>()),
+  forgetShareComputer: async () => undefined,
+}))
+
+function memoryStorage() {
+  const data = new Map<string, string>()
+  return { data, getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v), removeItem: (k: string) => void data.delete(k) }
+}
+
+const DESK = '04aabbcc'
+
+describe('account computers', () => {
+  it('reads each engine status as a step of connecting', () => {
+    expect(accountConnectState(undefined)).toBe('connecting')
+    expect(accountConnectState({ kind: 'connecting' })).toBe('connecting')
+    expect(accountConnectState({ kind: 'connected' })).toBe('connected')
+    expect(accountConnectState({ kind: 'offline', reason: 'awaiting_approval' })).toBe('waiting')
+    expect(accountConnectState({ kind: 'offline', reason: 'access_denied' })).toBe('declined')
+    expect(accountConnectState({ kind: 'offline', reason: 'update_needed' })).toBe('update')
+    expect(accountConnectState({ kind: 'offline' })).toBe('offline')
+    expect(accountConnectState({ kind: 'removed' })).toBe('declined')
+  })
+
+  it('names a computer from its platform and groups the short ID for reading', () => {
+    expect(accountComputerName({ platform: 'macOS arm64' })).toBe('Mac')
+    expect(accountComputerName({ platform: 'Windows x86_64' })).toBe('Windows PC')
+    expect(accountComputerName({ platform: 'Linux x86_64' })).toBe('Linux computer')
+    expect(accountComputerName({ platform: '' })).toBe('Computer')
+    expect(groupedShortId('3f9a0c7e12b45d68')).toBe('3f9a 0c7e 12b4 5d68')
+  })
+
+  it('keeps the connected computers, and reads anything broken as none', () => {
+    const storage = memoryStorage()
+    saveAccountComputers([{ identity: DESK, name: 'Mac' }], storage)
+    expect(loadAccountComputers(storage)).toEqual([{ identity: DESK, name: 'Mac' }])
+    storage.setItem(ACCOUNT_COMPUTERS_KEY, '{nope')
+    expect(loadAccountComputers(storage)).toEqual([])
+    storage.setItem(ACCOUNT_COMPUTERS_KEY, JSON.stringify([{ identity: 'not hex', name: 'x' }, { identity: DESK }]))
+    expect(loadAccountComputers(storage)).toEqual([])
+    saveAccountComputers([], storage)
+    expect(storage.data.has(ACCOUNT_COMPUTERS_KEY)).toBe(false)
+  })
+})
+
+function plugin(options: { connectFails?: string } = {}) {
+  const order: string[] = []
+  let computers: EngineComputerStatus[] = []
+  const plus = new Set<(e: PlusChangedEvent) => void>()
+  const p = {
+    start: vi.fn(async () => ({ protocol: '1.4', minor: 4, bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } })),
+    stop: vi.fn(async () => undefined),
+    listComputers: vi.fn(async () => { order.push('list'); return { revision: 1, computers } }),
+    forgetComputer: vi.fn(async () => { order.push('forget') }),
+    accountConnect: vi.fn(async ({ identity, name }: { identity: string; name: string }) => {
+      order.push(`connect ${identity}`)
+      if (options.connectFails) throw Object.assign(new Error('signed out'), { code: options.connectFails })
+      computers = [...computers.filter((c) => c.identity !== identity), { identity, name, kind: 'offline', reason: 'awaiting_approval' }]
+    }),
+    accountDisconnect: vi.fn(async ({ identity }: { identity: string }) => {
+      order.push(`disconnect ${identity}`)
+      computers = computers.filter((c) => c.identity !== identity)
+    }),
+    accountShortId: vi.fn(async () => ({ shortId: '3f9a0c7e12b45d68' })),
+    accountDevices: vi.fn(async () => ({ devices: [
+      { identity: DESK, endpoint: 'e', kind: 'computer' as const, platform: 'macOS arm64' },
+      { identity: '04ff', endpoint: 'f', kind: 'client' as const, platform: 'Android arm64' },
+    ] })),
+    accountRefresh: vi.fn(async () => undefined),
+    addListener: vi.fn(async (name: string, listener: (e: never) => void) => {
+      if (name === 'plusChanged') plus.add(listener as (e: PlusChangedEvent) => void)
+      return { remove: async () => undefined }
+    }),
+  }
+  return { plugin: p as unknown as MousseNetPluginInterface & typeof p, order, unlinked: () => { for (const l of plus) l({ kind: 'link', state: 'unlinked' }) } }
+}
+
+function connection(p: MousseNetPluginInterface, storage = memoryStorage()) {
+  return new EngineMousseConnection({ plugin: p, openSessionLink: async () => ({}) as SessionLink, bootStorage: memoryStorage(), threadCache: null, accountStorage: storage })
+}
+
+describe('EngineMousseConnection account computers', () => {
+  it('connects with no pairing, keeps the computer, and adds it again before the next start lists computers', async () => {
+    const storage = memoryStorage()
+    const first = plugin()
+    const conn = connection(first.plugin, storage)
+    await conn.start()
+    expect(await conn.accounts.devices()).toEqual([expect.objectContaining({ identity: DESK, kind: 'computer' })])
+    expect(await conn.accounts.shortId()).toBe('3f9a0c7e12b45d68')
+    const changed = vi.fn()
+    conn.accounts.onChange(changed)
+    await conn.accounts.connect(DESK, 'Mac')
+    expect(conn.accounts.has(DESK)).toBe(true)
+    expect(conn.isAccountComputer(DESK)).toBe(true)
+    expect(changed).toHaveBeenCalled()
+
+    const second = plugin()
+    const again = connection(second.plugin, storage)
+    await again.start()
+    expect(second.order).toEqual([`connect ${DESK}`, 'list'])
+    expect(again.accounts.status(DESK)).toEqual({ identity: DESK, name: 'Mac', kind: 'offline', reason: 'awaiting_approval' })
+  })
+
+  it('forgets an account computer by disconnecting it, not as a pairing', async () => {
+    const { plugin: p, order } = plugin()
+    const conn = connection(p)
+    await conn.start()
+    await conn.accounts.connect(DESK, 'Mac')
+    await conn.forgetComputer(DESK)
+    expect(order).toContain(`disconnect ${DESK}`)
+    expect(order).not.toContain('forget')
+    expect(conn.accounts.has(DESK)).toBe(false)
+  })
+
+  it('drops a kept computer the engine refuses at start because the phone is signed out', async () => {
+    const storage = memoryStorage()
+    saveAccountComputers([{ identity: DESK, name: 'Mac' }], storage)
+    const conn = connection(plugin({ connectFails: 'not_linked' }).plugin, storage)
+    await conn.start()
+    expect(conn.accounts.has(DESK)).toBe(false)
+    expect(loadAccountComputers(storage)).toEqual([])
+  })
+
+  it('keeps a computer the engine could not take for another reason', async () => {
+    const storage = memoryStorage()
+    saveAccountComputers([{ identity: DESK, name: 'Mac' }], storage)
+    const conn = connection(plugin({ connectFails: 'unreachable' }).plugin, storage)
+    await conn.start()
+    expect(conn.accounts.has(DESK)).toBe(true)
+  })
+
+  it('forgets the account computers when the phone signs out', async () => {
+    const storage = memoryStorage()
+    const { plugin: p, unlinked } = plugin()
+    const conn = connection(p, storage)
+    await conn.start()
+    await conn.accounts.connect(DESK, 'Mac')
+    unlinked()
+    expect(conn.accounts.has(DESK)).toBe(false)
+    expect(loadAccountComputers(storage)).toEqual([])
+  })
+})

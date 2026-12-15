@@ -14,10 +14,11 @@ import type { PlusApi } from './plus/plusApi'
 
 async function loadConnection(): Promise<{ connection: MousseConnection; routes?: Route[]; plus?: PlusApi }> {
   if (import.meta.env.VITE_FAKE_CONNECTION === '1') {
-    const [{ createFakeConnection }, { demoRoutesFromQuery }, { fakePlusFromQuery }] = await Promise.all([import('./ui/dev/fakeConnection'), import('./ui/dev/demoRoutes'), import('./ui/dev/fakePlus')])
+    const [{ createFakeConnection }, { demoRoutesFromQuery }, { fakePlusFromQuery }, { fakeAccountsFromQuery }] = await Promise.all([import('./ui/dev/fakeConnection'), import('./ui/dev/demoRoutes'), import('./ui/dev/fakePlus'), import('./ui/dev/fakeAccounts')])
+    const accounts = fakeAccountsFromQuery(location.search)
     if (new URLSearchParams(location.search).has('secretShots')) (await import('./ui/lib/privateScreen')).allowScreenshotsForDemo()
     return {
-      connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn'), uploadMs: Number(new URLSearchParams(location.search).get('uploadMs')) || 0, usageDemo: new URLSearchParams(location.search).has('usageDemo') }),
+      connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn'), uploadMs: Number(new URLSearchParams(location.search).get('uploadMs')) || 0, usageDemo: new URLSearchParams(location.search).has('usageDemo'), ...(accounts ? { accounts } : {}) }),
       routes: demoRoutesFromQuery(location.search),
       plus: fakePlusFromQuery(location.search),
     }
