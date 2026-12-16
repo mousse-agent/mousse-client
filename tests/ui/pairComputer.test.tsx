@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { PairComputerScreen, typedIpCode } from '../../src/ui/screens/PairComputerScreen'
-import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
+import { ConnectionSpeedScreen, connectionLines, perfReport } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
 import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
@@ -195,6 +195,28 @@ describe('ConnectionSpeedScreen', () => {
     expect(text).toContain('Direct: the relay relay answered first.')
     expect(text).toContain('dial relay failed')
     expect(text).not.toMatch(/203\.0\.113\.5|relay-eu1|:443|:8443/)
+  })
+
+  it('copies session.open with its stages, so time spent in the background reads apart from the hello', async () => {
+    const { plugin } = fakePlugin([{ identity: 'id-studio', name: 'Studio', kind: 'connected' }])
+    const conn = new EngineMousseConnection({
+      plugin,
+      bootStorage: memoryStorage(),
+      threadCache: null,
+      openSessionLink: async (_identity, _held, note) => {
+        note?.('pipe', 2)
+        note?.('link', 5_120)
+        note?.('tries', 1)
+        note?.('hello', 95)
+        note?.('away', 5_000)
+        throw new Error('stop here')
+      },
+    })
+    await conn.start()
+    await expect(conn.openComputer('id-studio')).rejects.toThrow('stop here')
+    const [open] = conn.jsPerfSpans().filter((span) => span.name === 'session.open')
+    expect(open!.stages).toEqual({ pipe: 2, link: 5_120, tries: 1, hello: 95, away: 5_000 })
+    expect(perfReport([], [{ ...open!, durationMs: 5_217 }])).toBe('js session.open id-studio 5217ms pipe=2ms link=5120ms tries=1 hello=95ms away=5000ms error=stop here')
   })
 
   it('names a punched path as direct QUIC', () => {

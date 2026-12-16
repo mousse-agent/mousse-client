@@ -20,11 +20,17 @@ import {
   type PipeSocketFactory,
 } from '../net/engine'
 import { appComputerIdentity, appComputerPins, phoneProofPort } from './computerProofPort'
-import { EngineMousseConnection } from './engineConnection'
+import { EngineMousseConnection, type SpanNote } from './engineConnection'
 import { unreachable, type MousseConnection } from './types'
 
 // The engine's connect attempt is bounded at 10 s (OPEN_WITHIN): never give up inside one.
 const CONNECT_WAIT_MS = 10_000
+/**
+ * The most hellos one open says. A hello is said again when the app went to the background during it or its link
+ * dropped under it: the engine then has (or is making) a fresh connection, so the open need not wait out the hello's
+ * 10 s deadline or the screen's next reconnect.
+ */
+export const HELLO_TRIES = 3
 
 /**
  * Whether the app is on screen. A wait for a computer runs its clock only while it is: in the background Android
@@ -118,6 +124,100 @@ export function waitForPeerConnection(
   })
 }
 
+export interface OpenOverLinkOptions<T> {
+  pipe: LoopbackPipeClient
+  identity: string
+  gate: ForegroundGate
+  connectWaitMs: number
+  /** Says hello on `conn` and resolves with the session's start. */
+  hello: (conn: EngineConnection) => Promise<T>
+  note?: SpanNote
+  now?: () => number
+}
+
+/**
+ * Waits for the engine's connection to `identity`, then says hello on it. The hello is said again, at once and on the
+ * connection the engine has by then, up to `HELLO_TRIES` times in all, when:
+ * - the app went to the background while it ran: on return it is dropped, since its request or answer may have been
+ *   lost with a path Android paused, and waiting would only run out its 10 s deadline;
+ * - it failed while the app was away, or because the link dropped (`peer_offline`, as after a return finds a stale
+ *   connection and the engine replaces it).
+ * A refusal, a removal or a deadline run out on screen ends the open as before.
+ */
+export async function openOverLink<T>(options: OpenOverLinkOptions<T>): Promise<T> {
+  const { pipe, identity, gate, connectWaitMs, hello, note = () => undefined, now = () => Date.now() } = options
+  // Time spent in the background during the open, so a slow open can be told from one that waited for the app.
+  let awaySince = gate.active ? undefined : now()
+  const offAway = gate.onChange((active) => {
+    if (!active) awaySince ??= now()
+    else if (awaySince !== undefined) {
+      note('away', now() - awaySince)
+      awaySince = undefined
+    }
+  })
+  const timed = async <R>(stage: 'link' | 'hello', work: () => Promise<R>): Promise<R> => {
+    const startedAt = now()
+    try {
+      return await work()
+    } finally {
+      note(stage, now() - startedAt)
+    }
+  }
+  try {
+    for (let tries = 1; ; tries++) {
+      const conn = await timed('link', () => waitForPeerConnection(pipe, identity, connectWaitMs, gate))
+      note('tries', 1)
+      const outcome = await timed('hello', () => helloOnScreen(conn, gate, hello))
+      if (outcome.ok) return outcome.value
+      // A closed engine socket fails at once, as before: the screen's reconnect opens a new one.
+      if (!outcome.again || tries >= HELLO_TRIES || !pipe.isOpen()) throw outcome.error
+      // The next hello gets a fresh view of the engine's connection, not one a stuck stream may still hold.
+      if (conn.isOpen()) conn.close('hello_again')
+      // Said again on screen only: one said in the background could be cut off the same way.
+      if (!gate.active) await new Promise<void>((resolve) => {
+        const off = gate.onChange((active) => {
+          if (!active) return
+          off()
+          resolve()
+        })
+      })
+    }
+  } finally {
+    offAway()
+    if (awaySince !== undefined) note('away', now() - awaySince)
+  }
+}
+
+type HelloOutcome<T> = { ok: true; value: T } | { ok: false; error: unknown; again: boolean }
+
+/** Runs one hello on `conn`, ending it early on a return to the foreground when the app left while it ran. */
+function helloOnScreen<T>(conn: EngineConnection, gate: ForegroundGate, hello: (conn: EngineConnection) => Promise<T>): Promise<HelloOutcome<T>> {
+  return new Promise((resolve) => {
+    let away = !gate.active
+    let settled = false
+    const settle = (outcome: HelloOutcome<T>): void => {
+      if (settled) return
+      settled = true
+      offGate()
+      resolve(outcome)
+    }
+    const offGate = gate.onChange((active) => {
+      if (!active) {
+        away = true
+        return
+      }
+      if (!away) return
+      // Ends this app's use of the connection (its hello stream is reset); the engine keeps the connection itself.
+      conn.close('hello_again')
+      settle({ ok: false, error: new NetError('peer_offline', 'The hello was cut off by the app leaving.'), again: true })
+    })
+    hello(conn).then(
+      (value) => settle({ ok: true, value }),
+      (error: unknown) => settle({ ok: false, error, again: away || (error instanceof NetError && error.code === 'peer_offline') }),
+    )
+  })
+}
+
 /**
  * The proof port for a computer reached through the Plus account: the computer proof rides a pairing's enrollment, so
  * with no pairing (`proofContext` refuses it) the hello is plain. The same computer paired too still proves.
@@ -168,12 +268,23 @@ export async function createNativeEngineConnection(
     return pipeConnecting
   }
 
-  const openSessionLink = async (identity: string, held: HeldThreads): Promise<SessionLink> => {
+  const openSessionLink = async (identity: string, held: HeldThreads, note?: SpanNote): Promise<SessionLink> => {
+    const pipeStarted = Date.now()
     const activePipe = await ensurePipe()
-    const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
-    const client = new EngineClient(conn)
-    const answer = await client.hello(deviceName, undefined, about, connection.isAccountComputer(identity) ? withoutPairing(proof) : proof)
-    return new RoutedSessionLink(client, { held, ...(answer.computer ? { computer: answer.computer } : {}) })
+    note?.('pipe', Date.now() - pipeStarted)
+    const helloProof = connection.isAccountComputer(identity) ? withoutPairing(proof) : proof
+    return openOverLink({
+      pipe: activePipe,
+      identity,
+      gate,
+      connectWaitMs,
+      ...(note ? { note } : {}),
+      hello: async (conn) => {
+        const client = new EngineClient(conn)
+        const answer = await client.hello(deviceName, undefined, about, helloProof)
+        return new RoutedSessionLink(client, { held, ...(answer.computer ? { computer: answer.computer } : {}) })
+      },
+    })
   }
 
   const connection = new EngineMousseConnection({
