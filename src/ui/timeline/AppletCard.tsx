@@ -198,6 +198,9 @@ function AppletFrame({ applet, source, generation, sized, onError, onRequest }: 
       if (!message) return
       switch (message.type) {
         case 'resize': {
+          // Full screen the page fills the view (its body is at least the frame's height), so what it reports there
+          // is the view's height, not its own: only the card in the chat keeps a height.
+          if (!sized) return
           const next = clampHeight(message.height)
           remember(heights, key, next)
           clearTimeout(resize)
@@ -232,7 +235,7 @@ function AppletFrame({ applet, source, generation, sized, onError, onRequest }: 
       clearInterval(reset)
       clearTimeout(resize)
     }
-  }, [html, key])
+  }, [html, key, sized])
 
   return (
     <iframe

@@ -154,6 +154,19 @@ describe('in-response applets', () => {
     expect(card.querySelector('iframe')!.style.height).toBe('260px')
   })
 
+  it('keeps the card its own height after a visit full screen, where the page fills the view', () => {
+    render(<Timeline items={[reply('a8')]} display={idle} active={false} />)
+    const card = screen.getByRole('region', { name: 'Applet: Budget' })
+    post(card.querySelector('iframe')!, 'resize', 260)
+    expect(card.querySelector('iframe')!.style.height).toBe('260px')
+    fireEvent.click(screen.getByRole('button', { name: 'Budget' }))
+    const view = screen.getByRole('dialog', { name: 'Budget' })
+    // Full screen the page reports the view's height.
+    post(view.querySelector('iframe')!, 'resize', 800)
+    fireEvent.click(screen.getByRole('button', { name: 'Close applet' }))
+    expect(card.querySelector('iframe')!.style.height).toBe('260px')
+  })
+
   it('waits for a tap if it was still starting when the app last closed, as a frozen app would leave it', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const first = render(<Timeline items={[reply('a7')]} display={idle} active={false} />)
