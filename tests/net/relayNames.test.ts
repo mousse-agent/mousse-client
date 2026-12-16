@@ -40,4 +40,16 @@ describe('relay names', () => {
       'lan 192.168.1.20:47100 stays',
     ].join('\n'))
   })
+
+  it('takes out a relay name written with its trailing dot', () => {
+    const reaches = [relay('relay-eu1.mousse.work:443'), relay('relay.example.net.:8443')]
+    expect(withoutRelayAddresses('dial relay-eu1.mousse.work.:443 then relay.example.net:8443 and relay.example.net.', reaches))
+      .toBe('dial Mousse relay then relay and relay')
+  })
+
+  it('leaves a longer IPv6 address that starts like the relay alone', () => {
+    const reaches = [relay('[2001:db8::5]:443'), { kind: 'network' as const, host: '[2001:db8::5:6]:47100', last: false }]
+    expect(withoutRelayAddresses('relay [2001:db8::5]:443 and 2001:db8::5; direct [2001:db8::5:6]:47100 and 2001:db8::5:6', reaches))
+      .toBe('relay relay and relay; direct [2001:db8::5:6]:47100 and 2001:db8::5:6')
+  })
 })

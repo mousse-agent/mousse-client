@@ -43,8 +43,14 @@ export function withoutRelayAddresses(text: string, reaches: readonly EngineReac
     const bare = bareHost(reach.host)
     if (bare.length < 2) continue
     const name = isMousseRelayHost(reach.host) ? 'Mousse relay' : 'relay'
-    // Whole addresses only (`10.0.0.2` leaves `10.0.0.25` alone), bracketed or not, with any port.
-    const address = new RegExp(`(?<![\\w.:-])(?:${escape(`[${bare}]`)}|${escape(bare)})(?::\\d{1,5})?(?![\\w.-])`, 'gi')
+    const host = escape(bare)
+    // Whole addresses only, with any port: `10.0.0.2` leaves `10.0.0.25` alone. An IPv6 address takes a port only
+    // after its closing bracket and never ends before another colon (`2001:db8::5` leaves `2001:db8::5:6` alone); a
+    // name may keep its trailing dot (`relay.example.net.:443`).
+    const pattern = bare.includes(':')
+      ? `(?<![\\w.:-])\\[${host}\\](?::\\d{1,5})?(?![\\w.-])|(?<![\\w.:[])${host}(?![\\w.:\\]])`
+      : `(?<![\\w.:-])${host}\\.?(?::\\d{1,5})?(?![\\w.-])`
+    const address = new RegExp(pattern, 'gi')
     out = out.replace(address, name)
   }
   return out
