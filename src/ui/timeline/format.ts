@@ -1,7 +1,7 @@
 // Pure helpers for the thread timeline. Labels, truncation and grouping follow the desktop's
 // agent-elements (mousse/src/renderer/chat/components/agent-elements): tool-registry.ts,
 // utils/format-tool.ts, utils/assistant-blocks.ts, turn-edit-summary.tsx and message-list.tsx.
-import type { ChatItem, ChatToolCall } from '../../connection/types'
+import type { ChatItem, ChatToolCall, TurnSetupStep } from '../../connection/types'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
 import { isNoticeText } from './mousseContent'
 import { isUsageLimitError } from '../lib/usageLimit'
@@ -1073,12 +1073,28 @@ function toolProgress(item: ChatItem): TurnProgress {
   return { kind: 'running-tool', label: `Running ${name}…`, detail, tool: tool.name }
 }
 
+/** The desktop's words for each step of a turn's setup (turn-progress.tsx `PREPARING`). */
+export const SETUP_LABELS: Record<TurnSetupStep, string> = {
+  check: 'Checking worktree…',
+  worktree: 'Creating worktree…',
+  restore: 'Restoring worktree…',
+  snapshot: 'Taking snapshot…',
+}
+
+/** A new thread's first turn before the agent starts: "Starting…", or what the computer's setup does. */
+export function startingLabel(setup: TurnSetupStep | undefined): string {
+  return setup ? SETUP_LABELS[setup] : 'Starting…'
+}
+
 /**
  * What a running turn does now, in a few words, for the line under its work. Null where something else already
- * says it: a question waiting, a compaction running, or a thought being written (its row is the live line).
+ * says it: a question waiting, a compaction running, or a thought being written (its row is the live line). A turn not
+ * started yet says what the computer's setup does once that takes a moment (`setup`, as the desktop); a new thread's
+ * first turn (`starting`) reads "Starting…" until then.
  */
-export function describeTurnProgress(replies: ChatItem[], phase: string | undefined, waiting: boolean): TurnProgress | null {
+export function describeTurnProgress(replies: ChatItem[], phase: string | undefined, waiting: boolean, start: { setup?: TurnSetupStep; starting?: boolean } = {}): TurnProgress | null {
   if (waiting || phase === 'awaiting_input') return null
+  if (!replies.length && (phase === undefined || phase === 'queued') && (start.setup || start.starting)) return { kind: 'starting', label: startingLabel(start.setup) }
   const last = replies[replies.length - 1]
   if (last?.kind === 'compaction' && last.status === 'streaming') return null
   // Subagents still starting have no row yet: the line stands for them until each has a name.
