@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your Mousse ID email is scrambled and blurred until you tap its eye, and hides again when you leave.
 - A message to a bot no longer stays on Sending… when the computer is slow to answer.
 - A new thread opens at once with your message, and says Starting… or Creating worktree… while it gets ready.
+- A reply's quote is one short line above your words. Tap it to go to that message, or see "Original not found".
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
 - A message you send in a thread shows at once, with Thinking under it, not under the reply before.

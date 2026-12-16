@@ -1,12 +1,14 @@
 /**
  * Reply pills, as the desktop's (`src/renderer/lib/composerQuotes.ts`): text selected in a conversation is replied
- * to with a quote in the composer. On send each quote becomes the quoted words in double quotes, alone in its
- * paragraph, so the agent (and the computer) gets plain message text, exactly as from the desktop. The sent bubble
- * shows those paragraphs as pills again, for quotes this phone replied with (`splitSentMessage`).
+ * to with a quote in the composer. On send each quote becomes a Markdown quote (every line starting with `>`), alone in
+ * its paragraph, so the agent (and the computer) gets plain message text, exactly as from the desktop. The sent bubble
+ * shows those paragraphs as quotes again (`splitSentMessage`), whichever app sent them; a message that opens with one
+ * shows it as a one-line reply chip above its words (`leadingReply`).
  *
  * The desktop puts its pills inline at the caret; the phone keeps them in a strip above the text box, in the order
  * they were added, and sends them before the typed words, which is what the desktop sends for pills added to an
- * empty composer.
+ * empty composer. Older phones sent each quote in double quotes instead: those still read as quotes when this phone
+ * sent them (its registry knows them).
  */
 
 const STORAGE_KEY = 'mousse.composerQuotes'
@@ -71,9 +73,19 @@ export function quoteTextOf(selected: string): string {
   return selected.replace(/\r\n?/g, '\n').replace(/\n{2,}/g, '\n').trim()
 }
 
-/** The message text the agent gets: each quote in double quotes, alone in its paragraph, then the typed words. */
+/** `text` as a Markdown quote: every line starts with `>`, a blank one with `>` alone (the desktop's `asBlockquote`). */
+function asBlockquote(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/^\s*\n|\s+$/g, '')
+    .split('\n')
+    .map((line) => (line.trim() ? `> ${line}` : '>'))
+    .join('\n')
+}
+
+/** The message text the agent gets: each quote as a Markdown quote, alone in its paragraph, then the typed words. */
 export function expandQuotes(quotes: readonly ComposerQuote[], typed: string): string {
-  const parts = quotes.map((quote) => `"${quote.text}"`)
+  const parts = quotes.map((quote) => asBlockquote(quote.text)).filter(Boolean)
   const words = typed.trim()
   if (words) parts.push(words)
   return parts.join('\n\n')
@@ -81,29 +93,56 @@ export function expandQuotes(quotes: readonly ComposerQuote[], typed: string): s
 
 export type SentSegment = { kind: 'text'; text: string } | { kind: 'quote'; text: string }
 
+interface QuoteSpan { index: number; end: number; text: string }
+
 /**
- * A sent message's text in parts: each paragraph that is a known quote in double quotes (as `expandQuotes` wrote it)
- * is a quote part, so the bubble can show it as a pill; the blank lines around it go. Words that only look like a
- * quote, but were never replied to here, stay text. The desktop's `splitSentQuotes`.
+ * Where `text` has quotes: each paragraph whose every line starts with `>` (as `expandQuotes` and the desktop write a
+ * quote), and each paragraph that is one of `legacy` in double quotes (as older phones wrote the quotes they replied
+ * with). Words that only look like a quote, but were never replied to here, stay text. In order, none overlapping.
  */
-export function splitSentQuotes(text: string, quotes: Iterable<string>): SentSegment[] {
-  const spans: Array<{ index: number; end: number; text: string }> = []
-  for (const quote of new Set(quotes)) {
-    if (!quote) continue
-    const wrapped = `"${quote}"`
-    for (let at = text.indexOf(wrapped); at >= 0; at = text.indexOf(wrapped, at + 1)) {
-      const end = at + wrapped.length
-      const startsParagraph = at === 0 || text.startsWith('\n\n', at - 2)
-      const endsParagraph = end === text.length || text.startsWith('\n\n', end)
-      if (startsParagraph && endsParagraph) spans.push({ index: at, end, text: quote })
+function quoteSpans(text: string, legacy: Iterable<string>): QuoteSpan[] {
+  const spans: QuoteSpan[] = []
+  const startsParagraph = (at: number) => at === 0 || text.startsWith('\n\n', at - 2)
+  const endsParagraph = (end: number) => end === text.length || text.startsWith('\n\n', end)
+  if (text.includes('>')) {
+    for (let start = 0; start < text.length; ) {
+      const found = text.indexOf('\n\n', start)
+      const end = found < 0 ? text.length : found
+      const lines = text.slice(start, end).split('\n')
+      if (lines.every((line) => line.startsWith('>'))) {
+        const quoted = lines.map((line) => line.slice(1).replace(/^ /, '')).join('\n').trim()
+        if (quoted) spans.push({ index: start, end, text: quoted })
+      }
+      start = end + 2
+      while (text[start] === '\n') start += 1
     }
   }
-  if (!spans.length) return [{ kind: 'text', text }]
+  if (text.includes('"')) {
+    for (const quote of new Set(legacy)) {
+      if (!quote) continue
+      const wrapped = `"${quote}"`
+      for (let at = text.indexOf(wrapped); at >= 0; at = text.indexOf(wrapped, at + 1)) {
+        const end = at + wrapped.length
+        if (startsParagraph(at) && endsParagraph(end)) spans.push({ index: at, end, text: quote })
+      }
+    }
+  }
   spans.sort((a, b) => a.index - b.index || b.end - a.end)
+  const kept: QuoteSpan[] = []
+  for (const span of spans) if (!kept.length || span.index >= kept[kept.length - 1]!.end) kept.push(span)
+  return kept
+}
+
+/**
+ * A sent message's text in parts: each quote paragraph (`quoteSpans`) is a quote part, so the bubble can show it as a
+ * pill; the blank lines around it go. The desktop's `splitSentQuotes`.
+ */
+export function splitSentQuotes(text: string, legacy: Iterable<string> = []): SentSegment[] {
+  const spans = quoteSpans(text, legacy)
+  if (!spans.length) return [{ kind: 'text', text }]
   const segments: SentSegment[] = []
   let from = 0
   for (const span of spans) {
-    if (span.index < from) continue
     let before = text.slice(from, span.index).replace(/\n\n$/, '')
     if (from > 0) before = before.replace(/^\n\n/, '')
     if (before) segments.push({ kind: 'text', text: before })
@@ -115,10 +154,26 @@ export function splitSentQuotes(text: string, quotes: Iterable<string>): SentSeg
   return segments
 }
 
-/** `splitSentQuotes` with the quotes this phone has replied with. */
+const mayQuote = (text: string) => text.includes('>') || text.includes('"')
+const legacyOf = (text: string) => (text.includes('"') ? registry().keys() : [])
+
+/** `splitSentQuotes`, with the quotes this phone replied with when it sent them in double quotes. */
 export function splitSentMessage(text: string): SentSegment[] {
-  if (!text.includes('"')) return [{ kind: 'text', text }]
-  return splitSentQuotes(text, registry().keys())
+  if (!mayQuote(text)) return [{ kind: 'text', text }]
+  return splitSentQuotes(text, legacyOf(text))
+}
+
+/**
+ * A sent message that opens with a quote, as a reply: the quoted words, shown as a one-line chip above the message,
+ * and the rest of the text, its body (which may hold more quotes, shown in place). Undefined when it opens with words,
+ * or is nothing but the quote (that shows as a quote in the bubble).
+ */
+export function leadingReply(text: string): { quote: string; body: string } | undefined {
+  if (!mayQuote(text)) return undefined
+  const first = quoteSpans(text, legacyOf(text))[0]
+  if (!first || text.slice(0, first.index).trim()) return undefined
+  const body = text.slice(first.end).replace(/^\s*\n/, '')
+  return body.trim() ? { quote: first.text, body } : undefined
 }
 
 /**

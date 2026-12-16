@@ -1,6 +1,7 @@
 // Bots for the demo build (VITE_FAKE_CONNECTION=1) and the UI tests: two bots with a chat each, an
 // open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message. Juno also shows
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
+import { replyDemoBotChat, replyDemoOn } from './replyDemo'
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { NetError } from '../../net/errors'
@@ -97,6 +98,13 @@ const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).
 interface FakeBot { bot: ListBot; messages: BotChatMessage[]; reminders: BotReminderItem[]; memory: BotMemoryItem[]; schedules: BotRunItem[]; permissions: BotPermissionItem[] }
 
 function initialBots(): FakeBot[] {
+  const bots = demoBots()
+  // `?replies`: Pip's chat also has replies that quote far-back or missing messages (replyDemo.ts).
+  if (replyDemoOn()) bots[0]!.messages = replyDemoBotChat(bots[0]!.messages, minutesAgo)
+  return bots
+}
+
+function demoBots(): FakeBot[] {
   return [
     {
       bot: {
@@ -265,7 +273,8 @@ export class FakeBots implements ComputerBots {
   /** Every change made in the Sandbox settings and to file access, for tests. */
   readonly settings: Array<{ method: string; change: unknown; revision?: number }> = []
   readonly exports: Array<{ botId: string; dir: string; askId?: string }> = []
-  private seq = 100
+  // Past the demo replies' messages (`?replies`), so a message sent now comes after them.
+  private seq = replyDemoOn() ? 1000 : 100
   /** Every message sent, for tests. */
   readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[] }> = []
 

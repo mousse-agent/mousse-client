@@ -46,10 +46,10 @@ export interface ThreadState {
   /** Shows the page of messages before the oldest one shown, when `display.earlier` is loadable. */
   loadEarlier?: () => Promise<void>
   /**
-   * Reads older pages back to back, in big pages, until the message `id` is among `items` (a quote tapped on an old
-   * reply). Resolves without waiting for anything to be drawn.
+   * Reads older pages back to back, in big pages, until the message `id` is among `items`, or `found(items)` holds (a
+   * quote tapped on an old reply). Resolves without waiting for anything to be drawn.
    */
-  seekEarlier(id: string, current?: () => boolean): Promise<SeekResult>
+  seekEarlier(target: string | ((items: readonly ChatItem[]) => boolean), current?: () => boolean): Promise<SeekResult>
   /** True while a page of older messages is on its way. */
   loadingEarlier: boolean
   /** Why the thread could not be opened, when nothing of it could be shown; `retry` opens it again. */
@@ -301,12 +301,13 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     return read
   }, [session, threadId])
 
-  const seek = useCallback(async (id: string, current: () => boolean = () => true): Promise<SeekResult> => {
+  const seek = useCallback(async (target: string | ((items: readonly ChatItem[]) => boolean), current: () => boolean = () => true): Promise<SeekResult> => {
     const load = session?.loadEarlier?.bind(session)
     await earlierRead.current
     const owned = () => alive.current && shownThread.current === threadId && current()
+    const found = typeof target === 'string' ? (items: readonly ChatItem[]) => items.some((item) => item.id === target) : target
     return seekEarlier({
-      has: () => held.current.items.some((item) => item.id === id),
+      has: () => found(held.current.items),
       loadable: () => !!load && held.current.display.earlier?.loadable === true,
       progress: () => `${held.current.display.earlier?.count ?? 0}\n${held.current.items.find((item) => item.id !== 'local-earlier')?.id ?? ''}`,
       // A read that failed is the thread's error, as a plain read's is (an older computer says where the messages are).
