@@ -2097,8 +2097,7 @@ button.m-browser__url { text-align: left; height: 30px; padding: 0 10px; border:
 .m-browser__reconnect { position: absolute; z-index: 3; top: 8px; left: 50%; transform: translateX(-50%); padding: 3px 12px; border-radius: 999px; font-size: 12px; background: color-mix(in srgb, var(--bg-primary, #000) 80%, transparent); color: var(--text-secondary, inherit); box-shadow: 0 0 0 1px var(--border); pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .m-browser__nav[data-loading] svg { animation: none; } }
 .m-browser__head .m-icon-button { flex: none; width: 32px; height: 32px; min-width: 32px; min-height: 32px; margin: -4px -6px -4px 0; }
-.m-browser__wider { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: inherit; font: inherit; font-size: 12px; }
-.m-browser__wider[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); }
+.m-browser__wider[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); }
 .m-browser__tabs ul { display: flex; gap: 6px; margin: 2px 0 0; padding: 0; list-style: none; overflow-x: auto; scrollbar-width: none; }
 .m-browser__tabs li { flex: none; max-width: 180px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary, inherit); }
 .m-browser__tabs li[aria-current] { border-color: var(--accent); color: inherit; }
@@ -2141,12 +2140,12 @@ span.m-browser__tab-show { min-height: 44px; }
 html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser-panel[data-fullscreen] .m-browser__frame { background: #000; }
 /* A short screen (a phone on its side): the page keeps the room; the tabs and the address step aside. */
-@media (max-height: 500px) { .m-browser__tabs { display: none; } .m-browser__line:has(.m-browser__wider) { justify-content: flex-end; } }
+@media (max-height: 500px) { .m-browser__tabs { display: none; } }
 .m-browser__control { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .m-browser__control:disabled { opacity: 0.6; }
 .m-browser__control--ask { display: block; margin-top: 8px; padding: 6px 14px; font-size: 14px; background: var(--accent); color: var(--accent-ink); }
-.m-browser__chip { margin: 0; font-size: 12px; color: var(--text-secondary, inherit); }
-.m-browser__chip[data-held] { align-self: flex-start; padding: 2px 10px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: inherit; }
+.m-browser__user { display: inline-grid; place-items: center; color: var(--text-secondary, inherit); }
+.m-browser__user[data-who="you"] { color: var(--accent-text); }
 .m-browser__exit { display: flex; align-items: center; gap: 4px; padding-left: 8px; }
 .m-browser__exit .m-browser__control { background: color-mix(in srgb, var(--bg-primary, #000) 70%, transparent); }
 .m-browser__status { display: inline-flex; align-items: center; gap: 6px; }
@@ -2278,7 +2277,11 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser__mark[data-state="applied"] { background: color-mix(in srgb, var(--accent) 35%, transparent); transform: scale(1.2); }
 .m-browser__mark[data-state="refused"], .m-browser__mark[data-state="again"] { border-color: var(--text-secondary, #aaa); }
 .m-browser__mark-text { position: absolute; top: 32px; left: 50%; transform: translateX(-50%); padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--bg-primary, #000) 80%, transparent); color: var(--text-primary, #fff); font-size: 12px; white-space: nowrap; }
-.m-browser__hint { position: absolute; left: 50%; bottom: calc(16px + var(--safe-bottom, 0px)); transform: translateX(-50%); margin: 0; padding: 8px 14px; border-radius: 999px; background: color-mix(in srgb, var(--bg-primary, #000) 85%, transparent); color: var(--text-primary, #fff); font-size: 13px; white-space: nowrap; pointer-events: none; }
+/* Lines that come and go (the hint, why control went back, typing that didn't go) float over the foot of the page, so the
+   page never moves or changes size under a finger. */
+.m-browser__float { position: absolute; z-index: 3; left: 12px; right: 12px; bottom: calc(12px + var(--safe-bottom, 0px)); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
+.m-browser__float-line { max-width: 100%; margin: 0; padding: 6px 12px; border-radius: 14px; background: color-mix(in srgb, var(--bg-primary, #000) 85%, transparent); box-shadow: 0 0 0 1px var(--border); color: var(--text-primary, #fff); font-size: 12px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; }
+.m-browser__hint { padding: 8px 14px; border-radius: 999px; font-size: 13px; white-space: nowrap; box-shadow: none; }
 .m-browser__sheet-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .m-browser__sheet-message { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .m-browser__sheet-input { width: 100%; }
@@ -2291,15 +2294,17 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
    control, picture-in-picture, Full screen), they move to a line of their own, on the right. */
 .m-browser__line:has(> .m-browser__actions) { flex-wrap: wrap; row-gap: 6px; }
 .m-browser__line:has(> .m-browser__actions) .m-browser__url { flex: 1 1 96px; }
-.m-browser__actions { display: flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+.m-browser__line:has(> .m-browser__actions) > h2 { flex: 1 1 72px; }
+.m-browser__actions { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
 /* In the actions row the icon buttons keep inside the head's padding (no pull to the edge), so nothing overflows at 360 px. */
 .m-browser__actions .m-icon-button { margin: -4px 0; }
-/* Typing into the page (BrowserKeyboard.tsx): two hidden fields the soft keyboard types into, and a small bar. */
+/* Typing into the page (BrowserKeyboard.tsx): two hidden fields the soft keyboard types into, and the Keyboard icon in
+   the bar; a small lock on it for the Secure keyboard. */
 .m-browser__keyboard { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.m-browser__keyboard:has(> button, > p) { padding: 6px 14px calc(6px + var(--safe-bottom, 0px)); }
+.m-browser__key { position: relative; }
+.m-browser__key:disabled { opacity: .4; }
+.m-browser__key-lock { position: absolute; right: 3px; bottom: 3px; padding: 1px; border-radius: 4px; background: var(--bg-primary, #000); color: var(--accent-text); }
 .m-browser__keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; resize: none; pointer-events: none; }
-.m-browser__secure { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: inherit; font: inherit; font-size: 12px; }
-.m-browser__keyboard .m-browser__note { flex: 1 1 100%; margin: 0; font-size: 12px; }
 /* A needs-you chip (needsYou.ts): the rail's own pill, first, with a thin accent outline, an accent icon and its action
    word in accent at the chip's text size. Never capped in width like a long work title, and never red. */
 .m-bg-pill__face[data-needs-you] { max-width: none; box-shadow: inset 0 0 0 1px var(--accent); }

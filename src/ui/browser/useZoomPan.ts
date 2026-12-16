@@ -1,9 +1,14 @@
 // Pinch zoom and pan of the Browser screen's picture, kept on the phone: two fingers zoom about their centre (1 to 4)
 // and move the page with them; one finger pans while zoomed in. At zoom 1 one finger does nothing yet (later it scrolls
 // the page on the computer). There is no double-tap zoom, so a tap can be sent at once. A gesture ends without a jump
-// when the box changes size (a rotation, the keyboard) or a third finger comes; the view then fits the new box.
+// when the box changes width (a rotation) or a third finger comes; the view then fits the new box. When only its height
+// changes (the soft keyboard, a line above the page), the page keeps its size and place, and the spot last touched (the
+// field being typed in) stays in view.
 import { useCallback, useEffect, useRef } from 'react'
-import { fitted, panned, pageAt as pageAtView, pinched, type Size, type ViewTransform } from './viewTransform'
+import { fitScale, fitted, heightChanged, panned, pageAt as pageAtView, pinched, type Size, type ViewTransform } from './viewTransform'
+
+/** How far above the box's foot the spot last touched is kept as the box gets shorter: clear of the lines over it. */
+export const KEEP_IN_VIEW_MARGIN = 56
 
 interface Gesture {
   kind: 'pan' | 'pinch'
@@ -44,6 +49,8 @@ export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | 
   const shape = useRef(page)
   const gesture = useRef<Gesture | undefined>(undefined)
   const pointers = useRef(new Map<number, { x: number; y: number }>())
+  /** The page point a single finger last went down on: the field being typed in, as a rule. */
+  const touched = useRef<{ x: number; y: number } | undefined>(undefined)
   const latest = useRef(changed)
   latest.current = changed
   const boxed = useRef(resized)
@@ -69,19 +76,6 @@ export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | 
   useEffect(() => {
     const element = stage.current
     if (!element) return undefined
-    const measure = () => {
-      const next = { width: element.clientWidth, height: element.clientHeight }
-      if (next.width === box.current.width && next.height === box.current.height) return
-      box.current = next
-      // Rotated, or the keyboard came or went: any gesture ends, and the picture fits the new box.
-      refit()
-      boxed.current?.()
-    }
-    measure()
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : undefined
-    observer?.observe(element)
-    window.addEventListener('orientationchange', refit)
-
     const local = (event: PointerEvent) => {
       const rect = element.getBoundingClientRect()
       return { x: event.clientX - rect.left, y: event.clientY - rect.top }
@@ -92,9 +86,38 @@ export function useZoomPan(stage: { current: HTMLElement | null }, page: Size | 
       else if (at.size === 2) gesture.current = { kind: 'pinch', start: { ...view.current }, downs: new Map(at) }
       else gesture.current = undefined
     }
+    const measure = () => {
+      const next = { width: element.clientWidth, height: element.clientHeight }
+      const was = box.current
+      if (next.width === was.width && next.height === was.height) return
+      box.current = next
+      const page = shape.current
+      if (page && next.width === was.width && was.height > 0 && next.height > 0) {
+        // Only taller or shorter (the keyboard came or went): the page stays put, at its size, the spot last touched in
+        // view. A finger on the page goes on; a pinch starts again from here.
+        view.current = heightChanged(was, next, page, view.current, touched.current, KEEP_IN_VIEW_MARGIN)
+        begin()
+        latest.current()
+      } else {
+        // Rotated, or first measured: any gesture ends, and the picture fits the new box.
+        refit()
+      }
+      boxed.current?.()
+    }
+    measure()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : undefined
+    observer?.observe(element)
+    window.addEventListener('orientationchange', refit)
+
     const down = (event: PointerEvent) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return
       pointers.current.set(event.pointerId, local(event))
+      if (pointers.current.size === 1) {
+        const at = local(event)
+        const page = shape.current
+        const scale = page ? fitScale(box.current, page) * view.current.z : 0
+        touched.current = scale > 0 ? { x: (at.x - view.current.panX) / scale, y: (at.y - view.current.panY) / scale } : undefined
+      }
       try {
         element.setPointerCapture(event.pointerId)
       } catch {

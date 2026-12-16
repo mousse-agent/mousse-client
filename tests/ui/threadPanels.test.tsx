@@ -379,7 +379,9 @@ describe('a thread’s page', () => {
       expect(screen.queryByRole('button', { name: /^Address/ })).toBeNull()
       expect(screen.getByRole('img', { name: 'The page “Mousse” in the thread’s browser' })).toHaveAttribute('src', expect.stringMatching(/^blob:page-/))
       expect(screen.getByText('Live')).toBeInTheDocument()
-      expect(screen.getByText('The agent uses it')).toBeInTheDocument()
+      // Who uses the page is an icon by the title, not a line of words.
+      expect(screen.getByRole('img', { name: 'The agent is using the page' })).toBeInTheDocument()
+      expect(screen.queryByText('The agent uses it')).toBeNull()
       expect(within(screen.getByRole('region', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
       expect(screen.queryByText(/shows in Mousse on the computer/)).not.toBeInTheDocument()
       const panels = panelsOf(connection)

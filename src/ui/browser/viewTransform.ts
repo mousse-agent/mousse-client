@@ -83,6 +83,30 @@ export function pinched(box: Size, page: Size, start: ViewTransform, from: { x: 
   return clampPan(box, page, { z, panX: to.x - s0 * z * pointX, panY: to.y - s0 * z * pointY })
 }
 
+/**
+ * The view kept as the box changes height only (the soft keyboard opens or closes, a line above the page comes or
+ * goes): the page stays the size it was drawn and where it was, its top where it was, rather than fitting the new box
+ * whole. The zoom goes up as the box gets shorter (within 1 to 4). When `keep` (a page point, such as where the person
+ * last touched) would end up out of view, the view moves just enough to show it, `margin` above the box's foot.
+ */
+export function heightChanged(before: Size, after: Size, page: Size, view: ViewTransform, keep?: { x: number; y: number }, margin = 0): ViewTransform {
+  const s0 = fitScale(before, page)
+  const s1 = fitScale(after, page)
+  if (!(s0 > 0 && s1 > 0)) return fitted(after, page)
+  const z = clampZoom((view.z * s0) / s1)
+  // The page point at the box's left edge and at its top stay there.
+  const scale = s1 * z
+  const pointX = -view.panX / (s0 * view.z)
+  const pointY = -view.panY / (s0 * view.z)
+  let panY = -pointY * scale
+  if (keep) {
+    const y = keep.y * scale + panY
+    const lowest = after.height - margin
+    if (y > lowest) panY -= y - lowest
+  }
+  return clampPan(after, page, { z, panX: -pointX * scale, panY })
+}
+
 /** One finger moved the zoomed page by (dx, dy) box pixels; at zoom 1 nothing moves (the page itself scrolls later). */
 export function panned(box: Size, page: Size, view: ViewTransform, dx: number, dy: number): ViewTransform {
   if (view.z <= MIN_ZOOM) return clampPan(box, page, view)
