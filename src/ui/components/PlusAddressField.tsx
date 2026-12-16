@@ -6,7 +6,7 @@ import { Globe } from './icons'
  * Advanced › Mousse Plus address: empty means the hosted service. Kept when the field loses focus (or on Enter);
  * a change counts from the next sign-in.
  */
-export function PlusAddressField({ hint = 'For testing. Leave empty to use Mousse Plus.' }: { hint?: string }) {
+export function PlusAddressField({ hint = 'For testing. Leave empty to use Mousse ID.' }: { hint?: string }) {
   const saved = useSyncExternalStore(subscribePlusAddress, plusAddress, plusAddress)
   const [text, setText] = useState(saved)
   const [error, setError] = useState<string>()
@@ -25,7 +25,7 @@ export function PlusAddressField({ hint = 'For testing. Leave empty to use Mouss
 
   return (
     <div className="m-plus-address">
-      <label className="m-plus-address__label" htmlFor={id}>Mousse Plus address</label>
+      <label className="m-plus-address__label" htmlFor={id}>Mousse ID address</label>
       <span className="m-input-wrap">
         <Globe size={17} />
         <input

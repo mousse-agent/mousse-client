@@ -58,12 +58,12 @@ function engineApp(plusStatus: (() => Promise<PlusStatus>) | 'none') {
 }
 
 describe('the first screen', () => {
-  it('signs in with Mousse Plus, shows Linked to the email until Continue, then opens the app', async () => {
+  it('signs in with Mousse ID, shows Linked to the email until Continue, then opens the app', async () => {
     const plus = createFakePlus()
     renderApp({ plus })
     expect(await screen.findByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
-    expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     expect(browser.open).toHaveBeenCalledWith({ url: 'https://dash.mousse.work/link/r/demo#v=demo' })
     act(() => plus.finish('approved'))
@@ -75,7 +75,7 @@ describe('the first screen', () => {
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
   })
 
-  it('goes straight in when the phone is already signed in to Mousse Plus', async () => {
+  it('goes straight in when the phone is already signed in to Mousse ID', async () => {
     renderApp({ plus: createFakePlus({ linked: true }) })
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
   })
@@ -84,9 +84,9 @@ describe('the first screen', () => {
     engineApp(async () => ({ linked: false, fetchedAt: 0 }))
     fireEvent.click(await screen.findByRole('button', { name: 'Pair with a code instead' }))
     expect(await screen.findByRole('heading', { name: 'Pair a computer' })).toBeInTheDocument()
-    expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    expect(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
   })
 
   it('offers Groups beside idle pairing when Plus is unavailable and keeps pairing exclusive once started', async () => {
@@ -115,23 +115,23 @@ describe('the first screen', () => {
   it('on an engine build with no Plus calls, offers pairing alone', async () => {
     engineApp('none')
     expect(await screen.findByRole('heading', { name: 'Pair a computer' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Sign in with Mousse Plus' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in with Mousse ID' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Back' })).not.toBeInTheDocument()
-    expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
   })
 })
 
-describe('Settings › Account with Mousse Plus', () => {
+describe('Settings › Account with Mousse ID', () => {
   it('shows the email, plan and dashboard, and Sign out unlinks the phone', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     const plus = createFakePlus({ linked: true, plan: 'active' })
     renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
     await screen.findByTestId('plus-account')
     const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
-    expect(within(account).getByText('Mousse Plus')).toBeInTheDocument()
+    expect(within(account).getByText('Mousse ID')).toBeInTheDocument()
     expect(within(account).getByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
     expect(within(account).getByTestId('plus-plan')).toHaveTextContent(/^Active · renews/)
-    expect(within(account).queryByText('Mousse ID')).not.toBeInTheDocument()
+    expect(within(account).queryByText('Mousse Plus')).not.toBeInTheDocument()
     fireEvent.click(within(account).getByRole('button', { name: /Manage in dashboard/ }))
     expect(open).toHaveBeenCalledWith('https://dash.mousse.work', '_blank', 'noopener,noreferrer')
 
@@ -146,7 +146,7 @@ describe('Settings › Account with Mousse Plus', () => {
     const plus = createFakePlus({ linked: true })
     renderApp({ plus, routes: [{ name: 'home' }, { name: 'settings' }] })
     fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
-    expect(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
   })
 
   it('signs out only the account shown: after a switch to another Plus URL it says so and unlinks nothing', async () => {
@@ -174,7 +174,7 @@ describe('Settings › Account with Mousse Plus', () => {
     const plus = createFakePlus()
     renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
     expect(await screen.findByTestId('plus-account')).toHaveTextContent('Not signed in')
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
     expect(plus.calls).toContain('linkStart')
     act(() => plus.finish('approved'))
@@ -186,7 +186,7 @@ describe('Settings › Account with Mousse Plus', () => {
     const plus = createFakePlus()
     const silent = { ...plus, onChanged: () => () => undefined }
     renderApp({ signedIn: true, plus: silent, routes: [{ name: 'home' }, { name: 'settings' }] })
-    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     plus.finish('approved')
     // No event: the screen finds out by reading the status.
@@ -194,10 +194,10 @@ describe('Settings › Account with Mousse Plus', () => {
     expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
   })
 
-  it('Advanced sets the Mousse Plus address instead of showing the Mousse ID server', async () => {
+  it('Advanced sets the Mousse ID address, with no old Mousse ID server field', async () => {
     renderApp({ signedIn: true, plus: createFakePlus({ linked: true }), routes: [{ name: 'home' }, { name: 'settings' }] })
     fireEvent.click(await screen.findByRole('button', { name: 'Advanced' }))
-    const field = await screen.findByLabelText('Mousse Plus address')
+    const field = await screen.findByLabelText('Mousse ID address')
     expect(field).toHaveValue('')
     expect(field).toHaveAttribute('placeholder', 'https://api.mousse.work')
     expect(screen.queryByText('Mousse ID server')).not.toBeInTheDocument()
@@ -209,7 +209,7 @@ describe('the ?plus demo route', () => {
     expect(fakePlusFromQuery('?signedIn')).toBeUndefined()
     const plus = fakePlusFromQuery('?plus')!
     renderApp({ plus })
-    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     act(() => plus.finish('approved'))
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))

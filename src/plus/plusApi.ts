@@ -43,18 +43,18 @@ export function plusErrorCode(cause: unknown): string | undefined {
 /** A Plus failure in plain words. */
 export function plusErrorText(cause: unknown): string {
   switch (plusErrorCode(cause)) {
-    case 'unreachable': return 'Couldn’t reach Mousse Plus. Check your internet connection.'
-    case 'bad_url': return 'The Mousse Plus address in Advanced isn’t valid.'
-    case 'plus_off': return 'Mousse Plus isn’t set up on this phone yet.'
+    case 'unreachable': return 'Couldn’t reach Mousse ID. Check your internet connection.'
+    case 'bad_url': return 'The Mousse ID address in Advanced isn’t valid.'
+    case 'plus_off': return 'Mousse ID isn’t set up on this phone yet.'
     case 'bad_code': return 'That doesn’t look like a sign-in code. Check it and try again.'
     case 'code_rejected': return 'That code didn’t work. Check it and try again.'
-    case 'plus_switched': return 'Mousse Plus switched to another address meanwhile. Try again.'
+    case 'plus_switched': return 'Mousse ID switched to another address meanwhile. Try again.'
     case 'code_dropped': return 'This sign-in can’t take more codes from the browser. Enter the code from the page instead.'
     case 'no_link': return 'This sign-in has ended. Start again.'
-    case 'not_linked': return 'This phone isn’t signed in to Mousse Plus.'
+    case 'not_linked': return 'This phone isn’t signed in to Mousse ID.'
   }
   const message = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
-  return message || 'Something went wrong with Mousse Plus.'
+  return message || 'Something went wrong with Mousse ID.'
 }
 
 /** Whether the plugin answers the Plus calls at all (a build without them rejects as unimplemented). */
@@ -70,7 +70,7 @@ function implemented(cause: unknown): boolean {
 export function pluginPlusApi(plugin: MousseNetPluginInterface): PlusApi {
   const need = <K extends keyof MousseNetPluginInterface>(name: K) => {
     const method = plugin[name]
-    if (typeof method !== 'function') throw Object.assign(new Error('Mousse Plus isn’t in this version of the app.'), { code: 'UNIMPLEMENTED' })
+    if (typeof method !== 'function') throw Object.assign(new Error('Mousse ID isn’t in this version of the app.'), { code: 'UNIMPLEMENTED' })
     return (method as (...args: unknown[]) => unknown).bind(plugin)
   }
   const listen = <E>(name: 'plusChanged' | 'plusReturn' | 'accountChanged', listener: (event: E) => void) => {

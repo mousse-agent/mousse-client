@@ -228,7 +228,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, groupsEn
             <h1>Your computers, anywhere.</h1>
             <p>Open files, run commands and check on agents from your phone.</p>
           </div>
-          <Button variant="primary" block onClick={() => void start()}>Sign in with Mousse Plus</Button>
+          <Button variant="primary" block onClick={() => void start()}>Sign in with Mousse ID</Button>
           {groupsEntry}
           {onPair && <button type="button" className="m-plus__link" onClick={onPair}>Pair with a code instead</button>}
         </div>
@@ -248,7 +248,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, groupsEn
   return (
     <main className="m-screen m-plus">
       <TopBar
-        title="Mousse Plus"
+        title="Mousse ID"
         leading={state.step === 'linked' ? undefined : <IconButton label="Back" onClick={() => void cancel()}><ChevronLeft size={22} /></IconButton>}
       />
       <div className="m-plus__body">
@@ -302,7 +302,7 @@ function StepView({ state, code, browserError, onCode, onSendCode, onEnterCode, 
       return (
         <>
           <div className="m-plus__hero" aria-hidden="true"><MousseLogo size={64} /></div>
-          <Heading title="Opening Mousse Plus…" />
+          <Heading title="Opening Mousse ID…" />
           <Spinner size={22} label="Starting sign-in" />
           {cancel}
         </>
@@ -390,7 +390,7 @@ function StepView({ state, code, browserError, onCode, onSendCode, onEnterCode, 
       return (
         <>
           <div className="m-plus__done" aria-hidden="true"><CircleCheck size={44} /></div>
-          <Heading title={state.email ? `Linked to ${state.email}` : 'Signed in to Mousse Plus'} text="This phone is on your Mousse Plus account." />
+          <Heading title={state.email ? `Linked to ${state.email}` : 'Signed in to Mousse ID'} text="This phone is on your Mousse ID account." />
           <Button variant="primary" block onClick={onDone}>Continue</Button>
         </>
       )

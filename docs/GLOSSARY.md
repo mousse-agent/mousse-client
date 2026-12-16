@@ -21,6 +21,7 @@ Use these terms in issues, PRs, comments, and docs. If you need a term that is n
 - **Primary checkout:** the first entry in `git worktree list`, normally the copy the user runs and reads.
 - **Mousse Plus:** the hosted service that signs people in, links their machines and phones, and relays traffic between them. Its plan sets how many computers, phones and sessions an account may use.
 - **Mousse Plus account:** the account a person signs in with for Mousse Plus (by email or Google, on dash.mousse.work).
+- **Mousse ID:** the name people see for the account and sign-in, in the app, on the desktop and in the dashboard. Say "Mousse ID" in screens and changelog lines; "Plus" in UI means only the paid plan.
 - **Control server:** the self-hosted alternative to Mousse Plus, for people who run the service on their own infrastructure.
 - **Node:** one Mousse installation registered with an account. It signs requests with its own key.
 - **Relay:** the Mousse Plus service that forwards encrypted traffic between a phone or computer and a node when they cannot connect directly. It cannot read that traffic.

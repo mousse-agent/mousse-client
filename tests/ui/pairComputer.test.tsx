@@ -128,13 +128,13 @@ describe('PairComputerScreen', () => {
     expect(typedIpCode('')).toBe('')
   })
 
-  it('explains when the engine is too old for Pair with IP, and offers no Mousse ID sign-in', async () => {
+  it('explains when the engine is too old for Pair with IP, and never says Mousse Plus', async () => {
     const { conn } = setup(3)
     render(<PairComputerScreen connection={conn} canScan={false} />)
     fireEvent.click(screen.getByRole('button', { name: 'Pair with IP' }))
     expect(await screen.findByText('Update networking to pair with an IP address.')).toBeInTheDocument()
     expect(screen.queryByLabelText('Host or IP')).not.toBeInTheDocument()
-    expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
   })
 })
 
