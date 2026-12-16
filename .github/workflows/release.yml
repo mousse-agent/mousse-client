@@ -34,10 +34,12 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Every job runs on the self-hosted release runner (label mousse-release), which takes only manual runs and
+# tag pushes; pull request jobs never run there. It has Android SDK 35 and the NDK at $ANDROID_HOME.
 jobs:
   check:
     name: Typecheck and test
-    runs-on: ubuntu-latest
+    runs-on: mousse-release
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,7 +53,7 @@ jobs:
   build:
     name: Build web bundle, APK and AAB
     needs: check
-    runs-on: ubuntu-latest
+    runs-on: mousse-release
     environment: release
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -111,10 +113,16 @@ jobs:
 
       - name: Install Linux build dependencies
         run: |
+          dpkg -s libdbus-1-dev >/dev/null 2>&1 && exit 0
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev
       - name: Install Rust with the Android target
         run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
           rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-linux-android
           rustup override set "$RUST_VERSION"
       - uses: actions/cache@v4
@@ -161,6 +169,8 @@ jobs:
             echo "::error::The ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS secrets are required."; exit 1
           fi
           export MOUSSE_KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
+          # Removed however the build ends, since the runner's machine is not thrown away after the job.
+          trap 'rm -f "$MOUSSE_KEYSTORE_FILE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$MOUSSE_KEYSTORE_FILE"
           export MOUSSE_KEY_PASSWORD="${MOUSSE_KEY_PASSWORD:-$MOUSSE_KEYSTORE_PASSWORD}"
           sh ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
@@ -189,7 +199,7 @@ jobs:
     name: Publish GitHub release
     needs: build
     if: github.event_name != 'workflow_dispatch' || inputs.publish
-    runs-on: ubuntu-latest
+    runs-on: mousse-release
     permissions:
       contents: write
     steps:

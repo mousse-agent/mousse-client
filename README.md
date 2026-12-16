@@ -39,7 +39,7 @@ The UI uses semantic buttons, labels, focus-visible states, live message updates
 
 ## Releases
 
-`.github/workflows/release.yml` publishes a GitHub release with the web bundle (`mousse-client-web-<version>.zip`), a signed Android APK (`mousse-client-<version>.apk`), a signed Android App Bundle for Play (`mousse-client-<version>.aab`) and `SHA256SUMS.txt`. It typechecks and runs the tests first.
+`.github/workflows/release.yml` publishes a GitHub release with the web bundle (`mousse-client-web-<version>.zip`), a signed Android APK (`mousse-client-<version>.apk`), a signed Android App Bundle for Play (`mousse-client-<version>.aab`) and `SHA256SUMS.txt`. It typechecks and runs the tests first. It runs on the self-hosted runner labelled `mousse-release`, not on GitHub-hosted runners.
 
 1. Set `version` in `package.json` (and `package-lock.json`) to the new version and merge it.
 2. Push a matching tag, `git tag v0.2.0 && git push origin v0.2.0`, or run the Release workflow from the Actions tab.
