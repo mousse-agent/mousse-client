@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Flinging up a long thread no longer jumps back or bounces while older messages load.
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
