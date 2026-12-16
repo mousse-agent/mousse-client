@@ -104,7 +104,8 @@ export interface EngineReach {
   last: boolean
   /**
    * A relay the computer's owner set up: one of its pairing-ticket hints, which name only relays added on the computer
-   * with a `mousse-relay://` link. Hosted relays never have it. Absent from engines older than this field.
+   * with a `mousse-relay://` link. Hosted relays never have it, nor does a ticket relay on the same host as a hosted
+   * relay in the computer's manifest. Absent from engines older than this field.
    */
   own?: boolean
 }

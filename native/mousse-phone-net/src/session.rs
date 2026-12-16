@@ -11,7 +11,7 @@ use crate::{
     CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
 };
 use mousse_net_core::ConnectionId;
-use mousse_net_core::{identity::PublicKey, ErrorCode};
+use mousse_net_core::{identity::PublicKey, relay_endpoint::RelayEndpoint, ErrorCode};
 use mousse_net_io::{
     caller::Caller,
     pipe::{AddrPolicy, LocalRoute, Route, RouteKind},
@@ -323,7 +323,8 @@ pub struct MobileReach {
     pub last: bool,
     /// A relay the computer's owner set up: one of the computer's pairing-ticket hints. A ticket names only the
     /// relays the owner added on the computer with a `mousse-relay://` link (`relay.enroll`), which a hosted relay
-    /// refuses; hosted relays reach the phone only in signed manifests, never here. False for any other reach.
+    /// refuses; hosted relays reach the phone only in signed manifests, never here. False for any other reach, and
+    /// for a ticket relay on the same host as a hosted relay in the computer's manifest.
     pub own: bool,
 }
 
@@ -339,8 +340,10 @@ fn reach_of(hint: &str) -> Option<(String, String)> {
     Some((kind.into(), host.chars().take(253).collect()))
 }
 
-/// Each saved route of `peer` once, the one that worked last first, at most eight.
-fn reaches_of(peer: &PeerRecord) -> Vec<MobileReach> {
+/// Each saved route of `peer` once, the one that worked last first, at most eight. `hosted` holds the hosts of the
+/// hosted relays in the computer's manifest: a ticket relay on one of those hosts is not marked as the owner's, since
+/// its address would show a hosted relay's.
+fn reaches_of(peer: &PeerRecord, hosted: &[String]) -> Vec<MobileReach> {
     let last = peer.last_route.as_deref().and_then(reach_of);
     // `routes` holds the pairing ticket's hints and nothing else (`finish_pairing`, `DirectPeerStore::store`).
     let ticket_relays: Vec<(String, String)> = peer
@@ -369,7 +372,9 @@ fn reaches_of(peer: &PeerRecord) -> Vec<MobileReach> {
         let own = kind == "relay"
             && ticket_relays
                 .iter()
-                .any(|(_, ticket_host)| *ticket_host == host);
+                .any(|(_, ticket_host)| *ticket_host == host)
+            && RelayEndpoint::parse(&host)
+                .is_some_and(|endpoint| !hosted.contains(&endpoint.host_text().to_lowercase()));
         found.push(MobileReach {
             kind,
             host,
@@ -815,11 +820,13 @@ impl MobileSessions {
         let Ok(peers) = self.identity.peers().load() else {
             return Vec::new();
         };
-        peers
-            .iter()
-            .find(|peer| peer.identity == computer)
-            .map(reaches_of)
-            .unwrap_or_default()
+        let Some(peer) = peers.iter().find(|peer| peer.identity == computer) else {
+            return Vec::new();
+        };
+        let hosted = mousse_net_io::store::identity_from_hex(&computer)
+            .map(|pin| self.identity.relay().manifest_hosts(&pin))
+            .unwrap_or_default();
+        reaches_of(peer, &hosted)
     }
 
     pub fn statuses(&self) -> SessionStatuses {
@@ -2800,7 +2807,7 @@ mod own_reach_tests {
         }))
         .unwrap();
         assert_eq!(
-            reaches_of(&peer),
+            reaches_of(&peer, &[]),
             [
                 reach("relay", "198.51.100.7:8443", true, true),
                 reach("relay", "203.0.113.5:443", false, false),
@@ -2808,6 +2815,22 @@ mod own_reach_tests {
                 reach("network", "192.168.1.20:47100", false, false),
             ]
         );
+    }
+
+    #[test]
+    fn a_ticket_relay_on_a_hosted_relays_host_is_not_the_owners() {
+        let peer: PeerRecord = serde_json::from_value(serde_json::json!({
+            "name": "Desktop", "identity": "04ab", "role": "owner",
+            "routes": ["relay://203.0.113.5:8443/AA/BB", "relay://198.51.100.7:8443/CC/DD"],
+            "last_route": null, "paired_at": 1
+        }))
+        .unwrap();
+        // The manifest's hosted relay listens on 203.0.113.5 (another port): showing the ticket relay would show its IP.
+        let own: Vec<bool> = reaches_of(&peer, &["203.0.113.5".into()])
+            .iter()
+            .map(|reach| reach.own)
+            .collect();
+        assert_eq!(own, [false, true]);
     }
 }
 
