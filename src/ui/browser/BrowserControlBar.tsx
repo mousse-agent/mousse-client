@@ -199,8 +199,8 @@ export function BrowserControlNotice({ handle }: { handle: BrowserControlHandle 
 }
 
 /** Who uses the page, as an icon by its title: the agent, this phone, or someone else (another window or device). */
-export function browserUser(state: { control: 'bot' | 'owner' }, held: boolean): { who: 'agent' | 'you' | 'someone'; label: string } {
-  if (held) return { who: 'you', label: 'You have control' }
+export function browserUser(state: { control: 'bot' | 'owner'; holder?: string }, held: boolean): { who: 'agent' | 'you' | 'someone'; label: string } {
+  if (held || (state.control === 'owner' && state.holder === 'this-view')) return { who: 'you', label: 'You have control' }
   if (state.control === 'bot') return { who: 'agent', label: 'The agent is using the page' }
   // The person took it over in another window (Mousse on the computer, another phone).
   return { who: 'someone', label: 'In use in another window' }
