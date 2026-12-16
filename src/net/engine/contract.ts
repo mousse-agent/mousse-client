@@ -199,8 +199,13 @@ export interface AvatarDefault {
 /** Why a profile change was refused (`set_profile`). */
 export type ProfileErrorCode = 'taken' | 'invalid' | 'reserved' | 'rate_limited'
 
-/** A username as Plus would take it now. */
-export type UsernameAvailability = 'available' | 'taken' | 'invalid' | 'reserved'
+/** Why a username can't be had (mousse-net `check_username`: `Unavailable(reason, suggestion?)`). */
+export type UsernameRefusal = 'taken' | 'invalid' | 'reserved'
+
+/** A username as Plus would take it now (`check_username`: `Available`, or `Unavailable` with a reason). */
+export type UsernameCheck =
+  | { available: true }
+  | { available: false; reason: UsernameRefusal; /** A free one close to it, when Plus offers one. */ suggestion?: string }
 
 export interface PlusPendingLink {
   userCode: string
@@ -393,7 +398,7 @@ export interface MousseNetPluginInterface {
   plusUploadAvatar?(options: { data: string; type: string }): Promise<{ url: string }>
   plusAvatarDefaults?(): Promise<{ defaults: AvatarDefault[] }>
   /** Whether `username` is free now, for the live check while it is typed. */
-  plusCheckUsername?(options: { username: string }): Promise<{ availability: UsernameAvailability }>
+  plusCheckUsername?(options: { username: string }): Promise<UsernameCheck>
   accountDevices?(): Promise<{ devices: AccountDevice[] }>
   /** Fetch the account's device list again now. */
   accountRefresh?(): Promise<void>

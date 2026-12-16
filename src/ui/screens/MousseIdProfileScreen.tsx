@@ -3,7 +3,7 @@
 // suggestion from the email; from Settings it edits the current one. The username is checked as it is typed: by the
 // rule here, then with Plus. The picture is one of the defaults or one uploaded from the photo picker.
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
-import type { AvatarDefault, PlusProfile, UsernameAvailability } from '../../net/engine/contract'
+import type { AvatarDefault, PlusProfile, UsernameCheck } from '../../net/engine/contract'
 import type { PlusApi } from '../../plus/plusApi'
 import {
   AVATAR_TYPES,
@@ -29,7 +29,7 @@ type Picture =
 
 type NameCheck =
   | { name: string; state: 'checking' }
-  | { name: string; state: UsernameAvailability }
+  | { name: string; state: 'answered'; answer: UsernameCheck }
   | { name: string; state: 'unknown' }
 
 export interface MousseIdProfileScreenProps {
@@ -76,7 +76,7 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, onDone, 
     setCheck({ name, state: 'checking' })
     const timer = setTimeout(() => {
       api.checkUsername!(name).then(
-        (state) => { if (live) setCheck({ name, state }) },
+        (answer) => { if (live) setCheck({ name, state: 'answered', answer }) },
         () => { if (live) setCheck({ name, state: 'unknown' }) },
       )
     }, CHECK_AFTER_MS)
@@ -94,7 +94,9 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, onDone, 
     avatarUrl: picture.kind === 'current' ? profile?.avatarUrl ?? null : picture.url,
   }), [name, current, picture, profile?.avatarUrl])
 
-  const refused = check && check.name === name && (check.state === 'taken' || check.state === 'reserved' || check.state === 'invalid')
+  const answer = check?.name === name && check.state === 'answered' ? check.answer : undefined
+  const refused = !!answer && !answer.available
+  const suggested = answer && !answer.available && answer.suggestion && !usernameProblem(answer.suggestion) ? answer.suggestion : undefined
   const nameChanged = name !== current
   const changed = nameChanged || picture.kind !== 'current'
   const canSave = !saving && !problem && !refused && (mode === 'choose' ? !!name : changed)
@@ -135,9 +137,7 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, onDone, 
   if (name && problem) line = { text: problem, tone: 'bad' }
   else if (own) line = { text: 'This is your Mousse ID.', tone: 'quiet' }
   else if (check?.name === name && check.state === 'checking') line = { text: 'Checking…', tone: 'quiet' }
-  else if (check?.name === name && check.state !== 'unknown' && check.state !== 'checking') {
-    line = { text: availabilityText(check.state), tone: check.state === 'available' ? 'good' : 'bad' }
-  }
+  else if (answer) line = { text: availabilityText(answer), tone: answer.available ? 'good' : 'bad' }
 
   const choosing = mode === 'choose'
   return (
@@ -174,6 +174,12 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, onDone, 
             <span id={statusId} className={`m-profile__check${line ? ` m-profile__check--${line.tone}` : ''}`} role="status" aria-live="polite">
               {line?.tone === 'good' && <Check size={14} aria-hidden="true" />}
               {line?.text ?? '3–24 lowercase letters, numbers, _ . or -, starting with a letter.'}
+              {suggested && (
+                <>
+                  {' · '}
+                  <button type="button" className="m-profile__suggestion" onClick={() => setName(suggested)}>Try {suggested}</button>
+                </>
+              )}
             </span>
           </div>
 

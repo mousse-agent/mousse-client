@@ -4,7 +4,7 @@ import type {
   AccountStatus,
   AvatarDefault,
   PlusProfile,
-  UsernameAvailability,
+  UsernameCheck,
   MousseNetPluginInterface,
   PlusChangedEvent,
   PlusLinkStart,
@@ -44,7 +44,8 @@ export interface PlusApi {
   /** Uploads a picture (PNG, JPEG or WebP, at most 5 MB) and answers its URL. */
   uploadAvatar?(picture: Blob): Promise<string>
   avatarDefaults?(): Promise<AvatarDefault[]>
-  checkUsername?(username: string): Promise<UsernameAvailability>
+  /** Whether `username` is free now (`GET /v1/account/username?check=`), with a suggestion when it isn't. */
+  checkUsername?(username: string): Promise<UsernameCheck>
 }
 
 /** The code a rejected Plus call carries (`PlusErrorCode`), if any. */
@@ -112,8 +113,7 @@ export function pluginPlusApi(plugin: MousseNetPluginInterface): PlusApi {
       return url
     },
     avatarDefaults: async () => ((await need('plusAvatarDefaults')()) as { defaults: AvatarDefault[] }).defaults,
-    checkUsername: async (username) =>
-      ((await need('plusCheckUsername')({ username })) as { availability: UsernameAvailability }).availability,
+    checkUsername: async (username) => (await need('plusCheckUsername')({ username })) as UsernameCheck,
     onAccountChanged: (listener) => listen('accountChanged', listener),
   }
 }
