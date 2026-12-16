@@ -59,7 +59,8 @@ export function perfReport(engine: EnginePerfSpan[], js: JsPerfSpan[]): string {
     rows.push(`${span.name}${span.subject ? ` ${span.subject}` : ''} ${total}ms calls=${span.calls} in=${span.bytesIn} out=${span.bytesOut} ${marks}${notes}`.trim())
   }
   for (const span of js) {
-    rows.push(`js ${span.name}${span.subject ? ` ${span.subject}` : ''} ${span.durationMs ?? '…'}ms${span.error ? ` error=${span.error}` : ''}`)
+    const stages = Object.entries(span.stages ?? {}).map(([stage, amount]) => (stage === 'tries' ? ` tries=${amount}` : ` ${stage}=${amount}ms`)).join('')
+    rows.push(`js ${span.name}${span.subject ? ` ${span.subject}` : ''} ${span.durationMs ?? '…'}ms${stages}${span.error ? ` error=${span.error}` : ''}`)
   }
   return rows.join('\n')
 }

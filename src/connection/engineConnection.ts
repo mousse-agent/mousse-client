@@ -41,8 +41,11 @@ const REMOVED_CODES = new Set(['revoked', 'not_member'])
 
 export interface EngineConnectionDeps {
   plugin: MousseNetPluginInterface
-  /** `held`: the computer's held thread streams, the same for every session to it. */
-  openSessionLink: (identity: string, held: HeldThreads) => Promise<SessionLink>
+  /**
+   * `held`: the computer's held thread streams, the same for every session to it. `note` adds time to a stage of the
+   * open's span (see `OpenStage`), for the diagnostics screen.
+   */
+  openSessionLink: (identity: string, held: HeldThreads, note?: SpanNote) => Promise<SessionLink>
   deviceName?: string
   bootStorage?: BootStorage
   now?: () => number
@@ -70,14 +73,25 @@ export interface JsPerfSpan {
   startedAtMs: number
   durationMs?: number
   error?: string
+  /** Time per stage, in ms, summed over the span's tries (a count for `tries`). */
+  stages?: Record<string, number>
 }
+
+/**
+ * The stages of `session.open`: `pipe` (the local engine socket), `link` (waiting for the engine's connection),
+ * `hello` (the `mousse.hello` exchange), `away` (time the app spent in the background meanwhile, inside the others),
+ * and `tries` (how many hellos it took).
+ */
+export type OpenStage = 'pipe' | 'link' | 'hello' | 'away' | 'tries'
+/** Adds `amount` to a stage of the running span. */
+export type SpanNote = (stage: OpenStage, amount: number) => void
 
 const MAX_JS_SPANS = 50
 
 
 export class EngineMousseConnection implements MousseConnection {
   private readonly plugin: MousseNetPluginInterface
-  private readonly openLink: (identity: string, held: HeldThreads) => Promise<SessionLink>
+  private readonly openLink: (identity: string, held: HeldThreads, note?: SpanNote) => Promise<SessionLink>
   /** Each computer's held thread streams: they outlive a session, so a reconnect still closes the ones left. */
   private readonly held = new Map<string, HeldThreads>()
   private readonly deviceName?: string
@@ -336,15 +350,18 @@ export class EngineMousseConnection implements MousseConnection {
 
   // --- Perf ---
 
-  private async span<T>(name: string, subject: string, work: () => Promise<T>): Promise<T> {
+  private async span<T>(name: string, subject: string, work: (note: SpanNote) => Promise<T>): Promise<T> {
     const startedAtMs = this.now()
     const entry: JsPerfSpan = { name, subject, startedAtMs }
+    const note: SpanNote = (stage, amount) => {
+      entry.stages = { ...entry.stages, [stage]: (entry.stages?.[stage] ?? 0) + Math.round(amount) }
+    }
     this.jsSpans.push(entry)
     if (this.jsSpans.length > MAX_JS_SPANS) this.jsSpans.shift()
     const markName = `mousse:${name}:${subject}:${startedAtMs}`
     try { performance.mark(`${markName}:start`) } catch { /* no perf API */ }
     try {
-      return await work()
+      return await work(note)
     } catch (error) {
       entry.error = error instanceof Error ? error.message : String(error)
       throw error
@@ -358,7 +375,7 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   jsPerfSpans(): JsPerfSpan[] {
-    return this.jsSpans.map((s) => ({ ...s }))
+    return this.jsSpans.map((s) => ({ ...s, ...(s.stages ? { stages: { ...s.stages } } : {}) }))
   }
 
   async perfSpans(): Promise<{ engine: EnginePerfSpan[]; js: JsPerfSpan[] }> {
@@ -401,10 +418,10 @@ export class EngineMousseConnection implements MousseConnection {
       const session = await existing.catch(() => undefined)
       if (session && session.state() !== 'closed') return session
     }
-    const opening = this.span('session.open', nodeId, async () => {
+    const opening = this.span('session.open', nodeId, async (note) => {
       let held = this.held.get(nodeId)
       if (!held) this.held.set(nodeId, (held = new HeldThreads()))
-      const leaf = await this.openLink(nodeId, held)
+      const leaf = await this.openLink(nodeId, held, note)
       return new RealComputerSession({
         nodeId,
         leaf,
