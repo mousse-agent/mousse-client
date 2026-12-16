@@ -40,9 +40,10 @@ export interface PlusApi {
    * no profile (`profileOf`).
    */
   profile?(): Promise<PlusProfile>
-  setProfile?(change: { username?: string; defaultId?: string }): Promise<PlusProfile>
+  /** `url`: the Plus URL the write means, as on `unlink`; another one open fails with `plus_switched`. */
+  setProfile?(change: { username?: string; defaultId?: string }, url?: string): Promise<PlusProfile>
   /** Uploads a picture (PNG, JPEG or WebP, at most 5 MB) and answers its URL. */
-  uploadAvatar?(picture: Blob): Promise<string>
+  uploadAvatar?(picture: Blob, url?: string): Promise<string>
   avatarDefaults?(): Promise<AvatarDefault[]>
   /** Whether `username` is free now (`GET /v1/account/username?check=`), with a suggestion when it isn't. */
   checkUsername?(username: string): Promise<UsernameCheck>
@@ -107,9 +108,9 @@ export function pluginPlusApi(plugin: MousseNetPluginInterface): PlusApi {
     onReturn: (listener) => listen('plusReturn', listener),
     accountStatus: async () => (await need('accountStatus')()) as AccountStatus,
     profile: async () => (await need('plusProfile')()) as PlusProfile,
-    setProfile: async (change) => (await need('plusSetProfile')(change)) as PlusProfile,
-    uploadAvatar: async (picture) => {
-      const { url } = (await need('plusUploadAvatar')({ data: await base64Of(picture), type: picture.type })) as { url: string }
+    setProfile: async (change, url) => (await need('plusSetProfile')({ ...change, ...(url ? { url } : {}) })) as PlusProfile,
+    uploadAvatar: async (picture, target) => {
+      const { url } = (await need('plusUploadAvatar')({ data: await base64Of(picture), type: picture.type, ...(target ? { url: target } : {}) })) as { url: string }
       return url
     },
     avatarDefaults: async () => ((await need('plusAvatarDefaults')()) as { defaults: AvatarDefault[] }).defaults,

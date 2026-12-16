@@ -392,10 +392,13 @@ export interface MousseNetPluginInterface {
    * shows no profile. Refusals reject with a `ProfileErrorCode`.
    */
   plusProfile?(): Promise<PlusProfile>
-  /** Sets the username, the picture to one of the defaults, or both. */
-  plusSetProfile?(options: { username?: string; defaultId?: string }): Promise<PlusProfile>
-  /** A picture of this person's own (PNG, JPEG or WebP, at most 5 MB), as base64; answers its URL. */
-  plusUploadAvatar?(options: { data: string; type: string }): Promise<{ url: string }>
+  /**
+   * Sets the username, the picture to one of the defaults, or both, in one write. `url`: the Plus URL the write means;
+   * another one open fails with `plus_switched` and changes nothing.
+   */
+  plusSetProfile?(options: { username?: string; defaultId?: string } & PlusTarget): Promise<PlusProfile>
+  /** A picture of this person's own (PNG, JPEG or WebP, at most 5 MB), as base64; answers its URL. `url` as above. */
+  plusUploadAvatar?(options: { data: string; type: string } & PlusTarget): Promise<{ url: string }>
   plusAvatarDefaults?(): Promise<{ defaults: AvatarDefault[] }>
   /** Whether `username` is free now, for the live check while it is typed. */
   plusCheckUsername?(options: { username: string }): Promise<UsernameCheck>

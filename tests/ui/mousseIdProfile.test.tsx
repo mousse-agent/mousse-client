@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { createFakePlus } from '../../src/ui/dev/fakePlus'
+import { PlusProvider, usePlus } from '../../src/ui/hooks/plus'
+import type { PlusProfile } from '../../src/net/engine/contract'
 import { createFakeAccounts } from '../../src/ui/dev/fakeAccounts'
 import { MousseIdProfileScreen } from '../../src/ui/screens/MousseIdProfileScreen'
 import { installMatchMedia, renderApp } from './helpers'
@@ -88,7 +90,7 @@ describe('Choose your Mousse ID after sign-in', () => {
     await signIn(plus)
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
     const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
     expect(within(account).getByText('Mousse ID')).toBeInTheDocument()
     expect(screen.queryByTestId('plus-profile')).not.toBeInTheDocument()
@@ -131,6 +133,161 @@ describe('the profile screen on its own', () => {
     await screen.findByText('Available')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Too many changes for now')
+  })
+})
+
+describe('saving a profile', () => {
+  const alex: PlusProfile = { username: 'alex', avatarUrl: null, revision: 1 }
+  const png = () => new File([new Uint8Array([137, 80, 78, 71])], 'me.png', { type: 'image/png' })
+
+  it('writes the name first, so a refused name uploads no picture', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    const refusing = { ...plus, setProfile: vi.fn(async () => { throw Object.assign(new Error('taken'), { code: 'taken' }) }), uploadAvatar: vi.fn(plus.uploadAvatar!) }
+    render(<MousseIdProfileScreen api={refusing} profile={alex} mode="edit" onDone={vi.fn()} onLeave={vi.fn()} />)
+    fireEvent.change(field(), { target: { value: 'alexandra' } })
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [png()] } })
+    await screen.findByText('Available')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(refusing.uploadAvatar).not.toHaveBeenCalled()
+  })
+
+  it('when only the picture fails, says the name is saved and Save then retries the picture alone', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    let fail = true
+    const upload = vi.fn(async (picture: Blob, url?: string) => {
+      if (fail) throw Object.assign(new Error('Plus did not answer'), { code: 'unreachable' })
+      return plus.uploadAvatar!(picture, url)
+    })
+    const setProfile = vi.fn(plus.setProfile!)
+    const onSaved = vi.fn()
+    const onDone = vi.fn()
+    render(<MousseIdProfileScreen api={{ ...plus, setProfile, uploadAvatar: upload }} profile={alex} mode="edit" onSaved={onSaved} onDone={onDone} onLeave={vi.fn()} />)
+    fireEvent.change(field(), { target: { value: 'alexandra' } })
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [png()] } })
+    await screen.findByText('Available')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Your Mousse ID is saved, but not the picture.')
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ username: 'alexandra' }))
+    expect(screen.getByText('This is your Mousse ID.')).toBeInTheDocument()
+    fail = false
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalled())
+    expect(setProfile).toHaveBeenCalledTimes(1)
+    expect(upload).toHaveBeenCalledTimes(2)
+  })
+
+  it('names the Plus URL on each write, and one meant for another URL changes nothing', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    render(<MousseIdProfileScreen api={plus} profile={alex} mode="edit" url="https://plus.example.test" onDone={vi.fn()} onLeave={vi.fn()} />)
+    fireEvent.change(field(), { target: { value: 'alexandra' } })
+    await screen.findByText('Available')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('switched to another address')
+    expect((await plus.profile!()).username).toBe('alex')
+  })
+
+  it('a save that lands after the screen closed changes no screen, but the app still gets the profile', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 30 })
+    const onSaved = vi.fn()
+    const onDone = vi.fn()
+    const view = render(<MousseIdProfileScreen api={plus} profile={alex} mode="edit" onSaved={onSaved} onDone={onDone} onLeave={vi.fn()} />)
+    fireEvent.change(field(), { target: { value: 'alexandra' } })
+    await screen.findByText('Available')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    view.unmount()
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ username: 'alexandra' })))
+    expect(onDone).not.toHaveBeenCalled()
+  })
+
+  it('shows the saved profile in Settings even when reading it again fails', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    let reads = 0
+    const flaky = { ...plus, profile: async () => { if (++reads > 1) throw new Error('offline'); return plus.profile!() } }
+    renderApp({ signedIn: true, plus: flaky, routes: [{ name: 'home' }, { name: 'settings' }] })
+    fireEvent.click(await screen.findByTestId('plus-profile'))
+    fireEvent.change(field(), { target: { value: 'alexandra' } })
+    await screen.findByText('Available')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const account = await screen.findByTestId('plus-account')
+    const section = account.closest('section')!
+    expect(await within(section).findByText('alexandra')).toBeInTheDocument()
+  })
+})
+
+describe('the profile in the app', () => {
+  function Probe() {
+    const { profile, refresh } = usePlus()
+    return (
+      <>
+        <p data-testid="name">{profile === undefined ? 'none' : profile?.username ?? 'null'}</p>
+        <button type="button" onClick={() => void refresh()}>refresh</button>
+      </>
+    )
+  }
+
+  it('reads the profile again on the next status read after a read that failed', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    let down = true
+    const api = { ...plus, profile: async () => { if (down) throw new Error('offline'); return plus.profile!() } }
+    render(<PlusProvider api={api}><Probe /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('none'))
+    down = false
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }))
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+  })
+
+  it('reads it again for another Plus URL with the same account email, and never shows the old one there', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    let release: (() => void) | undefined
+    const api = {
+      ...plus,
+      profile: async () => {
+        const status = await plus.status()
+        if (status.url === 'https://plus.example.test') {
+          await new Promise<void>((resolve) => { release = resolve })
+          return { username: 'other', avatarUrl: null, revision: 1 }
+        }
+        return plus.profile!()
+      },
+    }
+    render(<PlusProvider api={api}><Probe /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+    await plus.open('https://plus.example.test')
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }))
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('none'))
+    await waitFor(() => expect(release).toBeDefined())
+    act(() => release!())
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('other'))
+  })
+})
+
+describe('Continue after a sign-in from Settings', () => {
+  it('asks for a Mousse ID even when the app had not seen the new link yet', async () => {
+    const plus = createFakePlus({ username: null, profileMs: 5 })
+    const silent = { ...plus, onChanged: () => () => undefined }
+    renderApp({ signedIn: true, plus: silent, routes: [{ name: 'home' }, { name: 'settings' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse ID' }))
+    await screen.findByRole('heading', { name: 'Finish in your browser' })
+    plus.finish('approved')
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue' }, { timeout: 4000 }))
+    expect(await screen.findByRole('heading', { name: 'Choose your Mousse ID' })).toBeInTheDocument()
+  })
+
+  it('moves on once, however often Continue is pressed', async () => {
+    const plus = createFakePlus({ profileMs: 20 })
+    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse ID' }))
+    await screen.findByRole('heading', { name: 'Finish in your browser' })
+    act(() => plus.finish('approved'))
+    const next = await screen.findByRole('button', { name: 'Continue' })
+    fireEvent.click(next)
+    fireEvent.click(next)
+    fireEvent.click(next)
+    // Back to Settings, once: Settings is still there, with Home under it.
+    expect(await screen.findByTestId('plus-account')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
   })
 })
 
