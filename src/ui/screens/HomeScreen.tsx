@@ -10,6 +10,7 @@ import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter, type BotPageTab, type BotPanel, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { usePlus } from '../hooks/plus'
+import { AccountBadge } from '../components/ProfileAvatar'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import { AccountComputerList } from './AccountComputersScreen'
 import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
@@ -358,7 +359,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         <h2 id="home-computers-title" className="m-home-computers__title">Your computers</h2>
         <AccountComputerList
           accounts={connection.accounts}
-          email={plus.status.linkedAccount}
+          account={<AccountBadge profile={plus.profile} />}
           onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
           onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
         />

@@ -58,7 +58,7 @@ function engineApp(plusStatus: (() => Promise<PlusStatus>) | 'none') {
 }
 
 describe('the first screen', () => {
-  it('signs in with Mousse ID, shows Linked to the email until Continue, then opens the app', async () => {
+  it('signs in with Mousse ID, shows Signed in until Continue, then opens the app', async () => {
     const plus = createFakePlus()
     renderApp({ plus })
     expect(await screen.findByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
@@ -67,7 +67,7 @@ describe('the first screen', () => {
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     expect(browser.open).toHaveBeenCalledWith({ url: 'https://dash.mousse.work/link/r/demo#v=demo' })
     act(() => plus.finish('approved'))
-    expect(await screen.findByRole('heading', { name: 'Linked to alex.morgan@example.com' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Signed in to Mousse ID' })).toBeInTheDocument()
     // The status now says linked; the screen stays until Continue.
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
@@ -128,8 +128,10 @@ describe('Settings › Account with Mousse ID', () => {
     renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
     await screen.findByTestId('plus-account')
     const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
-    expect(within(account).getByText('Mousse ID')).toBeInTheDocument()
+    // The account by its Mousse ID and picture; the email shows here, in Settings › Account, only.
+    expect(await within(account).findByText('alex')).toBeInTheDocument()
     expect(within(account).getByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+    expect(within(account).getByTestId('plus-profile')).toHaveTextContent('Mousse ID and picture')
     expect(within(account).getByTestId('plus-plan')).toHaveTextContent(/^Active · renews/)
     expect(within(account).queryByText('Mousse Plus')).not.toBeInTheDocument()
     fireEvent.click(within(account).getByRole('button', { name: /Manage in dashboard/ }))

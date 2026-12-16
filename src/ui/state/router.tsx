@@ -40,6 +40,8 @@ export type Route =
   | { name: 'plusSignIn' }
   /** The Mousse Plus account's computers, to connect to with no pairing (AccountComputersScreen.tsx). */
   | { name: 'computers' }
+  /** The Mousse ID profile (username and picture): `choose` right after a sign-in with none, else edit. */
+  | { name: 'profile'; choose?: boolean }
   /** Connecting to one account computer: waiting for Allow on it, and how it ended. */
   | { name: 'accountConnect'; identity: string; computerName: string }
   /** Live connection path and MoussePerf speed diagnostics for one computer. */

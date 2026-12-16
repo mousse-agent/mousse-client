@@ -46,7 +46,7 @@ describe('PlusSignInScreen', () => {
     expect(onPair).toHaveBeenCalled()
   })
 
-  it('opens the sign-in page in the browser and shows Linked to the email once approved', async () => {
+  it('opens the sign-in page in the browser and shows Signed in once approved, without the email', async () => {
     const { plus, opened, onDone, onBusy, closeBrowser } = setup()
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
@@ -58,7 +58,7 @@ describe('PlusSignInScreen', () => {
     await waitFor(() => expect(opened).toHaveLength(2))
 
     act(() => plus.finish('approved'))
-    expect(await screen.findByRole('heading', { name: 'Linked to alex.morgan@example.com' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Signed in to Mousse ID' })).toBeInTheDocument()
     expect(closeBrowser).toHaveBeenCalled()
     expect(onDone).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -77,7 +77,7 @@ describe('PlusSignInScreen', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(plus.calls).toContain('linkCode BCDF-GHJK'))
-    expect(await screen.findByRole('heading', { name: 'Linked to alex.morgan@example.com' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Signed in to Mousse ID' })).toBeInTheDocument()
   })
 
   it('keeps waiting with a note when Plus refuses a code', async () => {
@@ -226,7 +226,7 @@ describe('PlusSignInScreen', () => {
     // Approved while the app was starting, before the screen subscribed.
     plus.finish('approved')
     render(<PlusSignInScreen api={plus} status={pending} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
-    expect(await screen.findByRole('heading', { name: 'Linked to alex.morgan@example.com' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Signed in to Mousse ID' })).toBeInTheDocument()
   })
 
   it('opened from Settings in StrictMode starts one sign-in and opens the browser once', async () => {
@@ -248,7 +248,7 @@ describe('PlusSignInScreen', () => {
       await screen.findByRole('heading', { name: 'Finish in your browser' })
       plus.finish('approved')
       await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
-      expect(await screen.findByRole('heading', { name: 'Linked to alex.morgan@example.com' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Signed in to Mousse ID' })).toBeInTheDocument()
     } finally {
       vi.useRealTimers()
     }

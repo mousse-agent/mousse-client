@@ -2,6 +2,9 @@
 // (docs/mousse-net-bridge-contract.md, "Mousse Plus"). The demo build passes a fake one (src/ui/dev/fakePlus.ts).
 import type {
   AccountStatus,
+  AvatarDefault,
+  PlusProfile,
+  UsernameAvailability,
   MousseNetPluginInterface,
   PlusChangedEvent,
   PlusLinkStart,
@@ -32,6 +35,16 @@ export interface PlusApi {
   accountStatus?(): Promise<AccountStatus>
   /** The account state or its devices changed. */
   onAccountChanged?(listener: () => void): () => void
+  /**
+   * The Mousse ID profile. These reject as unimplemented where the engine has no profile calls yet; the app then shows
+   * no profile (`profileOf`).
+   */
+  profile?(): Promise<PlusProfile>
+  setProfile?(change: { username?: string; defaultId?: string }): Promise<PlusProfile>
+  /** Uploads a picture (PNG, JPEG or WebP, at most 5 MB) and answers its URL. */
+  uploadAvatar?(picture: Blob): Promise<string>
+  avatarDefaults?(): Promise<AvatarDefault[]>
+  checkUsername?(username: string): Promise<UsernameAvailability>
 }
 
 /** The code a rejected Plus call carries (`PlusErrorCode`), if any. */
@@ -92,7 +105,39 @@ export function pluginPlusApi(plugin: MousseNetPluginInterface): PlusApi {
     onChanged: (listener) => listen('plusChanged', listener),
     onReturn: (listener) => listen('plusReturn', listener),
     accountStatus: async () => (await need('accountStatus')()) as AccountStatus,
+    profile: async () => (await need('plusProfile')()) as PlusProfile,
+    setProfile: async (change) => (await need('plusSetProfile')(change)) as PlusProfile,
+    uploadAvatar: async (picture) => {
+      const { url } = (await need('plusUploadAvatar')({ data: await base64Of(picture), type: picture.type })) as { url: string }
+      return url
+    },
+    avatarDefaults: async () => ((await need('plusAvatarDefaults')()) as { defaults: AvatarDefault[] }).defaults,
+    checkUsername: async (username) =>
+      ((await need('plusCheckUsername')({ username })) as { availability: UsernameAvailability }).availability,
     onAccountChanged: (listener) => listen('accountChanged', listener),
+  }
+}
+
+/** `blob` as base64, for the plugin bridge. */
+async function base64Of(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let binary = ''
+  for (let start = 0; start < bytes.length; start += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
+  }
+  return btoa(binary)
+}
+
+/**
+ * `api`'s profile, or null where this build has no profile calls (or Plus has none). Other failures reject.
+ */
+export async function profileOf(api: PlusApi): Promise<PlusProfile | null> {
+  if (!api.profile) return null
+  try {
+    return await api.profile()
+  } catch (cause) {
+    if (!implemented(cause)) return null
+    throw cause
   }
 }
 

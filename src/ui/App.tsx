@@ -22,6 +22,9 @@ import { ChangelogScreen } from './changelog/ChangelogScreen'
 import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen, type SpeedEngine } from './screens/ConnectionSpeedScreen'
+import { MousseIdProfileScreen } from './screens/MousseIdProfileScreen'
+import { AccountBadge } from './components/ProfileAvatar'
+import { suggestUsername } from '../plus/profile'
 import { AccountComputersScreen, AccountConnectScreen } from './screens/AccountComputersScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
@@ -85,6 +88,8 @@ function RouteScreen({ route }: { route: Route }) {
         : <HomeScreen />
     case 'plusSignIn':
       return <PlusSignInRoute onClose={router.pop} />
+    case 'profile':
+      return <ProfileRoute choose={!!route.choose} />
     case 'computers':
       return <AccountComputersRoute />
     case 'accountConnect':
@@ -110,13 +115,39 @@ function RouteScreen({ route }: { route: Route }) {
 /** Settings › Sign in with Mousse Plus: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
 function PlusSignInRoute({ onClose }: { onClose(): void }) {
   const plus = usePlus()
+  const router = useRouter()
   if (!plus.api || !plus.status) return <HomeScreen />
   // The shared status is read again on the way out: Settings shows the new account even if no event came.
   const done = () => {
     void plus.refresh()
-    onClose()
+    // No Mousse ID yet: choose one now (or later, from Settings).
+    void plus.refreshProfile().then((profile) => {
+      if (profile && !profile.username) router.replace({ name: 'profile', choose: true })
+      else onClose()
+    }, onClose)
   }
   return <PlusSignInScreen api={plus.api} status={plus.status} autoStart onClose={onClose} onDone={done} />
+}
+
+/** The Mousse ID profile: Choose your Mousse ID after a sign-in from Settings, or Settings › Mousse ID. */
+function ProfileRoute({ choose }: { choose: boolean }) {
+  const plus = usePlus()
+  const router = useRouter()
+  if (!plus.api || !plus.profile) return <SettingsScreen />
+  const done = () => {
+    void plus.refreshProfile()
+    router.pop()
+  }
+  return (
+    <MousseIdProfileScreen
+      api={plus.api}
+      profile={plus.profile}
+      mode={choose ? 'choose' : 'edit'}
+      suggestion={suggestUsername(plus.status?.linkedAccount)}
+      onDone={done}
+      onLeave={router.pop}
+    />
+  )
 }
 
 /** Settings › Your computers: the account's computers, with Connect on each. */
@@ -128,7 +159,7 @@ function AccountComputersRoute() {
   return (
     <AccountComputersScreen
       accounts={connection.accounts}
-      email={plus.status?.linkedAccount}
+      account={<AccountBadge profile={plus.profile} />}
       onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
       onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
       onBack={router.pop}
@@ -144,6 +175,8 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   // A sign-in under way keeps its screen up, through "Linked to …", until Continue.
   const [signingIn, setSigningIn] = useState(false)
   const [pairing, setPairing] = useState(false)
+  // Signed in with no Mousse ID yet: Choose your Mousse ID comes before the app.
+  const [choosing, setChoosing] = useState(false)
   useVisualViewport()
 
   const linked = plus.status?.linked === true
@@ -153,6 +186,7 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     if (wasLinked.current && !linked) {
       setEntered(false)
       setPairing(false)
+      setChoosing(false)
     }
     wasLinked.current = linked
   }, [linked])
@@ -197,6 +231,21 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     }
     return <RouterProvider><GroupsScreen directory={directory} onBack={back} /></RouterProvider>
   }
+  if (choosing && linked && plus.api && plus.profile) {
+    return (
+      <MousseIdProfileScreen
+        api={plus.api}
+        profile={plus.profile}
+        mode="choose"
+        suggestion={suggestUsername(plus.status?.linkedAccount)}
+        onDone={() => {
+          void plus.refreshProfile()
+          setChoosing(false)
+        }}
+        onLeave={() => setChoosing(false)}
+      />
+    )
+  }
   if (admitted) return <GroupHandoffContext.Provider value={linked ? handoff : undefined}>{app}</GroupHandoffContext.Provider>
   if (checking) return <main className="m-screen" aria-busy="true" />
   const groupsEntry = entry && !pairing && !signingIn && (
@@ -216,8 +265,15 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
         onDone={() => {
           // The shared status is read again too: Settings shows the account even if no event came.
           void plus.refresh()
-          setSigningIn(false)
-          setEntered(true)
+          const enter = () => {
+            setSigningIn(false)
+            setEntered(true)
+          }
+          // No Mousse ID yet: choose one first (Not now goes on into the app; Settings offers it later).
+          plus.refreshProfile().then((profile) => {
+            if (profile && !profile.username) setChoosing(true)
+            enter()
+          }, enter)
         }}
       />
     )

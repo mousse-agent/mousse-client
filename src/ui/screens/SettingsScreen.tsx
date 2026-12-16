@@ -1,3 +1,4 @@
+import { ProfileAvatar } from '../components/ProfileAvatar'
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import type { Computer } from '../../connection/types'
@@ -348,6 +349,8 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
   const router = useRouter()
   const [signingOut, setSigningOut] = useState(false)
   const plan = status.linked ? plusPlanText(status) : undefined
+  // Null where this engine has no profiles yet: the card shows the account as before.
+  const profile = status.linked ? plus.profile ?? undefined : undefined
 
   async function signOut() {
     if (!plus.api) return
@@ -373,12 +376,24 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
         ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>
         : <Button variant="primary" block onClick={() => router.push({ name: 'plusSignIn' })}>Sign in with Mousse ID</Button>}
     >
+      {/* The account by its picture and Mousse ID; the email shows here only, nowhere else in the app. */}
       <SettingsRow
-        leading={<MousseLogo size={28} />}
-        title="Mousse ID"
+        leading={profile ? <ProfileAvatar profile={profile} size={36} /> : <MousseLogo size={28} />}
+        title={profile?.username ?? 'Mousse ID'}
         description={<span className="m-plus-card__email">{status.linked ? status.linkedAccount ?? 'Signed in' : 'Not signed in · using paired computers'}</span>}
         testId="plus-account"
       />
+      {profile && (
+        <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'profile', ...(profile.username ? {} : { choose: true }) })} data-testid="plus-profile">
+          <span className="m-set-row__main">
+            <span className="m-set-row__text">
+              <span className="m-set-row__title">{profile.username ? 'Mousse ID and picture' : 'Choose your Mousse ID'}</span>
+              <span className="m-set-row__desc">How your computers and the people you share with see you.</span>
+            </span>
+            <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
+          </span>
+        </button>
+      )}
       {plan && <SettingsRow title="Plan" control={<span className="m-set-row__value" data-testid="plus-plan">{plan}</span>} />}
       {status.linked && connection.accounts && (
         <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'computers' })} data-testid="plus-computers">

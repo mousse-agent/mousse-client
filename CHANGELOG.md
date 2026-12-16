@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Choose your Mousse ID: a username and a picture, shown instead of your email. Change both in Settings.
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.
 - Connection settings show your own relay's address. Mousse's relays still only say Mousse relay.
