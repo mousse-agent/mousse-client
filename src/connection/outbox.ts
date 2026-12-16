@@ -5,6 +5,7 @@
 // here, with what it carried, until the person sends it again (`retry`, with the same key) or gives it up (`forget`),
 // so closing a screen never loses it.
 import { isLinkDown, isUnreachable } from './types'
+import { subscribeUploads, uploadProgress } from './uploadProgress'
 
 export interface OutboxItem<Meta = unknown> {
   /** The idempotency key: the same on every attempt of this item. */
@@ -34,13 +35,23 @@ export interface OutboxOptions {
   retryDelaysMs?: number[]
   /** How long one item keeps trying after it was queued before its failure shows. */
   giveUpAfterMs?: number
-  /** An attempt that ran this long before it failed was getting through: the give-up window starts again. */
+  /**
+   * An attempt that ran this long before it failed was getting through: the give-up window starts again. Only when the
+   * link dropped under it, or bytes of its files reached the computer meanwhile: a call that ran to its deadline with no
+   * answer got nowhere, so the window goes on.
+   */
   longAttemptMs?: number
+  /** How long one item keeps trying, from when it was queued, however far its attempts got. */
+  maxTryingMs?: number
 }
 
 export const OUTBOX_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000]
 export const OUTBOX_GIVE_UP_MS = 60_000
 export const OUTBOX_LONG_ATTEMPT_MS = 5_000
+export const OUTBOX_MAX_TRYING_MS = 30 * 60_000
+/** Failures that say a call went unanswered while the link stayed up: its length is its deadline, not progress. */
+const UNANSWERED = new Set(['deadline_exceeded', 'rate_limited'])
+const unanswered = (error: unknown): boolean => typeof (error as { code?: unknown } | null)?.code === 'string' && UNANSWERED.has((error as { code: string }).code)
 /** How many answers of items that went are kept for `answer`. */
 const OUTBOX_ANSWERS_KEPT = 64
 
@@ -49,6 +60,10 @@ interface Entry {
   run: (key: string) => Promise<unknown>
   resolve(value: unknown): void
   reject(error: unknown): void
+  /** Set once the computer is seen to hold the item (`confirm`): its attempts stop, and the queue goes on. */
+  confirmed?: { value: unknown }
+  /** Ends the wait for the item's attempt, with what the computer was seen to hold. */
+  settle?(value: unknown): void
 }
 
 interface Failed {
@@ -111,6 +126,28 @@ export class Outbox {
     return this.answered.get(`${kind}\n${key}`)
   }
 
+  /**
+   * The computer is seen to hold a queued item (a chat read shows it by its key): it is done, with `value` as its answer,
+   * also while an attempt still waits for an answer that may never come back, so what is queued behind it goes on. An
+   * attempt still on its way carries the same key, so the computer takes it as the one it holds. False when no such
+   * item is queued.
+   */
+  confirm(kind: string, key: string, value: unknown): boolean {
+    const entry = this.queue.find((candidate) => candidate.item.kind === kind && candidate.item.key === key)
+    if (!entry || entry.confirmed) return false
+    entry.confirmed = { value }
+    if (entry.settle) {
+      entry.settle(value)
+      return true
+    }
+    // Not tried yet: it leaves the queue now.
+    this.queue.splice(this.queue.indexOf(entry), 1)
+    this.keepAnswer(entry, value)
+    entry.resolve(value)
+    this.changed()
+    return true
+  }
+
   /** Gives a failed item up. */
   forget(kind: string, key: string): void {
     if (this.dropFailed(kind, key)) this.changed()
@@ -148,17 +185,19 @@ export class Outbox {
         // Settled through `entry` after the attempt: an enqueue of the same key meanwhile joined it.
         let outcome: { value: unknown } | { error: unknown }
         try {
-          outcome = { value: await this.attempt(entry) }
+          const attempt = this.attempt(entry)
+          // Settled by `confirm` meanwhile: the attempt's own end no longer matters.
+          attempt.catch(() => undefined)
+          outcome = { value: await Promise.race([attempt, new Promise((resolve) => { entry.settle = resolve })]) }
         } catch (error) {
           outcome = { error }
         }
+        entry.settle = undefined
         // Cleared meanwhile (the computer removed this phone): the item was settled there.
         if (this.queue[0] !== entry) continue
         this.queue.shift()
         if ('value' in outcome) {
-          this.answered.set(`${entry.item.kind}\n${entry.item.key}`, outcome.value)
-          // Only the last few are kept: a screen asks just after the item left.
-          if (this.answered.size > OUTBOX_ANSWERS_KEPT) this.answered.delete(this.answered.keys().next().value!)
+          this.keepAnswer(entry, outcome.value)
           entry.resolve(outcome.value)
           this.changed()
           continue
@@ -175,6 +214,12 @@ export class Outbox {
     }
   }
 
+  private keepAnswer(entry: Entry, value: unknown): void {
+    this.answered.set(`${entry.item.kind}\n${entry.item.key}`, value)
+    // Only the last few are kept: a screen asks just after the item left.
+    if (this.answered.size > OUTBOX_ANSWERS_KEPT) this.answered.delete(this.answered.keys().next().value!)
+  }
+
   private keepFailed(entry: Entry, error: unknown): void {
     const message = error instanceof Error && error.message ? error.message : 'Not sent.'
     const item: OutboxItem = { ...entry.item, state: 'failed', error: message, cause: error }
@@ -185,27 +230,49 @@ export class Outbox {
   private async attempt(entry: Entry): Promise<unknown> {
     const delays = this.options.retryDelaysMs ?? OUTBOX_RETRY_DELAYS_MS
     const window = this.options.giveUpAfterMs ?? OUTBOX_GIVE_UP_MS
+    // However far its attempts get, an item stops trying in the end, so it never shows as sending for good.
+    const last = entry.item.queuedAt + (this.options.maxTryingMs ?? OUTBOX_MAX_TRYING_MS)
     let until = entry.item.queuedAt + window
+    // The most bytes of its files the computer was seen to hold: only more than that is progress.
+    let furthest = -1
+    // Read afresh after each wait: `confirm` may have settled the item meanwhile.
+    const seen = (): { value: unknown } | undefined => entry.confirmed
     for (let tries = 0; ; tries++) {
       this.mark(entry, 'waiting')
       // Only an item's first wait may ask a failed link to try again; its own retries wait on the link as it is.
       await this.gate.whenOpen(tries === 0)
+      const held = seen()
+      if (held) return held.value
       this.mark(entry, 'sending')
       const started = Date.now()
+      let moved = false
+      const offUploads = subscribeUploads(() => {
+        const sent = uploadProgress(entry.item.key)?.sent
+        if (sent === undefined || sent <= furthest) return
+        if (furthest >= 0) moved = true
+        furthest = sent
+      })
       try {
         return await entry.run(entry.item.key)
       } catch (error) {
+        const held = seen()
+        if (held) return held.value
         // An attempt that went on for a while was getting through (a message with files going up, or the app held in
-        // the background): its drop is a new one, so the quiet window starts again from it, and the next attempt goes
-        // on from what the computer holds.
-        if (Date.now() - started >= (this.options.longAttemptMs ?? OUTBOX_LONG_ATTEMPT_MS)) {
-          until = Date.now() + window
+        // the background until the link dropped): its drop is a new one, so the quiet window starts again from it, and
+        // the next attempt goes on from what the computer holds. A call that only waited for its answer until its
+        // deadline got nowhere: tried again, it stays inside the window, so it fails in time.
+        if (Date.now() - started >= (this.options.longAttemptMs ?? OUTBOX_LONG_ATTEMPT_MS) && (moved || !unanswered(error))) {
+          until = Math.min(Date.now() + window, last)
           tries = 0
         }
         // Only a failure to reach the computer is tried again, with the same key; a refusal is the answer.
         const wait = delays[Math.min(tries, delays.length - 1)] ?? 0
         if (!isUnreachable(error) || Date.now() + wait > until) throw error
         await new Promise((resolve) => setTimeout(resolve, wait))
+        const after = seen()
+        if (after) return after.value
+      } finally {
+        offUploads()
       }
     }
   }

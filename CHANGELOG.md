@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message to a bot no longer stays on Sending… when the computer is slow to answer.
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
