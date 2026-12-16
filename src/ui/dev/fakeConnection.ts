@@ -53,6 +53,7 @@ import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
 import { sentFilesDemoItems } from './sentFilesDemo'
 import { withRelease } from '../../connection/threadOpening'
+import { fakeSpeedEngine } from './fakeSpeed'
 
 export interface FakeConnectionOptions {
   /** Start with the demo computers paired, so the app opens past its first screen. */
@@ -829,6 +830,8 @@ export class FakeMousseConnection implements MousseConnection {
   private threadsByNode = new Map<string, ThreadSummary[]>()
   private readonly opts: Required<Omit<FakeConnectionOptions, 'now' | 'accounts'>>
   readonly accounts?: AccountComputersApi
+  /** The Connection and speed screen's made-up data (the demo has no engine). */
+  readonly speedDemo = fakeSpeedEngine()
 
   constructor(options: FakeConnectionOptions = {}) {
     BASE_TIME = options.now ?? Date.now()

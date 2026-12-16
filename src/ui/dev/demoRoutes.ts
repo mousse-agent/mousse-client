@@ -8,6 +8,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=thread:node-studio:t-redesign
  *   ?signedIn&screen=new:node-studio
  *   ?signedIn&screen=settings
+ *   ?signedIn&screen=speed:node-studio  (Settings › a computer's Connection and speed, over made-up data)
  *   ?signedIn&screen=bot:node-studio:bot-inbox
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
@@ -21,6 +22,7 @@ export function demoRoutesFromQuery(search: string): Route[] | undefined {
   const [name, nodeId, threadId, tab] = screen.split(':')
   const root: Route = { name: 'home' }
   if (name === 'settings') return [root, { name: 'settings' }]
+  if (name === 'speed' && nodeId) return [root, { name: 'settings' }, { name: 'speed', nodeId, computerName: 'Studio Mac' }]
   if (name === 'new') return [root, { name: 'new', ...(nodeId ? { nodeId } : {}) }]
   if (name === 'thread' && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }]
   // A bot's browser opens over its chat, so Back to chat goes to the chat.
