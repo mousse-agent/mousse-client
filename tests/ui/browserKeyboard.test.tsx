@@ -88,6 +88,12 @@ function ime(target: Element) {
       if (at > 0) set(field.value.slice(0, at - 1) + field.value.slice(at), at - 1)
       fireEvent(field, new InputEvent('input', { inputType: 'deleteContentBackward' }))
     },
+    lineBreak() {
+      if (!fireEvent(field, new InputEvent('beforeinput', { inputType: 'insertLineBreak', cancelable: true }))) return
+      const at = caret()
+      set(`${field.value.slice(0, at)}\n${field.value.slice(at)}`, at + 1)
+      fireEvent(field, new InputEvent('input', { inputType: 'insertLineBreak' }))
+    },
   }
   return keyboard
 }
@@ -175,36 +181,42 @@ describe('typing into the page', () => {
     expect(sent.at(-1)).toEqual({ kind: 'type', text: 'orld' })
   })
 
-  it('sends Backspace as a key when nothing of ours is left in the field, keeping the sentinel', () => {
+  it('sends Backspace past what was typed as a Backspace for the page’s own text, and puts the sentinel back', async () => {
+    vi.useFakeTimers()
     const field = document.createElement('textarea')
     const { sent } = keyboardOn(field)
     const keyboard = ime(field)
     keyboard.text('a')
     keyboard.backspace()
+    expect(backspaces(sent)).toBe(1)
+    // Nothing of ours left: the keyboard deletes the sentinel, which is one Backspace on the page.
     keyboard.backspace()
+    expect(backspaces(sent)).toBe(2)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(field.value).toBe(SENTINEL)
     keyboard.backspace()
+    await vi.advanceTimersByTimeAsync(0)
     expect(field.value).toBe(SENTINEL)
     expect(backspaces(sent)).toBe(3)
     expect(typed(sent)).toBe('a')
   })
 
-  it('sends one Backspace more when a keyboard deletes the sentinel itself, and puts it back', async () => {
-    vi.useFakeTimers()
+  it('sends a Backspace once even when the WebView deletes after the edit was cancelled', () => {
     const field = document.createElement('textarea')
     const { sent } = keyboardOn(field)
-    // An edit the page can't cancel: the keyboard deleted the sentinel.
+    // As Android's WebView does with a keyboard's delete: cancelled, and applied all the same.
+    before(field, 'deleteContentBackward')
     field.value = ''
     fireEvent(field, new InputEvent('input', { inputType: 'deleteContentBackward' }))
     expect(backspaces(sent)).toBe(1)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(field.value).toBe(SENTINEL)
   })
 
   it('sends Enter once when it comes as a key and as a line break', () => {
     const field = document.createElement('textarea')
     const { sent } = keyboardOn(field)
     fireEvent.keyDown(field, { key: 'Enter', keyCode: 13 })
-    before(field, 'insertLineBreak')
+    // The key's own line break, should the WebView make it after all.
+    ime(field).lineBreak()
     expect(sent).toEqual([
       { kind: 'keys', type: 'down', key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0 },
       { kind: 'keys', type: 'up', key: 'Enter', code: 'Enter', keyCode: 13, modifiers: 0 },
@@ -220,7 +232,7 @@ describe('typing into the page', () => {
     await vi.advanceTimersByTimeAsync(80)
     fireEvent.keyDown(field, { key: 'Enter', keyCode: 13 })
     fireEvent.keyUp(field, { key: 'Enter', keyCode: 13 })
-    before(field, 'insertLineBreak')
+    ime(field).lineBreak()
     const downs = sent.filter((input) => input.kind === 'keys' && input.type === 'down' && input.key === 'Enter')
     expect(downs).toHaveLength(3)
   })

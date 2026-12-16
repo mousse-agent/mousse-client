@@ -5,12 +5,13 @@
 // The field is the record of what was typed: the keyboard edits it as it likes (composing a word, autocorrecting it,
 // taking a word it already typed back into a composition, as Gboard does after Backspace or a tap on a suggestion), and
 // after each edit the page gets the difference from what it had: Backspace once per character gone, then the new text.
-// So a word the keyboard composes again goes nowhere, and nothing reaches the page twice. The field is never touched
-// while the keyboard is composing, and is only cleared back to the sentinel (one zero-width space, caret after it) when
-// the field on the page changes, the hold ends, or the keyboard deleted the sentinel itself.
+// So a word the keyboard composes again goes nowhere, and nothing reaches the page twice. Edits are never cancelled
+// (Android's WebView applies some anyway), the field is never touched while the keyboard is composing, and it is only
+// cleared back to the sentinel (one zero-width space, caret after it) when the field on the page changes or the hold ends.
 //
-// - Backspace and Delete with nothing of ours left in the field go as keys, so the page's own text can be deleted too.
-//   Enter, from `keydown` or as a line break, goes once, as a key. Paste goes as `paste`.
+// - Backspace past what was typed deletes the sentinel: one Backspace for the page's own text, and the sentinel comes
+//   back. Delete goes as a key (the caret is always at the end). Enter, from `keydown` or as a line break, goes once, as
+//   a key. Paste goes as `paste`.
 // - Keys go as the desktop's own view sends them: `keys` down then up, with the key, its code and keyCode.
 //
 // Typed text is never logged, kept or shown: it goes straight to the hold's input channel, and what is said of a
@@ -157,31 +158,18 @@ export class PageKeyboard {
     return true
   }
 
+  /**
+   * Edits are left to the field, and go to the page as it changes: Android's WebView doesn't always let a keyboard's
+   * edit be cancelled (a Backspace still deletes after `preventDefault`), so cancelling them would send some twice.
+   * Only what the field can't show goes from here: Delete (the caret is always at the end) and a paste (its own event).
+   */
   private beforeInput(event: InputEvent): void {
-    // The keyboard is composing: it owns the field until the composition ends, and its edits go as the field changes.
     if (this.composing || event.isComposing || event.inputType === 'insertCompositionText') return
-    // An edit the page can't be spared (a keyboard that doesn't let it be cancelled) goes as the field changes.
-    if (!event.cancelable) return
     switch (event.inputType) {
-      case 'deleteContentBackward':
-      case 'deleteWordBackward':
-      case 'deleteSoftLineBackward':
-      case 'deleteHardLineBackward':
-        // Nothing of ours left to delete: Backspace goes to the page as a key, and the sentinel stays.
-        if (this.mirror) return
-        event.preventDefault()
-        this.key('Backspace')
-        return
       case 'deleteContentForward':
       case 'deleteWordForward':
         event.preventDefault()
         this.key('Delete')
-        return
-      case 'insertLineBreak':
-      case 'insertParagraph':
-        event.preventDefault()
-        if (this.enterKeyDown) this.enterKeyDown = false
-        else this.key('Enter')
         return
       case 'insertFromPaste':
         // The paste event says the text.
@@ -271,8 +259,9 @@ export class PageKeyboard {
       this.key('Enter')
       return
     }
-    // Backspace with text of ours in the field is the field's to delete: the page gets it as the field changes.
-    if (event.key === 'Backspace' && this.mirror) return
+    // Backspace is the field's to delete (the sentinel too, when nothing of ours is left): the page gets it as the field
+    // changes.
+    if (event.key === 'Backspace') return
     if (event.key in KEYS) {
       event.preventDefault()
       this.key(event.key)
