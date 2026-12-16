@@ -137,8 +137,8 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
   }
 }
 
-/** The marks and the hint, over the page. */
-export function TouchMarks({ marks, hint }: { marks: TapMark[]; hint: boolean }) {
+/** The marks over the page (the hint floats with the screen's other lines, `HINT_TEXT`). */
+export function TouchMarks({ marks }: { marks: TapMark[] }) {
   return (
     <>
       {marks.map((mark) => (
@@ -147,7 +147,6 @@ export function TouchMarks({ marks, hint }: { marks: TapMark[]; hint: boolean })
         </span>
       ))}
       {marks.some((mark) => mark.state === 'again') && <span className="m-sr-only" role="status">{TAP_AGAIN_TEXT}</span>}
-      {hint && <p className="m-browser__hint" role="status">{HINT_TEXT}</p>}
     </>
   )
 }
