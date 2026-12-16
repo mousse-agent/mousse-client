@@ -10,13 +10,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Flinging up a long thread no longer jumps back or bounces while older messages load.
 - Your Mousse ID email is scrambled and blurred until you tap its eye, and hides again when you leave.
 - A message to a bot no longer stays on Sending… when the computer is slow to answer.
+- A message you send in a thread shows at once, with Thinking under it, not under the reply before.
 - A new thread opens at once with your message, and says Starting… or Creating worktree… while it gets ready.
 - A reply's quote is one short line above your words. Tap it to go to that message, or see "Original not found".
 - The Browser screen keeps the page still while you tap and type, types each letter once, and shows icons, not words.
 - Restart on a full-screen applet runs it again instead of stopping it with an error.
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
-- A message you send in a thread shows at once, with Thinking under it, not under the reply before.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
 - A phone that may only view a computer’s threads sees its browser without Take control or page buttons.
 - Resume lets the agent go on from the page it asked you about; tabs where it waits for you are marked.
