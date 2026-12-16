@@ -126,11 +126,15 @@ describe('bot applets and files in the chat', () => {
 
   it('adds an applet’s request to the bot message being written', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
-    const applet = await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
-    await waitFor(() => expect(applet.querySelector('iframe.m-applet__frame')).not.toBeNull())
-    const frame = applet.querySelector('iframe.m-applet__frame') as HTMLIFrameElement
-    window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'conversation-input', payload: 'Why is Windows slow?' }) }, source: frame.contentWindow }))
-    fireEvent.click(await within(applet).findByRole('button', { name: 'Add to message' }))
+    await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
+    // The chat may draw the message again as it settles, starting the applet in a new frame: ask from the frame there now.
+    const region = () => screen.getByRole('region', { name: 'Applet: Nightly test times' })
+    await waitFor(() => {
+      const frame = region().querySelector('iframe.m-applet__frame') as HTMLIFrameElement
+      window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'conversation-input', payload: 'Why is Windows slow?' }) }, source: frame.contentWindow }))
+      expect(within(region()).getByRole('button', { name: 'Add to message' })).toBeInTheDocument()
+    })
+    fireEvent.click(within(region()).getByRole('button', { name: 'Add to message' }))
     const input = screen.getByPlaceholderText('Message Juno') as HTMLTextAreaElement
     await waitFor(() => expect(input.value).toContain('From applet "Nightly test times":'))
     expect(input.value).toContain('Why is Windows slow?')
