@@ -197,6 +197,34 @@ describe('ConnectionSpeedScreen', () => {
     expect(text).not.toMatch(/203\.0\.113\.5|relay-eu1|:443|:8443/)
   })
 
+  it('shows the owner\u2019s own relay by its address, and still hides a hosted relay addressed by IP', async () => {
+    const { conn, plugin } = setup()
+    plugin.reaches.mockResolvedValue({ reaches: [
+      { kind: 'relay', host: '198.51.100.7:8443', last: true, own: true },
+      { kind: 'relay', host: '203.0.113.5:443', last: false },
+      { kind: 'relay', host: 'relay-eu1.mousse.work:443', last: false, own: true },
+    ] } as never)
+    plugin.connectionInfo.mockResolvedValue({ identity: 'id-studio', kind: 'connected', path: 'relay', connectMs: 120, directFailed: false, directProblem: 'the relay 203.0.113.5:443 answered first.' } as never)
+    plugin.perfSpans.mockResolvedValue({ spans: [{ name: 'connect', subject: 'studio', startedAtMs: 0, marks: [{ label: 'hello', elapsedMs: 42 }], calls: 1, bytesIn: 10, bytesOut: 20, notes: ['via 198.51.100.7:8443', 'before it 203.0.113.5:443'] }] } as never)
+    const copy = vi.fn(async () => undefined)
+    render(<ConnectionSpeedScreen connection={conn} identity="id-studio" name="Studio" copy={copy} refreshMs={0} lastCrash={async () => 'dial 203.0.113.5:8443 failed'} />)
+    expect(await screen.findByText('198.51.100.7:8443 · last used')).toBeInTheDocument()
+    expect(screen.getByText('Address hidden')).toBeInTheDocument()
+    expect(screen.getByText('Mousse relay')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced diagnostics' }))
+    expect(await screen.findByTestId('speed-report')).toHaveTextContent('via 198.51.100.7:8443; before it relay')
+    expect(document.body.textContent).not.toMatch(/203\.0\.113\.5|relay-eu1/)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }))
+    await waitFor(() => expect(copy).toHaveBeenCalled())
+    const text = (copy.mock.calls[0] as unknown as [string])[0]
+    expect(text).toContain('reach relay 198.51.100.7:8443 (last)')
+    expect(text).toContain('reach relay Address hidden')
+    expect(text).toContain('reach relay Mousse relay')
+    expect(text).toContain('dial relay failed')
+    expect(text).not.toMatch(/203\.0\.113\.5|relay-eu1|:443\b/)
+  })
+
   it('names a punched path as direct QUIC', () => {
     expect(connectionLines({ identity: 'id', kind: 'connected', path: 'direct', directKind: 'quic', directFailed: false })[0]).toBe('Direct (QUIC)')
   })

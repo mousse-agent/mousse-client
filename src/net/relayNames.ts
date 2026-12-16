@@ -1,6 +1,7 @@
-// How the phone names relays. A relay's address never shows in the app: not on screen, not in copied diagnostics.
-// A hosted relay reads "Mousse relay". The phone cannot tell any other relay from a hosted one that is still
-// addressed by IP (their routes look the same), so no relay address is shown at all.
+// How the phone names relays. A hosted relay reads "Mousse relay" and its address never shows in the app: not on
+// screen, not in copied diagnostics. Only a relay the engine marks as the owner's own (`own`: it came from the
+// computer's pairing ticket) shows its address. Any other relay reads "Address hidden": a hosted relay may still be
+// addressed by IP, so not being a mousse.work name is never enough to show an address.
 import type { EngineReach } from './engine/contract'
 
 /** Mousse's hosted relays are named under this domain. */
@@ -25,9 +26,17 @@ export function isMousseRelayHost(host: string): boolean {
   return name === HOSTED_RELAY_DOMAIN || name.endsWith(`.${HOSTED_RELAY_DOMAIN}`)
 }
 
-/** What the phone shows for one saved reach: a direct or tunnel address as it is, a relay only by name. */
+/** Whether a relay reach is one the computer's owner set up, so its address may show. A hosted name never is. */
+function isOwnRelay(reach: EngineReach): boolean {
+  return reach.kind === 'relay' && reach.own === true && !isMousseRelayHost(reach.host)
+}
+
+/**
+ * What the phone shows for one saved reach: a direct or tunnel address as it is, the owner's own relay by its address
+ * (relays have no saved name), any other relay only by name.
+ */
 export function reachText(reach: EngineReach): string {
-  if (reach.kind !== 'relay') return reach.host
+  if (reach.kind !== 'relay' || isOwnRelay(reach)) return reach.host
   return isMousseRelayHost(reach.host) ? 'Mousse relay' : 'Address hidden'
 }
 
@@ -35,11 +44,14 @@ function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** `text` with every address of the relays in `reaches` (with any port) replaced by the relay's name, for anything shown or copied. */
+/**
+ * `text` with every address of the relays in `reaches` (with any port) replaced by the relay's name, for anything shown
+ * or copied. The owner's own relays keep their address, unless another relay that is not theirs has the same host.
+ */
 export function withoutRelayAddresses(text: string, reaches: readonly EngineReach[]): string {
   let out = text
   for (const reach of reaches) {
-    if (reach.kind !== 'relay') continue
+    if (reach.kind !== 'relay' || isOwnRelay(reach)) continue
     const bare = bareHost(reach.host)
     if (bare.length < 2) continue
     const name = isMousseRelayHost(reach.host) ? 'Mousse relay' : 'relay'
