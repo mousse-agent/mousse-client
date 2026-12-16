@@ -105,7 +105,7 @@ describe('Settings › Mousse ID and picture', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     const picture = new File([new Uint8Array([137, 80, 78, 71])], 'me.png', { type: 'image/png' })
     fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [picture] } })
-    expect(screen.getByRole('radio', { name: /Upload/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('button', { name: 'Choose another photo' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(plus.calls).toContain('uploadAvatar image/png 4'))
     expect(await screen.findByTestId('plus-account')).toBeInTheDocument()

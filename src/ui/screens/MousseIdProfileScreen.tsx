@@ -205,18 +205,16 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, onDone, 
                     </button>
                   )
                 })}
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={picture.kind === 'upload'}
-                  className={`m-profile__option m-profile__option--upload${picture.kind === 'upload' ? ' m-profile__option--chosen' : ''}`}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  {picture.kind === 'upload' ? <img src={picture.url} alt="" draggable={false} /> : <ImageIcon size={20} aria-hidden="true" />}
-                  <span>Upload</span>
-                </button>
               </div>
             )}
+            <Button
+              block
+              icon={<ImageIcon size={18} aria-hidden="true" />}
+              aria-pressed={picture.kind === 'upload'}
+              onClick={() => fileInput.current?.click()}
+            >
+              {picture.kind === 'upload' ? 'Choose another photo' : 'Upload a photo'}
+            </Button>
             <input
               ref={fileInput}
               type="file"
