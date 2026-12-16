@@ -1,6 +1,6 @@
 // The Mousse ID profile's rules on the phone: what a username may be, a first suggestion from the sign-in email, the
 // pictures it takes, and the refusals in plain words. Plus checks the same rules; these only spare a round trip.
-import type { ProfileErrorCode, UsernameAvailability } from '../net/engine/contract'
+import type { ProfileErrorCode, UsernameCheck } from '../net/engine/contract'
 import { plusErrorCode } from './plusApi'
 
 export const USERNAME_MIN = 3
@@ -54,9 +54,9 @@ export function profileErrorText(cause: unknown): string {
 }
 
 /** A username's availability in a few words, for the line under the field. */
-export function availabilityText(availability: UsernameAvailability): string {
-  switch (availability) {
-    case 'available': return 'Available'
+export function availabilityText(check: UsernameCheck): string {
+  if (check.available) return 'Available'
+  switch (check.reason) {
     case 'taken': return 'Taken'
     case 'reserved': return 'Reserved'
     case 'invalid': return 'Not allowed'

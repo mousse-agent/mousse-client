@@ -7,7 +7,21 @@
 //   &plusRefused               unlinked in the dashboard: the app signs out here at start
 //   &plusNewId                 no Mousse ID chosen yet: a sign-in asks for one (Choose your Mousse ID)
 //   &plusNoProfiles            an engine with no profile calls yet: no profile anywhere
-import type { AvatarDefault, PlusChangedEvent, PlusLinkStart, PlusProfile, PlusReturnEvent, PlusStatus, UsernameAvailability } from '../../net/engine/contract'
+import type { AvatarDefault, PlusChangedEvent, PlusLinkStart, PlusProfile, PlusReturnEvent, PlusStatus, UsernameCheck } from '../../net/engine/contract'
+// The approved default pictures (mousse-agent/mousse `assets/avatars`), for the demo only: the app shows the list
+// Plus serves (`avatar_defaults()`), never bundled copies.
+import lilac from './avatars/lilac.svg?url'
+import sorbet from './avatars/sorbet.svg?url'
+import lagoon from './avatars/lagoon.svg?url'
+import pistachio from './avatars/pistachio.svg?url'
+import cosmos from './avatars/cosmos.svg?url'
+import honey from './avatars/honey.svg?url'
+import glacier from './avatars/glacier.svg?url'
+import hibiscus from './avatars/hibiscus.svg?url'
+import tide from './avatars/tide.svg?url'
+import truffle from './avatars/truffle.svg?url'
+import iris from './avatars/iris.svg?url'
+import ember from './avatars/ember.svg?url'
 import type { PlusApi } from '../../plus/plusApi'
 
 export interface FakePlusOptions {
@@ -35,19 +49,10 @@ export interface FakePlusOptions {
 export const FAKE_TAKEN = ['alex', 'alex.morgan', 'sam']
 export const FAKE_RESERVED = ['admin', 'mousse', 'support']
 
-/** The fake's designed set: plain shapes on colours, as SVG data URLs. */
+/** The approved set, in its order; a user with no picture of their own gets `lilac`. */
 export function fakeAvatarDefaults(): AvatarDefault[] {
-  const colours = ['#7c5cff', '#2bb3a3', '#f0a03c', '#e0607e', '#4f8fe8', '#8fbf4d', '#c77ddb', '#6d7a8c']
-  const shapes = [
-    '<circle cx="32" cy="32" r="14" fill="#fff" opacity=".9"/>',
-    '<rect x="18" y="18" width="28" height="28" rx="6" fill="#fff" opacity=".9"/>',
-    '<path d="M32 14 50 46H14z" fill="#fff" opacity=".9"/>',
-    '<path d="M16 40c8-16 24-16 32 0" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/>',
-  ]
-  return colours.map((colour, index) => ({
-    id: `d${index + 1}`,
-    url: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="${colour}"/>${shapes[index % shapes.length]}</svg>`)}`,
-  }))
+  const urls = { lilac, sorbet, lagoon, pistachio, cosmos, honey, glacier, hibiscus, tide, truffle, iris, ember }
+  return Object.entries(urls).map(([id, url]) => ({ id, url }))
 }
 
 export interface FakePlus extends PlusApi {
@@ -77,13 +82,15 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
   let timer: ReturnType<typeof setTimeout> | undefined
   const defaults = fakeAvatarDefaults()
   const profileMs = options.profileMs ?? 250
-  let profile: PlusProfile = { username: options.username === undefined ? 'alex' : options.username, avatarUrl: null, revision: 1 }
+  let profile: PlusProfile = { username: options.username === undefined ? 'alex' : options.username, avatarUrl: defaults[0].url, revision: 1 }
   const later = () => new Promise<void>((resolve) => setTimeout(resolve, profileMs))
-  const availability = (name: string): UsernameAvailability => {
-    if (!/^[a-z][a-z0-9_.-]{2,23}$/.test(name)) return 'invalid'
-    if (FAKE_RESERVED.includes(name)) return 'reserved'
-    if (FAKE_TAKEN.includes(name) && name !== profile.username) return 'taken'
-    return 'available'
+  const availability = (name: string): UsernameCheck => {
+    if (!/^[a-z][a-z0-9_.-]{2,23}$/.test(name)) return { available: false, reason: 'invalid' }
+    if (FAKE_RESERVED.includes(name)) return { available: false, reason: 'reserved' }
+    if (FAKE_TAKEN.includes(name) && name !== profile.username) {
+      return { available: false, reason: 'taken', suggestion: `${name.slice(0, 22)}${Math.min(99, name.length + 2)}` }
+    }
+    return { available: true }
   }
   const notLinked = () => failure('not_linked', 'This phone isn’t signed in to Mousse ID.')
 
@@ -184,8 +191,8 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       await later()
       if (!linked) throw notLinked()
       if (change.username !== undefined) {
-        const state = availability(change.username)
-        if (state !== 'available') throw failure(state, `That name is ${state}`)
+        const check = availability(change.username)
+        if (!check.available) throw failure(check.reason, `That name is ${check.reason}`)
       }
       const chosen = change.defaultId ? defaults.find((d) => d.id === change.defaultId) : undefined
       if (change.defaultId && !chosen) throw failure('invalid', 'No such picture')

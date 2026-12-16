@@ -32,16 +32,20 @@ describe('Choose your Mousse ID after sign-in', () => {
     expect(await screen.findByRole('heading', { name: 'Choose your Mousse ID' })).toBeInTheDocument()
     expect(field().value).toBe('alex.morgan')
     // Another account holds the suggestion.
-    expect(await screen.findByText('Taken')).toBeInTheDocument()
+    expect(await screen.findByText(/Taken/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    // Plus offers one close to it.
+    fireEvent.click(screen.getByRole('button', { name: 'Try alex.morgan13' }))
+    expect(field().value).toBe('alex.morgan13')
+    expect(await screen.findByText('Available')).toBeInTheDocument()
     fireEvent.change(field(), { target: { value: 'Alex M' } })
     expect(field().value).toBe('alexm')
     expect(await screen.findByText('Available')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('radio', { name: 'Picture d3' }))
-    expect(screen.getByRole('radio', { name: 'Picture d3' })).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('radio', { name: 'Picture cosmos' }))
+    expect(screen.getByRole('radio', { name: 'Picture cosmos' })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
-    expect(plus.calls).toContain('setProfile {"username":"alexm","defaultId":"d3"}')
+    expect(plus.calls).toContain('setProfile {"username":"alexm","defaultId":"cosmos"}')
     expect((await plus.profile!()).username).toBe('alexm')
   })
 
@@ -131,6 +135,14 @@ describe('the profile screen on its own', () => {
 })
 
 describe('the account outside Settings', () => {
+  it('starts with the default picture, from the list Plus serves', async () => {
+    const plus = createFakePlus({ linked: true })
+    const [first] = await plus.avatarDefaults!()
+    expect(first.id).toBe('lilac')
+    expect((await plus.profile!()).avatarUrl).toBe(first.url)
+    expect((await plus.avatarDefaults!()).map((d) => d.id)).toEqual(['lilac', 'sorbet', 'lagoon', 'pistachio', 'cosmos', 'honey', 'glacier', 'hibiscus', 'tide', 'truffle', 'iris', 'ember'])
+  })
+
   it('shows the Mousse ID and picture over Your computers, not the email', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
     renderApp({ plus, accounts: createFakeAccounts() })
