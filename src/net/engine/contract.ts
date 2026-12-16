@@ -172,6 +172,30 @@ export interface PlusStatus {
   unreachableSince?: number
 }
 
+/**
+ * The Mousse ID profile: what the phone shows wherever the account appears (never the email, which only Settings ›
+ * Account shows). mousse-plus-client `profile()`.
+ */
+export interface PlusProfile {
+  /** Null until one is chosen. */
+  username: string | null
+  /** The picture's URL; null for none. */
+  avatarUrl: string | null
+  revision: number
+}
+
+/** One picture of the designed set (`avatar_defaults()`). */
+export interface AvatarDefault {
+  id: string
+  url: string
+}
+
+/** Why a profile change was refused (`set_profile`). */
+export type ProfileErrorCode = 'taken' | 'invalid' | 'reserved' | 'rate_limited'
+
+/** A username as Plus would take it now. */
+export type UsernameAvailability = 'available' | 'taken' | 'invalid' | 'reserved'
+
 export interface PlusPendingLink {
   userCode: string
   verifyUrl: string
@@ -351,6 +375,19 @@ export interface MousseNetPluginInterface {
   /** Unlink this phone from its Plus account. */
   plusUnlink?(options?: PlusTarget): Promise<void>
   accountStatus?(): Promise<AccountStatus>
+  /**
+   * The Mousse ID profile (mousse-plus-client `profile`, `set_profile`, `upload_avatar`, `avatar_defaults`). Optional
+   * until the engine pins the mousse-net release with them; a build without them answers unimplemented and the app
+   * shows no profile. Refusals reject with a `ProfileErrorCode`.
+   */
+  plusProfile?(): Promise<PlusProfile>
+  /** Sets the username, the picture to one of the defaults, or both. */
+  plusSetProfile?(options: { username?: string; defaultId?: string }): Promise<PlusProfile>
+  /** A picture of this person's own (PNG, JPEG or WebP, at most 5 MB), as base64; answers its URL. */
+  plusUploadAvatar?(options: { data: string; type: string }): Promise<{ url: string }>
+  plusAvatarDefaults?(): Promise<{ defaults: AvatarDefault[] }>
+  /** Whether `username` is free now, for the live check while it is typed. */
+  plusCheckUsername?(options: { username: string }): Promise<{ availability: UsernameAvailability }>
   accountDevices?(): Promise<{ devices: AccountDevice[] }>
   /** Fetch the account's device list again now. */
   accountRefresh?(): Promise<void>

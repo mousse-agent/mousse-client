@@ -2,8 +2,8 @@
 // from the engine's cache at start and again whenever the engine says something changed.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
-import type { PlusStatus } from '../../net/engine/contract'
-import { probePlus, type PlusApi } from '../../plus/plusApi'
+import type { PlusProfile, PlusStatus } from '../../net/engine/contract'
+import { probePlus, profileOf, type PlusApi } from '../../plus/plusApi'
 
 /**
  * Whether Plus refuses this phone's link though it still holds one: the account says `signed_out` because Plus refused
@@ -30,9 +30,16 @@ export interface PlusState {
   status?: PlusStatus | null
   /** Read the status again. */
   refresh(): Promise<void>
+  /**
+   * The Mousse ID profile of the linked account: undefined while it is read (or signed out), null where there are no
+   * profiles (an engine without the calls).
+   */
+  profile?: PlusProfile | null
+  /** Read the profile again (after a change), and answer it. */
+  refreshProfile(): Promise<PlusProfile | null | undefined>
 }
 
-const PlusContext = createContext<PlusState>({ refresh: async () => undefined })
+const PlusContext = createContext<PlusState>({ refresh: async () => undefined, refreshProfile: async () => undefined })
 
 export function PlusProvider({ api, children }: { api?: PlusApi; children: ReactNode }) {
   const [status, setStatus] = useState<PlusStatus | null | undefined>(api ? undefined : null)
@@ -95,7 +102,34 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
     }
   }, [api, refresh])
 
-  const value = useMemo<PlusState>(() => ({ ...(api ? { api } : {}), status, refresh }), [api, status, refresh])
+  // The profile follows the link: read when linked (and again on each change of the account), gone when not.
+  const [profile, setProfile] = useState<PlusProfile | null | undefined>(undefined)
+  const profileRead = useRef(0)
+  const linked = status?.linked === true
+  const refreshProfile = useCallback(async (): Promise<PlusProfile | null | undefined> => {
+    const mine = ++profileRead.current
+    if (!api || !linked) {
+      setProfile(undefined)
+      return undefined
+    }
+    let next: PlusProfile | null | undefined
+    try {
+      next = await profileOf(api)
+    } catch {
+      // Not read now: what is shown stays until the next change.
+      return undefined
+    }
+    if (mine === profileRead.current) setProfile(next)
+    return next
+  }, [api, linked])
+  useEffect(() => {
+    void refreshProfile()
+  }, [refreshProfile, status?.linkedAccount])
+
+  const value = useMemo<PlusState>(
+    () => ({ ...(api ? { api } : {}), status, refresh, profile: linked ? profile : undefined, refreshProfile }),
+    [api, status, refresh, linked, profile, refreshProfile],
+  )
   return <PlusContext.Provider value={value}>{children}</PlusContext.Provider>
 }
 

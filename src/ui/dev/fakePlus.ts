@@ -5,7 +5,9 @@
 //   &plusOld                   an older Plus with no return to the app (the typed code)
 //   &plusOffline               Plus can't be reached
 //   &plusRefused               unlinked in the dashboard: the app signs out here at start
-import type { PlusChangedEvent, PlusLinkStart, PlusReturnEvent, PlusStatus } from '../../net/engine/contract'
+//   &plusNewId                 no Mousse ID chosen yet: a sign-in asks for one (Choose your Mousse ID)
+//   &plusNoProfiles            an engine with no profile calls yet: no profile anywhere
+import type { AvatarDefault, PlusChangedEvent, PlusLinkStart, PlusProfile, PlusReturnEvent, PlusStatus, UsernameAvailability } from '../../net/engine/contract'
 import type { PlusApi } from '../../plus/plusApi'
 
 export interface FakePlusOptions {
@@ -21,6 +23,31 @@ export interface FakePlusOptions {
   offline?: boolean
   /** Unlinked in the dashboard: the account says `signed_out` and Plus refuses the unlink (401). */
   refused?: boolean
+  /** The Mousse ID already chosen (`alex` by default); null for none yet, so a sign-in asks for one. */
+  username?: string | null
+  /** No profile calls (an engine from before profiles). */
+  noProfiles?: boolean
+  /** How long the availability check and saves take (ms, default 250). */
+  profileMs?: number
+}
+
+/** Names another account holds, and names nobody may take, in the fake. */
+export const FAKE_TAKEN = ['alex', 'alex.morgan', 'sam']
+export const FAKE_RESERVED = ['admin', 'mousse', 'support']
+
+/** The fake's designed set: plain shapes on colours, as SVG data URLs. */
+export function fakeAvatarDefaults(): AvatarDefault[] {
+  const colours = ['#7c5cff', '#2bb3a3', '#f0a03c', '#e0607e', '#4f8fe8', '#8fbf4d', '#c77ddb', '#6d7a8c']
+  const shapes = [
+    '<circle cx="32" cy="32" r="14" fill="#fff" opacity=".9"/>',
+    '<rect x="18" y="18" width="28" height="28" rx="6" fill="#fff" opacity=".9"/>',
+    '<path d="M32 14 50 46H14z" fill="#fff" opacity=".9"/>',
+    '<path d="M16 40c8-16 24-16 32 0" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/>',
+  ]
+  return colours.map((colour, index) => ({
+    id: `d${index + 1}`,
+    url: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="${colour}"/>${shapes[index % shapes.length]}</svg>`)}`,
+  }))
 }
 
 export interface FakePlus extends PlusApi {
@@ -48,6 +75,17 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
   let linked = !!options.linked
   let link: PlusLinkStart | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  const defaults = fakeAvatarDefaults()
+  const profileMs = options.profileMs ?? 250
+  let profile: PlusProfile = { username: options.username === undefined ? 'alex' : options.username, avatarUrl: null, revision: 1 }
+  const later = () => new Promise<void>((resolve) => setTimeout(resolve, profileMs))
+  const availability = (name: string): UsernameAvailability => {
+    if (!/^[a-z][a-z0-9_.-]{2,23}$/.test(name)) return 'invalid'
+    if (FAKE_RESERVED.includes(name)) return 'reserved'
+    if (FAKE_TAKEN.includes(name) && name !== profile.username) return 'taken'
+    return 'available'
+  }
+  const notLinked = () => failure('not_linked', 'This phone isn’t signed in to Mousse ID.')
 
   const status = (): PlusStatus => ({
     ...(url ? { url } : {}),
@@ -137,6 +175,52 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       refused = true
       for (const listener of [...accountListeners]) listener()
     },
+    async profile() {
+      if (!linked) throw notLinked()
+      return { ...profile }
+    },
+    async setProfile(change) {
+      calls.push(`setProfile ${JSON.stringify(change)}`)
+      await later()
+      if (!linked) throw notLinked()
+      if (change.username !== undefined) {
+        const state = availability(change.username)
+        if (state !== 'available') throw failure(state, `That name is ${state}`)
+      }
+      const chosen = change.defaultId ? defaults.find((d) => d.id === change.defaultId) : undefined
+      if (change.defaultId && !chosen) throw failure('invalid', 'No such picture')
+      profile = {
+        username: change.username ?? profile.username,
+        avatarUrl: chosen ? chosen.url : profile.avatarUrl,
+        revision: profile.revision + 1,
+      }
+      return { ...profile }
+    },
+    async uploadAvatar(picture) {
+      calls.push(`uploadAvatar ${picture.type} ${picture.size}`)
+      await later()
+      if (picture.size > 5 * 1024 * 1024) throw failure('too_large', 'Too large')
+      const url = await new Promise<string>((resolve) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result))
+        reader.onerror = () => resolve('')
+        reader.readAsDataURL(picture)
+      })
+      profile = { ...profile, avatarUrl: url, revision: profile.revision + 1 }
+      return url
+    },
+    async avatarDefaults() {
+      return defaults.map((d) => ({ ...d }))
+    },
+    async checkUsername(name) {
+      await later()
+      return availability(name)
+    },
+  }
+  if (options.noProfiles) {
+    for (const key of ['profile', 'setProfile', 'uploadAvatar', 'avatarDefaults', 'checkUsername'] as const) {
+      fake[key] = (async () => { throw failure('UNIMPLEMENTED', 'not in this version') }) as never
+    }
   }
   return fake
 }
@@ -152,6 +236,8 @@ export function fakePlusFromQuery(search: string): FakePlus | undefined {
     older: query.has('plusOld'),
     offline: query.has('plusOffline'),
     refused: query.has('plusRefused'),
+    ...(query.has('plusNewId') ? { username: null } : {}),
+    noProfiles: query.has('plusNoProfiles'),
     ...(Number.isFinite(approve) && approve > 0 ? { approveAfterMs: approve } : {}),
   })
 }
