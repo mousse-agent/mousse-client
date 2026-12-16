@@ -52,6 +52,7 @@ import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
 import { ReplyImageMessage } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
+import { scrollerOf } from '../lib/scrollerOf'
 import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
 import type { AnswerStatus } from '../../connection/answerSender'
@@ -978,15 +979,6 @@ function useStableTurns(items: ChatItem[]): Turn[] {
  */
 export const TURN_WINDOW = 20
 export const TURN_STEP = 10
-
-/** The box that scrolls `element`. */
-function scrollerOf(element: HTMLElement | null): HTMLElement | null {
-  for (let node = element?.parentElement ?? null; node; node = node.parentElement) {
-    const overflow = getComputedStyle(node).overflowY
-    if (overflow === 'auto' || overflow === 'scroll') return node
-  }
-  return null
-}
 
 export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef }: TimelineProps) {
   const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))

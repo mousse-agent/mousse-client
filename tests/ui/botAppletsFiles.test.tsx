@@ -108,28 +108,25 @@ describe('bot applets and files in the chat', () => {
     const applet = { appletId: 'chart', revisionId: 'rev-1', title: 'Chart', description: '' }
     const load = vi.fn(async () => DEMO_BOT_APPLET)
     const first = render(<AppletCard key="h1" applet={applet} sourceKey="c|b|chart|rev-1|h1" loadSource={load} />)
-    fireEvent.click(within(first.container).getByRole('button', { name: 'Run' }))
     await waitFor(() => expect(first.container.querySelector('iframe')).not.toBeNull())
     first.unmount()
     const second = render(<AppletCard key="h2" applet={applet} sourceKey="c|b|chart|rev-1|h2" loadSource={load} />)
-    fireEvent.click(within(second.container).getByRole('button', { name: 'Run' }))
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
     second.unmount()
   })
 
-  it('runs an applet a bot published, read from its computer on Run', async () => {
+  it('runs an applet a bot published, read from its computer as it comes into view', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     const applet = await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
     // The plain line for apps without applets is not shown when the applet is.
     expect(screen.queryByText(/It opens on the computer/)).not.toBeInTheDocument()
-    fireEvent.click(within(applet).getByRole('button', { name: 'Run' }))
+    expect(within(applet).queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
     await waitFor(() => expect(applet.querySelector('iframe.m-applet__frame')).not.toBeNull())
   })
 
   it('adds an applet’s request to the bot message being written', async () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
     const applet = await screen.findByRole('region', { name: 'Applet: Nightly test times' }, { timeout: 5000 })
-    fireEvent.click(within(applet).getByRole('button', { name: 'Run' }))
     await waitFor(() => expect(applet.querySelector('iframe.m-applet__frame')).not.toBeNull())
     const frame = applet.querySelector('iframe.m-applet__frame') as HTMLIFrameElement
     window.dispatchEvent(new MessageEvent('message', { data: { [APPLET_EVENT]: JSON.stringify({ type: 'conversation-input', payload: 'Why is Windows slow?' }) }, source: frame.contentWindow }))
