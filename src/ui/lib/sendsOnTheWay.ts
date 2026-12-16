@@ -24,9 +24,10 @@ export const SEND_ROW_PREFIX = 'pending:send:'
 
 /**
  * How long a message the computer took stays drawn when the thread does not show its copy: only a thread whose
- * computer never sends the copy back, or one lost on the way.
+ * computer never sends the copy back, or one lost on the way. The computer writes the copy once the turn is set up,
+ * which can take half a minute (a new worktree), so this is well beyond that.
  */
-export const SEND_SETTLE_MS = 30_000
+export const SEND_SETTLE_MS = 120_000
 
 /** A message of the person's the computer wrote: not one drawn here, a steer, another thread's agent's or a notice. */
 export const isPersonCopy = (item: ChatItem): boolean =>
