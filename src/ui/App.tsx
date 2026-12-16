@@ -21,7 +21,7 @@ import { SettingsScreen } from './screens/SettingsScreen'
 import { ChangelogScreen } from './changelog/ChangelogScreen'
 import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
-import { ConnectionSpeedScreen } from './screens/ConnectionSpeedScreen'
+import { ConnectionSpeedScreen, type SpeedEngine } from './screens/ConnectionSpeedScreen'
 import { AccountComputersScreen, AccountConnectScreen } from './screens/AccountComputersScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
@@ -97,10 +97,13 @@ function RouteScreen({ route }: { route: Route }) {
             onBack={router.pop}
           />
         : <HomeScreen />
-    case 'speed':
-      return isEngineConnection(connection)
-        ? <ConnectionSpeedScreen connection={connection} identity={route.nodeId} name={route.computerName} onBack={router.pop} />
+    case 'speed': {
+      // The demo build has no engine: it brings made-up data for this screen instead.
+      const speed: SpeedEngine | undefined = isEngineConnection(connection) ? connection : (connection as { speedDemo?: SpeedEngine }).speedDemo
+      return speed
+        ? <ConnectionSpeedScreen connection={speed} identity={route.nodeId} name={route.computerName} onBack={router.pop} />
         : <HomeScreen />
+    }
   }
 }
 
