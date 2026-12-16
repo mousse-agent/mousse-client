@@ -64,6 +64,7 @@ import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
 import { Collapse } from '../components/Collapse'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
+import { OUTGOING_ROW_PREFIX, OutgoingRow } from './OutgoingMessages'
 
 // ---- Message actions ----
 
@@ -125,8 +126,12 @@ function MetadataButton({ item }: { item: ChatItem }) {
 
 const REFERENCE_ICONS = { file: FileText, project: Folder, thread: MessageSquare, terminal: Monitor, browser: Globe, agent: Bot } as const
 
-/** A message in a user's place: yours, another thread's agent's, or Mousse's notice to the agent. */
+/**
+ * A message in a user's place: yours, another thread's agent's, or Mousse's notice to the agent. One of yours with
+ * pictures or files still on its way is drawn as it goes up (OutgoingMessages.tsx).
+ */
 function UserMessage({ item }: { item: ChatItem }) {
+  if (item.id.startsWith(OUTGOING_ROW_PREFIX)) return <OutgoingRow id={item.id} />
   return isNoticeItem(item) ? <NoticeMessage item={item} /> : <PersonMessage item={item} />
 }
 
