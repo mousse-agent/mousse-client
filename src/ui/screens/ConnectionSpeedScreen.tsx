@@ -8,6 +8,7 @@ import { ChevronLeft, ChevronRight, Copy, Trash2, Zap } from '../components/icon
 import { Collapse } from '../components/Collapse'
 import '../theme/pairing.css'
 import { readLastCrash } from '../lib/crashLog'
+import { reachText, withoutRelayAddresses } from '../../net/relayNames'
 
 export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans' | 'forgetComputer'>
 
@@ -136,14 +137,16 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
     }
   }
 
-  const lines = connectionLines(info)
+  // A relay's address never shows or leaves the phone: every line below goes through this.
+  const plain = (text: string) => withoutRelayAddresses(text, reaches)
+  const lines = connectionLines(info).map(plain)
 
   async function onCopy() {
-    const reachLines = reaches.map((r) => `reach ${r.kind} ${r.host}${r.last ? ' (last)' : ''}`)
+    const reachLines = reaches.map((r) => `reach ${r.kind} ${reachText(r)}${r.last ? ' (last)' : ''}`)
     const status = `status ${info ? info.kind : 'unknown'}`
     try {
       const crash = await lastCrash().catch(() => null)
-      await copy([`${name ?? identity}`, status, ...lines, ...reachLines, report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n'))
+      await copy(plain([`${name ?? identity}`, status, ...lines, ...reachLines, report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n')))
       setCopied(true)
     } catch (cause) {
       setError(errorMessage(cause))
@@ -169,7 +172,7 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
           {reaches.length ? (
             <ul className="m-conn__list">
               {reaches.map((r) => (
-                <li key={`${r.kind}:${r.host}`}><strong>{r.kind}</strong><span>{r.host}{r.last ? ' · last used' : ''}</span></li>
+                <li key={`${r.kind}:${r.host}`}><strong>{r.kind}</strong><span>{reachText(r)}{r.last ? ' · last used' : ''}</span></li>
               ))}
             </ul>
           ) : <p className="m-conn__line">None saved yet.</p>}
@@ -188,7 +191,7 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
               )}
               <section aria-label="Speed log">
                 <SectionHeading action={<Button variant="ghost" icon={<Copy size={16} />} onClick={() => void onCopy()}>{copied ? 'Copied' : 'Copy diagnostics'}</Button>}>Speed log</SectionHeading>
-                <pre className="m-conn__report" data-testid="speed-report">{report || 'No timings yet.'}</pre>
+                <pre className="m-conn__report" data-testid="speed-report">{report ? plain(report) : 'No timings yet.'}</pre>
               </section>
             </div>
           </Collapse>
