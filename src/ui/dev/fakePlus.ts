@@ -186,9 +186,10 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       if (!linked) throw notLinked()
       return { ...profile }
     },
-    async setProfile(change) {
+    async setProfile(change, target) {
       calls.push(`setProfile ${JSON.stringify(change)}`)
       await later()
+      meant(target)
       if (!linked) throw notLinked()
       if (change.username !== undefined) {
         const check = availability(change.username)
@@ -203,9 +204,11 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       }
       return { ...profile }
     },
-    async uploadAvatar(picture) {
+    async uploadAvatar(picture, target) {
       calls.push(`uploadAvatar ${picture.type} ${picture.size}`)
       await later()
+      meant(target)
+      if (!linked) throw notLinked()
       if (picture.size > 5 * 1024 * 1024) throw failure('too_large', 'Too large')
       const url = await new Promise<string>((resolve) => {
         const reader = new FileReader()

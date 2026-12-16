@@ -35,14 +35,27 @@ export interface PlusState {
    * profiles (an engine without the calls).
    */
   profile?: PlusProfile | null
-  /** Read the profile again (after a change), and answer it. */
+  /**
+   * Read the profile again (after a change), and answer it: undefined when it couldn't be read, or when the link
+   * changed or a newer read started meanwhile (that answer isn't this link's).
+   */
   refreshProfile(): Promise<PlusProfile | null | undefined>
+  /** A profile Plus answered to a save: shown at once for the current link, with no read needed. */
+  acceptProfile(profile: PlusProfile): void
 }
 
-const PlusContext = createContext<PlusState>({ refresh: async () => undefined, refreshProfile: async () => undefined })
+const PlusContext = createContext<PlusState>({ refresh: async () => undefined, refreshProfile: async () => undefined, acceptProfile: () => undefined })
+
+/** The link a profile belongs to: the Plus URL and the account on it. The same email on two Plus URLs is two links. */
+function linkOf(status: PlusStatus | null | undefined): string | undefined {
+  return status?.linked ? JSON.stringify([status.url ?? '', status.linkedAccount ?? '']) : undefined
+}
 
 export function PlusProvider({ api, children }: { api?: PlusApi; children: ReactNode }) {
   const [status, setStatus] = useState<PlusStatus | null | undefined>(api ? undefined : null)
+  // The link of the status last read, set ahead of the render that shows it: a profile read right after `refresh()`
+  // (Continue after a sign-in) is for the new link, not the one the last render had.
+  const statusLink = useRef<string | undefined>(undefined)
   // Reads can finish out of order (each native call runs on its own): only the newest one counts, so a read started
   // before a sign-out can't bring the old account back after it.
   const generation = useRef(0)
@@ -76,11 +89,15 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
       if (mine === generation.current) setStatus((current) => current ?? null)
       return
     }
-    if (mine === generation.current) setStatus(next)
+    if (mine === generation.current) {
+      statusLink.current = linkOf(next)
+      setStatus(next)
+    }
   }, [api])
 
   useEffect(() => {
     if (!api) {
+      statusLink.current = undefined
       setStatus(null)
       return
     }
@@ -102,33 +119,54 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
     }
   }, [api, refresh])
 
-  // The profile follows the link: read when linked (and again on each change of the account), gone when not.
-  const [profile, setProfile] = useState<PlusProfile | null | undefined>(undefined)
+  // The profile follows the link: read for each new link (Plus URL and account), and again on the next status read
+  // after a read that failed (back in the app, a Plus event); gone when signed out. It shows only for the link it was
+  // read for.
+  const [profile, setProfile] = useState<{ link: string; value: PlusProfile | null } | undefined>(undefined)
   const profileRead = useRef(0)
-  const linked = status?.linked === true
+  const profileFailed = useRef(false)
+  const link = linkOf(status)
   const refreshProfile = useCallback(async (): Promise<PlusProfile | null | undefined> => {
     const mine = ++profileRead.current
-    if (!api || !linked) {
+    const reading = statusLink.current
+    if (!api || !reading) {
       setProfile(undefined)
       return undefined
     }
-    let next: PlusProfile | null | undefined
+    let next: PlusProfile | null
     try {
       next = await profileOf(api)
     } catch {
-      // Not read now: what is shown stays until the next change.
+      // Not read now: read again on the next status read.
+      if (mine === profileRead.current) profileFailed.current = true
       return undefined
     }
-    if (mine === profileRead.current) setProfile(next)
+    // A newer read, or another link meanwhile: this answer is not the current link's.
+    if (mine !== profileRead.current || reading !== statusLink.current) return undefined
+    profileFailed.current = false
+    setProfile({ link: reading, value: next })
     return next
-  }, [api, linked])
+  }, [api])
+  const acceptProfile = useCallback((saved: PlusProfile) => {
+    const current = statusLink.current
+    if (!current) return
+    // A read started before the save can't bring the old profile back.
+    profileRead.current++
+    profileFailed.current = false
+    setProfile({ link: current, value: saved })
+  }, [])
   useEffect(() => {
-    void refreshProfile()
-  }, [refreshProfile, status?.linkedAccount])
+    if (!link) {
+      if (profile) setProfile(undefined)
+      return
+    }
+    if (profile?.link !== link || profileFailed.current) void refreshProfile()
+  }, [status, link, profile, refreshProfile])
 
+  const shownProfile = link && profile?.link === link ? profile.value : undefined
   const value = useMemo<PlusState>(
-    () => ({ ...(api ? { api } : {}), status, refresh, profile: linked ? profile : undefined, refreshProfile }),
-    [api, status, refresh, linked, profile, refreshProfile],
+    () => ({ ...(api ? { api } : {}), status, refresh, profile: shownProfile, refreshProfile, acceptProfile }),
+    [api, status, refresh, shownProfile, refreshProfile, acceptProfile],
   )
   return <PlusContext.Provider value={value}>{children}</PlusContext.Provider>
 }

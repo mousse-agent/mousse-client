@@ -39,13 +39,22 @@ export interface MousseIdProfileScreenProps {
   mode: 'choose' | 'edit'
   /** A first username to offer (from the sign-in email), when there is none yet. */
   suggestion?: string
+  /**
+   * The Plus URL of the account being edited: each write names it, so one that lands after Mousse ID switched to
+   * another address fails instead of changing another account.
+   */
+  url?: string
+  /** Each profile Plus answered to a write, even after the screen has closed: the app shows it at once. */
+  onSaved?(profile: PlusProfile): void
+  /** Saved: leave the screen. Not called once the screen has closed. */
   onDone(profile: PlusProfile): void
   /** `choose`: Not now. `edit`: Back. */
   onLeave(): void
 }
 
-export function MousseIdProfileScreen({ api, profile, mode, suggestion, onDone, onLeave }: MousseIdProfileScreenProps) {
-  const current = profile?.username ?? ''
+export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onSaved, onDone, onLeave }: MousseIdProfileScreenProps) {
+  // The username Plus has: the profile's, or the one a save stored though its picture then failed.
+  const [current, setCurrent] = useState(profile?.username ?? '')
   const [name, setName] = useState(current || suggestion || '')
   const [check, setCheck] = useState<NameCheck | undefined>()
   const [defaults, setDefaults] = useState<AvatarDefault[]>()
@@ -55,6 +64,12 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, onDone, 
   const fieldId = useId()
   const statusId = useId()
   const fileInput = useRef<HTMLInputElement>(null)
+  // A save that finishes after Back, Not now or Android Back changes no screen.
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   useBackLayer(true, onLeave)
 
   // The defaults grid.
@@ -117,20 +132,39 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, onDone, 
     if (!canSave || !api.setProfile) return
     setSaving(true)
     setError(undefined)
+    let next = profile
+    let nameSaved = false
     try {
-      let next = profile
-      if (picture.kind === 'upload' && api.uploadAvatar) await api.uploadAvatar(picture.file)
+      // The name (with a default picture, in the same write) first: a name Plus refuses then changes nothing.
       const change = {
         ...(nameChanged ? { username: name } : {}),
         ...(picture.kind === 'default' ? { defaultId: picture.id } : {}),
       }
-      if (Object.keys(change).length) next = await api.setProfile(change)
-      else if (api.profile) next = await api.profile()
-      if (next) onDone(next)
+      if (Object.keys(change).length) {
+        next = await api.setProfile(change, url)
+        nameSaved = nameChanged
+        onSaved?.(next)
+      }
+      if (picture.kind === 'upload' && api.uploadAvatar) {
+        const avatarUrl = await api.uploadAvatar(picture.file, url)
+        next = api.profile ? await api.profile() : next && { ...next, avatarUrl }
+        if (next) onSaved?.(next)
+      } else if (!Object.keys(change).length && api.profile) {
+        next = await api.profile()
+      }
     } catch (cause) {
-      setError(profileErrorText(cause))
+      if (!mounted.current) return
+      if (nameSaved) {
+        // Plus has the new name; only the picture is left to save, which Save tries again.
+        setCurrent(name)
+        setError(`Your Mousse ID is saved, but not the picture. ${profileErrorText(cause)}`)
+      } else {
+        setError(profileErrorText(cause))
+      }
       setSaving(false)
+      return
     }
+    if (next && mounted.current) onDone(next)
   }
 
   let line: { text: string; tone: 'bad' | 'good' | 'quiet' } | undefined

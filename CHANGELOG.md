@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Choose your Mousse ID: a username and a picture, shown instead of your email. Change both in Settings.
+- Your email in Settings is hidden and blurred. Tap the eye to show it; it hides again when you leave.
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.

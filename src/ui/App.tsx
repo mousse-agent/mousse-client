@@ -112,19 +112,29 @@ function RouteScreen({ route }: { route: Route }) {
   }
 }
 
-/** Settings › Sign in with Mousse Plus: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
+/** Settings › Sign in with Mousse ID: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
 function PlusSignInRoute({ onClose }: { onClose(): void }) {
   const plus = usePlus()
   const router = useRouter()
+  // Continue reads the status and profile before it moves on: once only, and never after this screen has closed
+  // (Android Back meanwhile), so it can't pop or replace a screen opened since.
+  const open = useRef(false)
+  const continuing = useRef(false)
+  useEffect(() => {
+    open.current = true
+    return () => { open.current = false }
+  }, [])
   if (!plus.api || !plus.status) return <HomeScreen />
-  // The shared status is read again on the way out: Settings shows the new account even if no event came.
   const done = () => {
-    void plus.refresh()
-    // No Mousse ID yet: choose one now (or later, from Settings).
-    void plus.refreshProfile().then((profile) => {
+    if (continuing.current) return
+    continuing.current = true
+    // The status first, so the profile is read for the new link even if the provider hadn't seen it yet.
+    void plus.refresh().then(() => plus.refreshProfile()).then((profile) => {
+      if (!open.current) return
+      // No Mousse ID yet: choose one now (or later, from Settings).
       if (profile && !profile.username) router.replace({ name: 'profile', choose: true })
       else onClose()
-    }, onClose)
+    }, () => { if (open.current) onClose() })
   }
   return <PlusSignInScreen api={plus.api} status={plus.status} autoStart onClose={onClose} onDone={done} />
 }
@@ -134,17 +144,17 @@ function ProfileRoute({ choose }: { choose: boolean }) {
   const plus = usePlus()
   const router = useRouter()
   if (!plus.api || !plus.profile) return <SettingsScreen />
-  const done = () => {
-    void plus.refreshProfile()
-    router.pop()
-  }
   return (
     <MousseIdProfileScreen
+      // A switch to another Mousse ID address starts the editor afresh for that account.
+      key={plus.status?.url ?? ''}
       api={plus.api}
       profile={plus.profile}
       mode={choose ? 'choose' : 'edit'}
       suggestion={suggestUsername(plus.status?.linkedAccount)}
-      onDone={done}
+      {...(plus.status?.url ? { url: plus.status.url } : {})}
+      onSaved={plus.acceptProfile}
+      onDone={router.pop}
       onLeave={router.pop}
     />
   )
@@ -177,6 +187,7 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const [pairing, setPairing] = useState(false)
   // Signed in with no Mousse ID yet: Choose your Mousse ID comes before the app.
   const [choosing, setChoosing] = useState(false)
+  const continuing = useRef(false)
   useVisualViewport()
 
   const linked = plus.status?.linked === true
@@ -234,14 +245,14 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   if (choosing && linked && plus.api && plus.profile) {
     return (
       <MousseIdProfileScreen
+        key={plus.status?.url ?? ''}
         api={plus.api}
         profile={plus.profile}
         mode="choose"
         suggestion={suggestUsername(plus.status?.linkedAccount)}
-        onDone={() => {
-          void plus.refreshProfile()
-          setChoosing(false)
-        }}
+        {...(plus.status?.url ? { url: plus.status.url } : {})}
+        onSaved={plus.acceptProfile}
+        onDone={() => setChoosing(false)}
         onLeave={() => setChoosing(false)}
       />
     )
@@ -263,14 +274,17 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
         onBusy={setSigningIn}
         onPair={engine ? () => setPairing(true) : undefined}
         onDone={() => {
-          // The shared status is read again too: Settings shows the account even if no event came.
-          void plus.refresh()
+          // Once: a second Continue while the profile is read queues nothing more.
+          if (continuing.current) return
+          continuing.current = true
           const enter = () => {
+            continuing.current = false
             setSigningIn(false)
             setEntered(true)
           }
-          // No Mousse ID yet: choose one first (Not now goes on into the app; Settings offers it later).
-          plus.refreshProfile().then((profile) => {
+          // The shared status first (Settings shows the account even if no event came), then the profile for that
+          // new link. No Mousse ID yet: choose one first (Not now goes on into the app; Settings offers it later).
+          plus.refresh().then(() => plus.refreshProfile()).then((profile) => {
             if (profile && !profile.username) setChoosing(true)
             enter()
           }, enter)
