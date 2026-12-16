@@ -1,6 +1,6 @@
 import { threadPageNeeds, type NeedsYou } from '../components/needsYou'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ComputerSession } from '../../connection/types'
+import type { ChatItem, ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import type { SeekResult } from '../lib/seekEarlier'
@@ -24,6 +24,8 @@ import { Button, Notice, Spinner } from '../components/primitives'
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { DismissibleNotice } from '../components/DismissibleNotice'
 import { ShowQuotedContext } from '../components/SentQuotes'
+import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
+import { lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
 import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagentProvider'
@@ -83,6 +85,22 @@ function turnsFrom(scroller: HTMLElement, id: string | undefined): { turns?: str
   const first = turns.indexOf(own)
   return { turns: turns.slice(first, first + 20).map((turn) => turn.dataset.turnKey!), turnAt: own.getBoundingClientRect().top }
 }
+
+/** What a quote's words are looked for in: a message's words; a person's without the quotes it replied with. */
+const quotableWords = (item: ChatItem) => {
+  if ((item.kind ?? 'message') !== 'message' || (item.role !== 'user' && item.role !== 'assistant')) return ''
+  return item.role === 'user' ? ownWords(item.text) : item.text
+}
+
+/** The message among `items` a quote came from, by its words, nearest before the message quoting it; else undefined. */
+export function quotedItem(items: readonly ChatItem[], quote: QuoteRef): string | undefined {
+  const at = quote.from ? items.findIndex((item) => item.id === quote.from) : -1
+  const index = findQuoted(items, quotableWords, quote.text, at < 0 ? items.length : at)
+  return index < 0 ? undefined : items[index]!.id
+}
+
+/** Said when a quote's message is not in the thread (removed, or further back than a search reads). */
+export const ORIGINAL_NOT_FOUND = 'Original not found'
 
 /** A search for a quoted message shorter than this shows nothing. */
 export const FINDING_HINT_MS = 300
@@ -286,7 +304,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     setBack(undefined)
     return () => { searchToken.current += 1 }
   }, [threadId, session])
-  const showQuoted = useCallback(async (id: string) => {
+  const showQuoted = useCallback(async (quote: QuoteRef) => {
     const element0 = scroller.current
     if (!element0 || seeking.current === searchToken.current) return
     const token = searchToken.current
@@ -298,14 +316,21 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     const timer = window.setTimeout(() => { if (current()) finding = showToast({ key: 'quote-seek', message: 'Finding it…', durationMs: 20_000 }) }, FINDING_HINT_MS)
     let element: HTMLElement | null = null
     let result: SeekResult = 'stale'
+    let id = quote.id
     try {
-      result = await latest.current.seekEarlier(id, current)
-      if (result === 'found') {
+      // By its id when known; by its words when not, or when no message has that id (removed since).
+      if (id) result = await latest.current.seekEarlier(id, current)
+      if (!id || result === 'end') {
+        id = undefined
+        result = await latest.current.seekEarlier((items) => (id = quotedItem(items, quote)) !== undefined, current)
+      }
+      if (result === 'found' && id) {
         // The items are held; the turn holding the message is drawn once the timeline has them.
         // A message behind its turn's Worked line gets its row once the fold opens.
         let turnKey: string | false | undefined = false
-        for (let frame = 0; frame < 20 && current() && !(turnKey = turnWindow.current?.showTurnOf(id, { openFold: true })); frame += 1) await nextFrame()
-        for (let frame = 0; frame < 20 && current() && !(element = rowOf(element0, id) as HTMLElement | null); frame += 1) await nextFrame()
+        const found = id
+        for (let frame = 0; frame < 20 && current() && !(turnKey = turnWindow.current?.showTurnOf(found, { openFold: true })); frame += 1) await nextFrame()
+        for (let frame = 0; frame < 20 && current() && !(element = rowOf(element0, found) as HTMLElement | null); frame += 1) await nextFrame()
         // Found but drawn with no row of its own: its turn instead. A found message never reads as not found.
         if (!element && turnKey) element = element0.querySelector<HTMLElement>(`.m-tl-turn[data-turn-key="${CSS.escape(turnKey)}"]`)
       }
@@ -317,17 +342,13 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     if (!current()) return
     if (!element) {
       // A read that failed is the thread's error, which shows already; not finding it is something else.
-      if (result !== 'failed') showToast({ key: 'quote-seek', message: "Couldn't find that message. It may be too far back or deleted." })
+      if (result !== 'failed') showToast({ key: 'quote-seek', message: ORIGINAL_NOT_FOUND })
       return
     }
     letGo.current?.()
     setFollowing(false)
     element.scrollIntoView({ block: 'center' })
-    element.classList.remove('is-shown')
-    void element.offsetWidth
-    element.classList.add('is-shown')
-    const shown = element
-    window.setTimeout(() => shown.classList.remove('is-shown'), 1400)
+    lightUp(element)
     backArmed.current = Date.now() + BACK_ARM_MS
     setBack(spot)
   }, [setFollowing, following])
@@ -378,7 +399,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     setBack(undefined)
     toEnd()
   }, [toEnd])
-  const onShowQuoted = useCallback((id: string) => { void showQuoted(id) }, [showQuoted])
+  const onShowQuoted = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
 
   return (
     <SpeechProvider speech={speech} scope={threadId}>

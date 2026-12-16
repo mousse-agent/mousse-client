@@ -55,10 +55,11 @@ import { AppletCard, AppletPending } from './AppletCard'
 import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
 import type { AnswerStatus } from '../../connection/answerSender'
-import { WithSentQuotes } from '../components/SentQuotes'
+import { ReplyChip, WithSentQuotes } from '../components/SentQuotes'
+import { ownWords } from '../lib/quoteMatch'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SelectMessagesButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { composerFor } from '../components/SelectionReplyButton'
-import { COMPOSER_QUOTE_EVENT, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
+import { COMPOSER_QUOTE_EVENT, leadingReply, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
 import { Collapse } from '../components/Collapse'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
@@ -136,7 +137,10 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
   const images = item.images ?? []
   const references = item.references ?? []
   const files = item.files ?? []
-  const hasText = !!item.text.trim()
+  // A message that opens with a quote is a reply: the quote is a chip above it, the rest its words.
+  const reply = useMemo(() => leadingReply(item.text), [item.text])
+  const text = reply ? reply.body : item.text
+  const hasText = !!text.trim()
   const attached = images.length > 0 || files.length > 0
   const row = useMessageRow(item.id)
   return (
@@ -155,6 +159,7 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
           })}
         </div>
       )}
+      {reply && <ReplyChip text={reply.quote} messageId={item.id} className="m-tl-user__reply" />}
       {(hasText || attached) && (
         <div className={`m-tl-user__bubble${item.agent ? ' m-tl-user__bubble--agent' : ''}${attached ? ' m-tl-user__bubble--attached' : ''}`}>
           {item.agent && <AgentSender agent={item.agent} />}
@@ -162,8 +167,8 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
           {attached && <SentAttachments messageId={item.id} images={images} files={files} />}
           {hasText && (
             <div className="m-tl-user__text">
-              <FoldedText text={item.text} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
-                <WithSentQuotes text={item.text} render={(part) => <PersonMarkdown text={part} />} />
+              <FoldedText text={text} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
+                <WithSentQuotes text={text} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
               </FoldedText>
             </div>
           )}
@@ -711,8 +716,8 @@ const TurnView = memo(function TurnView({
   waiting?: boolean
   /** The last turn's Stopped mark gives way while the "Run interrupted" notice shows for it. */
   hideEnd?: boolean
-  /** Changes when the view is sent to a message behind this turn's Worked line: the fold opens. */
-  unfold?: number
+  /** Set anew when the view is sent to a message of this turn (`itemId`): the Worked line opens if it is behind it. */
+  unfold?: { at: number; itemId: string }
 }) {
   // Mousse's line that a Stop or a restart cut the turn off shows nothing itself: the Worked line reads it.
   const end = useMemo(() => [...turn.replies].reverse().find((item) => item.turnEnd)?.turnEnd, [turn.replies])
@@ -761,7 +766,20 @@ const TurnView = memo(function TurnView({
     return { replies, subagents: subagents.size }
   }, [segments, folded])
   const [workOpen, setWorkOpen] = useState(false)
-  useEffect(() => { if (unfold) setWorkOpen(true) }, [unfold])
+  // The messages drawn whether the Worked line is open or not: a jump to one of them leaves it as it is, so what the
+  // reader is sent to does not move down while it is lit.
+  const unfoldedIds = useMemo(() => {
+    const ids = new Set<string>()
+    segments.forEach((segment, index) => {
+      if (folded[index]) return
+      if (segment.kind === 'item') ids.add(segment.item.id)
+      else segment.items.forEach((item) => ids.add(item.id))
+    })
+    return ids
+  }, [segments, folded])
+  const unfoldedRef = useRef(unfoldedIds)
+  unfoldedRef.current = unfoldedIds
+  useEffect(() => { if (unfold && !unfoldedRef.current.has(unfold.itemId)) setWorkOpen(true) }, [unfold])
   const lastReplyAt = turn.replies.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
   const renderGroup = (grouped: ChatItem[]) => {
@@ -911,9 +929,11 @@ export function selectableItem(item: ChatItem): boolean {
 /** Puts a whole message in its conversation's composer as a reply quote (the swipe and the selection bar's Reply). */
 function quoteWholeMessage(id: string, text: string, timeline: Element | null): void {
   // A message folded behind its turn's "Worked for" line has no row: the timeline finds the same composer.
-  const from = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`) ?? timeline
+  const row = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
+  const from = row ?? timeline
   const target = from && composerFor(from)
-  const quote = quoteTextOf(text)
+  // A reply of yours is quoted by its own words, not the quote it opens with.
+  const quote = quoteTextOf(row?.getAttribute('data-role') === 'user' ? ownWords(text).trim() || text : text)
   if (!target || !quote) return
   const detail: ComposerQuoteDetail = { target, quote: { text: quote, sourceId: id } }
   window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
@@ -1071,8 +1091,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     revealing.current = undefined
     setFrom(undefined)
   }, [letGo])
-  // Turns whose Worked fold a jump opened, by key: when it last asked.
-  const [unfolded, setUnfolded] = useState<ReadonlyMap<string, number>>(() => new Map())
+  // Turns a jump went to, by key: when it last asked, and the message it went to (its Worked fold opens if that is behind it).
+  const [unfolded, setUnfolded] = useState<ReadonlyMap<string, { at: number; itemId: string }>>(() => new Map())
   const showTurnOf = useCallback((itemId: string, options?: { openFold?: boolean }): string | false => {
     const { turns: all } = windowState.current
     const index = all.findIndex((turn) => turn.user?.id === itemId || turn.replies.some((item) => item.id === itemId))
@@ -1082,7 +1102,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     const next = Math.max(0, index - 1)
     setFrom({ key: all[next]!.key, count: all.length - next })
     const key = all[index]!.key
-    if (options?.openFold && all[index]!.user?.id !== itemId) setUnfolded((current) => new Map(current).set(key, Date.now()))
+    if (options?.openFold && all[index]!.user?.id !== itemId) setUnfolded((current) => new Map(current).set(key, { at: Date.now(), itemId }))
     return key
   }, [letGo])
   useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo, showTurnOf }), [showEarlier, showLatest, letGo, showTurnOf])

@@ -518,7 +518,7 @@ describe('older messages put in front of the reader', () => {
     expect(host.querySelector('[data-item-id="m1"]')).toBeNull()
     const pill = host.querySelector<HTMLElement>('button[aria-label="Replying to: Reply 1. Show the quoted message"]')!
     await act(async () => { fireEvent.click(pill) })
-    await waitFor(() => expect(host!.querySelector('[data-item-id="m1"]')?.classList.contains('is-shown')).toBe(true))
+    await waitFor(() => expect(host!.querySelector('[data-item-id="m1"]')?.hasAttribute('data-quote-shown')).toBe(true))
     return reads
   }
 

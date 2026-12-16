@@ -2,26 +2,39 @@ import { createContext, Fragment, useContext, type ReactNode } from 'react'
 import { Reply } from './icons'
 import '../theme/quotes.css'
 import { quoteSource, splitSentMessage } from '../lib/composerQuotes'
-
-/** Scrolls the conversation to an item a quote came from, loading older pages when needed. */
-export const ShowQuotedContext = createContext<((sourceId: string) => void) | undefined>(undefined)
+import type { QuoteRef } from '../lib/quoteMatch'
 
 /**
- * A quote a sent message replied to (the desktop's SentQuotePill): the reply mark and the quoted words, cut to three
- * lines. When this phone knows the message it came from, tapping it goes there.
+ * Scrolls the conversation to the message a quote came from: by its id when known, else by its words, loading older
+ * pages when needed; says "Original not found" when it is not there.
  */
-export function SentQuotePill({ text }: { text: string }) {
+export const ShowQuotedContext = createContext<((quote: QuoteRef) => void) | undefined>(undefined)
+
+/** A quote's name for a screen reader: what it replies to, and what a tap does. */
+export function replyLabel(words: string): string {
+  return `Replying to: ${words}${/[.!?…:]$/.test(words) ? '' : '.'} Show the quoted message`
+}
+
+/** What a quote asks to be shown: its words, the message this phone knows they came from, and the message quoting them. */
+function quoteRef(text: string, from: string | undefined, id = quoteSource(text)): QuoteRef {
+  return { text, ...(id ? { id } : {}), ...(from ? { from } : {}) }
+}
+
+/**
+ * A quote a sent message replied to (the desktop's SentQuotePill), in its place among the message's words: the reply
+ * mark and the quoted words, cut to three lines. Tapping it goes to the message it came from.
+ */
+export function SentQuotePill({ text, messageId }: { text: string; messageId?: string }) {
   const show = useContext(ShowQuotedContext)
-  const source = quoteSource(text)
   const content = (
     <>
       <Reply size={13} strokeWidth={2} className="m-sent-quote__mark" aria-hidden />
       <span className="m-sent-quote__text">{text}</span>
     </>
   )
-  if (show && source) {
+  if (show) {
     return (
-      <button type="button" className="m-sent-quote" aria-label={`Replying to: ${text}. Show the quoted message`} onClick={() => show(source)}>
+      <button type="button" className="m-sent-quote" aria-label={replyLabel(text)} onClick={() => show(quoteRef(text, messageId))}>
         {content}
       </button>
     )
@@ -35,16 +48,49 @@ export function SentQuotePill({ text }: { text: string }) {
 }
 
 /**
- * A sent message's words with each quote it replied to drawn as a pill. The words themselves are what the agent got:
- * every quote in double quotes, in a paragraph of its own (`lib/composerQuotes.ts`).
+ * The quote a sent message opens with, as a reply: one line above the message, the reply mark and the quoted words'
+ * start. Tapping it goes to the message it came from (`sourceId` when the reply carried it).
  */
-export function WithSentQuotes({ text, render }: { text: string; render(text: string): ReactNode }) {
+export function ReplyChip({ text, messageId, sourceId, className = '' }: { text: string; messageId?: string; sourceId?: string; className?: string }) {
+  const show = useContext(ShowQuotedContext)
+  const line = text.replace(/\s+/g, ' ').trim()
+  const content = (
+    <>
+      <Reply size={14} strokeWidth={2} className="m-reply-chip__mark" aria-hidden />
+      <span className="m-reply-chip__text">{line}</span>
+    </>
+  )
+  if (!show) {
+    return (
+      <span className={`m-reply-chip ${className}`.trim()} title={text}>
+        <span className="m-sr-only">Replying to: </span>
+        {content}
+      </span>
+    )
+  }
+  return (
+    <button
+      type="button"
+      className={`m-reply-chip ${className}`.trim()}
+      aria-label={replyLabel(line)}
+      onClick={() => show(quoteRef(text, messageId, sourceId ?? quoteSource(text)))}
+    >
+      {content}
+    </button>
+  )
+}
+
+/**
+ * A sent message's words with each quote it replied to drawn as a pill. The words themselves are what the agent got:
+ * every quote as a Markdown quote, in a paragraph of its own (`lib/composerQuotes.ts`).
+ */
+export function WithSentQuotes({ text, messageId, render }: { text: string; messageId?: string; render(text: string): ReactNode }) {
   const segments = splitSentMessage(text)
   if (segments.length === 1 && segments[0]!.kind === 'text') return <>{render(text)}</>
   return (
     <>
       {segments.map((segment, index) => (
-        <Fragment key={index}>{segment.kind === 'quote' ? <SentQuotePill text={segment.text} /> : render(segment.text)}</Fragment>
+        <Fragment key={index}>{segment.kind === 'quote' ? <SentQuotePill text={segment.text} messageId={messageId} /> : render(segment.text)}</Fragment>
       ))}
     </>
   )
