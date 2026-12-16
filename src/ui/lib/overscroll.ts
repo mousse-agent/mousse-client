@@ -35,6 +35,16 @@ const SLOP = 8
 
 export const OVERSCROLL_ATTRIBUTE = 'data-overscroll'
 const SCROLLERS = `[${OVERSCROLL_ATTRIBUTE}]`
+/**
+ * Marks a list whose top is not its end yet: it draws or reads older messages as the reader gets there. Its top
+ * neither stretches nor takes a fling's pulse, which would bounce just as the older messages come in.
+ */
+export const MORE_ABOVE_ATTRIBUTE = 'data-more-above'
+
+/** Whether `edge` of `box` is a real end, with nothing more coming past it. */
+function endsAt(box: HTMLElement, edge: Edge): boolean {
+  return edge === 'bottom' || !box.querySelector(`[${MORE_ABOVE_ATTRIBUTE}]`)
+}
 
 /**
  * How much a list stretches for a pull of `pull` px past its end in a `size` px box: 0 at the edge, growing quickly
@@ -201,7 +211,7 @@ export function attachOverscrollStretch(root: Document | HTMLElement, options: O
       const toward: Edge | undefined = step > 0 ? 'top' : step < 0 ? 'bottom' : undefined
       // A box whose content fits has nothing to stretch past, as Android's own lists.
       if (box.scrollHeight <= box.clientHeight + 1) { mode = 'off'; return }
-      if (!toward || !atEdge(box, toward) || innerScrollTakes(event.target, box, toward)) return
+      if (!toward || !atEdge(box, toward) || !endsAt(box, toward) || innerScrollTakes(event.target, box, toward)) return
       edge = toward
       pullFrom = touch.clientY
       size = box.clientHeight
@@ -249,7 +259,7 @@ export function attachOverscrollStretch(root: Document | HTMLElement, options: O
     const hit: Edge | undefined = current.speed < 0 && atEdge(current.box, 'top') ? 'top' : current.speed > 0 && atEdge(current.box, 'bottom') ? 'bottom' : undefined
     if (!hit) return
     fling = undefined
-    if (prefersReducedMotion()) return
+    if (prefersReducedMotion() || !endsAt(current.box, hit)) return
     const pulse = pulseFor(current.speed, now() - current.at)
     if (!pulse) return
     animate(partsOf(current.box, hit), (origin) => [
