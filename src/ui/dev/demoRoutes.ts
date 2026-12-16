@@ -10,6 +10,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=settings
  *   ?signedIn&screen=speed:node-studio  (Settings › a computer's Connection and speed, over made-up data)
  *   ?signedIn&screen=bot:node-studio:bot-inbox
+ *   &lostBotAnswers  (the computer keeps each message to a bot, but the answer to its send never comes back)
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)

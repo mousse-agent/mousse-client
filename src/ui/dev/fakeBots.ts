@@ -3,6 +3,7 @@
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
+import { NetError } from '../../net/errors'
 import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
 import type { BotBrowsers } from '../../connection/botBrowser'
@@ -248,6 +249,9 @@ export async function fakeUpload(ms: number, onProgress?: (sent: number, total: 
   }
 }
 
+/** How long a bot send waits for an answer that never comes before it runs out of time, as a real call does. */
+const LOST_ANSWER_DEADLINE_MS = 30_000
+
 export class FakeBots implements ComputerBots {
   private readonly bots: FakeBot[]
   /** The background commands the demo sandbox keeps, and the memory exports and folder answers made, for tests. */
@@ -267,6 +271,8 @@ export class FakeBots implements ComputerBots {
 
   /** How long a message's files take to go up, in ms. */
   uploadMs = 0
+  /** The computer keeps each message, but the answer to its send never comes back (`FakeConnectionOptions.lostBotAnswers`). */
+  lostAnswers = false
 
   /**
    * Each bot's own browser: the thread panels' fixture page and its fake computer (`FakeThreadPanels`), named by the bot's
@@ -328,7 +334,7 @@ export class FakeBots implements ComputerBots {
   async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
     const entry = this.find(botId)
     const again = clientRequestId ? entry.messages.find((message) => message.clientRequestId === clientRequestId) : undefined
-    if (again) return again
+    if (again) return this.answered(again)
     const names = files.map((file) => file.name || 'file')
     if (files.length && clientRequestId) await fakeUpload(this.uploadMs, (sent, total) => reportUpload(clientRequestId, sent, total))
     if (files.length && clientRequestId) endUpload(clientRequestId)
@@ -344,7 +350,14 @@ export class FakeBots implements ComputerBots {
       entry.bot = { ...rest, state: entry.bot.work?.length ? 'working' : 'idle', stateText: '', lastOutcome: 'ok' }
       this.changed()
     }, this.replyMs)
-    return message
+    return this.answered(message)
+  }
+
+  /** The send's answer: none, and the call's deadline instead, when answers are lost. */
+  private async answered(message: BotChatMessage): Promise<BotChatMessage> {
+    if (!this.lostAnswers) return message
+    await new Promise((resolve) => setTimeout(resolve, LOST_ANSWER_DEADLINE_MS))
+    throw new NetError('deadline_exceeded', 'The computer didn’t answer.')
   }
 
   async stop(botId: string): Promise<void> {

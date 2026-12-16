@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Outbox } from '../../src/connection/outbox'
 import { LinkDownError, unreachable } from '../../src/connection/types'
+import { reportUpload, resetUploads } from '../../src/connection/uploadProgress'
+import { NetError } from '../../src/net/errors'
 
 beforeEach(() => { vi.useFakeTimers() })
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => { vi.useRealTimers(); resetUploads() })
+
+/** How a promise stands now, without waiting for it. */
+function watch<T>(promise: Promise<T>) {
+  const state: { settled: boolean; value?: T; error?: unknown } = { settled: false }
+  promise.then((value) => { state.settled = true; state.value = value }, (error: unknown) => { state.settled = true; state.error = error })
+  return state
+}
 
 /** A gate the test opens and fails by hand. */
 function gate() {
@@ -52,6 +61,99 @@ describe('outbox', () => {
     await vi.advanceTimersByTimeAsync(121_000)
     await expect(sent).resolves.toBe('ok')
     expect(keys).toEqual(['k1', 'k1'])
+  })
+
+  it('goes on with a long upload whose call ran out of time while its bytes went up', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, longAttemptMs: 5_000 })
+    const keys: string[] = []
+    const sent = outbox.enqueue('bot.send', 'k1', { files: [{}] }, async (key) => {
+      keys.push(key)
+      if (keys.length === 1) {
+        // Two minutes of bytes going up, then the computer stops answering until the call's deadline.
+        reportUpload(key, 0, 10_000)
+        for (let minute = 1; minute <= 2; minute++) {
+          await new Promise((resolve) => setTimeout(resolve, 60_000))
+          reportUpload(key, minute * 1_000, 10_000)
+        }
+        await new Promise((resolve) => setTimeout(resolve, 30_000))
+        throw new NetError('deadline_exceeded')
+      }
+      return 'ok'
+    })
+    await vi.advanceTimersByTimeAsync(151_000)
+    await expect(sent).resolves.toBe('ok')
+    expect(keys).toEqual(['k1', 'k1'])
+  })
+
+  it('fails a send the computer never answers within a bounded time, and the one behind it goes', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, longAttemptMs: 5_000 })
+    // The link stays up but no answer comes back: each attempt runs to the call's 30 second deadline.
+    const run = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30_000))
+      throw new NetError('deadline_exceeded')
+    })
+    const stuck = watch(outbox.enqueue('bot.send', 'a', {}, run))
+    const next = watch(outbox.enqueue('bot.send', 'b', {}, async () => 'b'))
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    // Tried again quietly inside its window, with its one key, then failed: not an attempt every 30 seconds for good.
+    expect(run.mock.calls.length).toBeLessThanOrEqual(3)
+    expect(stuck).toMatchObject({ settled: true, error: expect.objectContaining({ code: 'deadline_exceeded' }) })
+    expect(next).toMatchObject({ settled: true, value: 'b' })
+    expect(outbox.items().map((item) => [item.key, item.state])).toEqual([['a', 'failed']])
+  })
+
+  it('stops trying in the end, even while each attempt gets a little further', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, longAttemptMs: 5_000, maxTryingMs: 20 * 60_000 })
+    let held = 0
+    const run = vi.fn(async (key: string) => {
+      // Each attempt moves a few more bytes, then the link drops after six minutes.
+      reportUpload(key, held, 1_000_000)
+      await new Promise((resolve) => setTimeout(resolve, 6 * 60_000))
+      reportUpload(key, (held += 1_000), 1_000_000)
+      throw unreachable(new Error('dropped'))
+    })
+    const result = watch(outbox.enqueue('bot.send', 'k', { files: [{}] }, run))
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(result).toMatchObject({ settled: true, error: expect.any(Error) })
+    expect(run.mock.calls.length).toBeLessThanOrEqual(4)
+  })
+
+  it('settles an item the computer is seen to hold at once, while its attempt still waits for an answer', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link)
+    let calls = 0
+    const stuck = outbox.enqueue('bot.send', 'a', {}, () => { calls++; return new Promise<string>(() => undefined) })
+    const next = outbox.enqueue('bot.send', 'b', {}, async () => 'b')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(outbox.items().map((item) => item.state)).toEqual(['sending', 'waiting'])
+    // A chat read shows the message with this key: it reached the computer, only its answer is lost.
+    expect(outbox.confirm('bot.send', 'a', 'saved')).toBe(true)
+    await expect(stuck).resolves.toBe('saved')
+    await expect(next).resolves.toBe('b')
+    expect(outbox.answer('bot.send', 'a')).toBe('saved')
+    expect(outbox.items()).toEqual([])
+    expect(outbox.confirm('bot.send', 'a', 'again')).toBe(false)
+    expect(calls).toBe(1)
+  })
+
+  it('settles a queued item the computer already holds without sending it', async () => {
+    const link = gate()
+    const outbox = new Outbox(link)
+    const run = vi.fn(async () => 'sent')
+    const queued = outbox.enqueue('bot.send', 'a', {}, run)
+    expect(outbox.confirm('bot.send', 'a', 'saved')).toBe(true)
+    await expect(queued).resolves.toBe('saved')
+    link.open()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(run).not.toHaveBeenCalled()
+    expect(outbox.items()).toEqual([])
   })
 
   it('does not try a refusal again', async () => {
