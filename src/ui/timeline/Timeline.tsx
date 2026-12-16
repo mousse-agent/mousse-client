@@ -3,7 +3,7 @@
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
-import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd } from '../../connection/types'
+import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
@@ -529,17 +529,19 @@ function FinishedLabel({ durationMs, end }: { durationMs?: number; end?: TurnEnd
  * - A chevron (or a tap on the lines) opens the run's rows under it, in the box a group uses, which keeps its newest
  *   row in view as rows arrive.
  */
-function TurnProgressRow({ replies, phase, waiting, run, nested, open, onOpenChange }: {
+function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, onOpenChange }: {
   replies: ChatItem[]
   phase?: string
   waiting: boolean
+  /** A turn not started yet: what the computer's setup does, and whether it is a new thread's first turn. */
+  start?: { setup?: TurnSetupStep; starting?: boolean }
   run?: ChatItem[]
   nested: Map<string, ChatItem[]>
   /** Whether the current run's steps show; kept by the turn per run, so the next run starts closed. */
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const progress = describeTurnProgress(replies, phase, waiting)
+  const progress = describeTurnProgress(replies, phase, waiting, start)
   const rows = run ?? []
   // The run's latest thought: while it is written, its headline keeps the paragraph before a new one's first words.
   const thought = [...rows].reverse().find((item) => item.kind === 'thinking')
@@ -708,6 +710,7 @@ const TurnView = memo(function TurnView({
   waiting = false,
   hideEnd = false,
   unfold,
+  start,
 }: {
   turn: Turn
   live: boolean
@@ -720,6 +723,8 @@ const TurnView = memo(function TurnView({
   hideEnd?: boolean
   /** Changes when the view is sent to a message behind this turn's Worked line: the fold opens. */
   unfold?: number
+  /** A turn not started yet: what the computer's setup does, and whether it is a new thread's first turn. */
+  start?: { setup?: TurnSetupStep; starting?: boolean }
 }) {
   // Mousse's line that a Stop or a restart cut the turn off shows nothing itself: the Worked line reads it.
   const end = useMemo(() => [...turn.replies].reverse().find((item) => item.turnEnd)?.turnEnd, [turn.replies])
@@ -847,6 +852,7 @@ const TurnView = memo(function TurnView({
               replies={flow}
               phase={phase}
               waiting={waiting}
+              {...(start ? { start } : {})}
               run={liveRun?.items}
               nested={nested}
               open={!!liveRunKey && openRuns.has(liveRunKey)}
@@ -882,6 +888,8 @@ export interface TimelineProps {
   secretWaiting?: boolean
   /** Lets the thread draw older turns as the reader scrolls up, and drop them again at the latest. */
   windowRef?: Ref<TurnWindow>
+  /** A new thread's first message waits for the computer to set the thread up: its turn's live line reads "Starting…". */
+  starting?: boolean
 }
 
 /** The turns a long transcript draws: its newest ones, and older ones as the reader scrolls up to them. */
@@ -986,7 +994,7 @@ function useStableTurns(items: ChatItem[]): Turn[] {
 export const TURN_WINDOW = 20
 export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef }: TimelineProps) {
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false }: TimelineProps) {
   const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1123,6 +1131,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
                 endedBadly={last && (display.phase === 'failed' || display.phase === 'stopped')}
                 phase={last && active ? display.phase : undefined}
                 waiting={last && active && waiting}
+                {...(last && active && (display.setup || starting) ? { start: { ...(display.setup ? { setup: display.setup } : {}), starting } } : {})}
                 hideEnd={last && stoppedAfterLast}
                 unfold={unfolded.get(turn.key)}
               />

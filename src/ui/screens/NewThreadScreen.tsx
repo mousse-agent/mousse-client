@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelSelection, PermissionMode, ProjectBranches } from '../../connection/types'
+import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelSelection, PermissionMode, ProjectBranches, ThreadSummary } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { ACCESS_ORDER, modelSelection } from '../hooks/useThreadSettings'
@@ -17,6 +17,11 @@ import { mergedKey } from '../sidebar/model'
 import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, loadQuickChat, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer, saveQuickChat } from '../lib/composerPrefs'
 import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey, projectGroups, quickChatComputer, sortedProjects, threadComputers, type ProjectGroup, type QuickChatReason } from '../lib/newThread'
+import { pictureTiles, startFirstMessage, type StartLink } from '../lib/startThread'
+import { sendQuietly } from '../lib/sendQuietly'
+import { Outgoing } from '../timeline/OutgoingMessages'
+import { StartingLine } from '../timeline/StartingLine'
+import { beginNewThread, markNewThreadTrace } from '../../perf/newThread'
 
 /**
  * A new thread, as the phone app's empty thread (ThreadWelcome.kt): a plain top bar, the outline Mousse mark and the
@@ -233,7 +238,9 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   onChosen(choice: { nodeId: string; projectId: string; name?: string }): void
 }) {
   const router = useRouter()
-  const { lists, session, link, error: linkError } = useComputer(computer.nodeId)
+  const { lists, session, link: linkState, error: linkError, store } = useComputer(computer.nodeId)
+  // The computer's session open now, waiting while its link comes back, and a hold that keeps it reconnecting.
+  const link: StartLink = useMemo(() => ({ open: () => store.whenOpen(false), keep: () => store.subscribe(() => undefined) }), [store])
   const speech = useSpeech(session?.speech, computer.nodeId)
   const projects = useMemo(() => sortedProjects(lists?.projects ?? []), [lists?.projects])
   const [worktreePick, setWorktreePick] = useState<boolean>()
@@ -286,34 +293,80 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     if (lists) onChosen({ nodeId: computer.nodeId, projectId: chosen, ...(projectName ? { name: projectName } : {}) })
   }, [lists, onChosen, computer.nodeId, chosen, projectName])
 
+  // The message being started: it shows at once, with "Starting…" under it, while the computer makes the thread.
+  const [starting, setStarting] = useState<{ text: string; images: SendExtras['images']; at: number }>()
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => { shown.current = false }
+  }, [])
   const send = async (text: string, extras: SendExtras): Promise<boolean> => {
     if (!session) return false
     setError(undefined)
+    const trace = beginNewThread()
+    setStarting({ text, images: extras.images, at: Date.now() })
+    // One key on every attempt: a thread made while the link dropped is the same thread when it is asked again.
+    const key = crypto.randomUUID()
+    const input = { projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}), clientRequestId: key }
+    let created: ThreadSummary | undefined
+    let failure: unknown
+    const unkeep = link.keep()
     try {
-      const created = await session.createThread({ projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}) })
-      saveLastComputer(computer.nodeId)
-      saveQuickChat(!!quick)
-      // A Quick chat keeps the project a new thread on this computer starts in otherwise.
-      if (!quick) saveLastProject(computer.nodeId, chosen)
-      if (project) saveProjectComputer(projectGroupKey(project.name), computer.nodeId)
-      rememberProjectChoice(computer.nodeId, chosen, { worktree, baseBranch, ...(settings.userPick ? { model: settings.userPick } : {}) })
-      if (settings.picked) await session.setThreadModel(created.id, settings.picked)
-      if (settings.accessPick && session.setThreadPermissionMode) await session.setThreadPermissionMode(created.id, settings.accessPick)
-      await session.send(created.id, text, extras)
-      router.replace({ name: 'thread', nodeId: computer.nodeId, threadId: created.id })
-      return true
-    } catch (cause) {
-      setError(errorMessage(cause))
+      await sendQuietly<ComputerSession>(async (_first, current) => {
+        try {
+          created = await (current ?? session).createThread(input)
+          return true
+        } catch (cause) {
+          failure = cause
+          return { failure: cause }
+        }
+      }, {
+        gate: () => link.open().catch((cause: unknown) => {
+          failure = cause
+          throw cause
+        }),
+      })
+    } finally {
+      unkeep()
+    }
+    if (!created) {
+      if (shown.current) {
+        setStarting(undefined)
+        setError(errorMessage(failure))
+      }
       return false
     }
+    trace.threadId = created.id
+    markNewThreadTrace(trace, 'created')
+    saveLastComputer(computer.nodeId)
+    saveQuickChat(!!quick)
+    // A Quick chat keeps the project a new thread on this computer starts in otherwise.
+    if (!quick) saveLastProject(computer.nodeId, chosen)
+    if (project) saveProjectComputer(projectGroupKey(project.name), computer.nodeId)
+    rememberProjectChoice(computer.nodeId, chosen, { worktree, baseBranch, ...(settings.userPick ? { model: settings.userPick } : {}) })
+    // The thread opens now, with the message at its end, and reads from the computer while the model and access are
+    // set and the message goes.
+    startFirstMessage({
+      session,
+      link,
+      threadId: created.id,
+      text,
+      options: { ...(extras.mode ? { mode: extras.mode } : {}), ...(extras.images?.length ? { images: extras.images } : {}) },
+      ...(settings.picked ? { model: settings.picked } : {}),
+      ...(settings.accessPick ? { access: settings.accessPick } : {}),
+      trace,
+    })
+    // Left meanwhile (Back): the message still goes, and the thread is in the list, but the screen is not taken over.
+    if (shown.current) router.replace({ name: 'thread', nodeId: computer.nodeId, threadId: created.id })
+    return true
   }
 
   const noneOnline = !!quick && !quick.reason
   const status =
     noneOnline ? 'No computer is online. Open Mousse on one to chat.'
-    : link === 'open' ? undefined
-    : link === 'error' || link === 'closed' ? linkError ?? `${computer.name} is offline. Open Mousse on it to start a thread there.`
-    : link === 'removed' ? `${computer.name} removed this phone.`
+    : linkState === 'open' ? undefined
+    : linkState === 'error' || linkState === 'closed' ? linkError ?? `${computer.name} is offline. Open Mousse on it to start a thread there.`
+    : linkState === 'removed' ? `${computer.name} removed this phone.`
     : !computer.online ? `${computer.name} is offline. Open Mousse on it to start a thread there.`
     : undefined
 
@@ -327,6 +380,15 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
 
   return (
     <div className="m-thread m-new-thread">
+      {starting ? (
+        // Sent: the message shows where the thread will show it, with "Starting…" under it, until the thread opens.
+        <div className="m-thread__scroll">
+          <div className="m-transcript" role="log" aria-busy="true">
+            <Outgoing scope={`${computer.nodeId}.new`} message={{ id: 'starting', text: starting.text, tiles: pictureTiles(starting.images), createdAt: starting.at, state: 'sending' }} />
+            <StartingLine />
+          </div>
+        </div>
+      ) : (
       <div className="m-new-thread__stage">
         <div className="m-new-thread__center">
           <ThreadWelcome key={computer.nodeId} seed={computer.nodeId} draftLength={draftLength} />
@@ -379,12 +441,13 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
           )}
         </div>
       </div>
+      )}
       <div className="m-thread__composer">
         {status && <Notice tone="info">{status}</Notice>}
         {error && <Notice>{error}</Notice>}
         <Composer
           active={false}
-          disabled={!session || noneOnline}
+          disabled={!session || noneOnline || !!starting}
           draftKey={`${computer.nodeId}.new`}
           controls={settings.controls}
           speech={speech}

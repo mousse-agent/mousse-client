@@ -157,6 +157,14 @@ describe('timeline format', () => {
     // A thought being written is part of the live row's run: the row says Thinking.
     expect(describeTurnProgress([item('t', { kind: 'thinking', status: 'streaming', text: 'x' })], 'thinking', false)).toEqual({ kind: 'thinking', label: 'Thinking…' })
     expect(describeTurnProgress([], 'queued', false)?.label).toBe('Thinking…')
+    // A turn not started yet says what the computer's setup does, as the desktop; a new thread's first turn reads
+    // Starting until then, and the reply's own progress once it has any.
+    expect(describeTurnProgress([], 'queued', false, { setup: 'worktree' })).toEqual({ kind: 'starting', label: 'Creating worktree…' })
+    expect(describeTurnProgress([], 'queued', false, { setup: 'snapshot', starting: true })?.label).toBe('Taking snapshot…')
+    expect(describeTurnProgress([], undefined, false, { starting: true })?.label).toBe('Starting…')
+    expect(describeTurnProgress([], 'queued', false, { starting: true })?.label).toBe('Starting…')
+    expect(describeTurnProgress([], 'thinking', false, { starting: true })?.label).toBe('Thinking…')
+    expect(describeTurnProgress([bash], 'tool_running', false, { starting: true })?.label).toBe('Running Bash…')
     expect(describeTurnProgress([bash], 'tool_running', true)).toBeNull()
   })
 

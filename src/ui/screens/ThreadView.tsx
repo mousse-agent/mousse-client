@@ -20,6 +20,7 @@ import { useThreadSettings } from '../hooks/useThreadSettings'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
 import { OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
+import { markNewThread } from '../../perf/newThread'
 import { PausedRunNotice } from '../components/PausedRunNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
@@ -152,6 +153,17 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay), [...sendRows(thread.sendsOnTheWay, thread.items), ...outgoing.rows]),
     [thread.items, queue.steersOnTheWay, thread.sendsOnTheWay, outgoing.rows],
   )
+  // A new thread's first message is all the thread has until the computer has set it up (made its worktree) and saved
+  // its copy: the thread shows it at once, before its first read, as a running turn whose live line says "Starting…" or
+  // what the computer's setup does.
+  const startingFirst = useMemo(() => [...outgoing.context.byRow.values()].some((message) => message.first && message.state !== 'failed'), [outgoing.context])
+  // A thread started from this phone: when its screen opened, when the computer showed its message, and its first
+  // reply (the speed log).
+  useEffect(() => markNewThread(threadId, 'opened'), [threadId])
+  useEffect(() => {
+    if (thread.items.some((item) => item.role === 'user')) markNewThread(threadId, 'shown')
+    if (thread.items.some((item) => item.role !== 'user')) markNewThread(threadId, 'reply')
+  }, [thread.items, threadId])
   // A passing error (a Stop that failed, an answer too late, a queued message already gone) is a toast; one that needs
   // the person to act (a message that did not send) stays above the composer until they do.
   const { error: threadError, errorNeedsAction, clearError: clearThreadError } = thread
@@ -415,7 +427,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
           aria-busy={thread.active || undefined}
           {...{ [MORE_ABOVE_ATTRIBUTE]: earlierLoadable || thread.loadingEarlier ? '' : undefined }}
         >
-          {thread.loading && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
+          {thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
           {thread.loadingEarlier && <div className="m-loading"><Spinner label="Loading earlier messages" /></div>}
           {!thread.loading && thread.openError && thread.items.length === 0 && (
             <div className="m-empty" role="alert">
@@ -429,13 +441,14 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               <ThreadWelcome key={threadId} seed={threadId} draftLength={draftLength} />
             </div>
           )}
-          {!thread.loading && (shownItems.length > 0 || thread.display.questions.length > 0) && (
+          {(!thread.loading || startingFirst) && (shownItems.length > 0 || thread.display.questions.length > 0) && (
             <OutgoingRowsContext.Provider value={outgoing.context}>
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
             <Timeline
               items={shownItems}
               display={thread.display}
-              active={thread.active}
+              active={thread.active || startingFirst}
+              starting={startingFirst}
               onApprovePlan={approvePlan}
               onAddToDraft={addToDraft}
               onAnswer={thread.answer}
@@ -454,7 +467,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>
           )}
-          {thread.active && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
+          {(thread.active || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}

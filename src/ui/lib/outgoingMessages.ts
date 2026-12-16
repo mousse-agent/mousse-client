@@ -2,10 +2,10 @@ import type { ChatItem, SendOptions } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
 
 /**
- * A thread's message with pictures, videos or files that this phone is sending: shown at the end of the thread at once,
- * with its real thumbnails in the tiles the sent message will have, until the thread shows the computer's copy. One
- * that was not sent stays, with Retry and Delete. Kept by thread (`<nodeId>.<threadId>`) in memory for this run of the
- * app, so leaving the thread and coming back still shows it.
+ * A thread's message with pictures, videos or files that this phone is sending, or a new thread's first message: shown
+ * at the end of the thread at once, with its real thumbnails in the tiles the sent message will have, until the thread
+ * shows the computer's copy. One that was not sent stays, with Retry and Delete. Kept by thread (`<nodeId>.<threadId>`)
+ * in memory for this run of the app, so leaving the thread and coming back still shows it.
  */
 export interface OutgoingTile {
   kind: 'picture' | 'video' | 'file'
@@ -32,6 +32,11 @@ export interface OutgoingMessage {
   after?: string
   /** The run the computer started for it, once it says: the person's message of that run is its copy. */
   runId?: string
+  /**
+   * The first message of a thread this phone just made (New thread): the thread had no rows, so the person's first
+   * message in it is its copy, whatever run the computer gives it.
+   */
+  first?: boolean
   /** Sends it again, the same way. */
   retry?: () => void
 }
@@ -67,6 +72,11 @@ export function threadRows(scope: string): (() => readonly ChatItem[]) | undefin
 
 /** How long a message the computer took waits for the thread to show it before it goes anyway. */
 export const OUTGOING_SHOWN_WITHIN_MS = 30_000
+/**
+ * The same for a new thread's first message: the computer shows it only once the thread is set up (its worktree made,
+ * which can take a while on a large project), and until then it is all the thread has.
+ */
+export const FIRST_SHOWN_WITHIN_MS = 10 * 60_000
 
 const byScope = new Map<string, OutgoingMessage[]>()
 const listeners = new Set<() => void>()
@@ -99,7 +109,7 @@ export function updateOutgoing(scope: string, id: string, patch: Partial<Omit<Ou
   clearTimeout(timers.get(id))
   timers.delete(id)
   // Taken by the computer: gone once the thread shows it, or after a while in any case.
-  if (entry.state === 'sent') timers.set(id, setTimeout(() => removeOutgoing(scope, id), OUTGOING_SHOWN_WITHIN_MS))
+  if (entry.state === 'sent') timers.set(id, setTimeout(() => removeOutgoing(scope, id), entry.first ? FIRST_SHOWN_WITHIN_MS : OUTGOING_SHOWN_WITHIN_MS))
 }
 
 export function removeOutgoing(scope: string, id: string): void {
@@ -135,7 +145,9 @@ export function unshownOutgoing(messages: readonly OutgoingMessage[], rows: read
   for (const entry of messages) {
     if (entry.state === 'failed') continue
     const start = entry.after === undefined ? 0 : rows.findIndex((row) => row.id === entry.after) + 1
-    const copy = entry.runId
+    const copy = entry.first
+      ? rows.find((row) => row.role === 'user' && !row.agent && !claimed.has(row.id))
+      : entry.runId
       ? rows.find((row) => row.role === 'user' && !row.agent && row.turnId === entry.runId && !claimed.has(row.id))
       // Sent before the thread showed any row (it was still loading), or its last row is gone from the window: history
       // arriving now could be taken for it, so only the run can tell its copy. Taken without one, it goes in a while.
