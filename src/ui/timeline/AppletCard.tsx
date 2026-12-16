@@ -272,7 +272,8 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
   // One frame at a time: while the applet is open large, the inline copy waits.
   const frame = (sized: boolean) =>
     source && active ? (
-      <AppletFrame applet={applet} source={source} generation={generation} sized={sized} onError={fail} onRequest={setRequest} />
+      // A new frame on every start: Restart's first page load is not the applet leaving its page.
+      <AppletFrame key={generation} applet={applet} source={source} generation={generation} sized={sized} onError={fail} onRequest={setRequest} />
     ) : undefined
   const describe = applet.description ? `${applet.description}\nOpen full screen` : 'Open full screen'
 
