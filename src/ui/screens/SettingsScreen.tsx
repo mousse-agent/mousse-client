@@ -1,3 +1,4 @@
+import { HiddenEmail } from '../components/HiddenEmail'
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import type { Computer } from '../../connection/types'
@@ -351,7 +352,13 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
       <SettingsRow
         leading={<MousseLogo size={28} />}
         title="Mousse ID"
-        description={<span className="m-plus-card__email">{status.linked ? status.linkedAccount ?? 'Signed in' : 'Not signed in · using paired computers'}</span>}
+        description={
+          <span className="m-plus-card__email">
+            {status.linked
+              ? status.linkedAccount ? <HiddenEmail email={status.linkedAccount} /> : 'Signed in'
+              : 'Not signed in · using paired computers'}
+          </span>
+        }
         testId="plus-account"
       />
       {plan && <SettingsRow title="Plan" control={<span className="m-set-row__value" data-testid="plus-plan">{plan}</span>} />}

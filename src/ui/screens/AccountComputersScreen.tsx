@@ -3,6 +3,7 @@
 // the first time. Until then the phone waits, asking again every few seconds, and shows its short device ID to compare
 // with the one on the computer's prompt.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { HiddenEmail } from '../components/HiddenEmail'
 import type { AccountDevice } from '../../net/engine/contract'
 import {
   accountComputerName,
@@ -59,7 +60,7 @@ function useAccountComputers(accounts: AccountComputersApi) {
 
 export interface AccountComputerListProps {
   accounts: AccountComputersApi
-  /** The account's email, shown under the heading. */
+  /** The account's email, shown under the heading scrambled and blurred until its eye is tapped. */
   email?: string
   onConnect(identity: string, name: string): void
   /** Pair with a code instead; absent where pairing isn't offered. */
@@ -103,7 +104,7 @@ export function AccountComputerList({ accounts, email, onConnect, onPair }: Acco
   }
   return (
     <div className="m-account-computers" data-testid="account-computers">
-      {email && <p className="m-account-computers__email">{email}</p>}
+      {email && <p className="m-account-computers__email"><HiddenEmail email={email} /></p>}
       <ul className="m-account-computers__list" aria-label="Your computers">
         {devices.map((device) => {
           const kept = accounts.has(device.identity)
