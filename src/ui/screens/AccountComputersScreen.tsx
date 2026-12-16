@@ -2,7 +2,7 @@
 // "Account computers"). The list offers Connect on each; connecting asks the computer, whose owner chooses Allow there
 // the first time. Until then the phone waits, asking again every few seconds, and shows its short device ID to compare
 // with the one on the computer's prompt.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AccountDevice } from '../../net/engine/contract'
 import {
   accountComputerName,
@@ -59,15 +59,15 @@ function useAccountComputers(accounts: AccountComputersApi) {
 
 export interface AccountComputerListProps {
   accounts: AccountComputersApi
-  /** The account's email, shown under the heading. */
-  email?: string
+  /** The account as it appears (its picture and Mousse ID; never the email), under the heading. */
+  account?: ReactNode
   onConnect(identity: string, name: string): void
   /** Pair with a code instead; absent where pairing isn't offered. */
   onPair?(): void
 }
 
 /** The account's computers with Connect on each, the empty state, and Pair with a code instead. */
-export function AccountComputerList({ accounts, email, onConnect, onPair }: AccountComputerListProps) {
+export function AccountComputerList({ accounts, account, onConnect, onPair }: AccountComputerListProps) {
   const { devices, error, load } = useAccountComputers(accounts)
   const [refreshing, setRefreshing] = useState(false)
   async function refresh() {
@@ -103,7 +103,7 @@ export function AccountComputerList({ accounts, email, onConnect, onPair }: Acco
   }
   return (
     <div className="m-account-computers" data-testid="account-computers">
-      {email && <p className="m-account-computers__email">{email}</p>}
+      {account && <div className="m-account-computers__email">{account}</div>}
       <ul className="m-account-computers__list" aria-label="Your computers">
         {devices.map((device) => {
           const kept = accounts.has(device.identity)
