@@ -7,6 +7,7 @@ import type { SeekResult } from '../lib/seekEarlier'
 import { useSpeech } from '../hooks/connection'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
+import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
 import { keepInPlace } from '../lib/keepInPlace'
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
@@ -17,7 +18,7 @@ import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../comp
 import { useThreadSettings } from '../hooks/useThreadSettings'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
-import { OutgoingMessages } from '../timeline/OutgoingMessages'
+import { OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
 import { PausedRunNotice } from '../components/PausedRunNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
@@ -143,7 +144,13 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const takesSteer = replyTakesSteer(thread.active, thread.display.phase)
   const queueThread = useMemo(() => ({ items: thread.items, takesSteer }), [thread.items, takesSteer])
   const queue = useThreadQueue(session, threadId, thread.active, hold, queueThread)
-  const shownItems = useMemo(() => withSteersOnTheWay(thread.items, queue.steersOnTheWay), [thread.items, queue.steersOnTheWay])
+  // The person's messages on their way show at once where their copies will be (words alone, and those with pictures or
+  // files as they go up), so the reply's Thinking comes under them, never above them.
+  const outgoing = useOutgoingRows(`${session.nodeId}.${threadId}`, thread.items)
+  const shownItems = useMemo(
+    () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay), [...sendRows(thread.sendsOnTheWay, thread.items), ...outgoing.rows]),
+    [thread.items, queue.steersOnTheWay, thread.sendsOnTheWay, outgoing.rows],
+  )
   // A passing error (a Stop that failed, an answer too late, a queued message already gone) is a toast; one that needs
   // the person to act (a message that did not send) stays above the composer until they do.
   const { error: threadError, errorNeedsAction, clearError: clearThreadError } = thread
@@ -409,12 +416,13 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               <div className="m-empty__actions"><Button onClick={thread.retry}>Try again</Button></div>
             </div>
           )}
-          {!thread.loading && !thread.openError && thread.items.length === 0 && (
+          {!thread.loading && !thread.openError && shownItems.length === 0 && (
             <div className="m-start-hero">
               <ThreadWelcome key={threadId} seed={threadId} draftLength={draftLength} />
             </div>
           )}
-          {!thread.loading && (thread.items.length > 0 || thread.display.questions.length > 0) && (
+          {!thread.loading && (shownItems.length > 0 || thread.display.questions.length > 0) && (
+            <OutgoingRowsContext.Provider value={outgoing.context}>
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
             <Timeline
               items={shownItems}
@@ -436,8 +444,8 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               windowRef={turnWindow}
             />
             </ThreadPicturesProvider>
+            </OutgoingRowsContext.Provider>
           )}
-          <OutgoingMessages scope={`${session.nodeId}.${threadId}`} items={thread.items} />
           {thread.active && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />

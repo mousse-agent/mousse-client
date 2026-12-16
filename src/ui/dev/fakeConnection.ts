@@ -64,6 +64,8 @@ export interface FakeConnectionOptions {
   tickMs?: number
   /** Delay for network-ish calls such as listing, in ms. */
   latencyMs?: number
+  /** How long the computer takes to take a thread's message, in ms (default `latencyMs`), so a slow send can be seen. */
+  sendMs?: number
   /** Reference time for the demo timestamps; defaults to now. */
   now?: number
   /** How long a message's pictures and files take to go up, in ms (default 0), so the upload's progress can be seen. */
@@ -465,7 +467,7 @@ export class FakeSession implements ComputerSession {
 
   async send(threadId: string, text: string, options?: SendOptions): Promise<void> {
     if (options?.images?.length || options?.files?.length) await fakeUpload(this.opts.uploadMs, options.onProgress)
-    await sleep(this.opts.latencyMs)
+    await sleep(this.opts.sendMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
@@ -842,6 +844,7 @@ export class FakeMousseConnection implements MousseConnection {
       stageDelayMs: options.stageDelayMs ?? 1200,
       tickMs: options.tickMs ?? 60,
       latencyMs: options.latencyMs ?? 250,
+      sendMs: options.sendMs ?? options.latencyMs ?? 250,
       uploadMs: options.uploadMs ?? 0,
       usageDemo: options.usageDemo ?? false
     }
