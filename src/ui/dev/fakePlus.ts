@@ -59,7 +59,7 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
   const emit = (event: PlusChangedEvent) => { for (const listener of [...changed]) listener(event) }
   // A call naming a Plus URL other than the open one fails, as the engine's does after a switch.
   const meant = (target?: string) => {
-    if (target && url && target !== url) throw failure('plus_switched', 'Mousse Plus switched to another address')
+    if (target && url && target !== url) throw failure('plus_switched', 'Mousse ID switched to another address')
   }
 
   const fake: FakePlus = {
@@ -144,7 +144,7 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
 /** The demo's fake Plus from the page's query, or undefined without `?plus`. */
 export function fakePlusFromQuery(search: string): FakePlus | undefined {
   const query = new URLSearchParams(search)
-  // A demo that starts outside the app (no ?signedIn) starts on Mousse Plus sign-in: there is no other way in.
+  // A demo that starts outside the app (no ?signedIn) starts on Mousse ID sign-in: there is no other way in.
   if (!query.has('plus') && !query.has('plusLinked') && query.has('signedIn')) return undefined
   const approve = Number(query.get('plusApproveMs'))
   return createFakePlus({

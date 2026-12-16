@@ -24,7 +24,7 @@ afterEach(() => setPlusAddress(''))
 const button = (name: string) => screen.getByRole('button', { name })
 const click = (name: string) => fireEvent.click(button(name))
 const entry = () => screen.queryByRole('button', { name: 'Open Groups' })
-const signIn = 'Sign in with Mousse Plus'
+const signIn = 'Sign in with Mousse ID'
 
 function phone(mode = 'zero') {
   const { session, port } = groupCreationPreview(mode)

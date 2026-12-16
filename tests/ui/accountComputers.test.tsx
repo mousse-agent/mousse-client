@@ -104,14 +104,14 @@ describe('Connecting to an account computer', () => {
 
   it('says why a connect could not start', async () => {
     const accounts = createFakeAccounts()
-    const failing = { ...accounts, connect: async () => { throw new Error('This phone isn’t signed in to Mousse Plus.') } }
+    const failing = { ...accounts, connect: async () => { throw new Error('This phone isn’t signed in to Mousse ID.') } }
     connectScreen(failing)
     expect(await screen.findByText('Couldn’t connect to Mac')).toBeTruthy()
-    expect(screen.getByText('This phone isn’t signed in to Mousse Plus.')).toBeTruthy()
+    expect(screen.getByText('This phone isn’t signed in to Mousse ID.')).toBeTruthy()
   })
 })
 
-describe('the app signed in to Mousse Plus with nothing paired', () => {
+describe('the app signed in to Mousse ID with nothing paired', () => {
   it('shows Your computers on the home screen and connects one through to the computer', async () => {
     const accounts = createFakeAccounts({ answerAfterMs: 50 })
     renderApp({ plus: createFakePlus({ linked: true }), accounts })

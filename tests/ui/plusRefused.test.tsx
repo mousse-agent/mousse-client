@@ -28,7 +28,7 @@ describe('a phone unlinked in the dashboard', () => {
   it('signs out at start and shows the first screen', async () => {
     const plus = createFakePlus({ linked: true, refused: true })
     renderApp({ plus })
-    expect(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
     expect(plus.calls).toContain('unlink')
     expect(screen.queryByText(/Active/)).not.toBeInTheDocument()
   })
@@ -38,7 +38,7 @@ describe('a phone unlinked in the dashboard', () => {
     renderApp({ plus })
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
     act(() => plus.revoke())
-    expect(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
   })
 
   it('reads the status again on return to the app', async () => {

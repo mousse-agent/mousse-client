@@ -7,17 +7,17 @@ import { installMatchMedia, renderApp } from './helpers'
 describe('settings', () => {
   beforeEach(() => installMatchMedia())
 
-  it('has no Mousse ID: no account card without Mousse Plus, and Advanced is a closed fold with no Mousse ID server', () => {
+  it('has no account card without Mousse ID, and Advanced is a closed fold with no old Mousse ID server field', () => {
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { level: 2, name: 'Account' })).not.toBeInTheDocument()
     // Advanced is a closed fold at the end of the page, like the desktop's settings pages.
     const advanced = screen.getByRole('button', { name: 'Advanced' })
     expect(advanced).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(advanced)
     expect(advanced).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.queryByText(/Mousse ID|Account id/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Mousse Plus|Mousse ID server|Account id/)).not.toBeInTheDocument()
   })
 
   it('groups the page under headings, with the theme and accent under Colors', () => {

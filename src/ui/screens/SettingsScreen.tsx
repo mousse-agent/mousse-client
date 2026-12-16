@@ -346,11 +346,11 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
       icon={UserCircle}
       after={status.linked
         ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>
-        : <Button variant="primary" block onClick={() => router.push({ name: 'plusSignIn' })}>Sign in with Mousse Plus</Button>}
+        : <Button variant="primary" block onClick={() => router.push({ name: 'plusSignIn' })}>Sign in with Mousse ID</Button>}
     >
       <SettingsRow
         leading={<MousseLogo size={28} />}
-        title="Mousse Plus"
+        title="Mousse ID"
         description={<span className="m-plus-card__email">{status.linked ? status.linkedAccount ?? 'Signed in' : 'Not signed in · using paired computers'}</span>}
         testId="plus-account"
       />
@@ -475,7 +475,7 @@ export function SettingsScreen() {
             <div id={advancedId} className="m-set-rows">
               {plus.api && plus.status && (
                 <div className="m-set-row">
-                  <PlusAddressField hint="For testing. Leave empty to use Mousse Plus. Counts from the next sign-in." />
+                  <PlusAddressField hint="For testing. Leave empty to use Mousse ID. Counts from the next sign-in." />
                 </div>
               )}
               {LIVE_FACES && <BotFacesDiagnosticsRow />}

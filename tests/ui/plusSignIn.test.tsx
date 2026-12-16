@@ -38,17 +38,17 @@ function setup(options: Parameters<typeof createFakePlus>[0] = {}, props: Partia
 }
 
 describe('PlusSignInScreen', () => {
-  it('leads with Mousse Plus, offers pairing instead, and has no Mousse ID', () => {
+  it('leads with Mousse ID, offers pairing instead, and never says Mousse Plus', () => {
     const { onPair } = setup()
     expect(screen.getByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
-    expect(screen.queryByText(/Mousse ID/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Pair with a code instead' }))
     expect(onPair).toHaveBeenCalled()
   })
 
   it('opens the sign-in page in the browser and shows Linked to the email once approved', async () => {
     const { plus, opened, onDone, onBusy, closeBrowser } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
     expect(plus.calls).toEqual(['open https://api.mousse.work', 'linkStart'])
     expect(opened).toEqual(['https://dash.mousse.work/link/r/demo#v=demo'])
@@ -67,7 +67,7 @@ describe('PlusSignInScreen', () => {
 
   it('signs in with the code from the page', async () => {
     const { plus } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Enter a code instead' }))
     const input = screen.getByLabelText('Code from the page')
     fireEvent.change(input, { target: { value: 'bcdf-ghj' } })
@@ -85,7 +85,7 @@ describe('PlusSignInScreen', () => {
     const emitted: Array<(e: PlusChangedEvent) => void> = []
     const api = { ...plus, onChanged: (listener: (e: PlusChangedEvent) => void) => { emitted.push(listener); return plus.onChanged(listener) } }
     render(<PlusSignInScreen api={api} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     act(() => { for (const listener of emitted) listener({ kind: 'link', state: 'code_rejected' }) })
     expect(await screen.findByText(/That code didn’t work/)).toBeInTheDocument()
@@ -94,7 +94,7 @@ describe('PlusSignInScreen', () => {
 
   it('shows an expired sign-in with Start again, which starts a new one', async () => {
     const { plus, opened } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     act(() => plus.finish('expired'))
     expect(await screen.findByRole('heading', { name: 'Sign-in expired' })).toBeInTheDocument()
@@ -106,7 +106,7 @@ describe('PlusSignInScreen', () => {
 
   it('shows declined with Start again', async () => {
     const { plus } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     act(() => plus.finish('denied'))
     expect(await screen.findByRole('heading', { name: 'Sign-in declined' })).toBeInTheDocument()
@@ -115,7 +115,7 @@ describe('PlusSignInScreen', () => {
 
   it('says when Plus can’t be reached, with Try again', async () => {
     const { plus } = setup({ offline: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     expect(await screen.findByRole('heading', { name: 'Couldn’t start sign-in' })).toBeInTheDocument()
     expect(screen.getByText(/internet connection/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -124,10 +124,10 @@ describe('PlusSignInScreen', () => {
 
   it('cancels a sign-in and goes back to the first screen', async () => {
     const { plus, onBusy, closeBrowser } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
     await waitFor(() => expect(plus.calls).toContain('linkCancel'))
     expect(closeBrowser).toHaveBeenCalled()
     expect(onBusy).toHaveBeenLastCalledWith(false)
@@ -135,7 +135,7 @@ describe('PlusSignInScreen', () => {
 
   it('shows the typed code for an older Plus with no return to the app', async () => {
     const { opened } = setup({ older: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     expect(await screen.findByRole('heading', { name: 'Your sign-in code' })).toBeInTheDocument()
     expect(screen.getByTestId('plus-user-code')).toHaveTextContent('BCDF-GHJK')
     expect(opened).toEqual([])
@@ -145,7 +145,7 @@ describe('PlusSignInScreen', () => {
 
   it('says when the browser’s code did not reach the engine', async () => {
     const { plus } = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     act(() => plus.returned({ accepted: false, error: 'no_link' }))
     expect(await screen.findByText('This sign-in has ended. Start again.')).toBeInTheDocument()
@@ -170,21 +170,21 @@ describe('PlusSignInScreen', () => {
   it('signs in to the address set in Advanced', async () => {
     const { plus } = setup()
     fireEvent.click(screen.getByRole('button', { name: 'Advanced' }))
-    const field = await screen.findByLabelText('Mousse Plus address')
+    const field = await screen.findByLabelText('Mousse ID address')
     fireEvent.change(field, { target: { value: 'http://plus.example.test' } })
     fireEvent.blur(field)
     expect(await screen.findByRole('alert')).toHaveTextContent('https://')
     fireEvent.change(field, { target: { value: 'https://plus.example.test/' } })
     fireEvent.blur(field)
     expect(field).toHaveValue('https://plus.example.test')
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await waitFor(() => expect(plus.calls[0]).toBe('open https://plus.example.test'))
   })
 
   it('opened from Settings, goes straight to the browser and Cancel leaves', async () => {
     const onClose = vi.fn()
     const { plus, opened } = setup({}, { autoStart: true, onClose, onPair: undefined })
-    expect(screen.queryByRole('button', { name: 'Sign in with Mousse Plus' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in with Mousse ID' })).not.toBeInTheDocument()
     expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
     expect(plus.calls.filter((c) => c === 'linkStart')).toHaveLength(1)
     expect(opened).toHaveLength(1)
@@ -198,19 +198,19 @@ describe('PlusSignInScreen', () => {
     const opened: string[] = []
     const api = { ...plus, open: async (url: string) => { await new Promise<void>((resolve) => { release = resolve }); return plus.open(url) } }
     render(<PlusSignInScreen api={api} onDone={vi.fn()} openBrowser={async (url) => void opened.push(url)} closeBrowser={async () => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     await act(async () => release())
     expect(plus.calls).not.toContain('linkStart')
     expect(opened).toEqual([])
-    expect(screen.getByRole('button', { name: 'Sign in with Mousse Plus' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
 
     // Cancelled while Plus was making the sign-in: it is cancelled again once made.
     let made!: () => void
     const late = { ...plus, linkStart: async () => { await new Promise<void>((resolve) => { made = resolve }); return plus.linkStart() } }
     cleanup()
     render(<PlusSignInScreen api={late} onDone={vi.fn()} openBrowser={async (url) => void opened.push(url)} closeBrowser={async () => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
     const cancels = plus.calls.filter((c) => c === 'linkCancel').length
     await act(async () => made())
@@ -244,7 +244,7 @@ describe('PlusSignInScreen', () => {
       const plus = createFakePlus()
       const silent = { ...plus, onChanged: () => () => undefined }
       render(<PlusSignInScreen api={silent} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
-      fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
       await screen.findByRole('heading', { name: 'Finish in your browser' })
       plus.finish('approved')
       await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
@@ -269,9 +269,9 @@ describe('PlusSignInScreen', () => {
       },
     }
     render(<PlusSignInScreen api={api} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse ID' }))
     await act(async () => release())
     expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()
     const calls = plus.calls.filter((c) => c === 'linkStart' || c === 'linkCancel')
@@ -283,7 +283,7 @@ describe('PlusSignInScreen', () => {
   it('leaving the screen while a sign-in waits cancels it, but React’s development remount does not', async () => {
     const plus = createFakePlus()
     const { unmount } = render(<StrictMode><PlusSignInScreen api={plus} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} /></StrictMode>)
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(plus.calls).not.toContain('linkCancel')
@@ -301,7 +301,7 @@ describe('PlusSignInScreen', () => {
       linkCancel: (url?: string) => { seen.push(['cancel', url]); return plus.linkCancel(url) },
     }
     render(<PlusSignInScreen api={api} onDone={vi.fn()} openBrowser={async () => undefined} closeBrowser={async () => undefined} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse Plus' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     // A returned code switched the engine to another Plus URL: the code typed here no longer reaches it.
     await plus.open('https://plus.example.test')
