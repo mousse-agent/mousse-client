@@ -972,6 +972,17 @@ impl PhoneNetEngine {
         Ok(())
     }
 
+    /// The app hello on an account computer's connection said the role that
+    /// computer gives this phone (`owner` for Full control). The engine learns no
+    /// role for an account grant, and direct QUIC offers this phone's addresses
+    /// only to a computer where it is `owner`: an account computer is punched to
+    /// only over a connection whose app hello said so.
+    pub fn account_role(&self, identity: String, role: String) -> Result<(), EngineError> {
+        let identity = canonical_identity(&identity)?;
+        self.sessions()?.account_role(&identity, role);
+        Ok(())
+    }
+
     /// Stop reaching an account computer (Cancel, or the app forgot it).
     pub fn account_disconnect(&self, identity: String) -> Result<(), EngineError> {
         let identity = canonical_identity(&identity)?;

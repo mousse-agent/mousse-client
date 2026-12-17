@@ -473,6 +473,8 @@ struct Worker {
     record: PeerRecord,
     /// An account computer (reached through the Plus account), not a paired one.
     account: bool,
+    /// An account computer's: the role it gave this phone, as its app hello said it.
+    said: Option<watch::Sender<Option<SaidRole>>>,
     refresh: watch::Sender<()>,
     /// Probe direct paths now: `false` on return to the foreground, `true` when the
     /// person asked (which also lifts a flap hold-off).
@@ -540,6 +542,16 @@ impl AccountReach for ComputerAccess {
             self, caller, within, observe, attempt,
         ))
     }
+}
+
+/// The role an account computer gives this phone, as the app hello on one of its
+/// connections said it. The engine learns no role for an account grant (only a
+/// pairing names one), so it holds for that connection only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SaidRole {
+    /// The connection the app hello ran on.
+    connection: ConnectionId,
+    role: String,
 }
 
 /// An account computer the app connected to.
@@ -765,6 +777,13 @@ impl MobileSessions {
         }
         self.book.publish(&state);
         Ok(())
+    }
+
+    /// The app hello on an account computer's connection said the role that computer
+    /// gives this phone. It holds for the connection the worker has now: direct
+    /// QUIC offers go over that connection only once it says `owner`.
+    pub(crate) fn account_role(&self, identity: &str, role: String) {
+        say_role(&self.book, identity, role);
     }
 
     /// Stop the session with an account computer (the person cancelled).
@@ -1118,6 +1137,7 @@ fn reconcile(
                     record: record.clone(),
                     link: link.clone(),
                     book: book.clone(),
+                    account: None,
                 },
                 signal,
                 kicks,
@@ -1128,6 +1148,7 @@ fn reconcile(
             Worker {
                 record,
                 account: false,
+                said: None,
                 refresh,
                 kick,
                 link,
@@ -1147,6 +1168,7 @@ fn reconcile(
         };
         let (link, _) = watch::channel(Link::down(initial));
         let record = account_record(&id, &computer.name);
+        let (said, roles) = watch::channel(None);
         if state.foreground {
             rt.spawn(run_account_peer(
                 AccountPeer {
@@ -1159,6 +1181,7 @@ fn reconcile(
                         record: record.clone(),
                         link: link.clone(),
                         book: book.clone(),
+                        account: Some(roles),
                     },
                     access: computer.access.clone(),
                 },
@@ -1171,6 +1194,7 @@ fn reconcile(
             Worker {
                 record,
                 account: true,
+                said: Some(said),
                 refresh,
                 kick,
                 link,
@@ -1181,7 +1205,8 @@ fn reconcile(
     Ok(())
 }
 
-/// The role of an account computer's record: never saved, only its worker's.
+/// The role shown in an account computer's record, which is never saved. The
+/// worker goes by [`Peer::account`], never by this: a pairing may name any role.
 const ACCOUNT_ROLE: &str = "account";
 
 /// An account computer's record, for its worker: no saved routes or addresses
@@ -1269,6 +1294,9 @@ struct Peer {
     record: PeerRecord,
     link: watch::Sender<Link>,
     book: Arc<Book>,
+    /// Set for an account computer (reached through the Plus account, no pairing):
+    /// the role it gave this phone, once the app hello on a connection said it.
+    account: Option<watch::Receiver<Option<SaidRole>>>,
 }
 
 impl Peer {
@@ -1279,7 +1307,7 @@ impl Peer {
     /// Reached through the Plus account, with no pairing: nothing of it is saved
     /// here, and its relay routes and caller key come from the account.
     fn is_account(&self) -> bool {
-        self.record.role == ACCOUNT_ROLE
+        self.account.is_some()
     }
 
     /// How long the app has been in the foreground; `None` in the background.
@@ -2149,19 +2177,21 @@ async fn punch(
     schedule: &mut PunchSchedule,
     fast: &mut FastReturn,
 ) -> Found {
-    // An account computer's grant role is not known here: it punches, and the
-    // computer refuses one that is not its owner's (the session then stays on the
-    // relay, as for a paired computer with punch off).
-    if !punches_for(&peer.record.role) && !peer.is_account() {
+    // An offer carries this phone's addresses: it goes only to a computer where this
+    // phone's grant is `owner` (mousse-net spec/privacy.md). A paired computer named
+    // the role at pairing; an account computer says it in the app hello on this
+    // connection, and nothing is offered until it has.
+    if peer.account.is_none() && !punches_for(&peer.record.role) {
         return std::future::pending().await;
     }
+    let mut said = peer.account.clone();
     // Live: the computer's `HELLO` came back on the relayed session.
     if relayed.hello_minor().await.is_none() {
         return std::future::pending().await;
     }
     loop {
         let now = time::Instant::now();
-        let may = peer.quic.may_punch() && peer.foreground();
+        let may = peer.quic.may_punch() && peer.foreground() && offers_to(said.as_ref(), relayed);
         let at = match (schedule.due(now), peer.quic.flaps.held_off(&pin, now)) {
             (Some(due), Some(held)) => Some(due.max(held)),
             (due, _) => due,
@@ -2181,6 +2211,8 @@ async fn punch(
                     fast.arm(peer.quic.flaps.has_worked(&pin));
                 }
                 _ = time::sleep_until(at.unwrap_or(now)), if may && at.is_some() => {}
+                // An account computer said this phone's role: look again.
+                _ = role_said(&mut said) => {}
             }
             continue;
         }
@@ -2252,6 +2284,41 @@ async fn punch(
                 }
             }
         }
+    }
+}
+
+/// An account computer's app hello said `role`: it holds for the connection its
+/// worker has now.
+fn say_role(book: &Book, identity: &str, role: String) {
+    let state = book.state.lock().unwrap();
+    let Some(worker) = state.workers.get(identity) else {
+        return;
+    };
+    let connection = worker.link.borrow().connection.as_ref().map(|app| app.id());
+    if let (Some(said), Some(connection)) = (&worker.said, connection) {
+        said.send_replace(Some(SaidRole { connection, role }));
+    }
+}
+
+/// Whether a punch over `relayed` may offer this phone's addresses: always for a
+/// paired computer that got this far (its pairing named `owner`); for an account
+/// computer, once the app hello on `relayed` said `owner`.
+fn offers_to(said: Option<&watch::Receiver<Option<SaidRole>>>, relayed: &Connection) -> bool {
+    said.is_none_or(|said| {
+        said.borrow()
+            .as_ref()
+            .is_some_and(|said| said.connection == relayed.id() && punches_for(&said.role))
+    })
+}
+
+/// Until an account computer says a role again; never for a paired computer.
+async fn role_said(said: &mut Option<watch::Receiver<Option<SaidRole>>>) {
+    let said_again = match said {
+        Some(said) => said.changed().await.is_ok(),
+        None => false,
+    };
+    if !said_again {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -3071,13 +3138,14 @@ mod account_dial_tests {
 
 /// An account computer's worker against a real mousse-net host on loopback: the
 /// account's relay stands in as the host's relay listener. The host knows this
-/// phone under an owner grant, as an account phone allowed with Full control is.
+/// phone under a grant whose role a test sets, as an account phone's grant has the
+/// role its Allow gave it (`owner` for Full control).
 #[cfg(all(test, feature = "quic"))]
 mod account_path_tests {
     use super::*;
     use crate::identity::tests::Sandbox;
     use crate::quic::loopback_tests::{computer, loopback_view, within, Computer};
-    use mousse_net_core::identity::SoftwareKey;
+    use mousse_net_core::{grants::Role, identity::SoftwareKey};
     use mousse_net_io::rng::os_rng;
     use std::{
         net::SocketAddr,
@@ -3120,12 +3188,21 @@ mod account_path_tests {
     }
 
     struct Running {
+        id: String,
+        book: Arc<Book>,
         link: watch::Receiver<Link>,
         /// Kept so the worker keeps running.
         _refresh: watch::Sender<()>,
         _kick: watch::Sender<u64>,
-        _sandbox: Sandbox,
+        sandbox: Sandbox,
         observed: Arc<AtomicUsize>,
+    }
+
+    impl Running {
+        /// The app hello on the worker's connection said `role`.
+        fn says(&self, role: &str) {
+            say_role(&self.book, &self.id, role.into());
+        }
     }
 
     /// Start an account computer's worker for `c`, in the foreground for a while
@@ -3136,6 +3213,7 @@ mod account_path_tests {
         let (refresh, signal) = watch::channel(());
         let (kick, kicks) = watch::channel(0u64);
         let (link, receiver) = watch::channel(Link::down(ComputerStatusKind::Connecting));
+        let (said, roles) = watch::channel(None);
         let book = Arc::new(Book {
             state: Mutex::new(State {
                 foreground: true,
@@ -3146,6 +3224,7 @@ mod account_path_tests {
                     Worker {
                         record: record.clone(),
                         account: true,
+                        said: Some(said),
                         refresh: refresh.clone(),
                         kick: kick.clone(),
                         link: link.clone(),
@@ -3182,7 +3261,8 @@ mod account_path_tests {
                     name: "phone".into(),
                     record,
                     link,
-                    book,
+                    book: book.clone(),
+                    account: Some(roles),
                 },
                 access,
             },
@@ -3190,10 +3270,12 @@ mod account_path_tests {
             kicks,
         ));
         Running {
+            id,
+            book,
             link: receiver,
             _refresh: refresh,
             _kick: kick,
-            _sandbox: sandbox,
+            sandbox,
             observed,
         }
     }
@@ -3202,13 +3284,7 @@ mod account_path_tests {
         link.kind == ComputerStatusKind::Online && link.path == Some(path)
     }
 
-    /// Reached through its relay, an account computer moves to a punched QUIC
-    /// path, as a paired one does; when that path ends it is back through the
-    /// relay at once.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_account_computer_leaves_the_relay_for_quic_and_comes_back_when_it_ends() {
-        let c = computer().await;
-        let mut running = start(&c);
+    async fn through_the_relay(running: &mut Running) {
         within(
             "through the relay",
             running
@@ -3217,10 +3293,46 @@ mod account_path_tests {
         )
         .await
         .unwrap();
+    }
+
+    /// The host's grant for this phone takes `role`, as an Allow at that level gives.
+    async fn grant_role(c: &Computer, role: &str) {
+        // The phone's pairing is the host's only grant.
+        let grants = c.host.grants();
+        assert_eq!(grants.len(), 1);
+        let grant = grants.into_iter().next().unwrap();
+        c.host
+            .set_role(grant.id, grant.revision, Role::new(role).unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// Reached through its relay, an account computer is offered nothing until the
+    /// app hello on that connection says this phone is its owner; then the session
+    /// moves to a punched QUIC path, as a paired one's does, and when that path ends
+    /// it is back through the relay at once. Nothing of the computer is saved: no
+    /// relay credentials (no `mousse-keys` exchange).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_account_computer_that_says_owner_leaves_the_relay_for_quic_and_back() {
+        let c = computer().await;
+        let mut running = start(&c);
+        through_the_relay(&mut running).await;
         assert!(
             running.observed.load(Ordering::SeqCst) > 0,
             "the relay dial asked for no observe token"
         );
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(c.offers.load(Ordering::SeqCst), 0, "offered before a role");
+        assert!(on(&running.link.borrow(), MobileConnectionPath::Relay));
+        let credentials = running
+            .sandbox
+            .path()
+            .join("caller-relay")
+            .join(&running.id)
+            .join("credentials");
+        assert!(!credentials.exists(), "relay credentials were saved");
+
+        running.says("owner");
         let direct = within(
             "onto QUIC",
             running
@@ -3230,6 +3342,7 @@ mod account_path_tests {
         .await
         .unwrap()
         .clone();
+        assert!(c.offers.load(Ordering::SeqCst) > 0);
         assert_eq!(direct.direct_kind, Some(MobileDirectKind::Quic));
         assert_eq!(direct.change, Some(MobilePathChange::FoundDirect));
         let quic = direct.connection.expect("a live QUIC path");
@@ -3251,28 +3364,100 @@ mod account_path_tests {
         c.host.close_all(ErrorCode::NoError);
     }
 
-    /// A computer that does not punch for this phone (direct QUIC off there, or an
-    /// account phone it allowed with less than Full control) leaves the session on
-    /// the relay, live.
+    /// A computer that allowed this phone below Full control (its grant is not
+    /// `owner`) gets no offer at all, so none of this phone's addresses; the session
+    /// stays live on the relay.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_account_computer_that_refuses_punches_stays_on_the_relay() {
+    async fn an_account_computer_that_allowed_less_than_full_control_gets_no_offer() {
         let c = computer().await;
-        c.puncher.set_enabled(false);
+        grant_role(&c, "view").await;
         let mut running = start(&c);
-        within(
-            "through the relay",
-            running
-                .link
-                .wait_for(|link| on(link, MobileConnectionPath::Relay)),
-        )
-        .await
-        .unwrap();
+        through_the_relay(&mut running).await;
+        running.says("view");
         tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(c.offers.load(Ordering::SeqCst), 0, "an offer went out");
         let link = running.link.borrow().clone();
         assert!(on(&link, MobileConnectionPath::Relay), "{:?}", link.path);
         assert!(link
             .connection
             .is_some_and(|app| !app.transport.is_closing()));
         c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// A role said on an earlier connection does not carry over to the next one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_role_holds_for_the_connection_it_was_said_on() {
+        let c = computer().await;
+        let mut running = start(&c);
+        through_the_relay(&mut running).await;
+        let first = running.link.borrow().connection.clone().expect("live");
+        // Said for a connection the worker no longer has.
+        running.book.state.lock().unwrap().workers[&running.id]
+            .said
+            .as_ref()
+            .unwrap()
+            .send_replace(Some(SaidRole {
+                connection: ConnectionId(first.id().0 + 1000),
+                role: "owner".into(),
+            }));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(c.offers.load(Ordering::SeqCst), 0, "an offer went out");
+        assert!(on(&running.link.borrow(), MobileConnectionPath::Relay));
+        c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// A route that reached an account computer is kept for the session only: the
+    /// peer store is never written for it, not even a record of the same computer
+    /// (one paired meanwhile). A paired computer's route is saved.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_account_computers_route_is_never_saved() {
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let identity = sandbox.open(key.public_key(), key);
+        let computer = SoftwareKey::generate(&mut os_rng()).public_key();
+        let id = mousse_net_io::store::hex(computer.as_bytes());
+        let mut record = account_record(&id, "Studio");
+        record.role = "owner".into();
+        identity.peers().upsert(record.clone()).unwrap();
+        let route = LocalRoute::tcp("192.168.1.20:7777".parse().unwrap());
+        let peer = |account| Peer {
+            caller: Arc::new(Caller::new(
+                identity.signer(),
+                Arc::new(SystemClock::new()),
+                Limits::DEFAULT,
+            )),
+            identity: identity.clone(),
+            finder: Arc::new(LanFinder::default()),
+            quic: Arc::new(DirectQuic::default()),
+            name: "phone".into(),
+            record: record.clone(),
+            link: watch::channel(Link::down(ComputerStatusKind::Online)).0,
+            book: Arc::new(Book {
+                state: Mutex::new(State {
+                    foreground: true,
+                    background: 0,
+                    foreground_since: None,
+                    workers: BTreeMap::new(),
+                    accounts: BTreeMap::new(),
+                }),
+                statuses: watch::channel(SessionStatuses::default()).0,
+                events: broadcast::channel(4).0,
+            }),
+            account,
+        };
+        let saved = || identity.peers().load().unwrap()[0].last_route.clone();
+        peer(Some(watch::channel(None).1)).note(&computer, &route);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(saved(), None);
+        // The same record under a paired worker: the route is saved (the write the
+        // account worker skips).
+        peer(None).note(&computer, &route);
+        within("saved", async {
+            while saved().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert_eq!(saved(), Some(route.uri()));
     }
 }

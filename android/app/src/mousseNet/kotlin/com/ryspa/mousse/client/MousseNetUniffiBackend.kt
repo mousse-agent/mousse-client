@@ -157,6 +157,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             "accountConnect" -> { engine.accountConnect(text("identity"), text("name")); null }
             "accountDisconnect" -> { engine.accountDisconnect(text("identity")); null }
             "accountShortId" -> JSONObject().put("shortId", engine.accountShortId()).toString()
+            "accountRole" -> { engine.accountRole(text("identity"), text("role")); null }
             else -> throw IllegalArgumentException("unknown method $method")
         }
     }

@@ -136,6 +136,15 @@ export function withoutPairing(proof: HelloProofPort): HelloProofPort {
 }
 
 /**
+ * Tells the engine the role an account computer's hello answer said this phone has there: the engine learns none for an
+ * account grant, and offers this phone's addresses for direct QUIC only where it is `owner`. Nothing when it said none.
+ */
+export function tellAccountRole(plugin: MousseNetPluginInterface, identity: string, role: string | undefined): void {
+  if (!role || !plugin.accountRole) return
+  void plugin.accountRole({ identity, role }).catch(() => undefined)
+}
+
+/**
  * Starts the native mousse-net engine and connects the loopback binary WebSocket.
  * Throws if the native engine library isn't bundled in this build.
  */
@@ -172,7 +181,9 @@ export async function createNativeEngineConnection(
     const activePipe = await ensurePipe()
     const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
     const client = new EngineClient(conn)
-    const answer = await client.hello(deviceName, undefined, about, connection.isAccountComputer(identity) ? withoutPairing(proof) : proof)
+    const account = connection.isAccountComputer(identity)
+    const answer = await client.hello(deviceName, undefined, about, account ? withoutPairing(proof) : proof)
+    if (account) tellAccountRole(plugin, identity, answer.role)
     return new RoutedSessionLink(client, { held, ...(answer.computer ? { computer: answer.computer } : {}) })
   }
 

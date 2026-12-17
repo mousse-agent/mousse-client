@@ -221,6 +221,12 @@ pub(crate) mod tests {
             Self(path)
         }
 
+        /// Its folder.
+        #[cfg(feature = "quic")]
+        pub(crate) fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+
         pub(crate) fn open(&self, public: PublicKey, signing: SoftwareKey) -> Arc<MobileIdentity> {
             MobileIdentity::new(
                 Box::new(DerSigner { public, signing }),

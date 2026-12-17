@@ -712,7 +712,10 @@ pub(crate) mod loopback_tests {
     };
     use std::{
         net::{Ipv4Addr, SocketAddr},
-        sync::Arc,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
     };
     use tokio::net::TcpListener;
 
@@ -766,11 +769,12 @@ pub(crate) mod loopback_tests {
         assert_eq!(got, b"hello");
     }
 
-    fn serve(host: Host, puncher: Arc<Puncher>, conn: Connection) {
+    fn serve(host: Host, puncher: Arc<Puncher>, conn: Connection, offers: Arc<AtomicUsize>) {
         let conn = Arc::new(conn);
         tokio::spawn(async move {
             while let Some(stream) = conn.accept_stream().await {
                 if stream.label() == PUNCH_LABEL {
+                    offers.fetch_add(1, Ordering::SeqCst);
                     let (host, puncher, conn) = (host.clone(), puncher.clone(), conn.clone());
                     tokio::spawn(async move { puncher.serve_punch(&host, &conn, stream).await });
                     continue;
@@ -794,6 +798,9 @@ pub(crate) mod loopback_tests {
         pub(crate) relay: SocketAddr,
         pub(crate) caller: Arc<Caller>,
         pub(crate) relayed: Connection,
+        /// Punch streams opened to the host on its relay legs: each carries an
+        /// offer with the caller's addresses.
+        pub(crate) offers: Arc<AtomicUsize>,
     }
 
     impl Computer {
@@ -887,12 +894,13 @@ pub(crate) mod loopback_tests {
         // The "relay": any live connection the host accepts as a relay leg.
         let relay_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let relay = relay_listener.local_addr().unwrap();
+        let offers = Arc::new(AtomicUsize::new(0));
         {
-            let (host, puncher) = (host.clone(), puncher.clone());
+            let (host, puncher, offers) = (host.clone(), puncher.clone(), offers.clone());
             tokio::spawn(async move {
                 while let Ok((tcp, _)) = relay_listener.accept().await {
                     if let Ok(conn) = host.accept_relay(tcp).await {
-                        serve(host.clone(), puncher.clone(), conn);
+                        serve(host.clone(), puncher.clone(), conn, offers.clone());
                     }
                 }
             });
@@ -908,6 +916,7 @@ pub(crate) mod loopback_tests {
             relay,
             caller,
             relayed,
+            offers,
         }
     }
 
