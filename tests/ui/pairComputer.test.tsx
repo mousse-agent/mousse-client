@@ -5,7 +5,7 @@ import { PairComputerScreen, typedIpCode } from '../../src/ui/screens/PairComput
 import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
-import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
+import type { EngineComputerStatus, EngineComputersChangedEvent, EngineConnectionInfo, EngineReach, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
 
 afterEach(cleanup)
 
@@ -24,8 +24,8 @@ function fakePlugin(computers: EngineComputerStatus[] = [], minor = 4) {
     engineProtocol: vi.fn(async () => ({ protocol: `1.${minor}`, minor })),
     bytePathEndpoint: vi.fn(),
     listComputers: vi.fn(async () => ({ revision: 1, computers })),
-    connectionInfo: vi.fn(async ({ identity }: { identity: string }) => ({ identity, kind: 'connected' as const, path: 'relay' as const, connectMs: 120, directFailed: false, directProblem: 'not found on this network.' })),
-    reaches: vi.fn(async () => ({ reaches: [{ kind: 'network' as const, host: '192.168.1.20:47100', last: true }, { kind: 'relay' as const, host: 'relay.mousse', last: false }] })),
+    connectionInfo: vi.fn(async ({ identity }: { identity: string }): Promise<EngineConnectionInfo> => ({ identity, kind: 'connected', path: 'relay', connectMs: 120, directFailed: false, directProblem: 'not found on this network.' })),
+    reaches: vi.fn(async (): Promise<{ reaches: EngineReach[] }> => ({ reaches: [{ kind: 'network', host: '192.168.1.20:47100', last: true }, { kind: 'relay', host: 'relay.mousse', last: false }] })),
     forgetComputer: vi.fn(async (o: unknown) => void calls.push(['forget', o])),
     probeDirectNow: vi.fn(async (o: unknown) => void calls.push(['probe', o])),
     parsePairingInput: vi.fn(async ({ raw }: { raw: string }) => {
@@ -139,6 +139,109 @@ describe('PairComputerScreen', () => {
 })
 
 describe('ConnectionSpeedScreen', () => {
+  it.each([
+    ['reaches', 'Couldn’t read saved reaches.'],
+    ['perfSpans', 'Couldn’t read timings.'],
+  ] as const)('keeps connection status available when %s fails and clears the error on recovery', async (method, message) => {
+    vi.useFakeTimers()
+    try {
+      const { conn, plugin } = setup()
+      plugin[method].mockRejectedValueOnce(new Error('Synthetic read failure'))
+      render(<ConnectionSpeedScreen connection={conn} identity="id-studio" name="Studio" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Advanced diagnostics' }))
+      await act(async () => {})
+
+      expect(screen.getByTestId('speed-status')).toHaveTextContent('Connected')
+      expect(screen.getByTestId('speed-path')).toHaveTextContent('Relay · connected in 120 ms')
+      expect(screen.getByText(message)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(screen.queryByText(message)).not.toBeInTheDocument()
+      expect(screen.getByTestId('speed-report')).toHaveTextContent('connect studio 42ms')
+      expect(screen.getByText('192.168.1.20:47100 · last used')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows connection status while reaches are pending and waits to expose diagnostic text until it can redact it', async () => {
+    const { conn, plugin } = setup()
+    const reaches = await plugin.reaches({ identity: 'id-studio' })
+    let finishReaches!: (value: typeof reaches) => void
+    plugin.reaches.mockImplementationOnce(() => new Promise((resolve) => { finishReaches = resolve }))
+    plugin.connectionInfo.mockResolvedValueOnce({ identity: 'id-studio', kind: 'connected', path: 'relay', connectMs: 120, directFailed: false, directProblem: 'via relay.mousse:443' })
+    render(<ConnectionSpeedScreen connection={conn} identity="id-studio" refreshMs={0} />)
+    expect(await screen.findByText('Relay · connected in 120 ms')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced diagnostics' }))
+    expect(screen.getByRole('button', { name: 'Copy diagnostics' })).toBeDisabled()
+    expect(document.body.textContent).not.toContain('relay.mousse')
+
+    await act(async () => finishReaches(reaches))
+    expect(screen.getByText('Direct: via relay')).toBeInTheDocument()
+    expect(screen.getByTestId('speed-report')).toHaveTextContent('connect studio 42ms')
+    expect(screen.getByRole('button', { name: 'Copy diagnostics' })).toBeEnabled()
+  })
+
+  it('ends initial loading on a status failure and reads the status again on Retry', async () => {
+    const { conn, plugin } = setup()
+    plugin.connectionInfo.mockRejectedValueOnce(new Error('Synthetic status failure'))
+    render(<ConnectionSpeedScreen connection={conn} identity="id-studio" refreshMs={0} />)
+
+    expect(await screen.findByText('Status unavailable')).toBeInTheDocument()
+    expect(screen.getByText('Couldn’t read the connection status.')).toBeInTheDocument()
+    expect(screen.getByText('192.168.1.20:47100 · last used')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('Connected')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the last known status and details through a failed refresh', async () => {
+    vi.useFakeTimers()
+    try {
+      const { conn, plugin } = setup()
+      render(<ConnectionSpeedScreen connection={conn} identity="id-studio" />)
+      await act(async () => {})
+      expect(screen.getByTestId('speed-status')).toHaveTextContent('Connected')
+      plugin.connectionInfo.mockRejectedValueOnce(new Error('Synthetic status failure'))
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+
+      expect(screen.getByText(/Showing the last known status/)).toBeInTheDocument()
+      expect(screen.getByTestId('speed-status')).toHaveTextContent('Connected')
+      expect(screen.getByTestId('speed-path')).toHaveTextContent('Relay · connected in 120 ms')
+      expect(screen.getByText('192.168.1.20:47100 · last used')).toBeInTheDocument()
+
+      plugin.connectionInfo.mockResolvedValueOnce({ identity: 'id-studio', kind: 'connected', path: 'direct', connectMs: 24, directFailed: false, directProblem: '' })
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(screen.getByTestId('speed-path')).toHaveTextContent('Direct · connected in 24 ms')
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores an older status failure that arrives after a successful retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const { conn, plugin } = setup()
+      let failOlderRead!: (error: Error) => void
+      plugin.connectionInfo
+        .mockImplementationOnce(() => new Promise((_, reject) => { failOlderRead = reject }))
+        .mockRejectedValueOnce(new Error('Synthetic status failure'))
+      render(<ConnectionSpeedScreen connection={conn} identity="id-studio" />)
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await act(async () => {})
+      expect(screen.getByTestId('speed-status')).toHaveTextContent('Connected')
+
+      await act(async () => failOlderRead(new Error('Older read failed')))
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows the path and reaches, with Try direct now and the timings under Advanced diagnostics', async () => {
     const { conn, plugin } = setup()
     const copy = vi.fn(async () => undefined)
