@@ -1,14 +1,15 @@
 import { threadPageNeeds, type NeedsYou } from '../components/needsYou'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ComputerSession } from '../../connection/types'
+import type { ChatItem, ComputerSession } from '../../connection/types'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import type { SeekResult } from '../lib/seekEarlier'
 import { useSpeech } from '../hooks/connection'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
+import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
-import { keepInPlace } from '../lib/keepInPlace'
+import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { planApprovalText } from '../timeline/context'
@@ -17,13 +18,16 @@ import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../comp
 import { useThreadSettings } from '../hooks/useThreadSettings'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
-import { OutgoingMessages } from '../timeline/OutgoingMessages'
+import { OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
+import { markNewThread } from '../../perf/newThread'
 import { PausedRunNotice } from '../components/PausedRunNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { Button, Notice, Spinner } from '../components/primitives'
 import { ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { DismissibleNotice } from '../components/DismissibleNotice'
 import { ShowQuotedContext } from '../components/SentQuotes'
+import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
+import { lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { BackgroundRail, useBackgroundJobs } from '../components/BackgroundRail'
 import { SubagentProvidersContext, type SubagentProviders } from '../lib/subagentProvider'
@@ -54,11 +58,11 @@ export interface ThreadViewProps {
 }
 
 /** The first message the reader sees, and where its row is on screen. */
-function topRow(scroller: HTMLElement): { id: string; at: number } | undefined {
+function topRow(scroller: HTMLElement): { id: string; at: number; from: ScrollMark } | undefined {
   const top = scroller.getBoundingClientRect().top
   for (const row of Array.from(scroller.querySelectorAll('[data-item-id]'))) {
     const box = row.getBoundingClientRect()
-    if (box.bottom > top) return { id: row.getAttribute('data-item-id')!, at: box.top }
+    if (box.bottom > top) return { id: row.getAttribute('data-item-id')!, at: box.top, from: markScroll(scroller) }
   }
   return undefined
 }
@@ -66,8 +70,8 @@ function topRow(scroller: HTMLElement): { id: string; at: number } | undefined {
 /** A message's row in `scroller` now: a page can move it into another turn, drawn anew. */
 const rowOf = (scroller: HTMLElement, id: string) => scroller.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
 
-/** How far from the top (in screens) older turns the phone holds start to be drawn. */
-const EARLIER_AHEAD = 1.5
+/** How far from the top (in screens) older turns the phone holds start to be drawn: far enough that a fast fling does not reach the top first. */
+const EARLIER_AHEAD = 3
 
 /** Where the reader was before a quote sent them to the message it quoted: following the latest, or a row and its top. */
 type BackSpot = { following: boolean; id?: string; at?: number; turns?: string[]; turnAt?: number }
@@ -83,6 +87,22 @@ function turnsFrom(scroller: HTMLElement, id: string | undefined): { turns?: str
   const first = turns.indexOf(own)
   return { turns: turns.slice(first, first + 20).map((turn) => turn.dataset.turnKey!), turnAt: own.getBoundingClientRect().top }
 }
+
+/** What a quote's words are looked for in: a message's words; a person's without the quotes it replied with. */
+const quotableWords = (item: ChatItem) => {
+  if ((item.kind ?? 'message') !== 'message' || (item.role !== 'user' && item.role !== 'assistant')) return ''
+  return item.role === 'user' ? ownWords(item.text) : item.text
+}
+
+/** The message among `items` a quote came from, by its words, nearest before the message quoting it; else undefined. */
+export function quotedItem(items: readonly ChatItem[], quote: QuoteRef): string | undefined {
+  const at = quote.from ? items.findIndex((item) => item.id === quote.from) : -1
+  const index = findQuoted(items, quotableWords, quote.text, at < 0 ? items.length : at)
+  return index < 0 ? undefined : items[index]!.id
+}
+
+/** Said when a quote's message is not in the thread (removed, or further back than a search reads). */
+export const ORIGINAL_NOT_FOUND = 'Original not found'
 
 /** A search for a quoted message shorter than this shows nothing. */
 export const FINDING_HINT_MS = 300
@@ -143,7 +163,24 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   const takesSteer = replyTakesSteer(thread.active, thread.display.phase)
   const queueThread = useMemo(() => ({ items: thread.items, takesSteer }), [thread.items, takesSteer])
   const queue = useThreadQueue(session, threadId, thread.active, hold, queueThread)
-  const shownItems = useMemo(() => withSteersOnTheWay(thread.items, queue.steersOnTheWay), [thread.items, queue.steersOnTheWay])
+  // The person's messages on their way show at once where their copies will be (words alone, and those with pictures or
+  // files as they go up), so the reply's Thinking comes under them, never above them.
+  const outgoing = useOutgoingRows(`${session.nodeId}.${threadId}`, thread.items)
+  const shownItems = useMemo(
+    () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay), [...sendRows(thread.sendsOnTheWay, thread.items), ...outgoing.rows]),
+    [thread.items, queue.steersOnTheWay, thread.sendsOnTheWay, outgoing.rows],
+  )
+  // A new thread's first message is all the thread has until the computer has set it up (made its worktree) and saved
+  // its copy: the thread shows it at once, before its first read, as a running turn whose live line says "Starting…" or
+  // what the computer's setup does.
+  const startingFirst = useMemo(() => [...outgoing.context.byRow.values()].some((message) => message.first && message.state !== 'failed'), [outgoing.context])
+  // A thread started from this phone: when its screen opened, when the computer showed its message, and its first
+  // reply (the speed log).
+  useEffect(() => markNewThread(threadId, 'opened'), [threadId])
+  useEffect(() => {
+    if (thread.items.some((item) => item.role === 'user')) markNewThread(threadId, 'shown')
+    if (thread.items.some((item) => item.role !== 'user')) markNewThread(threadId, 'reply')
+  }, [thread.items, threadId])
   // A passing error (a Stop that failed, an answer too late, a queued message already gone) is a toast; one that needs
   // the person to act (a message that did not send) stays above the composer until they do.
   const { error: threadError, errorNeedsAction, clearError: clearThreadError } = thread
@@ -188,7 +225,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
    * and where its row is on screen (kept up to date until the page comes). Once that oldest message is no longer the
    * oldest, the page is in front, and the reader's message is put back where it was.
    */
-  const prepended = useRef<{ first: string | undefined; id?: string; at?: number }>()
+  const prepended = useRef<{ first: string | undefined; id?: string; at?: number; from?: ScrollMark }>()
   /** Lets go of the row held in place after older messages came in. */
   const letGo = useRef<() => void>()
   useEffect(() => () => letGo.current?.(), [])
@@ -221,11 +258,11 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
       if (!following.current) {
         letGo.current?.()
         const row = held.id ? rowOf(element, held.id) : null
-        const keep = row && held.at !== undefined ? { row, at: held.at } : undefined
+        const keep = row && held.at !== undefined ? { row, at: held.at, from: held.from } : undefined
         // The page is in, out of sight above what was drawn: a reader still at the top sees it come in, with their row
         // kept in place as it is drawn; otherwise the row is kept in place here.
         const drawn = element.scrollTop < element.clientHeight * EARLIER_AHEAD && !!turnWindow.current?.showEarlier(keep)
-        if (keep && !drawn) letGo.current = keepInPlace(element, keep.row, keep.at, transcript.current)
+        if (keep && !drawn) letGo.current = keepInPlace(element, keep.row, keep.at, transcript.current, keep.from)
         return
       }
     } else if (held) Object.assign(held, topRow(element))
@@ -286,7 +323,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     setBack(undefined)
     return () => { searchToken.current += 1 }
   }, [threadId, session])
-  const showQuoted = useCallback(async (id: string) => {
+  const showQuoted = useCallback(async (quote: QuoteRef) => {
     const element0 = scroller.current
     if (!element0 || seeking.current === searchToken.current) return
     const token = searchToken.current
@@ -298,14 +335,21 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     const timer = window.setTimeout(() => { if (current()) finding = showToast({ key: 'quote-seek', message: 'Finding it…', durationMs: 20_000 }) }, FINDING_HINT_MS)
     let element: HTMLElement | null = null
     let result: SeekResult = 'stale'
+    let id = quote.id
     try {
-      result = await latest.current.seekEarlier(id, current)
-      if (result === 'found') {
+      // By its id when known; by its words when not, or when no message has that id (removed since).
+      if (id) result = await latest.current.seekEarlier(id, current)
+      if (!id || result === 'end') {
+        id = undefined
+        result = await latest.current.seekEarlier((items) => (id = quotedItem(items, quote)) !== undefined, current)
+      }
+      if (result === 'found' && id) {
         // The items are held; the turn holding the message is drawn once the timeline has them.
         // A message behind its turn's Worked line gets its row once the fold opens.
         let turnKey: string | false | undefined = false
-        for (let frame = 0; frame < 20 && current() && !(turnKey = turnWindow.current?.showTurnOf(id, { openFold: true })); frame += 1) await nextFrame()
-        for (let frame = 0; frame < 20 && current() && !(element = rowOf(element0, id) as HTMLElement | null); frame += 1) await nextFrame()
+        const found = id
+        for (let frame = 0; frame < 20 && current() && !(turnKey = turnWindow.current?.showTurnOf(found, { openFold: true })); frame += 1) await nextFrame()
+        for (let frame = 0; frame < 20 && current() && !(element = rowOf(element0, found) as HTMLElement | null); frame += 1) await nextFrame()
         // Found but drawn with no row of its own: its turn instead. A found message never reads as not found.
         if (!element && turnKey) element = element0.querySelector<HTMLElement>(`.m-tl-turn[data-turn-key="${CSS.escape(turnKey)}"]`)
       }
@@ -317,17 +361,13 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     if (!current()) return
     if (!element) {
       // A read that failed is the thread's error, which shows already; not finding it is something else.
-      if (result !== 'failed') showToast({ key: 'quote-seek', message: "Couldn't find that message. It may be too far back or deleted." })
+      if (result !== 'failed') showToast({ key: 'quote-seek', message: ORIGINAL_NOT_FOUND })
       return
     }
     letGo.current?.()
     setFollowing(false)
     element.scrollIntoView({ block: 'center' })
-    element.classList.remove('is-shown')
-    void element.offsetWidth
-    element.classList.add('is-shown')
-    const shown = element
-    window.setTimeout(() => shown.classList.remove('is-shown'), 1400)
+    lightUp(element)
     backArmed.current = Date.now() + BACK_ARM_MS
     setBack(spot)
   }, [setFollowing, following])
@@ -378,7 +418,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
     setBack(undefined)
     toEnd()
   }, [toEnd])
-  const onShowQuoted = useCallback((id: string) => { void showQuoted(id) }, [showQuoted])
+  const onShowQuoted = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
 
   return (
     <SpeechProvider speech={speech} scope={threadId}>
@@ -400,7 +440,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         }}
       >
         <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={thread.active || undefined}>
-          {thread.loading && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
+          {thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
           {thread.loadingEarlier && <div className="m-loading"><Spinner label="Loading earlier messages" /></div>}
           {!thread.loading && thread.openError && thread.items.length === 0 && (
             <div className="m-empty" role="alert">
@@ -409,17 +449,19 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               <div className="m-empty__actions"><Button onClick={thread.retry}>Try again</Button></div>
             </div>
           )}
-          {!thread.loading && !thread.openError && thread.items.length === 0 && (
+          {!thread.loading && !thread.openError && shownItems.length === 0 && (
             <div className="m-start-hero">
               <ThreadWelcome key={threadId} seed={threadId} draftLength={draftLength} />
             </div>
           )}
-          {!thread.loading && (thread.items.length > 0 || thread.display.questions.length > 0) && (
+          {(!thread.loading || startingFirst) && (shownItems.length > 0 || thread.display.questions.length > 0) && (
+            <OutgoingRowsContext.Provider value={outgoing.context}>
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
             <Timeline
               items={shownItems}
               display={thread.display}
-              active={thread.active}
+              active={thread.active || startingFirst}
+              starting={startingFirst}
               onApprovePlan={approvePlan}
               onAddToDraft={addToDraft}
               onAnswer={thread.answer}
@@ -436,9 +478,9 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               windowRef={turnWindow}
             />
             </ThreadPicturesProvider>
+            </OutgoingRowsContext.Provider>
           )}
-          <OutgoingMessages scope={`${session.nodeId}.${threadId}`} items={thread.items} />
-          {thread.active && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
+          {(thread.active || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}

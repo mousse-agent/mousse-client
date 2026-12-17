@@ -2,9 +2,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { APPLET_EVENT } from '../../src/ui/applets/appletDocument'
+import { APPLET_SETTLE_MS, resetAppletFreezeGuard } from '../../src/ui/timeline/AppletCard'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 
-afterEach(() => cleanup())
+const STARTING = 'mousse.applets.starting'
+const HELD = 'mousse.applets.held'
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+  localStorage.removeItem(STARTING)
+  localStorage.removeItem(HELD)
+  resetAppletFreezeGuard()
+})
 
 const idle: ThreadDisplayState = { questions: [] }
 const source = {
@@ -35,16 +46,14 @@ const post = (frame: HTMLIFrameElement, type: string, payload: unknown, from: Wi
   })
 
 describe('in-response applets', () => {
-  it('runs a published applet in a sandboxed frame after a tap', async () => {
+  it('runs a published applet in a sandboxed frame with no tap', async () => {
     const onAddToDraft = vi.fn()
     render(<Timeline items={[reply('a1')]} display={idle} active={false} onAddToDraft={onAddToDraft} />)
     expect(screen.getByText('Here is a budget tool.')).toBeInTheDocument()
     expect(screen.getByText('Move the slider.')).toBeInTheDocument()
     expect(screen.queryByText(/schemaVersion/)).not.toBeInTheDocument()
     const card = screen.getByRole('region', { name: 'Applet: Budget' })
-    expect(card.querySelector('iframe')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+    expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
     const frame = card.querySelector('iframe')!
     // Scripts only: an opaque origin, with no same-origin access, popups, forms or top navigation.
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
@@ -75,9 +84,8 @@ describe('in-response applets', () => {
     expect(onAddToDraft).toHaveBeenLastCalledWith(expect.stringContaining('Please fix applet "Budget" (appletId: applet_a1, expectedRevision: rev_1)'))
   })
 
-  it('restores the state an applet saved when it runs again', () => {
+  it('restores the state an applet saved when it runs again, and stays stopped after Stop until a tap', () => {
     render(<Timeline items={[reply('a2')]} display={idle} active={false} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
     const card = screen.getByRole('region', { name: 'Applet: Budget' })
     post(card.querySelector('iframe')!, 'state', { income: '7000' })
     // The name opens it large; the inline copy waits so only one frame runs.
@@ -89,8 +97,23 @@ describe('in-response applets', () => {
     expect(view.querySelector('iframe')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Close applet' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(card.querySelector('iframe')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Run' }))
     expect(card.querySelector('iframe')!.getAttribute('srcdoc')).toContain('"income":"7000"')
+  })
+
+  it('runs again on Restart, without taking its first page load for the applet leaving its page', () => {
+    render(<Timeline items={[reply('a9')]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Budget' }))
+    const view = screen.getByRole('dialog', { name: 'Budget' })
+    fireEvent.load(view.querySelector('iframe')!)
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    fireEvent.load(view.querySelector('iframe')!)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(view.querySelector('iframe')).not.toBeNull()
+    // A second load of the same page is still the applet leaving it.
+    fireEvent.load(view.querySelector('iframe')!)
+    expect(screen.getByRole('alert')).toHaveTextContent('tried to open another page')
   })
 
   it('sits inline without a card and opens large from its name, running it', () => {
@@ -106,6 +129,83 @@ describe('in-response applets', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     // It keeps running inline after closing.
     expect(card.querySelector('iframe')).not.toBeNull()
+  })
+
+  it('starts a screen before it scrolls into view, stops well out of view, and keeps its height meanwhile', async () => {
+    const observers: Array<{ callback: IntersectionObserverCallback; margin?: string }> = []
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) { observers.push({ callback, margin: options?.rootMargin }) }
+      observe() {}
+      disconnect() {}
+    })
+    const see = (margin: string, isIntersecting: boolean) => act(() => {
+      for (const observer of observers.filter((item) => item.margin === margin))
+        observer.callback([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver)
+    })
+    render(<Timeline items={[reply('a6')]} display={idle} active={false} />)
+    const card = screen.getByRole('region', { name: 'Applet: Budget' })
+    // Far away: only the space it will take, and no button to press.
+    expect(card.querySelector('iframe')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
+    expect(card.querySelector<HTMLElement>('[aria-busy]')!.style.height).toBe('320px')
+    expect(observers.map((item) => item.margin).sort()).toEqual(['100% 0px', '300% 0px'])
+
+    // A screen away it starts.
+    see('100% 0px', true)
+    const frame = card.querySelector('iframe')!
+    expect(frame).not.toBeNull()
+    post(frame, 'resize', 260)
+    expect(frame.style.height).toBe('260px')
+
+    // Still within three screens it keeps running; further away it stops, keeping the height it asked for.
+    see('100% 0px', false)
+    expect(card.querySelector('iframe')).toBe(frame)
+    see('300% 0px', false)
+    expect(card.querySelector('iframe')).toBeNull()
+    expect(card.querySelector<HTMLElement>('[aria-busy]')!.style.height).toBe('260px')
+    see('300% 0px', true)
+    see('100% 0px', true)
+    expect(card.querySelector('iframe')!.style.height).toBe('260px')
+  })
+
+  it('keeps the card its own height after a visit full screen, where the page fills the view', () => {
+    render(<Timeline items={[reply('a8')]} display={idle} active={false} />)
+    const card = screen.getByRole('region', { name: 'Applet: Budget' })
+    post(card.querySelector('iframe')!, 'resize', 260)
+    expect(card.querySelector('iframe')!.style.height).toBe('260px')
+    fireEvent.click(screen.getByRole('button', { name: 'Budget' }))
+    const view = screen.getByRole('dialog', { name: 'Budget' })
+    // Full screen the page reports the view's height.
+    post(view.querySelector('iframe')!, 'resize', 800)
+    fireEvent.click(screen.getByRole('button', { name: 'Close applet' }))
+    expect(card.querySelector('iframe')!.style.height).toBe('260px')
+  })
+
+  it('waits for a tap if it was still starting when the app last closed, as a frozen app would leave it', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const first = render(<Timeline items={[reply('a7')]} display={idle} active={false} />)
+    expect(first.container.querySelector('iframe')).not.toBeNull()
+    expect(JSON.parse(localStorage.getItem(STARTING)!)).toEqual(['applet_a7/rev_1'])
+    const left = localStorage.getItem(STARTING)!
+    first.unmount()
+    // The app was closed while the applet was starting: its note stays for the next start.
+    localStorage.setItem(STARTING, left)
+    resetAppletFreezeGuard()
+
+    const second = render(<Timeline items={[reply('a7')]} display={idle} active={false} />)
+    expect(second.container.querySelector('iframe')).toBeNull()
+    expect(screen.getByText(/may have frozen the app last time/)).toBeInTheDocument()
+    expect(localStorage.getItem(STARTING)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
+    expect(second.container.querySelector('iframe')).not.toBeNull()
+    // Running a while with the app still answering clears it: it starts by itself again.
+    act(() => { vi.advanceTimersByTime(APPLET_SETTLE_MS) })
+    expect(localStorage.getItem(STARTING)).toBeNull()
+    expect(localStorage.getItem(HELD)).toBeNull()
+    second.unmount()
+    resetAppletFreezeGuard()
+    const third = render(<Timeline items={[reply('a7')]} display={idle} active={false} />)
+    expect(third.container.querySelector('iframe')).not.toBeNull()
   })
 
   it('says when an applet cannot run on the phone, and shows a placeholder while one is written', () => {

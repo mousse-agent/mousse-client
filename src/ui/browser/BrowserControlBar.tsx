@@ -154,17 +154,56 @@ export function BrowserControlButton({ handle, asks = false }: { handle: Browser
   )
 }
 
-/** A calm line of who has the page: "You have control", why it went back, or that someone else has it. */
-export function BrowserControlChip({ handle }: { handle: BrowserControlHandle }) {
-  const { state } = handle
-  let line: string | undefined
+/** How long a line about control stays over the page (why it went back, a take that didn't go). */
+export const CONTROL_LINE_MS = 6000
+
+/**
+ * What to say of control over the page, if anything: why it went back, that someone else has it, or that the page can't
+ * be reached (`lasting`: said for as long as it is so). Who has the page shows as an icon by the title, so "You have
+ * control" needs no line. A note of a computer that never lets this phone use the page is said under the bar instead.
+ */
+export function controlLine(state: ControlState): { text: string; lasting?: boolean } | undefined {
+  if (state.phase === 'unsupported') return undefined
   // While held, a Resume that did not go says why (the person still has control).
-  if (state.phase === 'held') line = state.health === 'unreachable' ? 'Can’t reach the page' : state.note ?? 'You have control'
-  else if (state.phase === 'elsewhere') line = 'Someone else is using the page. Take over to use it here.'
-  else if (state.note) line = state.note
-  else if (state.ended) line = CONTROL_END_TEXT[state.ended]
-  if (!line) return null
-  return <p className="m-browser__chip" role="status" data-held={state.phase === 'held' || undefined}>{line}</p>
+  if (state.phase === 'held') return state.health === 'unreachable' ? { text: 'Can’t reach the page', lasting: true } : state.note ? { text: state.note } : undefined
+  if (state.phase === 'elsewhere') return { text: 'Someone else is using the page. Take over to use it here.' }
+  if (state.note) return { text: state.note }
+  if (state.ended) return { text: CONTROL_END_TEXT[state.ended] }
+  return undefined
+}
+
+/**
+ * The line about control, floating over the page: it comes and goes without moving the page. A passing one goes after
+ * `CONTROL_LINE_MS`; the same line said again later shows again.
+ */
+export function BrowserControlChip({ handle }: { handle: BrowserControlHandle }) {
+  const line = controlLine(handle.state)
+  const text = line?.text
+  const lasting = Boolean(line?.lasting)
+  const [gone, setGone] = useState<string>()
+  useEffect(() => {
+    setGone(undefined)
+    if (!text || lasting) return undefined
+    const timer = window.setTimeout(() => setGone(text), CONTROL_LINE_MS)
+    return () => window.clearTimeout(timer)
+  }, [text, lasting])
+  if (!text || gone === text) return null
+  return <p className="m-browser__float-line" role="status">{text}</p>
+}
+
+/** A note of a computer that never lets this phone use the page (update Mousse, view only): under the bar, as it stays. */
+export function BrowserControlNotice({ handle }: { handle: BrowserControlHandle }) {
+  const { state } = handle
+  if (state.phase !== 'unsupported' || !state.note) return null
+  return <p className="m-pr__meta m-browser__note" role="status">{state.note}</p>
+}
+
+/** Who uses the page, as an icon by its title: the agent, this phone, or someone else (another window or device). */
+export function browserUser(state: { control: 'bot' | 'owner'; holder?: string }, held: boolean): { who: 'agent' | 'you' | 'someone'; label: string } {
+  if (held || (state.control === 'owner' && state.holder === 'this-view')) return { who: 'you', label: 'You have control' }
+  if (state.control === 'bot') return { who: 'agent', label: 'The agent is using the page' }
+  // The person took it over in another window (Mousse on the computer, another phone).
+  return { who: 'someone', label: 'In use in another window' }
 }
 
 /** Take control inside the agent's "needs a person" note. */

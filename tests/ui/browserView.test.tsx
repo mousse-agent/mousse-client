@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import type { BrowserPicture, BrowserState } from '../../src/connection/threadPanels'
 import { BrowserView, imageStyle, type BrowserPageHandle } from '../../src/ui/browser/BrowserView'
@@ -146,5 +146,28 @@ describe('the Browser screen’s view', () => {
     const view = pinched(box, page, fitted(box, page), { x: 200, y: 200 }, { x: 200, y: 200 }, 2)
     expect(imageStyle(box, page, view)).toEqual({ width: '400px', height: '400px', transform: 'translate(-200px, -200px) scale(2)', transformOrigin: '0 0' })
     expect(pageAt({ left: 0, top: 0, ...box }, page, view, 300, 200)).toEqual({ x: 250, y: 200 })
+  })
+
+  it('floats lines about control and typing over the page, with the Keyboard icon and who uses the page in the bar', async () => {
+    bitmapsAndCanvas()
+    const current = { phase: 'held' as const, health: 'unreachable' as const, usable: true, typable: true, focus: { kind: 'text' as const, generation: 1 } }
+    const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, current } as never
+    const view = render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live picture={pictureOf(1)} control={{ state: current, control, focusChecks: true }} />)
+    await act(async () => { await Promise.resolve() })
+    // Over the page: it keeps its box whatever the line says.
+    const line = screen.getByText('Can’t reach the page')
+    expect(line.closest('.m-browser__float')!.parentElement).toBe(frame())
+    expect(document.querySelector('.m-browser__notes')!.textContent).toBe('')
+    // No words for what an icon says.
+    expect(screen.getByRole('img', { name: 'You have control' }).closest('.m-browser__head')).not.toBeNull()
+    expect(screen.queryByText('You have control')).toBeNull()
+    expect(screen.queryByText('Someone took it over')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Keyboard' }).closest('.m-browser__head')).not.toBeNull()
+    expect(document.querySelector('.m-browser__keyboard')).toBeNull()
+    // The agent's page: its icon, and no line of words either.
+    const agent = { ...current, phase: 'view' as const, health: 'ok' as const, usable: false, typable: false }
+    view.rerender(<BrowserView state={state} live picture={pictureOf(1)} control={{ state: agent, control, focusChecks: true }} />)
+    expect(screen.getByRole('img', { name: 'The agent is using the page' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Keyboard' })).toBeNull()
   })
 })

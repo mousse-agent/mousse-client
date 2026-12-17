@@ -35,7 +35,10 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   while the link is down; a send goes through the outbox.
 - **The outbox.** `store.outbox` (`src/connection/outbox.ts`) holds sends and actions while the link is down. It keeps
   their order, retries a send that could not reach the computer with the same key, and fails it only on a refusal or
-  a real link failure. A failed item stays in the outbox, with its key and everything it carried, until the person
+  a real link failure. A send whose call goes unanswered until its deadline while the link stays up is tried again only
+  inside its quiet window, and no item keeps trying for more than 30 minutes, so a message never shows as sending for
+  good. A screen that sees the computer already holds an item (a chat read shows its key) settles it with `confirm`,
+  so what is queued behind it goes on without waiting for a lost answer. A failed item stays in the outbox, with its key and everything it carried, until the person
   sends it again (`retry`) or deletes it (`forget`). Screens read `outbox.items()` to show what is waiting and what
   failed, also after they are opened again; a failed message shows where it was sent, with Retry and Delete, and never
   replaces what the person is writing. When a computer removes this phone, its outbox is emptied.
@@ -49,8 +52,8 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   2 GB video never sits in memory. How large a file may be is what the computer says in `net.info`
   (`threadFiles.sentFiles` with `orchestrator.send` 14 and `queue.enqueue` 7, `botFiles`); an older computer's smaller
   limit is said before anything goes. A computer without room for the files (`stage_no_room`) refuses them as the send
-  opens: a refusal, shown calmly and not tried again by itself. An attempt that ran for a while before the link dropped
-  starts the quiet window again. While one goes up or waits to be tried again, the app keeps running in the
+  opens: a refusal, shown calmly and not tried again by itself. An attempt that ran for a while before the link dropped,
+  or while more of its bytes reached the computer, starts the quiet window again. While one goes up or waits to be tried again, the app keeps running in the
   background (`uploadKeepAlive`: on Android a foreground service with a "Sending" notification, during which the
   engine keeps its connections as on screen).
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link

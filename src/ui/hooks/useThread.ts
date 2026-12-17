@@ -6,6 +6,7 @@ import { showToast } from '../toast/toastStore'
 import { errorMessage } from './useAsync'
 import { markThreadOpen } from '../../perf/threadOpen'
 import { seekEarlier, type SeekResult } from '../lib/seekEarlier'
+import { landedSends, SEND_SETTLE_MS, sendOnTheWay, type SendOnTheWay } from '../lib/sendsOnTheWay'
 
 export interface ThreadState {
   items: ChatItem[]
@@ -20,6 +21,11 @@ export interface ThreadState {
   /** True while the computer is working on a turn in this thread. */
   active: boolean
   sending: boolean
+  /**
+   * Messages sent from here that the thread does not show yet (`sendsOnTheWay.ts`): drawn as the person's at once, so
+   * the reply starts under them. A message with pictures or files shows as an outgoing one instead.
+   */
+  sendsOnTheWay: readonly SendOnTheWay[]
   /** Turn phase, pending questions and provider failures, when the computer reports them. */
   display: ThreadDisplayState
   /** `handled` answers true for a failure the caller shows itself; it is then not the thread's error. */
@@ -40,10 +46,10 @@ export interface ThreadState {
   /** Shows the page of messages before the oldest one shown, when `display.earlier` is loadable. */
   loadEarlier?: () => Promise<void>
   /**
-   * Reads older pages back to back, in big pages, until the message `id` is among `items` (a quote tapped on an old
-   * reply). Resolves without waiting for anything to be drawn.
+   * Reads older pages back to back, in big pages, until the message `id` is among `items`, or `found(items)` holds (a
+   * quote tapped on an old reply). Resolves without waiting for anything to be drawn.
    */
-  seekEarlier(id: string, current?: () => boolean): Promise<SeekResult>
+  seekEarlier(target: string | ((items: readonly ChatItem[]) => boolean), current?: () => boolean): Promise<SeekResult>
   /** True while a page of older messages is on its way. */
   loadingEarlier: boolean
   /** Why the thread could not be opened, when nothing of it could be shown; `retry` opens it again. */
@@ -91,6 +97,11 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const [remoteActive, setRemoteActive] = useState(false)
   const [pending, setPending] = useState(false)
   const [sending, setSending] = useState(false)
+  /** Messages on their way, by the thread they were sent to: another thread's never show here. */
+  const [onTheWay, setOnTheWay] = useState<ReadonlyArray<SendOnTheWay & { threadId: string }>>([])
+  const settleTimers = useRef(new Set<ReturnType<typeof setTimeout>>())
+  useEffect(() => () => { for (const timer of settleTimers.current) clearTimeout(timer) }, [])
+  const dropOnTheWay = useCallback((key: string) => setOnTheWay((current) => (current.some((entry) => entry.key === key) ? current.filter((entry) => entry.key !== key) : current)), [])
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const earlierRead = useRef<Promise<void>>()
   /** The items and display state as the session last gave them, ahead of the render that shows them. */
@@ -176,6 +187,14 @@ export function useThread(session: ComputerSession | undefined, threadId: string
 
   const itemCount = useRef(0)
   itemCount.current = items.length
+  const sendsOnTheWay = useMemo(() => onTheWay.filter((entry) => entry.threadId === threadId), [onTheWay, threadId])
+  // A message on its way goes once the thread shows its copy, and so does any sent to another thread.
+  useEffect(() => {
+    if (!onTheWay.length) return
+    const landed = landedSends(sendsOnTheWay, items)
+    if (landed.size || sendsOnTheWay.length !== onTheWay.length)
+      setOnTheWay((current) => current.filter((entry) => entry.threadId === threadId && !landed.has(entry.key)))
+  }, [items, onTheWay, sendsOnTheWay, threadId])
   const streaming = items.some((item) => item.status === 'streaming')
   const working = display.phase !== undefined && WORKING_PHASES.has(display.phase)
   const active = pending || streaming || remoteActive || working
@@ -190,10 +209,23 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     setActionError(undefined)
     setPending(true)
     baseline.current = itemCount.current
+    // Words alone show as the person's message at once; one with pictures or files shows as an outgoing message.
+    const shown = options?.images?.length || options?.files?.length ? undefined : { ...sendOnTheWay(crypto.randomUUID(), trimmed, held.current.items), threadId }
+    if (shown) setOnTheWay((current) => [...current, shown])
     try {
       await session.send(threadId, trimmed, options)
+      // The computer took it: its copy takes the row's place as it arrives, or the row goes after a while regardless.
+      if (shown) {
+        const timer = setTimeout(() => {
+          settleTimers.current.delete(timer)
+          dropOnTheWay(shown.key)
+        }, SEND_SETTLE_MS)
+        settleTimers.current.add(timer)
+      }
       return true
     } catch (cause) {
+      // Not sent: the words go back to the composer.
+      if (shown) dropOnTheWay(shown.key)
       setPending(false)
       baseline.current = null
       // A failure the caller shows itself (a file the computer refused, on its tile) is not the thread's error.
@@ -205,7 +237,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     } finally {
       if (alive.current) setSending(false)
     }
-  }, [session, threadId, sender])
+  }, [session, threadId, sender, dropOnTheWay])
 
   const stop = useCallback(async () => {
     if (!session) return
@@ -269,12 +301,13 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     return read
   }, [session, threadId])
 
-  const seek = useCallback(async (id: string, current: () => boolean = () => true): Promise<SeekResult> => {
+  const seek = useCallback(async (target: string | ((items: readonly ChatItem[]) => boolean), current: () => boolean = () => true): Promise<SeekResult> => {
     const load = session?.loadEarlier?.bind(session)
     await earlierRead.current
     const owned = () => alive.current && shownThread.current === threadId && current()
+    const found = typeof target === 'string' ? (items: readonly ChatItem[]) => items.some((item) => item.id === target) : target
     return seekEarlier({
-      has: () => held.current.items.some((item) => item.id === id),
+      has: () => found(held.current.items),
       loadable: () => !!load && held.current.display.earlier?.loadable === true,
       progress: () => `${held.current.display.earlier?.count ?? 0}\n${held.current.items.find((item) => item.id !== 'local-earlier')?.id ?? ''}`,
       // A read that failed is the thread's error, as a plain read's is (an older computer says where the messages are).
@@ -294,6 +327,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     clearError,
     active,
     sending,
+    sendsOnTheWay,
     display,
     send,
     stop,

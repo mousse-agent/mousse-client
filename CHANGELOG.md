@@ -6,25 +6,34 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Report a problem from Settings or an error. You see the cleaned draft first, and it is sent anonymously.
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
+- Applets start by themselves just before you scroll to them, with no Run button to tap.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.
 - Connection settings show your own relay's address. Mousse's relays still only say Mousse relay.
+- Flinging up a long thread no longer jumps back as older messages load, and the end of a fling stretches softly.
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
+- Your Mousse ID email is scrambled and blurred until you tap its eye, and hides again when you leave.
+- A message you send in a thread shows at once, with Thinking under it, not under the reply before.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
 - A phone that may only view a computer’s threads sees its browser without Take control or page buttons.
+- A message to a bot no longer stays on Sending… when the computer is slow to answer.
 - Resume lets the agent go on from the page it asked you about; tabs where it waits for you are marked.
 - A phone unlinked in the Mousse Plus dashboard signs out by itself, and Sign out always works.
+- A reply's quote is one short line above your words. Tap it to go to that message, or see "Original not found".
 - A computer you can't reach for a while says it may be offline or may have declined, with Stop trying.
 - Connect to your Mousse Plus computers without pairing: tap Connect, then choose Allow on the computer.
+- The Browser screen keeps the page still while you tap and type, types each letter once, and shows icons, not words.
 - After signing in to create a Group, check its status from Home if the reply was interrupted.
 - On supported phones, open Groups from the welcome screen and use your own server without signing in.
+- A new thread opens at once with your message, and says Starting… or Creating worktree… while it gets ready.
 - On supported phones, create a Group from the Bots tab even without a paired computer.
 - On phones with Groups support, expand a Group in Chats to see channels and choose who can read them.
+- Restart on a full-screen applet runs it again instead of stopping it with an error.
 - Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
 - Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.
 - Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.
+- Report a problem from Settings or an error. You see the cleaned draft first, and it is sent anonymously.
 - Pairing again with a computer that removed this phone now connects right away, without restarting the app.
 - Sign in with Mousse Plus: the sign-in page opens in your browser and brings you back to the app when you approve.
 - Settings shows your Mousse Plus account and plan, with Manage in dashboard and Sign out.

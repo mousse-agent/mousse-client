@@ -127,10 +127,29 @@ describe('a long thread drawn as the reader scrolls up', () => {
     const { scroller, turns, rowTop, scrollTo } = await open()
     await scrollTo(600)
     const reading = rowTop('q40')
-    // Within a screen and a half of the top: the next turns are drawn above, out of sight.
+    // Within three screens of the top: the next turns are drawn above, out of sight.
     expect(turns()).toBe(TURN_WINDOW + TURN_STEP)
     expect(rowTop('q40')).toBe(reading)
     expect(scroller().scrollTop).toBe(600 + TURN_STEP * 200)
+  })
+
+  it('lets a fling go on while older turns are drawn, never pulling the view back to where it was asked for', async () => {
+    const { scroller, turns, rowTop, scrollTo } = await open()
+    await scrollTo(2000)
+    expect(turns()).toBe(TURN_WINDOW)
+    await act(async () => {
+      fireEvent.wheel(scroller(), { deltaY: -120 })
+      // The fling passes three screens from the top: older turns are asked for here...
+      scroller().scrollTop = 1400
+      fireEvent.scroll(scroller())
+      // ...and it goes on before they are drawn.
+      scroller().scrollTop = 1100
+      fireEvent.scroll(scroller())
+    })
+    expect(turns()).toBe(TURN_WINDOW + TURN_STEP)
+    // Where the fling took the view, with the new turns above it; not back at 1400.
+    expect(scroller().scrollTop).toBe(1100 + TURN_STEP * 200)
+    expect(rowTop('q45')).toBe(-100)
   })
 
   it('keeps what the reader sees in place at the very top too, where the browser does not', async () => {

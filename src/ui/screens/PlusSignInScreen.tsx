@@ -390,7 +390,7 @@ function StepView({ state, code, browserError, onCode, onSendCode, onEnterCode, 
       return (
         <>
           <div className="m-plus__done" aria-hidden="true"><CircleCheck size={44} /></div>
-          <Heading title={state.email ? `Linked to ${state.email}` : 'Signed in to Mousse ID'} text="This phone is on your Mousse ID account." />
+          <Heading title="Signed in to Mousse ID" text="This phone is on your Mousse ID account." />
           <Button variant="primary" block onClick={onDone}>Continue</Button>
         </>
       )

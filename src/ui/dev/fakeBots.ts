@@ -1,8 +1,10 @@
 // Bots for the demo build (VITE_FAKE_CONNECTION=1) and the UI tests: two bots with a chat each, an
 // open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message. Juno also shows
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
+import { replyDemoBotChat, replyDemoOn } from './replyDemo'
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
+import { NetError } from '../../net/errors'
 import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
 import type { BotBrowsers } from '../../connection/botBrowser'
@@ -96,6 +98,13 @@ const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).
 interface FakeBot { bot: ListBot; messages: BotChatMessage[]; reminders: BotReminderItem[]; memory: BotMemoryItem[]; schedules: BotRunItem[]; permissions: BotPermissionItem[] }
 
 function initialBots(): FakeBot[] {
+  const bots = demoBots()
+  // `?replies`: Pip's chat also has replies that quote far-back or missing messages (replyDemo.ts).
+  if (replyDemoOn()) bots[0]!.messages = replyDemoBotChat(bots[0]!.messages, minutesAgo)
+  return bots
+}
+
+function demoBots(): FakeBot[] {
   return [
     {
       bot: {
@@ -248,6 +257,9 @@ export async function fakeUpload(ms: number, onProgress?: (sent: number, total: 
   }
 }
 
+/** How long a bot send waits for an answer that never comes before it runs out of time, as a real call does. */
+const LOST_ANSWER_DEADLINE_MS = 30_000
+
 export class FakeBots implements ComputerBots {
   private readonly bots: FakeBot[]
   /** The background commands the demo sandbox keeps, and the memory exports and folder answers made, for tests. */
@@ -261,12 +273,15 @@ export class FakeBots implements ComputerBots {
   /** Every change made in the Sandbox settings and to file access, for tests. */
   readonly settings: Array<{ method: string; change: unknown; revision?: number }> = []
   readonly exports: Array<{ botId: string; dir: string; askId?: string }> = []
-  private seq = 100
+  // Past the demo replies' messages (`?replies`), so a message sent now comes after them.
+  private seq = replyDemoOn() ? 1000 : 100
   /** Every message sent, for tests. */
   readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[] }> = []
 
   /** How long a message's files take to go up, in ms. */
   uploadMs = 0
+  /** The computer keeps each message, but the answer to its send never comes back (`FakeConnectionOptions.lostBotAnswers`). */
+  lostAnswers = false
 
   /**
    * Each bot's own browser: the thread panels' fixture page and its fake computer (`FakeThreadPanels`), named by the bot's
@@ -328,7 +343,7 @@ export class FakeBots implements ComputerBots {
   async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
     const entry = this.find(botId)
     const again = clientRequestId ? entry.messages.find((message) => message.clientRequestId === clientRequestId) : undefined
-    if (again) return again
+    if (again) return this.answered(again)
     const names = files.map((file) => file.name || 'file')
     if (files.length && clientRequestId) await fakeUpload(this.uploadMs, (sent, total) => reportUpload(clientRequestId, sent, total))
     if (files.length && clientRequestId) endUpload(clientRequestId)
@@ -344,7 +359,14 @@ export class FakeBots implements ComputerBots {
       entry.bot = { ...rest, state: entry.bot.work?.length ? 'working' : 'idle', stateText: '', lastOutcome: 'ok' }
       this.changed()
     }, this.replyMs)
-    return message
+    return this.answered(message)
+  }
+
+  /** The send's answer: none, and the call's deadline instead, when answers are lost. */
+  private async answered(message: BotChatMessage): Promise<BotChatMessage> {
+    if (!this.lostAnswers) return message
+    await new Promise((resolve) => setTimeout(resolve, LOST_ANSWER_DEADLINE_MS))
+    throw new NetError('deadline_exceeded', 'The computer didn’t answer.')
   }
 
   async stop(botId: string): Promise<void> {

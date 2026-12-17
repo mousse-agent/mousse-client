@@ -1,12 +1,13 @@
 // The typing bubble of a bot chat, as the desktop draws it: it shows while the chat's turn runs, says what the bot says
 // it is doing (one line, "Working…" when it says nothing), joins the bot's group above it, and still shows (and ends)
 // while the lists are saved ones the computer has not replaced yet.
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { BotGoneError, parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import { BotChat, TURN_RECHECK_MS } from '../../src/ui/bots/BotChat'
 import { withoutLiveStatus } from '../../src/connection/computerStore'
+import { Outbox } from '../../src/connection/outbox'
 import type { ComputerLists } from '../../src/connection/types'
 
 beforeEach(() => installMatchMedia())
@@ -51,6 +52,19 @@ describe('the typing bubble', () => {
     render(<BotChat bot={turning()} bots={botsReading({ messages: [asked, reply] })} />)
     await screen.findByText('That points to the relay.')
     expect(bubble()).not.toHaveClass('is-group-start')
+  })
+
+  it('stays under a message sent while the bot works, which shows at once, before the computer has it', async () => {
+    const bots = botsReading({ messages: [answer, asked] })
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    bots.send = (botId, text, replyTo, key) => outbox.enqueue('bot.send', key!, { botId, text }, () => new Promise<BotChatMessage>(() => undefined))
+    render(<BotChat bot={turning()} bots={bots} outbox={outbox} live listsCurrent />)
+    await screen.findByText('It worked on and off')
+    fireEvent.change(await screen.findByPlaceholderText('Message Chat'), { target: { value: 'And the fuse?' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    const row = document.querySelector('[data-message-id^="pending:"]')!
+    expect(row).toHaveTextContent('And the fuse?')
+    expect(row.compareDocumentPosition(bubble()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('shows nothing while the computer is out of reach', async () => {
