@@ -473,6 +473,8 @@ struct Worker {
     record: PeerRecord,
     /// An account computer (reached through the Plus account), not a paired one.
     account: bool,
+    /// An account computer's: the role it gave this phone, as its app hello said it.
+    said: Option<watch::Sender<Option<SaidRole>>>,
     refresh: watch::Sender<()>,
     /// Probe direct paths now: `false` on return to the foreground, `true` when the
     /// person asked (which also lifts a flap hold-off).
@@ -498,11 +500,59 @@ struct State {
 pub(crate) type AccountAccess = Arc<
     dyn Fn(
             PublicKey,
-        )
-            -> std::pin::Pin<Box<dyn Future<Output = Result<ComputerAccess, DialError>> + Send>>
-        + Send
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<Arc<dyn AccountReach>, DialError>> + Send>,
+        > + Send
         + Sync,
 >;
+
+/// A relay dial of an account computer: its connection, and the leg's observe token.
+type AccountDialed = Result<(Connection, Option<ObserveToken>), DialError>;
+
+/// How an account computer is reached through its relay: what its account gives
+/// (`ComputerAccess`), or a stand-in in tests.
+pub(crate) trait AccountReach: Send + Sync {
+    /// Whether it may still be used: the account still names the computer and its
+    /// list has not run out.
+    fn usable(&self) -> Result<(), DialError>;
+    /// Dial the computer through its relay as `caller`, within `within`, starting
+    /// at relay `attempt`; with `observe`, the leg's observe token for direct QUIC.
+    fn dial<'a>(
+        &'a self,
+        caller: &'a Caller,
+        within: Duration,
+        observe: bool,
+        attempt: usize,
+    ) -> std::pin::Pin<Box<dyn Future<Output = AccountDialed> + Send + 'a>>;
+}
+
+impl AccountReach for ComputerAccess {
+    fn usable(&self) -> Result<(), DialError> {
+        ComputerAccess::usable(self)
+    }
+
+    fn dial<'a>(
+        &'a self,
+        caller: &'a Caller,
+        within: Duration,
+        observe: bool,
+        attempt: usize,
+    ) -> std::pin::Pin<Box<dyn Future<Output = AccountDialed> + Send + 'a>> {
+        Box::pin(crate::routes::dial_account(
+            self, caller, within, observe, attempt,
+        ))
+    }
+}
+
+/// The role an account computer gives this phone, as the app hello on one of its
+/// connections said it. The engine learns no role for an account grant (only a
+/// pairing names one), so it holds for that connection only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SaidRole {
+    /// The connection the app hello ran on.
+    connection: ConnectionId,
+    role: String,
+}
 
 /// An account computer the app connected to.
 #[derive(Clone)]
@@ -727,6 +777,13 @@ impl MobileSessions {
         }
         self.book.publish(&state);
         Ok(())
+    }
+
+    /// The app hello on an account computer's connection said the role that computer
+    /// gives this phone. It holds for the connection the worker has now: direct
+    /// QUIC offers go over that connection only once it says `owner`.
+    pub(crate) fn account_role(&self, identity: &str, role: String) {
+        say_role(&self.book, identity, role);
     }
 
     /// Stop the session with an account computer (the person cancelled).
@@ -1080,6 +1137,7 @@ fn reconcile(
                     record: record.clone(),
                     link: link.clone(),
                     book: book.clone(),
+                    account: None,
                 },
                 signal,
                 kicks,
@@ -1090,6 +1148,7 @@ fn reconcile(
             Worker {
                 record,
                 account: false,
+                said: None,
                 refresh,
                 kick,
                 link,
@@ -1108,35 +1167,34 @@ fn reconcile(
             ComputerStatusKind::Offline
         };
         let (link, _) = watch::channel(Link::down(initial));
+        let record = account_record(&id, &computer.name);
+        let (said, roles) = watch::channel(None);
         if state.foreground {
             rt.spawn(run_account_peer(
                 AccountPeer {
-                    caller: caller.clone(),
-                    name: name.to_owned(),
-                    identity: id.clone(),
+                    peer: Peer {
+                        caller: caller.clone(),
+                        identity: identity.clone(),
+                        finder: finder.clone(),
+                        quic: quic.clone(),
+                        name: name.to_owned(),
+                        record: record.clone(),
+                        link: link.clone(),
+                        book: book.clone(),
+                        account: Some(roles),
+                    },
                     access: computer.access.clone(),
-                    link: link.clone(),
-                    book: book.clone(),
                 },
                 signal,
                 kicks,
             ));
         }
-        let record = PeerRecord {
-            name: computer.name.clone(),
-            identity: id.clone(),
-            role: "account".into(),
-            routes: Vec::new(),
-            last_route: None,
-            addresses: Vec::new(),
-            offered: Vec::new(),
-            paired_at: 0,
-        };
         state.workers.insert(
             id,
             Worker {
                 record,
                 account: true,
+                said: Some(said),
                 refresh,
                 kick,
                 link,
@@ -1145,6 +1203,25 @@ fn reconcile(
     }
     book.publish(state);
     Ok(())
+}
+
+/// The role shown in an account computer's record, which is never saved. The
+/// worker goes by [`Peer::account`], never by this: a pairing may name any role.
+const ACCOUNT_ROLE: &str = "account";
+
+/// An account computer's record, for its worker: no saved routes or addresses
+/// (the account gives its relay routes; a LAN browse and direct QUIC find the rest).
+fn account_record(identity: &str, name: &str) -> PeerRecord {
+    PeerRecord {
+        name: name.to_owned(),
+        identity: identity.to_owned(),
+        role: ACCOUNT_ROLE.into(),
+        routes: Vec::new(),
+        last_route: None,
+        addresses: Vec::new(),
+        offered: Vec::new(),
+        paired_at: 0,
+    }
 }
 
 /// Whether a saved record still describes the same computer. `last_route` is left
@@ -1217,11 +1294,20 @@ struct Peer {
     record: PeerRecord,
     link: watch::Sender<Link>,
     book: Arc<Book>,
+    /// Set for an account computer (reached through the Plus account, no pairing):
+    /// the role it gave this phone, once the app hello on a connection said it.
+    account: Option<watch::Receiver<Option<SaidRole>>>,
 }
 
 impl Peer {
     fn foreground(&self) -> bool {
         self.book.state.lock().unwrap().foreground
+    }
+
+    /// Reached through the Plus account, with no pairing: nothing of it is saved
+    /// here, and its relay routes and caller key come from the account.
+    fn is_account(&self) -> bool {
+        self.account.is_some()
     }
 
     /// How long the app has been in the foreground; `None` in the background.
@@ -1249,6 +1335,10 @@ impl Peer {
     /// Remember the direct route that reached the computer, so the next start tries
     /// it first. The record is the engine's; only `last_route` changes.
     fn note(&self, pin: &PublicKey, route: &LocalRoute) {
+        // An account computer has no saved record: the route is kept for this session.
+        if self.is_account() {
+            return;
+        }
         let (identity, pin, route) = (self.identity.clone(), *pin, route.uri());
         // Written under the peers file's lock, off the runtime's threads.
         tokio::task::spawn_blocking(move || {
@@ -1307,15 +1397,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
     let mut trying_since = time::Instant::now();
     // The direct route that worked last in this session.
     let mut learned: Option<LocalRoute> = None;
-    let mut ahead = Ahead {
-        probes: Probes::new(time::Instant::now()),
-        punches: punch_schedule(),
-        // A worker started on return to a network where QUIC worked.
-        fast: FastReturn {
-            armed: peer.quic.flaps.has_worked(&pin),
-            quiet: false,
-        },
-    };
+    let mut ahead = ahead_for(&peer, &pin);
     let mut why = MobilePathChange::Connected;
     // A direct path just ended: go back through the relay without the usual pause.
     let mut at_once = false;
@@ -1327,27 +1409,19 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         }
         signal.borrow_and_update();
         if why == MobilePathChange::NetworkChanged {
-            // A hold earned on the last network does not carry over.
-            ahead.probes.clear_hold();
-            ahead.probes.network_changed(time::Instant::now());
-            ahead.punches.rearm(0);
-            ahead.fast.network_changed();
+            network_changed(&mut ahead);
         }
         // Nothing dials in the background; on return, a fresh attempt.
         if !peer.foreground() {
             match until_foreground(|| peer.foreground(), &mut kick, &mut signal).await {
                 Err(()) => return,
-                Ok(network_changed) => {
+                Ok(changed) => {
                     retry = Duration::from_secs(1);
                     trying_since = time::Instant::now();
-                    ahead.punches.rearm(0);
-                    if network_changed {
+                    back_in_foreground(&peer, &pin, &mut ahead, changed);
+                    if changed {
                         last_path = None;
                         why = MobilePathChange::NetworkChanged;
-                        ahead.probes.clear_hold();
-                        ahead.fast.network_changed();
-                    } else {
-                        ahead.fast.arm(peer.quic.flaps.has_worked(&pin));
                     }
                 }
             }
@@ -1418,13 +1492,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                             .map(|reached| MobileDirectKind::of(reached.class)),
                         changed_at_ms: Some(unix_ms()),
                         change: Some(why),
-                        direct_problem: relayed.then(|| {
-                            if ahead.probes.holding(now) {
-                                MobileDirectProblem::Unstable
-                            } else {
-                                MobileDirectProblem::Looking
-                            }
-                        }),
+                        direct_problem: relayed.then(|| looking(&ahead, now)),
                     },
                 );
                 let ended = online(
@@ -1450,40 +1518,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     Ended::Closed(reason) => {
                         why = MobilePathChange::Connected;
                         if live.path == MobileConnectionPath::Direct {
-                            // Back through the relay at once, and do not come straight
-                            // back to a direct path that keeps dropping.
-                            let lasted = live.since.elapsed();
-                            if !live.quic {
-                                ahead.probes.direct_ended(time::Instant::now(), lasted);
-                            } else {
-                                // Diagnostics: why a QUIC path ended, how long it lasted,
-                                // and whether the app was on screen.
-                                let state = if !peer.quic.on() {
-                                    "off"
-                                } else if peer.foreground() {
-                                    "foreground"
-                                } else {
-                                    "background"
-                                };
-                                let why = live.app.transport.closed_error(reason.clone());
-                                // Not when the background or the switch closed it, nor
-                                // just after coming back (a socket frozen while away).
-                                let hold = if state == "foreground"
-                                    && counts_as_flap(peer.foreground_for())
-                                {
-                                    peer.quic.flaps.down(pin, lasted)
-                                } else {
-                                    None
-                                };
-                                record_quic_end(
-                                    &peer.record.identity,
-                                    &quic_end_note(lasted, state, &why.to_string(), hold),
-                                );
-                                // Back on the relay, the same network: punch again at once.
-                                if state == "foreground" && hold.is_none() {
-                                    punches_now(&mut ahead, peer.quic.flaps.has_worked(&pin));
-                                }
-                            }
+                            direct_ended(&peer, pin, &live, &reason, &mut ahead);
                             last_path = Some(MobileConnectionPath::Relay);
                             why = MobilePathChange::DirectLost;
                             at_once = true;
@@ -1524,21 +1559,89 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
     }
 }
 
-/// An account computer's session: what its worker needs.
-struct AccountPeer {
-    caller: Arc<Caller>,
-    /// This phone's name, for the app hello.
-    name: String,
-    identity: String,
-    access: AccountAccess,
-    link: watch::Sender<Link>,
-    book: Arc<Book>,
+/// A direct path ended: back through the relay at once, and do not come straight
+/// back to a direct path that keeps dropping.
+fn direct_ended(peer: &Peer, pin: PublicKey, live: &Live, reason: &CloseReason, ahead: &mut Ahead) {
+    let lasted = live.since.elapsed();
+    if !live.quic {
+        ahead.probes.direct_ended(time::Instant::now(), lasted);
+        return;
+    }
+    // Diagnostics: why a QUIC path ended, how long it lasted, and whether the app
+    // was on screen.
+    let state = if !peer.quic.on() {
+        "off"
+    } else if peer.foreground() {
+        "foreground"
+    } else {
+        "background"
+    };
+    let why = live.app.transport.closed_error(reason.clone());
+    // Not when the background or the switch closed it, nor just after coming back
+    // (a socket frozen while away).
+    let hold = if state == "foreground" && counts_as_flap(peer.foreground_for()) {
+        peer.quic.flaps.down(pin, lasted)
+    } else {
+        None
+    };
+    record_quic_end(
+        &peer.record.identity,
+        &quic_end_note(lasted, state, &why.to_string(), hold),
+    );
+    // Back on the relay, the same network: punch again at once.
+    if state == "foreground" && hold.is_none() {
+        punches_now(ahead, peer.quic.flaps.has_worked(&pin));
+    }
 }
 
-impl AccountPeer {
-    fn foreground(&self) -> bool {
-        self.book.state.lock().unwrap().foreground
+/// What looking for a better path starts with, for a computer whose worker starts.
+fn ahead_for(peer: &Peer, pin: &PublicKey) -> Ahead {
+    Ahead {
+        probes: Probes::new(time::Instant::now()),
+        punches: punch_schedule(),
+        // A worker started on return to a network where QUIC worked.
+        fast: FastReturn {
+            armed: peer.quic.flaps.has_worked(pin),
+            quiet: false,
+        },
     }
+}
+
+/// The network changed: a hold earned on the last network does not carry over, and
+/// probes and punches start over.
+fn network_changed(ahead: &mut Ahead) {
+    ahead.probes.clear_hold();
+    ahead.probes.network_changed(time::Instant::now());
+    ahead.punches.rearm(0);
+    ahead.fast.network_changed();
+}
+
+/// Back in the foreground after a wait there: punches start over, fast again where
+/// QUIC worked on this network.
+fn back_in_foreground(peer: &Peer, pin: &PublicKey, ahead: &mut Ahead, network_changed: bool) {
+    ahead.punches.rearm(0);
+    if network_changed {
+        ahead.probes.clear_hold();
+        ahead.fast.network_changed();
+    } else {
+        ahead.fast.arm(peer.quic.flaps.has_worked(pin));
+    }
+}
+
+/// What a relayed path shows while a direct one is looked for.
+fn looking(ahead: &Ahead, now: time::Instant) -> MobileDirectProblem {
+    if ahead.probes.holding(now) {
+        MobileDirectProblem::Unstable
+    } else {
+        MobileDirectProblem::Looking
+    }
+}
+
+/// An account computer's session: what its worker needs. It runs on a [`Peer`]
+/// like a paired computer's, so it moves off the relay the same way.
+struct AccountPeer {
+    peer: Peer,
+    access: AccountAccess,
 }
 
 /// How long one dial of an account computer may take: its join-proof wait (up
@@ -1578,37 +1681,57 @@ pub(crate) fn after_account_dial(
 /// its first answer and after a connection ended. Waiting for Allow, offline
 /// and refused stay as they are while it is dialled again.
 pub(crate) fn shows_connecting_on_retry(kind: ComputerStatusKind) -> bool {
-    matches!(kind, ComputerStatusKind::Connecting | ComputerStatusKind::Online)
+    matches!(
+        kind,
+        ComputerStatusKind::Connecting | ComputerStatusKind::Online
+    )
 }
 
 /// Keep a session with one account computer: dial it through its relay with
 /// what the account gives, and dial again while its owner has not allowed this
-/// phone, after a refusal (seldom) or while it is offline (backing off). Nothing
-/// dials in the background.
+/// phone, after a refusal (seldom) or while it is offline (backing off). Once
+/// through, it looks for a direct path as a paired computer's session does (a
+/// punched QUIC path through the relay's observe token, or a LAN or direct route)
+/// and moves to it, and goes back through the relay at once when that path ends.
+/// Nothing dials in the background.
 async fn run_account_peer(
-    peer: AccountPeer,
+    account: AccountPeer,
     mut signal: watch::Receiver<()>,
     mut kick: watch::Receiver<u64>,
 ) {
     use ComputerStatusKind::*;
+    let peer = &account.peer;
     let (book, link) = (&peer.book, &peer.link);
-    let Ok(pin) = mousse_net_io::store::identity_from_hex(&peer.identity) else {
+    let Ok(pin) = mousse_net_io::store::identity_from_hex(&peer.record.identity) else {
         update(book, link, Link::down(Offline));
         return;
     };
-    let mut access: Option<ComputerAccess> = None;
+    let mut access: Option<Arc<dyn AccountReach>> = None;
     let mut offline_wait = OFFLINE_RETRY_FIRST;
+    // The direct route that worked last in this session.
+    let mut learned: Option<LocalRoute> = None;
+    let mut ahead = ahead_for(peer, &pin);
+    let mut why = MobilePathChange::Connected;
+    // Connect attempts so far: each starts at the next relay.
+    let mut attempts: usize = 0;
     loop {
         if signal.has_changed().is_err() {
             return;
         }
         signal.borrow_and_update();
-        if !peer.foreground()
-            && until_foreground(|| peer.foreground(), &mut kick, &mut signal)
-                .await
-                .is_err()
-        {
-            return;
+        if why == MobilePathChange::NetworkChanged {
+            network_changed(&mut ahead);
+        }
+        if !peer.foreground() {
+            match until_foreground(|| peer.foreground(), &mut kick, &mut signal).await {
+                Err(()) => return,
+                Ok(changed) => {
+                    back_in_foreground(peer, &pin, &mut ahead, changed);
+                    if changed {
+                        why = MobilePathChange::NetworkChanged;
+                    }
+                }
+            }
         }
         // A computer that already answered (waiting for Allow, offline, refused)
         // keeps saying so while it is dialled again, instead of flickering back
@@ -1617,9 +1740,11 @@ async fn run_account_peer(
             update(book, link, Link::down(Connecting));
         }
         let started = time::Instant::now();
+        let attempt = attempts;
+        attempts += 1;
         let dialed = async {
             if access.as_ref().is_none_or(|a| a.usable().is_err()) {
-                access = Some((peer.access)(pin).await?);
+                access = Some((account.access)(pin).await?);
                 // The app may have gone away while the account was read: no
                 // dial starts in the background.
                 if !peer.foreground() {
@@ -1627,16 +1752,30 @@ async fn run_account_peer(
                 }
             }
             let reach = access.as_ref().expect("read just above");
-            let connection = reach.dial(&peer.caller, ACCOUNT_DIAL_WITHIN).await?;
+            // With direct QUIC on, the relay leg's observe token comes too.
+            let (connection, token) = reach
+                .dial(
+                    &peer.caller,
+                    ACCOUNT_DIAL_WITHIN,
+                    peer.quic.observe(),
+                    attempt,
+                )
+                .await?;
             let minor = hello::exchange(&connection, &peer.name)
                 .await
                 .map_err(|e| DialError::Failed(format!("hello: {e:?}")))?;
-            Ok::<_, DialError>(Some(AppConnection::new(connection, minor)))
+            if peer.caller.is_reopening(&connection) {
+                peer.caller
+                    .reopened(&connection)
+                    .map_err(|e| DialError::Failed(format!("reopen: {e}")))?;
+            }
+            Ok::<_, DialError>(Some((connection, minor, token)))
         };
         let dialed = tokio::select! {
             biased;
             wake = signal.changed() => {
                 if wake.is_err() { return; }
+                why = MobilePathChange::NetworkChanged;
                 continue;
             }
             dialed = dialed => dialed,
@@ -1644,41 +1783,65 @@ async fn run_account_peer(
         match dialed {
             // Back to the top: it waits for the foreground.
             Ok(None) => continue,
-            Ok(Some(app)) => {
+            Ok(Some((connection, minor, token))) => {
                 offline_wait = OFFLINE_RETRY_FIRST;
-                let app = Arc::new(app);
                 let connect_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                 crate::perf::record(
                     "account connect",
-                    &crate::perf::short(&peer.identity),
-                    &peer.identity,
+                    &crate::perf::short(&peer.record.identity),
+                    &peer.record.identity,
                     "online",
                     None,
                 );
+                let now = time::Instant::now();
+                ahead.probes.start(now);
+                let mut live = Live {
+                    app: Arc::new(AppConnection::new(connection, minor)),
+                    path: MobileConnectionPath::Relay,
+                    quic: false,
+                    since: now,
+                };
+                // Direct QUIC observes this phone's public address through it.
+                peer.quic.set_token(&live.app.transport, token);
                 update(
                     book,
                     link,
                     Link {
                         kind: Online,
-                        connection: Some(app.clone()),
+                        connection: Some(live.app.clone()),
                         path: Some(MobileConnectionPath::Relay),
                         connect_ms: Some(connect_ms),
                         direct_failed: false,
                         direct_kind: None,
                         changed_at_ms: Some(unix_ms()),
-                        change: Some(MobilePathChange::Connected),
-                        direct_problem: None,
+                        change: Some(why),
+                        direct_problem: Some(looking(&ahead, now)),
                     },
                 );
-                tokio::select! {
-                    biased;
-                    wake = signal.changed() => {
-                        app.transport.close(ErrorCode::Cancelled);
-                        if wake.is_err() { return; }
+                let ended = online(
+                    peer,
+                    pin,
+                    &mut live,
+                    &mut signal,
+                    &mut kick,
+                    &mut ahead,
+                    &mut learned,
+                )
+                .await;
+                match ended {
+                    Ended::Wake(true) => return,
+                    // `online` already shows it connecting.
+                    Ended::Wake(false) => why = MobilePathChange::NetworkChanged,
+                    Ended::Closed(reason) => {
+                        why = MobilePathChange::Connected;
+                        if live.path == MobileConnectionPath::Direct {
+                            direct_ended(peer, pin, &live, &reason, &mut ahead);
+                            why = MobilePathChange::DirectLost;
+                        }
+                        // Through the relay again at once.
+                        update(book, link, Link::down(Connecting));
                     }
-                    _ = app.transport.closed() => {}
                 }
-                update(book, link, Link::down(Connecting));
             }
             Err(error) => {
                 let (kind, wait, read_again) = after_account_dial(&error, offline_wait);
@@ -1690,8 +1853,8 @@ async fn run_account_peer(
                 }
                 crate::perf::record(
                     "account dial",
-                    &crate::perf::short(&peer.identity),
-                    &peer.identity,
+                    &crate::perf::short(&peer.record.identity),
+                    &peer.record.identity,
                     &error.to_string(),
                     None,
                 );
@@ -1699,7 +1862,10 @@ async fn run_account_peer(
                 // A retry ask (network change, back on screen, Try again) ends the wait.
                 tokio::select! {
                     _ = time::sleep(wait) => {}
-                    changed = signal.changed() => if changed.is_err() { return; },
+                    changed = signal.changed() => {
+                        if changed.is_err() { return; }
+                        why = MobilePathChange::NetworkChanged;
+                    }
                     changed = kick.changed() => if changed.is_err() { return; },
                 }
             }
@@ -1745,7 +1911,11 @@ async fn online(
             }
             reason = connection.closed() => return Ended::Closed(reason),
             _ = async {
-                tokio::join!(relay.receive_manifests(&connection), relay.exchange_key(&connection));
+                // A pairing's: an account computer's manifest and caller key come from
+                // the account, and it refuses `mousse-keys`.
+                if !peer.is_account() {
+                    tokio::join!(relay.receive_manifests(&connection), relay.exchange_key(&connection));
+                }
                 std::future::pending::<()>().await;
             } => unreachable!(),
             moved = async {
@@ -2007,16 +2177,21 @@ async fn punch(
     schedule: &mut PunchSchedule,
     fast: &mut FastReturn,
 ) -> Found {
-    if !punches_for(&peer.record.role) {
+    // An offer carries this phone's addresses: it goes only to a computer where this
+    // phone's grant is `owner` (mousse-net spec/privacy.md). A paired computer named
+    // the role at pairing; an account computer says it in the app hello on this
+    // connection, and nothing is offered until it has.
+    if peer.account.is_none() && !punches_for(&peer.record.role) {
         return std::future::pending().await;
     }
+    let mut said = peer.account.clone();
     // Live: the computer's `HELLO` came back on the relayed session.
     if relayed.hello_minor().await.is_none() {
         return std::future::pending().await;
     }
     loop {
         let now = time::Instant::now();
-        let may = peer.quic.may_punch() && peer.foreground();
+        let may = peer.quic.may_punch() && peer.foreground() && offers_to(said.as_ref(), relayed);
         let at = match (schedule.due(now), peer.quic.flaps.held_off(&pin, now)) {
             (Some(due), Some(held)) => Some(due.max(held)),
             (due, _) => due,
@@ -2036,6 +2211,8 @@ async fn punch(
                     fast.arm(peer.quic.flaps.has_worked(&pin));
                 }
                 _ = time::sleep_until(at.unwrap_or(now)), if may && at.is_some() => {}
+                // An account computer said this phone's role: look again.
+                _ = role_said(&mut said) => {}
             }
             continue;
         }
@@ -2107,6 +2284,41 @@ async fn punch(
                 }
             }
         }
+    }
+}
+
+/// An account computer's app hello said `role`: it holds for the connection its
+/// worker has now.
+fn say_role(book: &Book, identity: &str, role: String) {
+    let state = book.state.lock().unwrap();
+    let Some(worker) = state.workers.get(identity) else {
+        return;
+    };
+    let connection = worker.link.borrow().connection.as_ref().map(|app| app.id());
+    if let (Some(said), Some(connection)) = (&worker.said, connection) {
+        said.send_replace(Some(SaidRole { connection, role }));
+    }
+}
+
+/// Whether a punch over `relayed` may offer this phone's addresses: always for a
+/// paired computer that got this far (its pairing named `owner`); for an account
+/// computer, once the app hello on `relayed` said `owner`.
+fn offers_to(said: Option<&watch::Receiver<Option<SaidRole>>>, relayed: &Connection) -> bool {
+    said.is_none_or(|said| {
+        said.borrow()
+            .as_ref()
+            .is_some_and(|said| said.connection == relayed.id() && punches_for(&said.role))
+    })
+}
+
+/// Until an account computer says a role again; never for a paired computer.
+async fn role_said(said: &mut Option<watch::Receiver<Option<SaidRole>>>) {
+    let said_again = match said {
+        Some(said) => said.changed().await.is_ok(),
+        None => false,
+    };
+    if !said_again {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -2921,5 +3133,331 @@ mod account_dial_tests {
         // Waiting for Allow asks again within seconds, well inside a dial.
         assert!(AWAITING_RETRY <= Duration::from_secs(5));
         assert!(OFFLINE_RETRY_FIRST < OFFLINE_RETRY_MAX);
+    }
+}
+
+/// An account computer's worker against a real mousse-net host on loopback: the
+/// account's relay stands in as the host's relay listener. The host knows this
+/// phone under a grant whose role a test sets, as an account phone's grant has the
+/// role its Allow gave it (`owner` for Full control).
+#[cfg(all(test, feature = "quic"))]
+mod account_path_tests {
+    use super::*;
+    use crate::identity::tests::Sandbox;
+    use crate::quic::loopback_tests::{computer, loopback_view, within, Computer};
+    use mousse_net_core::{grants::Role, identity::SoftwareKey};
+    use mousse_net_io::rng::os_rng;
+    use std::{
+        net::SocketAddr,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    /// The account's relay route, standing in: the loopback computer's relay.
+    struct LoopbackReach {
+        relay: SocketAddr,
+        pin: PublicKey,
+        observed: Arc<AtomicUsize>,
+    }
+
+    impl AccountReach for LoopbackReach {
+        fn usable(&self) -> Result<(), DialError> {
+            Ok(())
+        }
+
+        fn dial<'a>(
+            &'a self,
+            caller: &'a Caller,
+            _within: Duration,
+            observe: bool,
+            _attempt: usize,
+        ) -> std::pin::Pin<Box<dyn Future<Output = AccountDialed> + Send + 'a>> {
+            Box::pin(async move {
+                if observe {
+                    self.observed.fetch_add(1, Ordering::SeqCst);
+                }
+                let pipe = tokio::net::TcpStream::connect(self.relay)
+                    .await
+                    .map_err(|e| DialError::Unreachable(e.to_string()))?;
+                let connection = caller
+                    .dial(pipe, self.pin)
+                    .await
+                    .map_err(|e| DialError::from_net(&e))?;
+                Ok((connection, None))
+            })
+        }
+    }
+
+    struct Running {
+        id: String,
+        book: Arc<Book>,
+        link: watch::Receiver<Link>,
+        /// Kept so the worker keeps running.
+        _refresh: watch::Sender<()>,
+        _kick: watch::Sender<u64>,
+        sandbox: Sandbox,
+        observed: Arc<AtomicUsize>,
+    }
+
+    impl Running {
+        /// The app hello on the worker's connection said `role`.
+        fn says(&self, role: &str) {
+            say_role(&self.book, &self.id, role.into());
+        }
+    }
+
+    /// Start an account computer's worker for `c`, in the foreground for a while
+    /// already, with direct QUIC on.
+    fn start(c: &Computer) -> Running {
+        let id = mousse_net_io::store::hex(c.pin().as_bytes());
+        let record = account_record(&id, "Studio");
+        let (refresh, signal) = watch::channel(());
+        let (kick, kicks) = watch::channel(0u64);
+        let (link, receiver) = watch::channel(Link::down(ComputerStatusKind::Connecting));
+        let (said, roles) = watch::channel(None);
+        let book = Arc::new(Book {
+            state: Mutex::new(State {
+                foreground: true,
+                background: 0,
+                foreground_since: time::Instant::now().checked_sub(Duration::from_secs(600)),
+                workers: BTreeMap::from([(
+                    id.clone(),
+                    Worker {
+                        record: record.clone(),
+                        account: true,
+                        said: Some(said),
+                        refresh: refresh.clone(),
+                        kick: kick.clone(),
+                        link: link.clone(),
+                    },
+                )]),
+                accounts: BTreeMap::new(),
+            }),
+            statuses: watch::channel(SessionStatuses::default()).0,
+            events: broadcast::channel(64).0,
+        });
+        let quic = Arc::new(DirectQuic::with_view(loopback_view()));
+        quic.set_foreground(true);
+        quic.set_on(true);
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let identity = sandbox.open(key.public_key(), key);
+        let observed = Arc::new(AtomicUsize::new(0));
+        let reach: Arc<dyn AccountReach> = Arc::new(LoopbackReach {
+            relay: c.relay,
+            pin: c.pin(),
+            observed: observed.clone(),
+        });
+        let access: AccountAccess = Arc::new(move |_| {
+            let reach = reach.clone();
+            Box::pin(async move { Ok(reach) })
+        });
+        tokio::spawn(run_account_peer(
+            AccountPeer {
+                peer: Peer {
+                    caller: c.caller.clone(),
+                    identity,
+                    finder: Arc::new(LanFinder::default()),
+                    quic,
+                    name: "phone".into(),
+                    record,
+                    link,
+                    book: book.clone(),
+                    account: Some(roles),
+                },
+                access,
+            },
+            signal,
+            kicks,
+        ));
+        Running {
+            id,
+            book,
+            link: receiver,
+            _refresh: refresh,
+            _kick: kick,
+            sandbox,
+            observed,
+        }
+    }
+
+    fn on(link: &Link, path: MobileConnectionPath) -> bool {
+        link.kind == ComputerStatusKind::Online && link.path == Some(path)
+    }
+
+    async fn through_the_relay(running: &mut Running) {
+        within(
+            "through the relay",
+            running
+                .link
+                .wait_for(|link| on(link, MobileConnectionPath::Relay)),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// The host's grant for this phone takes `role`, as an Allow at that level gives.
+    async fn grant_role(c: &Computer, role: &str) {
+        // The phone's pairing is the host's only grant.
+        let grants = c.host.grants();
+        assert_eq!(grants.len(), 1);
+        let grant = grants.into_iter().next().unwrap();
+        c.host
+            .set_role(grant.id, grant.revision, Role::new(role).unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// Reached through its relay, an account computer is offered nothing until the
+    /// app hello on that connection says this phone is its owner; then the session
+    /// moves to a punched QUIC path, as a paired one's does, and when that path ends
+    /// it is back through the relay at once. Nothing of the computer is saved: no
+    /// relay credentials (no `mousse-keys` exchange).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_account_computer_that_says_owner_leaves_the_relay_for_quic_and_back() {
+        let c = computer().await;
+        let mut running = start(&c);
+        through_the_relay(&mut running).await;
+        assert!(
+            running.observed.load(Ordering::SeqCst) > 0,
+            "the relay dial asked for no observe token"
+        );
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(c.offers.load(Ordering::SeqCst), 0, "offered before a role");
+        assert!(on(&running.link.borrow(), MobileConnectionPath::Relay));
+        let credentials = running
+            .sandbox
+            .path()
+            .join("caller-relay")
+            .join(&running.id)
+            .join("credentials");
+        assert!(!credentials.exists(), "relay credentials were saved");
+
+        running.says("owner");
+        let direct = within(
+            "onto QUIC",
+            running
+                .link
+                .wait_for(|link| on(link, MobileConnectionPath::Direct)),
+        )
+        .await
+        .unwrap()
+        .clone();
+        assert!(c.offers.load(Ordering::SeqCst) > 0);
+        assert_eq!(direct.direct_kind, Some(MobileDirectKind::Quic));
+        assert_eq!(direct.change, Some(MobilePathChange::FoundDirect));
+        let quic = direct.connection.expect("a live QUIC path");
+        // The QUIC path ends (the network under it went away, say).
+        quic.transport.close(ErrorCode::Cancelled);
+        let back = within(
+            "back through the relay",
+            running.link.wait_for(|link| {
+                on(link, MobileConnectionPath::Relay)
+                    && link.change == Some(MobilePathChange::DirectLost)
+            }),
+        )
+        .await
+        .unwrap()
+        .clone();
+        assert!(back
+            .connection
+            .is_some_and(|app| !app.transport.is_closing()));
+        c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// A computer that allowed this phone below Full control (its grant is not
+    /// `owner`) gets no offer at all, so none of this phone's addresses; the session
+    /// stays live on the relay.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_account_computer_that_allowed_less_than_full_control_gets_no_offer() {
+        let c = computer().await;
+        grant_role(&c, "view").await;
+        let mut running = start(&c);
+        through_the_relay(&mut running).await;
+        running.says("view");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(c.offers.load(Ordering::SeqCst), 0, "an offer went out");
+        let link = running.link.borrow().clone();
+        assert!(on(&link, MobileConnectionPath::Relay), "{:?}", link.path);
+        assert!(link
+            .connection
+            .is_some_and(|app| !app.transport.is_closing()));
+        c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// A role said on an earlier connection does not carry over to the next one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_role_holds_for_the_connection_it_was_said_on() {
+        let c = computer().await;
+        let mut running = start(&c);
+        through_the_relay(&mut running).await;
+        let first = running.link.borrow().connection.clone().expect("live");
+        // Said for a connection the worker no longer has.
+        running.book.state.lock().unwrap().workers[&running.id]
+            .said
+            .as_ref()
+            .unwrap()
+            .send_replace(Some(SaidRole {
+                connection: ConnectionId(first.id().0 + 1000),
+                role: "owner".into(),
+            }));
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(c.offers.load(Ordering::SeqCst), 0, "an offer went out");
+        assert!(on(&running.link.borrow(), MobileConnectionPath::Relay));
+        c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// A route that reached an account computer is kept for the session only: the
+    /// peer store is never written for it, not even a record of the same computer
+    /// (one paired meanwhile). A paired computer's route is saved.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_account_computers_route_is_never_saved() {
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let identity = sandbox.open(key.public_key(), key);
+        let computer = SoftwareKey::generate(&mut os_rng()).public_key();
+        let id = mousse_net_io::store::hex(computer.as_bytes());
+        let mut record = account_record(&id, "Studio");
+        record.role = "owner".into();
+        identity.peers().upsert(record.clone()).unwrap();
+        let route = LocalRoute::tcp("192.168.1.20:7777".parse().unwrap());
+        let peer = |account| Peer {
+            caller: Arc::new(Caller::new(
+                identity.signer(),
+                Arc::new(SystemClock::new()),
+                Limits::DEFAULT,
+            )),
+            identity: identity.clone(),
+            finder: Arc::new(LanFinder::default()),
+            quic: Arc::new(DirectQuic::default()),
+            name: "phone".into(),
+            record: record.clone(),
+            link: watch::channel(Link::down(ComputerStatusKind::Online)).0,
+            book: Arc::new(Book {
+                state: Mutex::new(State {
+                    foreground: true,
+                    background: 0,
+                    foreground_since: None,
+                    workers: BTreeMap::new(),
+                    accounts: BTreeMap::new(),
+                }),
+                statuses: watch::channel(SessionStatuses::default()).0,
+                events: broadcast::channel(4).0,
+            }),
+            account,
+        };
+        let saved = || identity.peers().load().unwrap()[0].last_route.clone();
+        peer(Some(watch::channel(None).1)).note(&computer, &route);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(saved(), None);
+        // The same record under a paired worker: the route is saved (the write the
+        // account worker skips).
+        peer(None).note(&computer, &route);
+        within("saved", async {
+            while saved().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert_eq!(saved(), Some(route.uri()));
     }
 }

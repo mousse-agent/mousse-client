@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your account's computers now move off the relay to a faster direct connection by themselves, as paired ones do.
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.
 - Applets start by themselves just before you scroll to them, with no Run button to tap.

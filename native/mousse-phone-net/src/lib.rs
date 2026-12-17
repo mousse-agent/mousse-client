@@ -956,7 +956,10 @@ impl PhoneNetEngine {
         let dialler = client.clone();
         let access: session::AccountAccess = Arc::new(move |computer| {
             let client = dialler.clone();
-            Box::pin(async move { account_access(&client, computer).await })
+            Box::pin(async move {
+                let access = account_access(&client, computer).await?;
+                Ok(Arc::new(access) as Arc<dyn session::AccountReach>)
+            })
         });
         sessions.add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
         // A sign-out or another Plus URL while this ran cleared the account
@@ -966,6 +969,17 @@ impl PhoneNetEngine {
             sessions.remove_account_computer(&identity)?;
             return Err(plus::PlusFailure::new("not_linked", "this phone signed out meanwhile").into());
         }
+        Ok(())
+    }
+
+    /// The app hello on an account computer's connection said the role that
+    /// computer gives this phone (`owner` for Full control). The engine learns no
+    /// role for an account grant, and direct QUIC offers this phone's addresses
+    /// only to a computer where it is `owner`: an account computer is punched to
+    /// only over a connection whose app hello said so.
+    pub fn account_role(&self, identity: String, role: String) -> Result<(), EngineError> {
+        let identity = canonical_identity(&identity)?;
+        self.sessions()?.account_role(&identity, role);
         Ok(())
     }
 

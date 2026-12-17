@@ -11,7 +11,7 @@ import org.junit.Test;
 public class MousseNetAccountMethodsTest {
     @Test
     public void theAccountComputerCallsArePluginMethods() throws NoSuchMethodException {
-        for (String name : new String[] {"accountConnect", "accountDisconnect", "accountShortId", "accountDevices", "accountRefresh"}) {
+        for (String name : new String[] {"accountConnect", "accountDisconnect", "accountShortId", "accountDevices", "accountRefresh", "accountRole"}) {
             Method method = MousseNetPlugin.class.getMethod(name, PluginCall.class);
             assertNotNull(name, method.getAnnotation(PluginMethod.class));
         }

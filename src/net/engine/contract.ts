@@ -371,6 +371,12 @@ export interface MousseNetPluginInterface {
   accountDisconnect?(options: { identity: string }): Promise<void>
   /** This phone's short device ID (16 hex digits), as account computers show it on their Allow prompt. */
   accountShortId?(): Promise<{ shortId: string }>
+  /**
+   * The app hello on an account computer's connection said the role that computer gives this phone (`owner` for Full
+   * control). The engine learns no role for an account grant, and offers this phone's addresses for direct QUIC only to
+   * a computer that said `owner` on the connection the offer goes over.
+   */
+  accountRole?(options: { identity: string; role: string }): Promise<void>
   addListener(
     eventName: 'computersChanged',
     listener: (event: EngineComputersChangedEvent) => void,

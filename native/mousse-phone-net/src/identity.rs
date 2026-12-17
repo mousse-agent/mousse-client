@@ -184,7 +184,7 @@ fn system_time() -> Result<UnixTime, IdentityError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use mousse_net_core::{
         identity::SoftwareKey,
@@ -211,16 +211,23 @@ mod tests {
         }
     }
 
-    struct Sandbox(std::path::PathBuf);
+    /// A phone's sandbox in a temporary folder, removed when dropped.
+    pub(crate) struct Sandbox(std::path::PathBuf);
 
     impl Sandbox {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let path = std::env::temp_dir().join(hex(&random_bytes::<16>()));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
 
-        fn open(&self, public: PublicKey, signing: SoftwareKey) -> Arc<MobileIdentity> {
+        /// Its folder.
+        #[cfg(feature = "quic")]
+        pub(crate) fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+
+        pub(crate) fn open(&self, public: PublicKey, signing: SoftwareKey) -> Arc<MobileIdentity> {
             MobileIdentity::new(
                 Box::new(DerSigner { public, signing }),
                 self.0.to_str().unwrap().into(),

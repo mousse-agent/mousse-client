@@ -693,7 +693,7 @@ mod tests {
 /// "relayed" connection (accepted as a relay leg) to a paired computer, and the
 /// host's own puncher. Loopback stands in for the LAN on both sides.
 #[cfg(all(test, feature = "quic"))]
-mod loopback_tests {
+pub(crate) mod loopback_tests {
     use super::*;
     use mousse_net_core::{
         grants::OwnerRef,
@@ -712,13 +712,16 @@ mod loopback_tests {
     };
     use std::{
         net::{Ipv4Addr, SocketAddr},
-        sync::Arc,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
     };
     use tokio::net::TcpListener;
 
     const WAIT: Duration = Duration::from_secs(8);
 
-    async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
+    pub(crate) async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
         tokio::time::timeout(WAIT, fut)
             .await
             .unwrap_or_else(|_| panic!("timed out: {what}"))
@@ -728,7 +731,7 @@ mod loopback_tests {
         Arc::new(SoftwareKey::generate(&mut os_rng()))
     }
 
-    fn loopback_view() -> ViewFn {
+    pub(crate) fn loopback_view() -> ViewFn {
         Arc::new(|ports: mousse_net_io::punch::Ports| {
             (
                 ports
@@ -766,11 +769,12 @@ mod loopback_tests {
         assert_eq!(got, b"hello");
     }
 
-    fn serve(host: Host, puncher: Arc<Puncher>, conn: Connection) {
+    fn serve(host: Host, puncher: Arc<Puncher>, conn: Connection, offers: Arc<AtomicUsize>) {
         let conn = Arc::new(conn);
         tokio::spawn(async move {
             while let Some(stream) = conn.accept_stream().await {
                 if stream.label() == PUNCH_LABEL {
+                    offers.fetch_add(1, Ordering::SeqCst);
                     let (host, puncher, conn) = (host.clone(), puncher.clone(), conn.clone());
                     tokio::spawn(async move { puncher.serve_punch(&host, &conn, stream).await });
                     continue;
@@ -788,22 +792,25 @@ mod loopback_tests {
         });
     }
 
-    struct Computer {
-        host: Host,
-        puncher: Arc<Puncher>,
-        relay: SocketAddr,
-        caller: Arc<Caller>,
-        relayed: Connection,
+    pub(crate) struct Computer {
+        pub(crate) host: Host,
+        pub(crate) puncher: Arc<Puncher>,
+        pub(crate) relay: SocketAddr,
+        pub(crate) caller: Arc<Caller>,
+        pub(crate) relayed: Connection,
+        /// Punch streams opened to the host on its relay legs: each carries an
+        /// offer with the caller's addresses.
+        pub(crate) offers: Arc<AtomicUsize>,
     }
 
     impl Computer {
-        fn pin(&self) -> PublicKey {
+        pub(crate) fn pin(&self) -> PublicKey {
             self.host.identity()
         }
     }
 
     /// A paired computer with direct QUIC on, and a live relayed connection to it.
-    async fn computer() -> Computer {
+    pub(crate) async fn computer() -> Computer {
         let clock = Arc::new(ManualClock::new());
         let config = HostConfig {
             name: "studio".into(),
@@ -887,12 +894,13 @@ mod loopback_tests {
         // The "relay": any live connection the host accepts as a relay leg.
         let relay_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let relay = relay_listener.local_addr().unwrap();
+        let offers = Arc::new(AtomicUsize::new(0));
         {
-            let (host, puncher) = (host.clone(), puncher.clone());
+            let (host, puncher, offers) = (host.clone(), puncher.clone(), offers.clone());
             tokio::spawn(async move {
                 while let Ok((tcp, _)) = relay_listener.accept().await {
                     if let Ok(conn) = host.accept_relay(tcp).await {
-                        serve(host.clone(), puncher.clone(), conn);
+                        serve(host.clone(), puncher.clone(), conn, offers.clone());
                     }
                 }
             });
@@ -908,6 +916,7 @@ mod loopback_tests {
             relay,
             caller,
             relayed,
+            offers,
         }
     }
 
