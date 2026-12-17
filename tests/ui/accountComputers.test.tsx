@@ -24,7 +24,9 @@ describe('Your computers', () => {
     expect(await screen.findByText('Mac')).toBeTruthy()
     expect(screen.getByText('macOS arm64')).toBeTruthy()
     expect(screen.getByText('Linux computer')).toBeTruthy()
-    expect(screen.getByText('alex@example.com')).toBeTruthy()
+    // The account's email, scrambled and blurred until its eye is tapped.
+    expect(screen.getByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
+    expect(screen.queryByText('alex@example.com')).toBeNull()
     expect(screen.getByText(/you’ll need to approve this phone on your computer/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Connect to Mac' }))
     expect(onConnect).toHaveBeenCalledWith(MAC, 'Mac')
