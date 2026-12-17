@@ -9,7 +9,7 @@ import {
 } from '../../src/connection/accountComputers'
 import { EngineMousseConnection, RELIST_AFTER_FORGET_MS } from '../../src/connection/engineConnection'
 import { withoutPairing } from '../../src/connection/createEngineConnection'
-import type { EngineComputerStatus, MousseNetPluginInterface, PlusChangedEvent } from '../../src/net/engine/contract'
+import type { AccountDevice, EngineComputerStatus, MousseNetPluginInterface, PlusChangedEvent } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
 
 vi.mock('../../src/ui/share/shareShortcuts', async (original) => ({
@@ -57,11 +57,16 @@ describe('account computers', () => {
   })
 })
 
-function plugin(options: { connectFails?: string; paired?: boolean; slowConnect?: Promise<void> } = {}) {
+function plugin(options: { connectFails?: string; paired?: boolean; slowConnect?: Promise<void>; devices?: AccountDevice[] } = {}) {
   const order: string[] = []
   const plusState = { url: 'https://api.mousse.work' }
   let computers: EngineComputerStatus[] = []
   const plus = new Set<(e: PlusChangedEvent) => void>()
+  const account = new Set<() => void>()
+  let devices: AccountDevice[] = options.devices ?? [
+    { identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' },
+    { identity: '04ff', endpoint: 'f', kind: 'client', platform: 'Android arm64' },
+  ]
   const p = {
     start: vi.fn(async () => ({ protocol: '1.4', minor: 4, bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } })),
     stop: vi.fn(async () => undefined),
@@ -82,13 +87,11 @@ function plugin(options: { connectFails?: string; paired?: boolean; slowConnect?
       computers = computers.filter((c) => c.identity !== identity)
     }),
     accountShortId: vi.fn(async () => ({ shortId: '3f9a0c7e12b45d68' })),
-    accountDevices: vi.fn(async () => ({ devices: [
-      { identity: DESK, endpoint: 'e', kind: 'computer' as const, platform: 'macOS arm64' },
-      { identity: '04ff', endpoint: 'f', kind: 'client' as const, platform: 'Android arm64' },
-    ] })),
+    accountDevices: vi.fn(async () => ({ devices })),
     accountRefresh: vi.fn(async () => undefined),
     addListener: vi.fn(async (name: string, listener: (e: never) => void) => {
       if (name === 'plusChanged') plus.add(listener as (e: PlusChangedEvent) => void)
+      if (name === 'accountChanged') account.add(listener as () => void)
       return { remove: async () => undefined }
     }),
   }
@@ -98,6 +101,9 @@ function plugin(options: { connectFails?: string; paired?: boolean; slowConnect?
     plusState,
     unlinked: () => { for (const l of plus) l({ kind: 'link', state: 'unlinked' }) },
     status: () => { for (const l of plus) l({ kind: 'status' }) },
+    /** The account's device list changed to `next`, as the engine tells it. */
+    accountChanged: (next: AccountDevice[]) => { devices = next; for (const l of account) l() },
+    paired: (identity: string, name: string) => { computers = [...computers, { identity, name, kind: 'offline' }] },
   }
 }
 
@@ -179,7 +185,7 @@ describe('EngineMousseConnection account computers', () => {
     let finish!: () => void
     const slowConnect = new Promise<void>((resolve) => { finish = resolve })
     const storage = memoryStorage()
-    const { plugin: p, order } = plugin({ slowConnect })
+    const { plugin: p, order } = plugin({ slowConnect, devices: [] })
     const conn = connection(p, storage)
     await conn.start()
     const connecting = conn.accounts.connect(DESK, 'Mac')
@@ -259,5 +265,77 @@ describe('signing out with a computer that is also paired', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('EngineMousseConnection reaching the account’s computers on its own', () => {
+  const WIN = '04ab'
+
+  it('reaches every computer of the account after start, not its phones, with no Connect', async () => {
+    const storage = memoryStorage()
+    const { plugin: p, order } = plugin()
+    const conn = connection(p, storage)
+    await conn.start()
+    await vi.waitFor(() => expect(conn.accounts.has(DESK)).toBe(true))
+    expect(order).toContain(`connect ${DESK}`)
+    expect(order).not.toContain('connect 04ff')
+    expect(loadAccountComputers(storage)).toEqual([{ identity: DESK, name: 'Mac' }])
+  })
+
+  it('reaches a computer that joins the account while the app runs', async () => {
+    const { plugin: p, order, accountChanged } = plugin({ devices: [] })
+    const conn = connection(p)
+    await conn.start()
+    accountChanged([{ identity: WIN, endpoint: 'w', kind: 'computer', platform: 'Windows x86_64' }])
+    await vi.waitFor(() => expect(conn.accounts.has(WIN)).toBe(true))
+    expect(order.filter((o) => o.startsWith('connect'))).toEqual([`connect ${WIN}`])
+  })
+
+  it('leaves a paired computer to its pairing', async () => {
+    const { plugin: p, order, paired, accountChanged } = plugin()
+    paired(DESK, 'Mac')
+    const conn = connection(p)
+    await conn.start()
+    accountChanged([
+      { identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' },
+      { identity: WIN, endpoint: 'w', kind: 'computer', platform: 'Windows x86_64' },
+    ])
+    await vi.waitFor(() => expect(conn.accounts.has(WIN)).toBe(true))
+    expect(order).not.toContain(`connect ${DESK}`)
+  })
+
+  it('does not reach again on its own a computer stopped by hand, also after a restart, until Connect', async () => {
+    const storage = memoryStorage()
+    const first = plugin()
+    const conn = connection(first.plugin, storage)
+    await conn.start()
+    await vi.waitFor(() => expect(conn.accounts.has(DESK)).toBe(true))
+    await conn.accounts.disconnect(DESK)
+    first.accountChanged([{ identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' }])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(conn.accounts.has(DESK)).toBe(false)
+
+    const second = plugin()
+    const again = connection(second.plugin, storage)
+    await again.start()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(second.order).not.toContain(`connect ${DESK}`)
+    await again.accounts.connect(DESK, 'Mac')
+    await again.accounts.disconnect(DESK)
+    await again.accounts.connect(DESK, 'Mac')
+    expect(again.accounts.has(DESK)).toBe(true)
+  })
+
+  it('reaches every computer again after signing out and in', async () => {
+    const storage = memoryStorage()
+    const first = plugin()
+    const conn = connection(first.plugin, storage)
+    await conn.start()
+    await vi.waitFor(() => expect(conn.accounts.has(DESK)).toBe(true))
+    await conn.accounts.disconnect(DESK)
+    await conn.accounts.connect(WIN, 'Windows PC')
+    first.unlinked()
+    first.accountChanged([{ identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' }])
+    await vi.waitFor(() => expect(conn.accounts.has(DESK)).toBe(true))
   })
 })

@@ -3,6 +3,7 @@
 // injected factory.
 import { forgetShareComputer } from '../ui/share/shareShortcuts'
 import type {
+  AccountDevice,
   EngineComputerStatus,
   EngineConnectionInfo,
   EnginePerfSpan,
@@ -15,10 +16,13 @@ import type {
 import { HeldThreads } from '../net/engine/heldThreads'
 import { plusErrorCode, pluginPlusApi, type PlusApi } from '../plus/plusApi'
 import {
+  accountComputerName,
   loadAccountComputers,
   loadAccountUrl,
+  loadStoppedAccountComputers,
   saveAccountComputers,
   saveAccountUrl,
+  saveStoppedAccountComputers,
   type AccountComputer,
   type AccountComputerStorage,
   type AccountComputersApi,
@@ -104,6 +108,11 @@ export class EngineMousseConnection implements MousseConnection {
   /** The account computers connected here, added to the engine again after each start. */
   private accountComputers: AccountComputer[]
   private readonly accountListeners = new Set<() => void>()
+  /** Account computers this phone stopped reaching: not connected again on their own (`joinAccountComputers`). */
+  private stoppedAccounts: Set<string>
+  /** A `joinAccountComputers` running, and whether another should follow it. */
+  private joining?: Promise<void>
+  private joinAgain = false
   /** Account calls still running, per identity (`inOrder`). */
   private readonly accountQueue = new Map<string, Promise<void>>()
 
@@ -118,6 +127,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.threads = deps.threadCache === null ? undefined : deps.threadCache ?? new ThreadCache(indexedDbThreadCacheBackend())
     this.accountStorage = deps.accountStorage
     this.accountComputers = loadAccountComputers(this.accountStorage)
+    this.stoppedAccounts = loadStoppedAccountComputers(this.accountStorage)
     this.accounts = this.accountApi()
     // Paint from the boot cache until the engine answers.
     for (const c of readBootCache(this.storage).computers) {
@@ -142,7 +152,10 @@ export class EngineMousseConnection implements MousseConnection {
       }))
       // A build without account trust has nothing to tell.
       await Promise.resolve()
-        .then(() => this.plugin.addListener('accountChanged', () => this.announceAccounts()))
+        .then(() => this.plugin.addListener('accountChanged', () => {
+          this.announceAccounts()
+          void this.joinAccountComputers()
+        }))
         .then((handle) => { if (handle) this.handles.push(handle) }, () => undefined)
       // Signed out: the engine stops reaching the account's computers, and they are forgotten here too.
       await Promise.resolve()
@@ -156,6 +169,8 @@ export class EngineMousseConnection implements MousseConnection {
       await this.readdAccountComputers()
       const listed = await this.plugin.listComputers()
       this.applyComputers(listed.revision, listed.computers, true)
+      // The account's computers this phone isn't reaching yet (one that joined the account while the app was closed).
+      void this.joinAccountComputers()
     })
     return this.started
   }
@@ -240,6 +255,8 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   private forgetAccountComputers(): void {
+    // A later sign-in reaches every computer of its account again.
+    this.setStopped(() => this.stoppedAccounts.clear())
     const gone = this.accountComputers
     if (!gone.length) return
     this.saveAccounts([])
@@ -264,6 +281,53 @@ export class EngineMousseConnection implements MousseConnection {
       this.applyComputers(listed.revision, listed.computers, true)
     } catch {
       /* The next change lists them again. */
+    }
+  }
+
+  private setStopped(change: () => unknown): void {
+    change()
+    saveStoppedAccountComputers(this.stoppedAccounts, this.accountStorage)
+  }
+
+  /**
+   * Reaches every computer of the Plus account this phone isn't reaching yet, as after Connect: signed in to the
+   * account, the phone reaches its computers with no pairing, and each computer asks its owner once (account trust
+   * design, P1). Without this the owner's Allow led nowhere: the phone dialled only a computer someone tapped Connect
+   * on. Paired computers, ones this phone stopped reaching and ones already reached are left alone. Runs one at a
+   * time; a change while it runs reads the list again after it.
+   */
+  private joinAccountComputers(): Promise<void> {
+    if (this.joining) {
+      this.joinAgain = true
+      return this.joining
+    }
+    this.joining = (async () => {
+      do {
+        this.joinAgain = false
+        await this.joinAccountComputersOnce()
+      } while (this.joinAgain)
+    })().finally(() => { this.joining = undefined })
+    return this.joining
+  }
+
+  private async joinAccountComputersOnce(): Promise<void> {
+    if (!this.plugin.accountDevices || !this.plugin.accountConnect) return
+    let devices: AccountDevice[]
+    try {
+      devices = await this.accounts.devices()
+    } catch {
+      return
+    }
+    for (const device of devices) {
+      const identity = device.identity.toLowerCase()
+      if (this.accounts.has(identity) || this.stoppedAccounts.has(identity)) continue
+      // Paired already: the engine reaches it through the pairing.
+      if (this.computers.has(identity)) continue
+      try {
+        await this.accounts.connect(identity, accountComputerName(device))
+      } catch {
+        /* Signed out meanwhile, or the engine refused it: Connect in Your computers still offers it. */
+      }
     }
   }
 
@@ -303,11 +367,14 @@ export class EngineMousseConnection implements MousseConnection {
           saveAccountUrl(url, this.accountStorage)
         }
         this.saveAccounts([...this.accountComputers.filter((c) => c.identity !== identity), { identity, name }])
+        this.setStopped(() => this.stoppedAccounts.delete(identity))
         this.announceAccounts()
       }),
       disconnect: (identity) => this.inOrder(identity, async () => {
         await need('accountDisconnect')({ identity })
         this.saveAccounts(this.accountComputers.filter((c) => c.identity !== identity))
+        // Stopped by hand (Cancel, Stop trying, Forget): it stays stopped until Connect.
+        this.setStopped(() => this.stoppedAccounts.add(identity))
         this.dropSession(identity)
         this.announceAccounts()
       }),

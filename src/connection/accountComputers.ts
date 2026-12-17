@@ -47,6 +47,31 @@ export function saveAccountComputers(list: readonly AccountComputer[], storage =
   }
 }
 
+/**
+ * The account computers this phone stopped reaching (Cancel, Stop trying, Forget): they are not connected again on
+ * their own, only by Connect. Signing out clears it.
+ */
+export const ACCOUNT_COMPUTERS_STOPPED_KEY = 'mousse.accountComputers.stopped'
+
+export function loadStoppedAccountComputers(storage = defaultStorage()): Set<string> {
+  try {
+    const raw = storage?.getItem(ACCOUNT_COMPUTERS_STOPPED_KEY)
+    const list: unknown = raw ? JSON.parse(raw) : []
+    return new Set(Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string' && /^[0-9a-f]+$/i.test(item)) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+export function saveStoppedAccountComputers(stopped: ReadonlySet<string>, storage = defaultStorage()): void {
+  try {
+    if (stopped.size) storage?.setItem(ACCOUNT_COMPUTERS_STOPPED_KEY, JSON.stringify([...stopped]))
+    else storage?.removeItem(ACCOUNT_COMPUTERS_STOPPED_KEY)
+  } catch {
+    /* As for the list: kept until the app stops. */
+  }
+}
+
 /** The Plus URL the saved account computers were connected through. */
 export const ACCOUNT_COMPUTERS_URL_KEY = 'mousse.accountComputers.url'
 
