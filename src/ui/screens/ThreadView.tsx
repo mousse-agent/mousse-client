@@ -10,7 +10,6 @@ import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
 import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
-import { MORE_ABOVE_ATTRIBUTE } from '../lib/overscroll'
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { planApprovalText } from '../timeline/context'
@@ -446,7 +445,6 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
           role="log"
           aria-live="polite"
           aria-busy={thread.active || undefined}
-          {...{ [MORE_ABOVE_ATTRIBUTE]: earlierLoadable || thread.loadingEarlier ? '' : undefined }}
         >
           {thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
           {thread.loadingEarlier && <div className="m-loading"><Spinner label="Loading earlier messages" /></div>}

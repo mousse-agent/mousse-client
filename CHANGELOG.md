@@ -7,7 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Applets start by themselves just before you scroll to them, with no Run button to tap.
-- Flinging up a long thread no longer jumps back or bounces while older messages load.
+- Flinging up a long thread no longer jumps back as older messages load, and the end of a fling stretches softly.
 - Your Mousse ID email is scrambled and blurred until you tap its eye, and hides again when you leave.
 - A message to a bot no longer stays on Sending… when the computer is slow to answer.
 - A message you send in a thread shows at once, with Thinking under it, not under the reply before.

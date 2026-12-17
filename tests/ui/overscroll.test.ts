@@ -153,27 +153,11 @@ describe('the stretch on Android', () => {
     expect(pulse.frames).toHaveLength(3)
     expect(Number(/scaleY\(([\d.]+)\)/.exec(String(pulse.frames[1]!.transform))![1])).toBeGreaterThan(1)
     expect(pulse.frames[0]!.transformOrigin).toBe('50% 2000px')
-  })
-
-  it('neither stretches nor pulses at a top with older messages still to come', () => {
-    attach()
-    const { box, child, row, scrollTo } = list(0)
-    child.setAttribute('data-more-above', '')
-    drag(row, [100, 100], [100, 300])
-    expect(scaleOf(child)).toBe(1)
-    touch('touchend', row, 100, 300, true)
-    // A fling down the list that reaches its top.
-    scrollTo(800)
-    touch('touchstart', row, 100, 200)
-    for (const y of [240, 280, 320, 360, 400]) touch('touchmove', row, 100, y)
-    touch('touchend', row, 100, 400, true)
-    scrollTo(0)
-    box.dispatchEvent(new Event('scroll'))
-    expect(played).toHaveLength(0)
-    // Once nothing more is coming, the top is an end again.
-    child.removeAttribute('data-more-above')
-    drag(row, [100, 100], [100, 300])
-    expect(scaleOf(child)).toBeGreaterThan(1)
+    // It gives rather than snaps: it eases out to its most a third of the way in, then settles back.
+    expect(pulse.ms).toBeGreaterThanOrEqual(400)
+    expect(pulse.frames[1]!.offset).toBeGreaterThanOrEqual(0.3)
+    expect(pulse.frames[0]!.easing).toBeTruthy()
+    expect(pulse.frames[1]!.easing).toBeTruthy()
   })
 
   it('leaves sideways swipes, picked text, inner scrollers and content that fits alone', () => {
