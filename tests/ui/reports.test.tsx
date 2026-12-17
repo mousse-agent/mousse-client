@@ -155,8 +155,10 @@ describe('an error’s Report', () => {
     expect((details as HTMLTextAreaElement).value).toContain('529 Overloaded at ~/app.')
     expect((details as HTMLTextAreaElement).value).toContain('- Reference: `ab-12`')
     expect((details as HTMLTextAreaElement).value).not.toContain('alex')
+    // The draft it opens with is already clean: one press sends it.
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
     expect(await screen.findByText(/Reported ·/)).toBeInTheDocument()
+    expect(screen.queryByText(/Some details were taken out/)).toBeNull()
   })
 })
 

@@ -122,8 +122,8 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
   }
   const names = [...(context.names ?? [])].filter((name) => name.text.trim().length >= 3 && !APP_WORDS.has(name.text.trim().toLowerCase()))
     .sort((a, b) => b.text.length - a.text.length)
-  for (const name of names) out = out.replace(wholeName(name.text.trim()), name.as)
-  out = out
+  const withoutNames = (text: string) => names.reduce((next, name) => next.replace(wholeName(name.text.trim()), name.as), text)
+  out = withoutNames(out)
     .replace(/content:\/\/[^\s"'`)]+/gi, '[file]')
     .replace(/(?:file:\/\/)?\/(?:storage\/emulated\/\d+|sdcard|storage\/[0-9A-F]{4}-[0-9A-F]{4})(?:\/[^\s"'`):]*)?/gi, '[file]')
     .replace(/[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/\s"'`:]+/gi, '~')
@@ -133,7 +133,9 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[ip]')
     .replace(IPV6, '[ip]')
     .replace(/\b[0-9a-f]{32,}\b/gi, '[id]')
-  return out
+  // Names again: a home folder shortened above (`/Users/alex/code/app` to `~/code/app`) can now read as a project's
+  // path. Cleaning once is then final, so a draft sent as shown is never changed again on the way out.
+  return withoutNames(out)
 }
 
 /** A stack with paths shortened to the app's own files and nothing of the person's. */

@@ -73,6 +73,13 @@ describe('cleaning a report', () => {
     expect(out).toBe('[computer] ([computer]) dropped at [address] over [address] while [thread] ran in [project]; [address] too')
   })
 
+  it('is final after one pass when a shortened home folder is a project’s path', () => {
+    const projects: CleanContext = { names: [{ text: '~/code/app', as: '[folder]' }] }
+    const once = cleanReportText('Couldn’t start the agent in /Users/alex/code/app.', projects)
+    expect(once).toBe('Couldn’t start the agent in [folder].')
+    expect(cleanReportText(once, projects)).toBe(once)
+  })
+
   it('keeps the app’s own words even when a project has that name', () => {
     expect(cleanReportText('Couldn’t reach Mousse from mousse-client', { names: [{ text: 'mousse', as: '[project]' }, { text: 'mousse-client', as: '[project]' }] }))
       .toBe('Couldn’t reach Mousse from mousse-client')

@@ -86,7 +86,8 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const send = async () => {
     if (phase.at !== 'editing' || !title.trim()) return
     const { draft, context } = phase
-    // What the person typed is cleaned too. When that changes anything, they see it before it can go.
+    // What the person typed is cleaned too. When that changes anything, they see it before it can go. (The draft the
+    // sheet opened with is already clean, so this only ever stops what was typed.)
     const cleanTitle = cleanReportText(title, context.clean)
     const cleanBody = cleanReportText(body, context.clean)
     if (cleanTitle !== title || cleanBody !== body) {
@@ -160,7 +161,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
             This is exactly what goes to GitHub as a public issue, with the app version and system ({__APP_VERSION__}, {platformName()}). Names,
             addresses, paths and keys are taken out.
           </p>
-          {cleaned && <Notice tone="info">Some details were taken out of what you typed. Check the draft and send again.</Notice>}
+          {cleaned && <Notice tone="info">Some details were taken out. Check the draft and send again.</Notice>}
           {failure && <Notice>{failure}</Notice>}
           <label className="m-field__control" htmlFor={titleId}>
             <span className="m-field__label">Title</span>
