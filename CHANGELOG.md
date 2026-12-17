@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
+- Settings › Devices lists your account's computers this phone isn't connected to, with Connect.
 - Applets start by themselves just before you scroll to them, with no Run button to tap.
 - Flinging up a long thread no longer jumps back as older messages load, and the end of a fling stretches softly.
 - Your Mousse ID email is scrambled and blurred until you tap its eye, and hides again when you leave.
@@ -15,6 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A reply's quote is one short line above your words. Tap it to go to that message, or see "Original not found".
 - The Browser screen keeps the page still while you tap and type, types each letter once, and shows icons, not words.
 - Restart on a full-screen applet runs it again instead of stopping it with an error.
+- Connection settings show your own relay's address. Mousse's relays still only say Mousse relay.
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.

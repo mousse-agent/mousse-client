@@ -22,6 +22,28 @@ describe('relay names', () => {
     expect(reachText({ kind: 'tunnel', host: 'studio.example.net', last: false })).toBe('studio.example.net')
   })
 
+  it('shows the owner\u2019s own relay by its address, and never a relay without the mark', () => {
+    expect(reachText({ kind: 'relay', host: '198.51.100.7:8443', last: true, own: true })).toBe('198.51.100.7:8443')
+    // A hosted relay addressed by IP looks like anyone's relay: without the mark it stays hidden.
+    expect(reachText(relay('203.0.113.5:443'))).toBe('Address hidden')
+    expect(reachText({ kind: 'relay', host: '203.0.113.5:443', last: false, own: false })).toBe('Address hidden')
+    // A hosted name stays Mousse relay even if marked.
+    expect(reachText({ kind: 'relay', host: 'relay-eu1.mousse.work:443', last: false, own: true })).toBe('Mousse relay')
+  })
+
+  it('keeps the owner\u2019s relay address in text, and still takes out every other relay address', () => {
+    const reaches: EngineReach[] = [
+      { kind: 'relay', host: '198.51.100.7:8443', last: true, own: true },
+      relay('203.0.113.5:443'),
+      { kind: 'relay', host: 'relay-eu1.mousse.work:443', last: false, own: true },
+    ]
+    expect(withoutRelayAddresses('own 198.51.100.7:8443, hosted 203.0.113.5:443 and relay-eu1.mousse.work:443', reaches))
+      .toBe('own 198.51.100.7:8443, hosted relay and Mousse relay')
+    // A relay without the mark on the same host hides it, whatever the port.
+    const shared: EngineReach[] = [{ kind: 'relay', host: '198.51.100.7:8443', last: false, own: true }, relay('198.51.100.7:443')]
+    expect(withoutRelayAddresses('198.51.100.7:8443 and 198.51.100.7:443', shared)).toBe('relay and relay')
+  })
+
   it('takes every form of a relay address out of text, and leaves other addresses alone', () => {
     const reaches = [relay('203.0.113.5:443'), relay('[2001:db8::5]:8443'), relay('relay-eu1.mousse.work:443'), { kind: 'network' as const, host: '192.168.1.20:47100', last: true }]
     const text = [

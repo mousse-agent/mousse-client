@@ -31,14 +31,22 @@ function rowDetail(device: AccountDevice, state: AccountConnectState | undefined
   return [platform, where].filter(Boolean).join(' · ')
 }
 
-/** Follows the account's computers and their states, read again whenever the engine says something changed. */
-function useAccountComputers(accounts: AccountComputersApi) {
+/**
+ * Follows the account's computers and their states, read again whenever the engine says something changed. Without
+ * `accounts` (not signed in to Mousse ID) there are none to follow.
+ */
+export function useAccountComputers(accounts: AccountComputersApi | undefined) {
   const [devices, setDevices] = useState<AccountDevice[]>()
   const [error, setError] = useState<string>()
   const [, setTick] = useState(0)
   const read = useRef(0)
   const load = useCallback(async () => {
     const mine = ++read.current
+    if (!accounts) {
+      setDevices(undefined)
+      setError(undefined)
+      return
+    }
     try {
       const next = await accounts.devices()
       if (mine !== read.current) return
@@ -50,6 +58,7 @@ function useAccountComputers(accounts: AccountComputersApi) {
   }, [accounts])
   useEffect(() => {
     void load()
+    if (!accounts) return
     return accounts.onChange(() => {
       setTick((n) => n + 1)
       void load()

@@ -212,6 +212,7 @@ private fun MobileReach.toJson() = JSONObject()
     .put("kind", kind)
     .put("host", host)
     .put("last", last)
+    .put("own", own)
 
 private fun ParsedPairingInput.toJson() = JSONObject()
     .put("kind", kind)
