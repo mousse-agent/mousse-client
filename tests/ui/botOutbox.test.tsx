@@ -1,6 +1,8 @@
 // A bot chat and the computer's outbox (docs/connection.md): messages still waiting show in the outbox's order with
 // their files' names, and one that failed while the chat was closed comes back to the composer with why.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
@@ -161,6 +163,62 @@ describe('a send that fails through the outbox', () => {
     fireEvent.click(within(document.querySelector('.bot-failed-send') as HTMLElement).getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(delivered).toEqual([{ text: 'With the plan', key: 'k1', replyTo: 'm1', files: ['plan.pdf'] }]))
     expect(outbox.items()).toEqual([])
+  })
+})
+
+describe('what a message on its way shows', () => {
+  const sendText = async (text: string) => {
+    const input = await screen.findByPlaceholderText('Message Pip')
+    fireEvent.change(input, { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  }
+
+  it('shows its time with a small clock beside it, never "Sending…", and the clock goes once it is sent', async () => {
+    let answer: (message: BotChatMessage) => void = () => undefined
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    const bots = stubBots()
+    bots.send = (botId, text, replyTo, key) => outbox.enqueue('bot.send', key!, { botId, text }, (id) => new Promise<BotChatMessage>((resolve) => {
+      answer = resolve
+      void id
+    }))
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live />)
+    await screen.findByText('Hello there')
+    await sendText('Book the table')
+    const row = await waitFor(() => document.querySelector<HTMLElement>('[data-message-id^="pending:"]')!)
+    const key = row.getAttribute('data-message-id')!.slice('pending:'.length)
+    const clock = await screen.findByRole('img', { name: 'Sending' })
+    expect(clock).toHaveAttribute('width', '10')
+    expect(clock.closest('.bot-group-time')?.querySelector('time')).toBeTruthy()
+    expect(screen.queryByText('Sending…')).toBeNull()
+    expect(screen.queryByText('Waiting to send…')).toBeNull()
+    await act(async () => answer({ seq: 2, id: 'sent-1', at: '2026-11-12T10:05:00.000Z', author: 'owner', kind: 'text', text: 'Book the table', chips: [], clientRequestId: key } as BotChatMessage))
+    await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
+    expect(screen.queryByRole('img', { name: 'Sending' })).toBeNull()
+  })
+
+  it('shows the same clock while it waits for the link, named for screen readers', async () => {
+    const outbox = new Outbox({ whenOpen: () => new Promise(() => undefined) })
+    void outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'first' }, async () => undefined)
+    render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} live={false} />)
+    expect(await screen.findByRole('img', { name: 'Waiting to send' })).toBeInTheDocument()
+    expect(screen.queryByText('Waiting to send…')).toBeNull()
+  })
+
+  it('keeps the bubble at full strength while it is on its way', () => {
+    const css = readFileSync(resolve(__dirname, '../../src/ui/bots/bots.css'), 'utf8')
+    expect(css).not.toMatch(/\.bot-you\.is-pending\s*\{[^}]*opacity/)
+  })
+
+  it('says "Not sent · Retry · Delete" when it could not get through, and why only for a refusal', async () => {
+    const down = new Outbox({ whenOpen: () => Promise.reject(new LinkDownError('Couldn’t reach Studio.')) })
+    await down.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'Book the table' }, async () => undefined).catch(() => undefined)
+    const view = render(<BotChat bot={bot} bots={stubBots()} outbox={down} />)
+    await waitFor(() => expect(document.querySelector('.bot-failed-send')).toHaveTextContent(/^Not sent · Retry · Delete$/))
+    view.unmount()
+    const open = new Outbox({ whenOpen: () => Promise.resolve() })
+    await open.enqueue('bot.send', 'k2', { botId: 'bot-1', text: 'Book the table' }, async () => { throw new Error('This bot is moving to another computer.') }).catch(() => undefined)
+    render(<BotChat bot={bot} bots={stubBots()} outbox={open} />)
+    await waitFor(() => expect(document.querySelector('.bot-failed-send')).toHaveTextContent(/^Not sent: This bot is moving to another computer · Retry · Delete$/))
   })
 })
 
