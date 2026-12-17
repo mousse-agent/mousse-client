@@ -4,19 +4,20 @@ import { Reports, type ReportListStorage, type ReportTokenStorage } from '../../
 import { createFakeReportsServer, type FakeReportsOptions } from '../../src/ui/dev/fakePlus'
 import { reportError, resetReports } from '../../src/ui/reports/reportStore'
 import { ReportOutcome, retryText } from '../../src/ui/reports/ReportSheet'
+import { readReportContext } from '../../src/ui/reports/reportContext'
 import { Timeline } from '../../src/ui/timeline/Timeline'
-import type { ChatItem } from '../../src/connection/types'
+import type { ChatItem, Computer, MousseConnection } from '../../src/connection/types'
 import { installMatchMedia, renderApp } from './helpers'
 
 function setup(options: FakeReportsOptions = {}) {
   const server = createFakeReportsServer(options)
   let text: string | null = null
-  const tokens = new Map<number, string>()
+  const tokens = new Map<string, string>()
   const list: ReportListStorage = { read: async () => text, write: async (next) => { text = next } }
   const tokenStorage: ReportTokenStorage = {
-    get: async (number) => tokens.get(number) ?? null,
-    set: async (number, token) => { tokens.set(number, token) },
-    remove: async (number) => { tokens.delete(number) },
+    get: async (id) => tokens.get(id) ?? null,
+    set: async (id, token) => { tokens.set(id, token) },
+    remove: async (id) => { tokens.delete(id) },
   }
   const reports = new Reports({ http: server.http, plusUrl: () => 'https://api.mousse.work', list, tokens: tokenStorage, appVersion: '0.5.0', platform: 'android' })
   return { server, reports, tokens }
@@ -125,7 +126,7 @@ describe('reporting a problem', () => {
     const url = new URL(opened.mock.calls[0][0] as string)
     expect(`${url.origin}${url.pathname}`).toBe('https://github.com/mousse-agent/mousse-client/issues/new')
     expect(url.searchParams.get('title')).toBe('Voice stops')
-    expect(url.searchParams.get('body')).toMatch(/^It stops after a minute\.\n\n<!-- mousse-sig-[0-9a-f]{12} -->$/)
+    expect(url.searchParams.get('body')).toMatch(/^It stops after a minute\.\n\n<!-- mousse-note-[0-9a-f]{16} -->$/)
     // Back keeps the draft for another try.
     fireEvent.click(within(done).getByRole('button', { name: 'Back' }))
     expect(await within(screen.getByRole('dialog', { name: 'Report a problem' })).findByLabelText('Title')).toHaveValue('Voice stops')
@@ -160,12 +161,68 @@ describe('an error’s Report', () => {
     expect(await screen.findByText(/Reported ·/)).toBeInTheDocument()
     expect(screen.queryByText(/Some details were taken out/)).toBeNull()
   })
+
+  it('sends a screen’s iOS stack in one press, its frames kept', async () => {
+    const { server, reports } = setup()
+    renderApp({ signedIn: true, routes: SETTINGS, reports })
+    await screen.findByRole('heading', { level: 2, name: 'Error reports' })
+    act(() => reportError({
+      title: 'Something went wrong',
+      message: 'undefined is not an object',
+      stack: 'render@capacitor://localhost/assets/index-AbC123.js:12:3\n@capacitor://localhost/assets/vendor-Xy9.js:40:7',
+      surface: 'screen',
+    }))
+    const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
+    const details = await within(sheet).findByLabelText('Details')
+    expect((details as HTMLTextAreaElement).value).toContain('render (index-AbC123.js:12:3)\nvendor-Xy9.js:40:7')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    expect(await screen.findByText(/Reported ·/)).toBeInTheDocument()
+    expect(server.requests[0].body.body).toContain('render (index-AbC123.js:12:3)')
+    expect(server.requests[0].body.body).not.toContain('[email]')
+  })
+
+  it('cleans the computers’ names out of a draft that opened before the computer list came', async () => {
+    const { reports } = setup()
+    renderApp({ signedIn: true, routes: SETTINGS, reports, latencyMs: 150 })
+    act(() => reportError({ title: 'Couldn’t reach Studio Mac', message: 'Studio Mac didn’t answer.', surface: 'thread' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
+    const title = await within(sheet).findByLabelText('Title')
+    await waitFor(() => expect(title).toHaveValue('Couldn’t reach [computer]'))
+    expect((within(sheet).getByLabelText('Details') as HTMLTextAreaElement).value).toContain('[computer] didn’t answer.')
+  })
+})
+
+describe('what a report knows to clean', () => {
+  const computers: Computer[] = [{ nodeId: 'node-studio', name: 'Studio Mac', kind: 'computer', online: true, enrolled: true }]
+
+  it('goes on without the addresses when the computers take too long, so the draft is never stuck', async () => {
+    const never = () => new Promise<never>(() => undefined)
+    const connection = { speedDemo: { connectionInfo: never, reaches: never } } as unknown as MousseConnection
+    const context = await readReportContext({ connection, computers, lastCrash: async () => null, userAgent: 'Mozilla/5.0 (Linux; Android 15; wv) Chrome/131.0' }, 30)
+    expect(context.clean.names).toContainEqual({ text: 'Studio Mac', as: '[computer]' })
+    expect(context.clean.addresses).toEqual([])
+    expect(context.diagnostics).toMatchObject({ os: 'Android 15', runtime: 'WebView 131', connections: [] })
+  })
+
+  it('goes on with nothing to clean when the computers’ stores can’t be read', async () => {
+    const connection = {} as MousseConnection
+    const store = () => { throw new Error('closed') }
+    const context = await readReportContext({ connection, computers, store, lastCrash: async () => null, userAgent: '' }, 30)
+    expect(context.clean).toEqual({ names: [], addresses: [] })
+    expect(context.diagnostics.connections).toEqual([])
+  })
 })
 
 describe('your reports', () => {
   async function fileOne(reports: Reports) {
     await reports.file({ title: 'Voice stops', body: 'It stops.\n\n<!-- mousse-sig-0123456789ab -->', signature: 'mousse-sig-0123456789ab' })
   }
+
+  it('says so when a report went but couldn’t be added to Your reports', () => {
+    render(<ReportOutcome outcome={{ status: 'filed', number: 412, url: 'https://github.com/mousse-agent/mousse-client/issues/412', unlisted: true }} />)
+    expect(screen.getByRole('status')).toHaveTextContent('Reported · #412')
+    expect(screen.getByRole('status')).toHaveTextContent('It couldn’t be added to Your reports on this phone, so it can’t be revoked from here.')
+  })
 
   it('lists the reports filed here, and Revoke takes one back after asking (200)', async () => {
     const { server, reports, tokens } = setup()
@@ -187,6 +244,7 @@ describe('your reports', () => {
   it.each([
     ['forbidden' as const, 'Mousse didn’t accept this phone’s key for #412, so the report stays as it is.'],
     ['missing' as const, 'Mousse doesn’t know #412 any more, so there is nothing to revoke from here.'],
+    ['limited' as const, 'Too many revokes from this network. Try again in a few minutes. You can try again in 5 minutes.'],
   ])('says so calmly and keeps the report when Revoke is %s', async (revoke, message) => {
     const { server, reports } = setup()
     await fileOne(reports)
@@ -202,6 +260,23 @@ describe('your reports', () => {
     expect(screen.getByRole('list', { name: 'Your reports' })).toHaveTextContent('Voice stops')
     expect(document.body.innerHTML).not.toContain(server.issues.get(412)!.revokeToken)
     expect(JSON.stringify(logged)).not.toContain(server.issues.get(412)!.revokeToken)
+  })
+
+  it('lets a report Mousse doesn’t know be removed from the list (404)', async () => {
+    const { server, reports, tokens } = setup()
+    await fileOne(reports)
+    server.set({ revoke: 'missing' })
+    renderApp({ signedIn: true, routes: [...SETTINGS, { name: 'reports' }], reports })
+    const list = await screen.findByRole('list', { name: 'Your reports' })
+    fireEvent.click(within(list).getByRole('button', { name: 'Revoke #412' }))
+    const confirm = await screen.findByRole('dialog', { name: 'Revoke this report?' })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Revoke' }))
+    fireEvent.click(await within(confirm).findByRole('button', { name: 'Remove from list' }))
+    expect(await screen.findByText('#412 removed from Your reports.')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByText('No reports yet.')).toBeInTheDocument())
+    expect(tokens.size).toBe(0)
+    // Removing sent nothing more: the revoke was the last call.
+    expect(server.requests.at(-1)!.body.action).toBe('revoke')
   })
 })
 

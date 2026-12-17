@@ -4,8 +4,12 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { REPORT_REPOSITORY, type ReportDraft } from './draft'
 
-/** How long one call may take before the phone says Mousse can't be reached. */
-export const REPORTS_TIMEOUT_MS = 20_000
+/**
+ * How long one call may take before the phone says Mousse can't be reached. Longer than Plus's worst case (30 s for a
+ * request, then up to 2 s to store what GitHub did and 5 s to take back an issue it couldn't store): a slow filing
+ * that went is never given up on, which would lose its revoke token and offer GitHub's page for a second copy.
+ */
+export const REPORTS_TIMEOUT_MS = 40_000
 
 export interface ReportsHttpRequest {
   url: string
@@ -25,7 +29,7 @@ export type ReportsHttp = (request: ReportsHttpRequest) => Promise<ReportsHttpRe
 
 /**
  * The app's: on a phone the native HTTP client (no browser CORS between the app's page and Plus), in a browser fetch.
- * Neither logs the request or the answer (capacitor.config.ts turns bridge logging off).
+ * Neither logs the request or the answer (capacitor.config.ts turns bridge logging off on every platform).
  */
 export const nativeReportsHttp: ReportsHttp = async ({ url, body, timeoutMs }) => {
   if (Capacitor.isNativePlatform()) {
@@ -69,6 +73,8 @@ export type RevokeAnswer =
   | { status: 'forbidden' }
   /** Plus does not know the report (404). */
   | { status: 'not_found' }
+  /** Too many revokes from here (429). `retryAfter` in seconds, when Plus said. */
+  | { status: 'limited'; message?: string; retryAfter?: number }
   | { status: 'unavailable'; message?: string }
   | { status: 'unreachable' }
 
@@ -139,6 +145,11 @@ export async function revokeReport(http: ReportsHttp, plusUrl: string, number: n
   if (response.status === 200) return { status: 'revoked' }
   if (response.status === 403) return { status: 'forbidden' }
   if (response.status === 404) return { status: 'not_found' }
+  if (response.status === 429) {
+    const message = messageOf(response.data)
+    const retryAfter = retryAfterOf(response)
+    return { status: 'limited', ...(message ? { message } : {}), ...(retryAfter !== undefined ? { retryAfter } : {}) }
+  }
   const message = response.status === 503 ? messageOf(response.data) : undefined
   return { status: 'unavailable', ...(message ? { message } : {}) }
 }

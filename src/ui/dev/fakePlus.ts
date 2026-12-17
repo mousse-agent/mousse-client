@@ -11,6 +11,7 @@
 //   &reports=unavailable       Plus can't file reports now (503)
 //   &reports=offline           nothing answers
 //   &revoke=forbidden          Revoke is refused (403); &revoke=missing: Plus doesn't know the report (404)
+//   &revoke=limited            too many revokes: 429 with a message and a retryAfter
 //   &reportsMs=1200            each call takes that long
 import type { PlusChangedEvent, PlusLinkStart, PlusReturnEvent, PlusStatus } from '../../net/engine/contract'
 import type { PlusApi } from '../../plus/plusApi'
@@ -165,7 +166,7 @@ export function fakePlusFromQuery(search: string): FakePlus | undefined {
 }
 
 export type FakeFileAnswer = 'filed' | 'existing' | 'limited' | 'unavailable' | 'offline'
-export type FakeRevokeAnswer = 'revoked' | 'forbidden' | 'missing'
+export type FakeRevokeAnswer = 'revoked' | 'forbidden' | 'missing' | 'limited'
 
 export interface FakeReportsOptions {
   file?: FakeFileAnswer
@@ -182,8 +183,17 @@ export interface FakeReportIssue {
   number: number
   title: string
   body: string
+  /** The token of the filing that made this entry. */
   revokeToken: string
   open: boolean
+}
+
+/** One filing as Plus keeps it: its issue, whether it opened it or added a +1, and its token. */
+export interface FakeReportFiling {
+  number: number
+  kind: 'filed' | 'existing'
+  revokeToken: string
+  revoked: boolean
 }
 
 export interface FakeReportsServer {
@@ -191,6 +201,8 @@ export interface FakeReportsServer {
   /** Every call, as the phone sent it. */
   readonly requests: ReportsHttpRequest[]
   readonly issues: Map<number, FakeReportIssue>
+  /** Every filing, in order, each with its own token. */
+  readonly filings: FakeReportFiling[]
   /** Change how the next calls answer. */
   set(options: Partial<Pick<FakeReportsOptions, 'file' | 'revoke'>>): void
 }
@@ -205,6 +217,7 @@ export function createFakeReportsServer(options: FakeReportsOptions = {}): FakeR
   const existingNumber = options.existingNumber ?? 377
   const requests: ReportsHttpRequest[] = []
   const issues = new Map<number, FakeReportIssue>()
+  const filings: FakeReportFiling[] = []
   const token = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('')
   const wait = () => new Promise<void>((resolve) => setTimeout(resolve, options.latencyMs ?? 0))
   const http: ReportsHttp = async (request) => {
@@ -218,15 +231,22 @@ export function createFakeReportsServer(options: FakeReportsOptions = {}): FakeR
       if (file === 'limited') return { status: 429, data: { status: 'limited', message: 'Too many reports from this network. Try again in a few minutes.', retryAfter: 600 } }
       if (file === 'unavailable') return { status: 503, data: { status: 'unavailable', message: 'Reports are paused for maintenance.' } }
       const number = file === 'existing' ? existingNumber : next++
-      const issue: FakeReportIssue = { number, title: body.title, body: body.body, revokeToken: token(), open: true }
-      issues.set(number, issue)
-      return { status: 200, data: { status: file, number, url: `https://github.com/${REPORT_REPOSITORY}/issues/${number}`, revokeToken: issue.revokeToken } }
+      const filing: FakeReportFiling = { number, kind: file, revokeToken: token(), revoked: false }
+      filings.push(filing)
+      if (!issues.has(number)) issues.set(number, { number, title: body.title, body: body.body, revokeToken: filing.revokeToken, open: true })
+      return { status: 200, data: { status: file, number, url: `https://github.com/${REPORT_REPOSITORY}/issues/${number}`, revokeToken: filing.revokeToken } }
     }
     if (body.action === 'revoke') {
-      const issue = typeof body.number === 'number' ? issues.get(body.number) : undefined
-      if (revoke === 'missing' || !issue || !issue.open) return { status: 404, data: { status: 'not_found' } }
-      if (revoke === 'forbidden' || body.revokeToken !== issue.revokeToken) return { status: 403, data: { status: 'forbidden' } }
-      issue.open = false
+      if (revoke === 'limited') return { status: 429, data: { status: 'limited', message: 'Too many revokes from this network. Try again in a few minutes.', retryAfter: 300 } }
+      const ofIssue = filings.filter((filing) => filing.number === body.number)
+      if (revoke === 'missing' || ofIssue.length === 0) return { status: 404, data: { status: 'not_found' } }
+      const filing = ofIssue.find((other) => other.revokeToken === body.revokeToken)
+      if (revoke === 'forbidden' || !filing) return { status: 403, data: { status: 'forbidden' } }
+      filing.revoked = true
+      // As Plus: the filer's withdrawal closes the issue (not planned) once no +1 from others is live; a +1's only
+      // takes the +1 back.
+      const issue = issues.get(filing.number)
+      if (issue && ofIssue.every((other) => other.revoked || other.kind === 'filed') && ofIssue.some((other) => other.kind === 'filed' && other.revoked)) issue.open = false
       return { status: 200, data: { status: 'revoked' } }
     }
     return { status: 400, data: { status: 'bad_request' } }
@@ -235,6 +255,7 @@ export function createFakeReportsServer(options: FakeReportsOptions = {}): FakeR
     http,
     requests,
     issues,
+    filings,
     set(change) {
       if (change.file) file = change.file
       if (change.revoke) revoke = change.revoke
@@ -243,7 +264,7 @@ export function createFakeReportsServer(options: FakeReportsOptions = {}): FakeR
 }
 
 const FILE_ANSWERS: readonly FakeFileAnswer[] = ['filed', 'existing', 'limited', 'unavailable', 'offline']
-const REVOKE_ANSWERS: readonly FakeRevokeAnswer[] = ['revoked', 'forbidden', 'missing']
+const REVOKE_ANSWERS: readonly FakeRevokeAnswer[] = ['revoked', 'forbidden', 'missing', 'limited']
 
 /** The demo's fake report service, from the page's query. */
 export function fakeReportsFromQuery(search: string): FakeReportsServer {

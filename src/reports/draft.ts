@@ -74,6 +74,18 @@ export interface CleanContext {
 
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/** `text` cut to at most `max` UTF-16 units without splitting a character such as an emoji in two. */
+export function cutText(text: string, max: number): string {
+  if (text.length <= max) return text
+  const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) ? max - 1 : max
+  return text.slice(0, end)
+}
+
+/** A half of a character left alone (from text cut elsewhere) as U+FFFD, so the text can go in a URL. */
+function wellFormed(text: string): string {
+  return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
+}
+
 /** A whole name: not inside a longer word, nor a placeholder already put in (`[computer]`), so cleaning twice changes nothing. */
 function wholeName(text: string): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{N}_\\[])${escapeRegExp(text)}(?![\\p{L}\\p{N}_\\]])`, 'giu')
@@ -125,7 +137,11 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
   const withoutNames = (text: string) => names.reduce((next, name) => next.replace(wholeName(name.text.trim()), name.as), text)
   out = withoutNames(out)
     .replace(/content:\/\/[^\s"'`)]+/gi, '[file]')
+    // The app's own files through its web view (`https://localhost/_capacitor_file_/data/user/0/…`).
+    .replace(/(?:https?|capacitor):\/\/localhost(?::\d+)?\/_capacitor_(?:file|content)_[^\s"'`):]*/gi, '[file]')
     .replace(/(?:file:\/\/)?\/(?:storage\/emulated\/\d+|sdcard|storage\/[0-9A-F]{4}-[0-9A-F]{4})(?:\/[^\s"'`):]*)?/gi, '[file]')
+    // The app's private folders: Android's `/data/user/0/…` and `/data/data/…`, iOS's `/var/mobile/…` and its bundle.
+    .replace(/(?:file:\/\/|(?<![\w.~/-]))\/(?:data\/(?:user(?:_de)?\/\d+|data)|(?:private\/)?var\/(?:mobile|containers))(?:\/[^\s"'`):]*)?/gi, '[file]')
     .replace(/[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/\s"'`:]+/gi, '~')
     .replace(/\/(?:Users|home)\/[^/\s"'`:]+/g, '~')
     .replace(/\/root(?=\/|\b)/g, '~')
@@ -138,16 +154,24 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
   return withoutNames(out)
 }
 
-/** A stack with paths shortened to the app's own files and nothing of the person's. */
+/** A Safari or Firefox frame, `fn@where:12:3` (or `@where`, `fn@[native code]`). */
+const AT_FRAME = /^(\s*)([^@()]*?)@(\S+?(?::\d+){1,2}|\[native code\])\s*$/
+
+/**
+ * A stack with paths shortened to the app's own files and nothing of the person's. A Safari frame is written as
+ * Chrome's are, `fn (index-abc.js:12:3)`: kept as `fn@index-abc.js:12:3` it would read as an email and be taken out.
+ * The result is cleaned once more, so cleaning it again changes nothing.
+ */
 export function cleanStack(stack: string, context: CleanContext = {}): string {
-  return cleanReportText(stack, context)
+  const lines = cleanReportText(stack, context)
     .split('\n')
     .slice(0, 14)
     .map((line) => line
       // Keep the file name inside the app bundle: `https://localhost/assets/index-abc.js:12:3` → `index-abc.js:12:3`.
       .replace(/(?:file:\/\/\/?|capacitor:\/\/[^/]*\/|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\/)?(?:[^\s()@]*[\\/])?([^\\/\s()@]+\.(?:m?js|tsx?|cjs))/g, '$1')
+      .replace(AT_FRAME, (_all, indent: string, fn: string, where: string) => fn.trim() ? `${indent}${fn.trim()} (${where})` : `${indent}${where}`)
       .trimEnd())
-    .join('\n')
+  return cleanReportText(lines.join('\n'), context)
 }
 
 /** The template of a message: numbers, ids, quoted names and paths taken out, so one problem reads the same each time. */
@@ -195,9 +219,19 @@ export function reportSignature(source: Pick<ReportSource, 'code' | 'stack' | 'm
   return `mousse-sig-${hash64(basis).slice(0, 12)}`
 }
 
-/** Whether `text` is a signature as the phone makes them. */
+/** Whether `text` is an error's signature as the phone makes them: the same problem gives the same one. */
 export function isSignature(text: string): boolean {
   return /^mousse-sig-[0-9a-f]{12}$/.test(text)
+}
+
+/**
+ * The signature of a report the person wrote (Settings › Report a problem): its title, body and a random value, so it
+ * never matches another report. Two people who both title theirs "App crashes" each get their own issue, with their
+ * own words, and the phone's once-a-day check (for errors) leaves it alone.
+ */
+export function writtenSignature(title: string, body: string): string {
+  const random = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `mousse-note-${hash64(`${title}\n${body}\n${random}`)}`
 }
 
 /** The reference at the end of a message (`… Reference: 1ecec6b5-…`), apart. */
@@ -240,12 +274,14 @@ export function diagnosticsPreview(diagnostics: ReportDiagnostics): string {
 export function buildReportDraft(source: ReportSource, context: CleanContext = {}): ReportDraft {
   const clean = (text: string) => cleanReportText(text, context)
   if (source.kind === 'person') {
-    return { title: clean(source.title).trim().slice(0, REPORT_TITLE_MAX), body: clean(source.message).trim(), signature: reportSignature(source) }
+    const title = cutText(clean(source.title).trim(), REPORT_TITLE_MAX)
+    const body = cutText(clean(source.message).trim(), REPORT_BODY_MAX)
+    return { title, body, signature: writtenSignature(title, body) }
   }
   const { text: message, reference: inlineReference } = splitReference(source.message)
   const reference = source.reference ?? inlineReference
-  const title = clean(source.title || message.split('\n')[0] || 'Error').replace(/\s+/g, ' ').trim().slice(0, REPORT_TITLE_MAX)
-  const body: string[] = ['### Error', '', '```', clean(message).slice(0, 4000) || '(no message)', '```']
+  const title = cutText(clean(source.title || message.split('\n')[0] || 'Error').replace(/\s+/g, ' ').trim(), REPORT_TITLE_MAX)
+  const body: string[] = ['### Error', '', '```', cutText(clean(message), 4000) || '(no message)', '```']
   const facts = [
     ...(source.code ? [`- Code: \`${source.code.slice(0, 80)}\``] : []),
     ...(reference ? [`- Reference: \`${reference.slice(0, 64)}\``] : []),
@@ -254,20 +290,21 @@ export function buildReportDraft(source: ReportSource, context: CleanContext = {
   ]
   body.push('', ...facts)
   if (source.stack?.trim()) body.push('', '<details><summary>Stack</summary>', '', '```', cleanStack(source.stack, context), '```', '', '</details>')
-  return { title, body: body.join('\n').slice(0, REPORT_BODY_MAX), signature: reportSignature(source) }
+  return { title, body: cutText(body.join('\n'), REPORT_BODY_MAX), signature: reportSignature(source) }
 }
 
 /**
  * The draft as sent: the title and body as the person left them, the diagnostics section when they turned it on, and
- * the hidden signature line. A report the person wrote themselves takes its signature from their title.
+ * the hidden signature line. A report the person wrote themselves gets a signature of its own (`writtenSignature`).
  */
 export function finalDraft(draft: ReportDraft, edited: { title: string; body: string }, diagnostics?: ReportDiagnostics, person = false): ReportDraft {
-  const title = edited.title.replace(/\s+/g, ' ').trim().slice(0, REPORT_TITLE_MAX)
-  const signature = person ? reportSignature({ title, message: '' }) : draft.signature
-  const marker = `<!-- ${signature} -->`
+  const title = cutText(edited.title.replace(/\s+/g, ' ').trim(), REPORT_TITLE_MAX)
   const base = edited.body.replace(`<!-- ${draft.signature} -->`, '').trimEnd()
-  const body = [base, ...(diagnostics ? [diagnosticsSection(diagnostics)] : []), marker].filter(Boolean).join('\n\n')
-  return { title, body: body.slice(0, REPORT_BODY_MAX), signature }
+  const signature = person ? writtenSignature(title, base) : draft.signature
+  const marker = `<!-- ${signature} -->`
+  const room = REPORT_BODY_MAX - marker.length - 2
+  const text = cutText([base, ...(diagnostics ? [diagnosticsSection(diagnostics)] : [])].filter(Boolean).join('\n\n'), room)
+  return { title, body: [text, marker].filter(Boolean).join('\n\n'), signature }
 }
 
 /** The body without its hidden signature line, as the draft screen shows it. */
@@ -275,12 +312,20 @@ export function withoutSignature(draft: ReportDraft): string {
   return draft.body.replace(`<!-- ${draft.signature} -->`, '').trimEnd()
 }
 
-/** GitHub's prefilled new-issue page, for when Mousse can't send the report. The body is cut to fit a URL. */
+/**
+ * GitHub's prefilled new-issue page, for when Mousse can't send the report. The body is cut to fit a URL, by whole
+ * characters: half an emoji can't be put in a URL.
+ */
 export function prefilledIssueUrl(draft: Pick<ReportDraft, 'title' | 'body'>): string {
-  const base = `${REPORT_ISSUES_URL}/new?title=${encodeURIComponent(draft.title)}&body=`
-  let body = draft.body
-  while (body.length > 0 && base.length + encodeURIComponent(body).length > PREFILLED_URL_MAX) body = body.slice(0, Math.floor(body.length * 0.8))
-  return base + encodeURIComponent(body === draft.body ? body : `${body}\n\n(cut to fit)`)
+  const base = `${REPORT_ISSUES_URL}/new?title=${encodeURIComponent(wellFormed(draft.title))}&body=`
+  const whole = wellFormed(draft.body)
+  let chars = Array.from(whole)
+  let body = whole
+  while (chars.length > 0 && base.length + encodeURIComponent(body).length > PREFILLED_URL_MAX) {
+    chars = chars.slice(0, Math.floor(chars.length * 0.8))
+    body = chars.join('')
+  }
+  return base + encodeURIComponent(body === whole ? body : `${body}\n\n(cut to fit)`)
 }
 
 /** A report's issue. The phone makes the link from the number itself, so it only ever opens the report repository. */

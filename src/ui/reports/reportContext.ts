@@ -50,10 +50,43 @@ export interface ReportContext {
   diagnostics: ReportDiagnostics
 }
 
-/** The names and addresses to take out of a report, and its diagnostics, cleaned. Never rejects. */
-export async function readReportContext(input: ReportContextInput): Promise<ReportContext> {
-  const engine = speedEngine(input.connection)
-  const desktops = input.computers.filter((computer) => computer.kind === 'computer')
+/** How long the sheet waits for the computers' addresses, connection lines and last crash before it goes on without. */
+export const REPORT_CONTEXT_TIMEOUT_MS = 3_000
+
+/** The diagnostics that need nothing read: the app and system versions. */
+function baseDiagnostics(userAgent: string): ReportDiagnostics {
+  const runtime = runtimeText(userAgent)
+  return { app: `Mousse for phones ${__APP_VERSION__}`, os: systemText(userAgent), ...(runtime ? { runtime } : {}), connections: [] }
+}
+
+/**
+ * The names and addresses to take out of a report, and its diagnostics, cleaned. Never rejects, and answers within
+ * `timeoutMs`: when the computers' addresses or the last crash take longer (or reading fails), it goes on with the names
+ * it has and no connection lines, so the draft is never stuck on "Preparing". The sheet reads it again when the
+ * computer list changes.
+ */
+export async function readReportContext(input: ReportContextInput, timeoutMs = REPORT_CONTEXT_TIMEOUT_MS): Promise<ReportContext> {
+  const userAgent = input.userAgent ?? globalThis.navigator?.userAgent ?? ''
+  let names: CleanName[] = []
+  try {
+    names = namesToClean(input)
+  } catch {
+    // A computer's store that can't be read: its names are cleaned when the sheet reads the context again.
+  }
+  const fallback: ReportContext = { clean: { names, addresses: [] }, diagnostics: baseDiagnostics(userAgent) }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<ReportContext>((resolve) => { timer = setTimeout(() => resolve(fallback), timeoutMs) })
+  try {
+    return await Promise.race([readAll(input, names, userAgent), late])
+  } catch {
+    return fallback
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The computer, project, thread, chat and bot names the phone knows, and the computers' ids. */
+function namesToClean(input: ReportContextInput): CleanName[] {
   const names: CleanName[] = []
   for (const computer of input.computers) {
     names.push({ text: computer.name, as: '[computer]' }, { text: computer.nodeId, as: '[computer]' })
@@ -67,6 +100,12 @@ export async function readReportContext(input: ReportContextInput): Promise<Repo
     for (const chat of lists.chats) names.push({ text: chat.name, as: '[thread]' })
     for (const bot of lists.bots) names.push({ text: bot.name, as: '[bot]' })
   }
+  return names
+}
+
+async function readAll(input: ReportContextInput, names: CleanName[], userAgent: string): Promise<ReportContext> {
+  const engine = speedEngine(input.connection)
+  const desktops = input.computers.filter((computer) => computer.kind === 'computer')
   // Each computer's saved ways in, for its connection lines and to take their addresses out of everything.
   const reached = await Promise.all(desktops.map(async (computer) => {
     if (!engine) return { computer, reaches: [] as EngineReach[] }
@@ -77,13 +116,9 @@ export async function readReportContext(input: ReportContextInput): Promise<Repo
     return { computer, info, reaches }
   }))
   const clean: CleanContext = { names, addresses: reached.flatMap((entry) => entry.reaches.map((reach) => reach.host)) }
-  const userAgent = input.userAgent ?? globalThis.navigator?.userAgent ?? ''
   const crash = await (input.lastCrash ?? readLastCrash)().catch(() => null)
-  const runtime = runtimeText(userAgent)
   const diagnostics: ReportDiagnostics = {
-    app: `Mousse for phones ${__APP_VERSION__}`,
-    os: systemText(userAgent),
-    ...(runtime ? { runtime } : {}),
+    ...baseDiagnostics(userAgent),
     connections: engine
       ? reached.map((entry) => cleanReportText(connectionCopyLines(entry.computer.name, 'info' in entry ? entry.info : undefined, entry.reaches), clean))
       : [],

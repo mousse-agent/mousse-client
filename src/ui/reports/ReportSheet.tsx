@@ -2,7 +2,7 @@
 // person's names, addresses, paths and keys, editable, with diagnostics only when turned on. Nothing is sent until
 // they press File on GitHub. It goes anonymously through Mousse (Plus files it as its bot); when Mousse can't take it
 // the sheet offers GitHub's prefilled page with the same draft instead. As the desktop's BugReportDialog.tsx.
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { buildReportDraft, cleanReportText, diagnosticsPreview, finalDraft, withoutSignature, type ReportDraft } from '../../reports/draft'
 import type { FileOutcome } from '../../reports/filedReports'
@@ -18,6 +18,9 @@ import './reports.css'
 
 /** The line under every draft: how it goes and that nothing goes before the person has seen it. */
 export const ANONYMOUS_LINE = 'Sent anonymously through Mousse. You see it first.'
+
+/** A report that went but couldn't be added to Your reports on this phone. */
+const UNLISTED_TEXT = 'It couldn’t be added to Your reports on this phone, so it can’t be revoked from here.'
 
 type Phase =
   | { at: 'loading' }
@@ -52,6 +55,8 @@ export function ReportHost() {
 function ReportSheet({ open }: { open: OpenReport }) {
   const reports = useReports()
   const { connection, computers, computer } = useConnectionContext()
+  // The computer list as it loads: the names to take out are read again when it changes.
+  const computerList = useSyncExternalStore(computers.subscribe, computers.get).data
   const [phase, setPhase] = useState<Phase>({ at: 'loading' })
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -63,17 +68,33 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const bodyId = useId()
   const person = open.source.kind === 'person'
 
+  // The draft's text as built, to tell whether the person has changed it yet.
+  const built = useRef<{ title: string; body: string }>()
+  const latest = useRef({ phase, title, body })
+  latest.current = { phase, title, body }
+
   useEffect(() => {
     let live = true
-    void readReportContext({ connection, computers: computers.get().data ?? [], store: computer }).then((context) => {
+    void readReportContext({ connection, computers: computerList ?? [], store: computer }).then((context) => {
       if (!live) return
+      const { phase: current, title: typedTitle, body: typedBody } = latest.current
+      if (current.at === 'sending' || current.at === 'done') return
+      const keep = (next: Phase) => setPhase((now) => (now.at === 'sending' || now.at === 'done' ? now : next))
+      // A draft the person hasn't touched is built again with the names now known; one they changed keeps their
+      // words, and File on GitHub cleans them with these names before anything goes.
+      const untouched = !built.current || (typedTitle === built.current.title && typedBody === built.current.body)
+      if (current.at === 'editing' && !untouched) {
+        keep({ ...current, context })
+        return
+      }
       const draft = buildReportDraft(open.source, context.clean)
-      setTitle(draft.title)
-      setBody(withoutSignature(draft))
-      setPhase({ at: 'editing', draft, context })
+      built.current = { title: draft.title, body: withoutSignature(draft) }
+      setTitle(built.current.title)
+      setBody(built.current.body)
+      keep({ at: 'editing', draft, context })
     })
     return () => { live = false }
-  }, [open, connection, computers, computer])
+  }, [open, connection, computerList, computer])
 
   // The sheet slides away before the store lets it go.
   const close = () => { if (phase.at !== 'sending') setShown(false) }
@@ -210,14 +231,17 @@ export function ReportOutcome({ outcome, now }: { outcome: FileOutcome; now?: nu
       return (
         <div className="m-report__outcome" role="status">
           <strong>Reported · <IssueLink number={outcome.number} url={outcome.url} /></strong>
-          <p className="m-report__muted">Thanks. You can find or revoke it in Settings › Your reports.</p>
+          <p className="m-report__muted">{outcome.unlisted ? `Thanks. ${UNLISTED_TEXT}` : 'Thanks. You can find or revoke it in Settings › Your reports.'}</p>
         </div>
       )
     case 'existing':
       return (
         <div className="m-report__outcome" role="status">
           <strong>Added to <IssueLink number={outcome.number} url={outcome.url} /></strong>
-          <p className="m-report__muted">This problem was already reported, so it got a +1 instead of a new issue. You can revoke it in Settings › Your reports.</p>
+          <p className="m-report__muted">
+            This problem was already reported, so it got a +1 instead of a new issue.{' '}
+            {outcome.unlisted ? UNLISTED_TEXT : 'You can revoke it in Settings › Your reports.'}
+          </p>
         </div>
       )
     case 'limited':

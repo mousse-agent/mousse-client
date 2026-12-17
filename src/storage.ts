@@ -73,10 +73,11 @@ async function secureRemove(key: string): Promise<void> {
 
 /**
  * The reports filed from this phone (src/reports/filedReports.ts): the list (number, title, when) in the app's
- * preferences, and each report's revoke token apart in secure storage. A token is read only to revoke its report.
+ * preferences, and each filing's revoke token apart in secure storage, under the filing's own id (not the issue's
+ * number, which two filings can share). A token is read only to revoke its filing.
  */
 const FILED_REPORTS = 'mousse.reports.filed.v1'
-const reportTokenKey = (number: number) => `mousse.reports.token.${number}`
+const reportTokenKey = (id: string) => `mousse.reports.token.${id}`
 
 export const filedReportStorage = {
   async read(): Promise<string | null> {
@@ -89,7 +90,7 @@ export const filedReportStorage = {
 }
 
 export const reportTokenStorage = {
-  get: (number: number): Promise<string | null> => secureGet(reportTokenKey(number)),
-  set: (number: number, token: string): Promise<void> => secureSet(reportTokenKey(number), token),
-  remove: (number: number): Promise<void> => secureRemove(reportTokenKey(number)),
+  get: (id: string): Promise<string | null> => secureGet(reportTokenKey(id)),
+  set: (id: string, token: string): Promise<void> => secureSet(reportTokenKey(id), token),
+  remove: (id: string): Promise<void> => secureRemove(reportTokenKey(id)),
 }

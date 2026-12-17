@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   buildReportDraft,
   cleanReportText,
+  cleanStack,
+  cutText,
   diagnosticsSection,
   finalDraft,
   isSignature,
@@ -65,6 +67,25 @@ describe('cleaning a report', () => {
     expect(out).toContain('10:42:13')
   })
 
+  it('takes out the app’s private folders on Android and iOS', () => {
+    const paths = [
+      'file:///data/user/0/com.ryspa.mousse.client/files/voice/clip.m4a',
+      '/data/user/10/com.ryspa.mousse.client/cache/x.png',
+      '/data/data/com.ryspa.mousse.client/databases/app.db',
+      'https://localhost/_capacitor_file_/data/user/0/com.ryspa.mousse.client/cache/photo.jpg',
+      'capacitor://localhost/_capacitor_file_/var/mobile/Containers/Data/Application/0A1B/Library/x.png',
+      '/var/mobile/Containers/Data/Application/0A1B2C3D/Documents/notes.txt',
+      '/private/var/mobile/Containers/Data/Application/0A1B2C3D/tmp/upload.bin',
+    ]
+    for (const path of paths) {
+      const out = cleanReportText(`Couldn’t open ${path}: denied`)
+      expect(out).toBe('Couldn’t open [file]: denied')
+      expect(cleanReportText(out)).toBe(out)
+    }
+    // A web address with such a path in it is not the phone's folder.
+    expect(cleanReportText('see https://example.com/data/data/x')).toBe('see https://example.com/data/data/x')
+  })
+
   it('takes out the phone’s computer, thread and project names and the addresses it reaches them at', () => {
     const out = cleanReportText(
       'Studio Mac (node-studio) dropped at studio.tail1234.ts.net:7443 over relay.example.org while Payroll migration ran in acme-billing; [fd7a:115c::5]:7443 too',
@@ -78,6 +99,33 @@ describe('cleaning a report', () => {
     const once = cleanReportText('Couldn’t start the agent in /Users/alex/code/app.', projects)
     expect(once).toBe('Couldn’t start the agent in [folder].')
     expect(cleanReportText(once, projects)).toBe(once)
+  })
+
+  it('is final after one pass for a stack from iOS, Android or Firefox', () => {
+    const ios = [
+      'TypeError: undefined is not an object (evaluating \'x.y\')',
+      'render@capacitor://localhost/assets/index-AbC123.js:12:3',
+      'global code@capacitor://localhost/assets/index-AbC123.js:1:20',
+      '@capacitor://localhost/assets/vendor-Xy9.js:40:7',
+      'promiseReactionJob@[native code]',
+    ].join('\n')
+    const stack = cleanStack(ios, context)
+    expect(stack).toBe([
+      'TypeError: undefined is not an object (evaluating \'x.y\')',
+      'render (index-AbC123.js:12:3)',
+      'global code (index-AbC123.js:1:20)',
+      'vendor-Xy9.js:40:7',
+      'promiseReactionJob ([native code])',
+    ].join('\n'))
+    expect(stack).not.toContain('[email]')
+    expect(cleanReportText(stack, context)).toBe(stack)
+    const android = 'Error: boom\n    at render (https://localhost/assets/index-AbC123.js:12:3)\n    at https://localhost/assets/index-AbC123.js:4:5'
+    expect(cleanStack(android)).toBe('Error: boom\n    at render (index-AbC123.js:12:3)\n    at index-AbC123.js:4:5')
+    expect(cleanReportText(cleanStack(android))).toBe(cleanStack(android))
+    // A whole draft with an iOS stack goes as shown: cleaning it again on send changes nothing.
+    const draft = buildReportDraft({ kind: 'button', title: 'Something went wrong', message: 'x is undefined', stack: ios, surface: 'screen' }, context)
+    expect(draft.body).toContain('render (index-AbC123.js:12:3)')
+    expect(cleanReportText(draft.body, context)).toBe(draft.body)
   })
 
   it('keeps the app’s own words even when a project has that name', () => {
@@ -140,9 +188,12 @@ describe('a report’s draft', () => {
     const diagnostics = { app: 'Mousse for phones 0.5.0', os: 'Android 15', connections: ['[computer]\nstatus connected'] }
     const withDiagnostics = finalDraft(draft, { title: 'Request failed', body: shown }, diagnostics)
     expect(withDiagnostics.body).toContain(diagnosticsSection(diagnostics))
-    // A report the person writes takes its signature from their title.
+    // A report the person writes gets a signature of its own, not one from its title.
     const person = finalDraft(draft, { title: 'Voice stops', body: 'It stops.' }, undefined, true)
-    expect(person.signature).toBe(reportSignature({ title: 'Voice stops', message: '' }))
+    expect(person.signature).toMatch(/^mousse-note-[0-9a-f]{16}$/)
+    expect(person.signature).not.toBe(reportSignature({ title: 'Voice stops', message: '' }))
+    expect(isSignature(person.signature)).toBe(false)
+    expect(person.body).toBe(`It stops.\n\n<!-- ${person.signature} -->`)
   })
 
   it('opens GitHub’s prefilled page for the phone’s repository, cut to fit a URL', () => {
@@ -150,5 +201,24 @@ describe('a report’s draft', () => {
     expect(url.startsWith('https://github.com/mousse-agent/mousse-client/issues/new?title=Voice%20stops&body=')).toBe(true)
     expect(url.length).toBeLessThanOrEqual(7_600)
     expect(decodeURIComponent(url)).toContain('(cut to fit)')
+  })
+
+  it('cuts by whole characters, so a body full of emoji still makes a page', () => {
+    // Odd lengths of two-unit emoji put the first cuts in the middle of one.
+    for (const prefix of ['', 'a', 'ab']) {
+      const body = prefix + '😀'.repeat(3_001)
+      const url = prefilledIssueUrl({ title: 'Voice stops 🎤', body })
+      const sent = new URL(url).searchParams.get('body')!
+      expect(sent.endsWith('(cut to fit)')).toBe(true)
+      expect(sent).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+      expect(new URL(url).searchParams.get('title')).toBe('Voice stops 🎤')
+    }
+    // Half an emoji left by an earlier cut is replaced, not thrown on.
+    expect(() => prefilledIssueUrl({ title: 'x\uD83D', body: 'y\uD83D' })).not.toThrow()
+    // Titles and bodies are cut the same way.
+    expect(cutText('ab😀', 3)).toBe('ab')
+    expect(cutText('ab😀', 4)).toBe('ab😀')
+    const title = buildReportDraft({ kind: 'button', title: `${'x'.repeat(199)}😀`, message: 'boom' }).title
+    expect(title).toBe('x'.repeat(199))
   })
 })
