@@ -198,6 +198,21 @@ impl RelayState {
         }
     }
 
+    /// The hosts (lower case, no port) of every relay in the manifest kept for `pin`, fresh or stale: the hosted
+    /// relays Plus gave that computer. None when no manifest is kept.
+    pub(crate) fn manifest_hosts(&self, pin: &PublicKey) -> Vec<String> {
+        self.manifest(pin)
+            .map(|manifest| {
+                manifest
+                    .routes
+                    .iter()
+                    .flat_map(|route| route.endpoints.iter())
+                    .map(|endpoint| endpoint.host_text().to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn routes(&self, pin: &PublicKey, hints: &[String], now: u64) -> Vec<RelayRoute> {
         let manifest = self.manifest(pin);
         let (mut fresh, stale) = match manifest {
@@ -537,6 +552,9 @@ mod tests {
         state.keep_manifest(&pin, &seal(&manifest, &other));
         let state = RelayState::new(&root);
         assert_eq!(state.manifest(&pin).unwrap().sequence, 2);
+        // Only the kept manifest's hosts, without ports; none for a computer with no manifest.
+        assert_eq!(state.manifest_hosts(&pin), ["second.example"]);
+        assert!(state.manifest_hosts(&other.public_key()).is_empty());
         let ticket = route("ticket.example:443").routes().remove(0);
         let hints = [ticket.to_hint()];
         let fresh = state.routes(&pin, &hints, 20);
