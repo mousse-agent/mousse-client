@@ -1,5 +1,6 @@
 // A demo thread with one of every timeline row the desktop shows, for the fake connection,
 // screenshots and visual checks: ?signedIn&screen=thread:node-studio:t-showcase
+// &requestFailed turns its rate-limited request into one the provider refused (a red error, with Report).
 import type { ChatItem, PendingQuestions } from '../../connection/types'
 
 export const SHOWCASE_THREAD_ID = 't-showcase'
@@ -243,7 +244,9 @@ export function showcaseItems(base: number): ChatItem[] {
       text: 'The relay refused the request.',
       createdAt: t(27),
       status: 'error',
-      error: { message: '429 rate_limit_error: Number of request tokens has exceeded your per-minute rate limit. Reference: 1ecec6b5-0d1f', code: 'provider_rate_limited' },
+      error: typeof location !== 'undefined' && new URLSearchParams(location.search).has('requestFailed')
+        ? { message: 'The provider answered 529 Overloaded while starting the agent in /Users/alex/code/mousse. Reference: 1ecec6b5-0d1f', code: 'provider_overloaded' }
+        : { message: '429 rate_limit_error: Number of request tokens has exceeded your per-minute rate limit. Reference: 1ecec6b5-0d1f', code: 'provider_rate_limited' },
     },
     { id: 's-u3', role: 'user', kind: 'message', text: 'Also write the docs note.', createdAt: t(20), status: 'done' },
     { id: 's-n3', role: 'assistant', kind: 'message', text: 'Checking how the docs are built first.', createdAt: t(19.8), status: 'done' },
