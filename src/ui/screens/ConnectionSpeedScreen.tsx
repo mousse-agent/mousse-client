@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { EngineConnectionInfo, EnginePerfSpan, EngineReach } from '../../net/engine/contract'
 import type { EngineMousseConnection, JsPerfSpan } from '../../connection/engineConnection'
 import { threadOpenReport } from '../../perf/threadOpen'
@@ -52,6 +52,15 @@ export function connectionLines(info: EngineConnectionInfo | undefined): string[
   return lines
 }
 
+/**
+ * The engine's spans for one computer. The engine keys a computer's rows by the first 8 characters of its identity
+ * (`perf::short`); rows of other computers are left out, so their addresses never show under this computer's name.
+ */
+export function spansFor(spans: EnginePerfSpan[], identity: string): EnginePerfSpan[] {
+  const key = identity.slice(0, 8)
+  return spans.filter((span) => span.subject === key)
+}
+
 export function perfReport(engine: EnginePerfSpan[], js: JsPerfSpan[]): string {
   const rows: string[] = []
   for (const span of engine) {
@@ -86,26 +95,39 @@ interface ReadState<T> {
   failed?: boolean
 }
 
-export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy = copyText, refreshMs = 1000, lastCrash = readLastCrash }: ConnectionSpeedScreenProps) {
+export function ConnectionSpeedScreen(props: ConnectionSpeedScreenProps) {
+  const [advanced, setAdvanced] = useState(false)
+  return <ComputerConnectionDetails key={props.identity} {...props} advanced={advanced} toggleAdvanced={() => setAdvanced((value) => !value)} />
+}
+
+function ComputerConnectionDetails({ connection, identity, name, onBack, copy = copyText, refreshMs = 1000, lastCrash = readLastCrash, advanced, toggleAdvanced }: ConnectionSpeedScreenProps & { advanced: boolean; toggleAdvanced(): void }) {
   const [{ data: info, failed: statusFailed }, setStatus] = useState<ReadState<EngineConnectionInfo>>({})
   const [{ data: reaches, failed: reachesFailed }, setReaches] = useState<ReadState<EngineReach[]>>({})
-  const [{ data: report, failed: timingsFailed }, setReport] = useState<ReadState<string>>({})
+  const [{ failed: timingsFailed }, setTimingsRead] = useState<ReadState<undefined>>({})
+  const [{ data: report }, setReport] = useState<ReadState<string>>({})
   const [{ data: directProblem }, setDirectProblem] = useState<ReadState<{ raw: string; redacted: string }>>({})
   const refreshNow = useRef<() => Promise<void>>()
+  const retryStatus = useRef<() => Promise<void>>()
+  const active = useRef(false)
   const [probing, setProbing] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string>()
   const [forgetting, setForgetting] = useState(false)
-  const [advanced, setAdvanced] = useState(false)
   const advancedId = useId()
+
+  useLayoutEffect(() => {
+    active.current = true
+    return () => { active.current = false }
+  }, [])
 
   async function onForget() {
     setForgetting(true)
     setError(undefined)
     try {
       await connection.forgetComputer(identity)
-      onBack?.()
+      if (active.current) onBack?.()
     } catch (cause) {
+      if (!active.current) return
       setError(errorMessage(cause))
       setForgetting(false)
     }
@@ -121,11 +143,11 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
         const request = ++started
         try {
           const data = await load()
-          if (!live || request < settled) return
+          if (!active.current || !live || request < settled) return
           settled = request
           setState((state) => ({ data: data ?? state.data }))
         } catch {
-          if (!live || request < settled) return
+          if (!active.current || !live || request < settled) return
           settled = request
           setState((state) => ({ ...state, failed: true }))
         }
@@ -134,36 +156,51 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
 
     const readStatus = reader(setStatus)
     const readReaches = reader(setReaches)
-    const readTimings = reader(setReport)
+    const readTimings = reader(setTimingsRead)
+    const readReport = reader(setReport)
     const readDirectProblem = reader(setDirectProblem)
+    const loadStatus = () => Promise.resolve().then(() => connection.connectionInfo(identity))
+    // The reaches last read successfully, to redact a direct-path reason read again on its own (Retry). A failed
+    // reaches read keeps the previous ones.
+    let lastReaches: EngineReach[] | undefined
+    const directProblemOf = async (nextStatus: Promise<EngineConnectionInfo>, nextReaches: Promise<EngineReach[]>) => {
+      const [status, inventory] = await Promise.all([nextStatus, nextReaches])
+      const raw = status.directProblem
+      return raw ? { raw, redacted: withoutRelayAddresses(raw, inventory) } : undefined
+    }
     const refresh = async () => {
-      const nextStatus = Promise.resolve().then(() => connection.connectionInfo(identity))
+      const nextStatus = loadStatus()
       const nextReaches = Promise.resolve().then(() => connection.reaches(identity))
+      nextReaches.then((inventory) => { if (live) lastReaches = inventory }, () => {})
+      const nextTimings = Promise.resolve().then(() => connection.perfSpans())
       await Promise.all([
         readStatus(() => nextStatus),
         readReaches(() => nextReaches),
-        readDirectProblem(async () => {
-          const [status, inventory] = await Promise.all([nextStatus, nextReaches])
-          const raw = status.directProblem
-          return raw ? { raw, redacted: withoutRelayAddresses(raw, inventory) } : undefined
-        }),
-        readTimings(async () => {
-          const spans = await connection.perfSpans()
-          const inventory = await nextReaches.catch(() => undefined)
-          if (inventory) {
-            const text = [perfReport(spans.engine, spans.js), ...threadOpenReport(), ...newThreadReport()].filter(Boolean).join('\n')
-            return withoutRelayAddresses(text, inventory)
-          }
+        readTimings(() => nextTimings.then(() => undefined)),
+        readDirectProblem(() => directProblemOf(nextStatus, nextReaches)),
+        readReport(async () => {
+          const [spans, inventory] = await Promise.all([nextTimings, nextReaches])
+          const text = [perfReport(spansFor(spans.engine, identity), spans.js), ...threadOpenReport(), ...newThreadReport()].filter(Boolean).join('\n')
+          return withoutRelayAddresses(text, inventory)
         }),
       ])
     }
     refreshNow.current = refresh
+    retryStatus.current = async () => {
+      const nextStatus = loadStatus()
+      const inventory = lastReaches
+      await Promise.all([
+        readStatus(() => nextStatus),
+        ...(inventory ? [readDirectProblem(() => directProblemOf(nextStatus, Promise.resolve(inventory)))] : []),
+      ])
+    }
     void refresh()
     const timer = refreshMs ? setInterval(() => void refresh(), refreshMs) : undefined
     return () => {
       live = false
       clearInterval(timer)
       refreshNow.current = undefined
+      retryStatus.current = undefined
     }
   }, [connection, identity, refreshMs])
 
@@ -172,11 +209,11 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
     setError(undefined)
     try {
       await connection.probeDirectNow(identity)
-      await refreshNow.current?.()
+      if (active.current) await refreshNow.current?.()
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (active.current) setError(errorMessage(cause))
     } finally {
-      setProbing(false)
+      if (active.current) setProbing(false)
     }
   }
 
@@ -193,10 +230,11 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
     const status = `status ${info ? info.kind : 'unknown'}`
     try {
       const crash = await lastCrash().catch(() => null)
+      if (!active.current) return
       await copy(plain([`${name ?? identity}`, status, ...lines, ...reachLines, report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n')))
-      setCopied(true)
+      if (active.current) setCopied(true)
     } catch (cause) {
-      setError(errorMessage(cause))
+      if (active.current) setError(errorMessage(cause))
     }
   }
 
@@ -218,7 +256,7 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
             name={name ?? identity}
             view={{ link: 'error', error: 'Couldn’t read the connection status.' }}
             note={info ? 'Showing the last known status.' : undefined}
-            onRetry={() => void refreshNow.current?.()}
+            onRetry={() => void retryStatus.current?.()}
           />}
         </section>
 
@@ -237,7 +275,7 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
 
         {/* The phone looks for a direct path by itself; asking at once and the raw timings are for diagnosing. */}
         <div className="m-set-fold m-conn__fold">
-          <button type="button" className="m-set-fold__toggle" aria-expanded={advanced} aria-controls={advancedId} onClick={() => setAdvanced((value) => !value)}>
+          <button type="button" className="m-set-fold__toggle" aria-expanded={advanced} aria-controls={advancedId} onClick={toggleAdvanced}>
             <span>Advanced diagnostics</span>
             <ChevronRight size={16} className="m-set-fold__chevron" aria-hidden="true" />
           </button>
