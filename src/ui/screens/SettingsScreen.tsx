@@ -6,7 +6,7 @@ import { speechComputerIn, useComputers, useConnection } from '../hooks/connecti
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
+import { AlertTriangle, Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
@@ -26,6 +26,8 @@ import type { AccountDevice, PlusStatus } from '../../net/engine/contract'
 import { openLink } from '../timeline/actions'
 import { useAccountComputers } from './AccountComputersScreen'
 import { accountComputerName } from '../../connection/accountComputers'
+import { reportProblem } from '../reports/reportStore'
+import { ANONYMOUS_LINE } from '../reports/ReportSheet'
 import '../theme/plus.css'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
@@ -183,6 +185,32 @@ function BotFacesDiagnosticsRow() {
       title="Bot faces"
       description={<span className="font-mono" style={{ whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{text}</span>}
     />
+  )
+}
+
+/** A row that opens a page or sheet of its own: the whole row is the button, with a chevron at its end. */
+function SettingsLinkRow({ title, description, onClick }: { title: string; description: string; onClick(): void }) {
+  return (
+    <button type="button" className="m-set-row m-set-row--link" onClick={onClick}>
+      <span className="m-set-row__main">
+        <span className="m-set-row__text">
+          <span className="m-set-row__title">{title}</span>
+          <span className="m-set-row__desc">{description}</span>
+        </span>
+        <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
+      </span>
+    </button>
+  )
+}
+
+/** Report a problem (a draft the person writes and sees before it goes), and the reports filed from this phone. */
+function ErrorReportsSection() {
+  const router = useRouter()
+  return (
+    <SettingsGroup title="Error reports" icon={AlertTriangle}>
+      <SettingsLinkRow title="Report a problem" description={ANONYMOUS_LINE} onClick={reportProblem} />
+      <SettingsLinkRow title="Your reports" description="Reports sent from this phone. Revoke closes the issue." onClick={() => router.push({ name: 'reports' })} />
+    </SettingsGroup>
   )
 }
 
@@ -482,19 +510,13 @@ export function SettingsScreen() {
 
         <StorageSection />
 
+        <ErrorReportsSection />
+
         <SettingsGroup title="About" icon={Info}>
           <SettingsRow leading={<MousseLogo size={22} />} title="Mousse for phones" control={<span className="m-set-row__value">Version {__APP_VERSION__}</span>} />
           {engineProto && <SettingsRow title="Networking engine" control={<span className="m-set-row__value font-mono">mousse-net {engineProto}</span>} />}
           {BUNDLED_CHANGELOG.length > 0 && (
-            <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'changelog' })}>
-              <span className="m-set-row__main">
-                <span className="m-set-row__text">
-                  <span className="m-set-row__title">Changelog</span>
-                  <span className="m-set-row__desc">What changed in each version.</span>
-                </span>
-                <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
-              </span>
-            </button>
+            <SettingsLinkRow title="Changelog" description="What changed in each version." onClick={() => router.push({ name: 'changelog' })} />
           )}
         </SettingsGroup>
 

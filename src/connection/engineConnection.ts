@@ -480,8 +480,10 @@ export class EngineMousseConnection implements MousseConnection {
     return this.computers.size > 0
   }
 
-  async listComputers(): Promise<Computer[]> {
-    return [...this.computers.values()].map((c) => ({
+  async listComputers({ fresh = false }: { fresh?: boolean } = {}): Promise<Computer[]> {
+    // The privacy check on a report must see a successful read from the engine rather than the UI's boot cache.
+    const computers = fresh ? (await this.plugin.listComputers()).computers : [...this.computers.values()]
+    return computers.filter((c) => c.kind !== 'removed').map((c) => ({
       nodeId: c.identity,
       name: c.name,
       kind: 'computer',

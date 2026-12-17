@@ -33,6 +33,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
 - Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.
 - Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.
+- Report a problem from Settings or an error. You see the cleaned draft first, and it is sent anonymously.
 - Pairing again with a computer that removed this phone now connects right away, without restarting the app.
 - Sign in with Mousse Plus: the sign-in page opens in your browser and brings you back to the app when you approve.
 - Settings shows your Mousse Plus account and plan, with Manage in dashboard and Sign out.

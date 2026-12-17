@@ -31,7 +31,7 @@ class ComputersResource {
   reload = (): void => {
     const id = ++this.run
     this.set({ ...this.view, loading: true })
-    this.load().then(
+    Promise.resolve().then(this.load).then(
       (data) => { if (id === this.run) this.set({ data, loading: false }) },
       (cause) => { if (id === this.run) this.set({ ...this.view, error: errorMessage(cause), loading: false }) }
     )

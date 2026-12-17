@@ -29,6 +29,10 @@ import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
 import { Button, MousseLogo } from './components/primitives'
 import { ToastHost } from './toast/ToastHost'
 import { LinkMenuHost } from './links/LinkMenu'
+import { ReportHost } from './reports/ReportSheet'
+import { ReportsProvider } from './reports/reportsContext'
+import { YourReportsScreen } from './reports/YourReportsScreen'
+import type { Reports } from '../reports/filedReports'
 import './theme/fonts.css'
 import './theme/tokens.css'
 import './theme/app.css'
@@ -97,6 +101,7 @@ function RouteScreen({ route }: { route: Route }) {
             onBack={router.pop}
           />
         : <HomeScreen />
+    case 'reports': return <YourReportsScreen onBack={router.pop} />
     case 'speed': {
       // The demo build has no engine: it brings made-up data for this screen instead.
       const speed: SpeedEngine | undefined = isEngineConnection(connection) ? connection : (connection as { speedDemo?: SpeedEngine }).speedDemo
@@ -252,6 +257,8 @@ export interface AppProps {
   initialRoutes?: Route[]
   /** Mousse Plus calls; the engine's own by default. The demo build and tests pass a fake. */
   plus?: PlusApi
+  /** The problem reports filed from here, through Plus; the app's own by default. The demo build and tests pass a fake. */
+  reports?: Reports
 }
 
 /** Marks the page wide (html[data-wide]) for the split view's and sheets' styles in app.css, by the screens' own rule. */
@@ -263,7 +270,7 @@ function useWideMarker(): void {
   }, [wide])
 }
 
-export function App({ connection, initialRoutes, plus }: AppProps) {
+export function App({ connection, initialRoutes, plus, reports }: AppProps) {
   // Android's stretch at the ends of the lists (iOS bounces them itself).
   useOverscrollStretch()
   // A phone turned sideways keeps one pane: the styles follow the same rule as the screens.
@@ -271,13 +278,17 @@ export function App({ connection, initialRoutes, plus }: AppProps) {
   return (
     <AppearanceProvider>
       <ConnectionProvider connection={connection}>
-        <PlusProvider api={plus ?? (isEngineConnection(connection) ? connection.plus : undefined)}>
-          <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
-        </PlusProvider>
-        {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
-        <ToastHost />
-        {/* A held web link's menu (links/LinkMenu.tsx: Copy link, Open, Share), for every screen's messages. */}
-        <LinkMenuHost />
+        <ReportsProvider reports={reports}>
+          <PlusProvider api={plus ?? (isEngineConnection(connection) ? connection.plus : undefined)}>
+            <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
+          </PlusProvider>
+          {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
+          <ToastHost />
+          {/* A held web link's menu (links/LinkMenu.tsx: Copy link, Open, Share), for every screen's messages. */}
+          <LinkMenuHost />
+          {/* The problem report (reports/ReportSheet.tsx), outside the app's error boundary so a failed screen can be reported. */}
+          <ReportHost />
+        </ReportsProvider>
       </ConnectionProvider>
     </AppearanceProvider>
   )

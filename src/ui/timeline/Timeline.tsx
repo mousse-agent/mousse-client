@@ -9,6 +9,7 @@ import { copyText, safeHref } from './actions'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { Pause } from '../components/icons'
+import { ReportButton } from '../reports/ReportButton'
 import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
 import {
   describeTurnProgress,
@@ -252,7 +253,7 @@ export function splitErrorReference(message: string): { text: string; reference?
  * A failed request (error-message.tsx): the title in the danger colour, then the message as the provider or Mousse
  * gave it, and the reference it was logged under on a quiet line.
  */
-function ErrorBox({ title = 'Request failed', message }: { title?: string; message: string }) {
+function ErrorBox({ title = 'Request failed', message, code }: { title?: string; message: string; code?: string }) {
   const { text, reference } = splitErrorReference(message)
   return (
     <div className="m-tl-error" role="alert">
@@ -261,6 +262,7 @@ function ErrorBox({ title = 'Request failed', message }: { title?: string; messa
         <div className="m-tl-error__title">{title}</div>
         <div className="m-tl-error__message">{text}</div>
         {reference && <div className="m-tl-error__meta">Reference {reference}</div>}
+        <ReportButton error={{ title, message, ...(reference ? { reference } : {}), ...(code ? { code } : {}), surface: 'thread' }} />
       </div>
     </div>
   )
@@ -309,7 +311,7 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
         </FoldedText>
       )}
       {item.handedFiles && <ReplyFiles files={item.handedFiles} messageId={item.id} />}
-      {item.error && (isUsageLimitError(item.error) ? <UsageLimitNote error={item.error} /> : <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} />)}
+      {item.error && (isUsageLimitError(item.error) ? <UsageLimitNote error={item.error} /> : <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} code={item.error.code} />)}
       {item.incomplete && !streaming && <div className="m-tl-note">This reply stopped before it finished.</div>}
       {showActions && (
         <div className="m-tl-toolbar">
