@@ -50,8 +50,8 @@ export class ForegroundGate {
 export interface CreateEngineConnectionOptions {
   plugin: MousseNetPluginInterface
   /**
-   * The name this phone gives a computer: in pairing (`Phone` by default) and in each hello, where it defaults to the
-   * name the engine has for this device (`Build.MODEL` on Android, the device's name on iOS).
+   * The name this phone gives a computer, in pairing and in each hello. By default the engine's name for this device
+   * (`Build.MODEL` on Android, the device's name on iOS), or `Phone` when the engine says none.
    */
   deviceName?: string
   webSocketFactory?: PipeSocketFactory
@@ -146,9 +146,9 @@ export function withoutPairing(proof: HelloProofPort): HelloProofPort {
 export async function createNativeEngineConnection(
   options: CreateEngineConnectionOptions,
 ): Promise<EngineMousseConnection> {
-  const { plugin, deviceName = 'Phone', webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
-  // Until the engine says this device's name; the computer shows the hello's name for a phone on the account.
-  let helloName = deviceName
+  const { plugin, deviceName, webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
+  // Set once the engine says this device's name; a computer shows the hello's name for a phone on the account.
+  let helloName = deviceName ?? 'Phone'
   const about = options.about ?? { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
   let pipe: LoopbackPipeClient | undefined
   let pipeConnecting: Promise<LoopbackPipeClient> | undefined
@@ -188,12 +188,13 @@ export async function createNativeEngineConnection(
   const connection = new EngineMousseConnection({
     plugin,
     openSessionLink,
+    // None by default: pairing then gives the computer the engine's own name for this device, as the hello does.
     deviceName,
     forgotten: (identity) => appComputerPins().forget(identity),
   })
   const started = await plugin.start()
   endpoint = started.bytePath
-  if (options.deviceName === undefined && started.deviceName?.trim()) helloName = started.deviceName.trim()
+  if (deviceName === undefined && started.deviceName?.trim()) helloName = started.deviceName.trim()
   if (!options.proof) {
     // Links that name a computer by its id read the pins before any hello; the computer key loads (or is made, when
     // nothing is paired) before any pairing can be saved.

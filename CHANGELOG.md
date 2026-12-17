@@ -7,7 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Your account's computers show their own names once connected, not just Mac, Windows PC or Linux computer.
-- Connecting through Mousse ID, the phone now tells your computers its model name instead of Phone.
+- The phone now tells your computers its model name instead of Phone, when you pair or connect through Mousse ID.
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.
 - Connection settings show your own relay's address. Mousse's relays still only say Mousse relay.

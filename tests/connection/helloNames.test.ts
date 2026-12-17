@@ -55,7 +55,8 @@ function plugin(options: { deviceName?: string; computers: EngineComputerStatus[
     bytePathEndpoint: vi.fn(async () => bytePath),
     listComputers: vi.fn(async () => ({ revision: 1, computers: options.computers })),
     addListener: vi.fn(async () => ({ remove: async () => undefined })),
-    startPairing: vi.fn(async () => ({ attemptId: 'a' })),
+    startPairing: vi.fn(async (_options: object) => ({ attemptId: 'a' })),
+    pairWithIp: vi.fn(async (_options: object) => ({ attemptId: 'b' })),
     plusStatus: vi.fn(async () => ({ url: 'https://api.mousse.work', linked: true })),
     accountConnect: vi.fn(async () => undefined),
     accountDevices: vi.fn(async () => ({ devices: [] })),
@@ -90,11 +91,17 @@ describe('the name this phone says in its hello', () => {
     expect(mocks.hello.mock.calls.map((call) => call[0])).toEqual(['Phone', 'Phone', 'Tablet'])
   })
 
-  it('leaves pairing as it was: it still gives the computer Phone', async () => {
+  it('is the one pairing gives too: the engine’s own, unless the app gives one', async () => {
     const p = plugin({ deviceName: 'Pixel 8', computers: [] })
     const conn = await connect(p)
     await conn.startPairing('mousse://pair#x')
-    expect(p.startPairing).toHaveBeenCalledWith(expect.objectContaining({ deviceName: 'Phone' }))
+    await conn.pairWithIp('192.168.1.5', 'ABCDEF123456')
+    // No name sent: the engine pairs under its own name for this device, the one start() said.
+    expect(p.startPairing.mock.calls[0]?.[0]).not.toHaveProperty('deviceName')
+    expect(p.pairWithIp.mock.calls[0]?.[0]).not.toHaveProperty('deviceName')
+    const given = plugin({ deviceName: 'Pixel 8', computers: [] })
+    await (await connect(given, 'Tablet')).startPairing('mousse://pair#x')
+    expect(given.startPairing).toHaveBeenCalledWith(expect.objectContaining({ deviceName: 'Tablet' }))
   })
 })
 
