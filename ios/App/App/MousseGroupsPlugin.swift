@@ -30,7 +30,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Opens the enrolled profile, if there is one. Runs on `worker`.
     private func open() {
-        guard let root = MousseGroupsStore.root(),
+        guard let root = MousseGroupsStore.root(), (try? MousseGroupsStore.protect(root: root)) != nil,
               let data = try? Data(contentsOf: root.appendingPathComponent("profile.json")),
               let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = record["profileId"] as? String,
@@ -91,6 +91,23 @@ enum MousseGroupsStore {
             return nil
         }
         return support.appendingPathComponent("mousse-groups", isDirectory: true)
+    }
+
+    /// Keeps the whole store (`profile.json`, `keys/` and every profile) out of iCloud and computer backups, with
+    /// complete file protection. Called on every open, since replacing files can drop the backup flag.
+    static func protect(root: URL) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var items = [root]
+        if let walk = manager.enumerator(at: root, includingPropertiesForKeys: nil) {
+            for case let url as URL in walk { items.append(url) }
+        }
+        for var item in items {
+            try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: item.path)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try item.setResourceValues(values)
+        }
     }
 
     /// A private directory (mode 0700, no backup) for this profile's database.
