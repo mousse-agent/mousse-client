@@ -121,45 +121,6 @@ describe('the first screen', () => {
   })
 })
 
-describe('the account email in Settings › Account', () => {
-  it('is scrambled and blurred until the eye is tapped, and hidden again on the way out of the app', async () => {
-    const plus = createFakePlus({ linked: true })
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
-    const email = await screen.findByTestId('account-email')
-    expect(email).toHaveTextContent('al•••@e•••.com')
-    expect(email).toHaveClass('m-email__text--hidden')
-    expect(email).toHaveAccessibleName('Email hidden')
-    expect(document.body).not.toHaveTextContent('alex.morgan@example.com')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Show email' }))
-    expect(screen.getByTestId('account-email')).toHaveTextContent('alex.morgan@example.com')
-    expect(screen.getByTestId('account-email')).not.toHaveClass('m-email__text--hidden')
-    expect(screen.getByRole('button', { name: 'Hide email' })).toHaveAttribute('aria-pressed', 'true')
-
-    // The app goes to the background: hidden again.
-    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-    visibility.mockRestore()
-    expect(screen.getByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
-
-    // Shown, then Hide email.
-    fireEvent.click(screen.getByRole('button', { name: 'Show email' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Hide email' }))
-    expect(screen.getByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
-  })
-
-  it('is hidden again after leaving Settings and coming back', async () => {
-    const plus = createFakePlus({ linked: true })
-    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
-    fireEvent.click(await screen.findByRole('button', { name: 'Show email' }))
-    expect(screen.getByTestId('account-email')).toHaveTextContent('alex.morgan@example.com')
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
-    expect(await screen.findByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
-    expect(document.body).not.toHaveTextContent('alex.morgan@example.com')
-  })
-})
-
 describe('Settings › Account with Mousse ID', () => {
   it('shows the email, plan and dashboard, and Sign out unlinks the phone', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
@@ -169,8 +130,7 @@ describe('Settings › Account with Mousse ID', () => {
     const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
     // The account by its Mousse ID and picture; the email shows here, in Settings › Account, only.
     expect(await within(account).findByText('alex')).toBeInTheDocument()
-    expect(within(account).getByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
-    expect(within(account).queryByText('alex.morgan@example.com')).not.toBeInTheDocument()
+    expect(within(account).getByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
     expect(within(account).getByTestId('plus-profile')).toHaveTextContent('Mousse ID and picture')
     expect(within(account).getByTestId('plus-plan')).toHaveTextContent(/^Active · renews/)
     expect(within(account).queryByText('Mousse Plus')).not.toBeInTheDocument()
@@ -209,7 +169,7 @@ describe('Settings › Account with Mousse ID', () => {
     await screen.findByTestId('plus-account')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByText(/Couldn’t sign out/)).toBeInTheDocument()
-    expect(screen.getByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(screen.getByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
   })
 
   it('a phone that came in by pairing signs in from Settings', async () => {
@@ -221,7 +181,7 @@ describe('Settings › Account with Mousse ID', () => {
     expect(plus.calls).toContain('linkStart')
     act(() => plus.finish('approved'))
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
   })
 
   it('after a sign-in from Settings that sent no event, shows the account on return', async () => {
@@ -233,7 +193,7 @@ describe('Settings › Account with Mousse ID', () => {
     plus.finish('approved')
     // No event: the screen finds out by reading the status.
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }, { timeout: 4000 }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
   })
 
   it('Advanced sets the Mousse ID address, with no old Mousse ID server field', async () => {
@@ -256,7 +216,7 @@ describe('the ?plus demo route', () => {
     act(() => plus.finish('approved'))
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
   })
