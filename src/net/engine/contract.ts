@@ -314,7 +314,8 @@ export interface MousseNetListenerHandle {
  * Never changes when desktop adds new RPCs — all app traffic rides the loopback binary WebSocket.
  */
 export interface MousseNetPluginInterface {
-  start(): Promise<{ protocol: string; minor: number; bytePath: BytePathEndpoint }>
+  /** `deviceName`: this device's name as the engine has it (`Build.MODEL` on Android), when the plugin says it. */
+  start(): Promise<{ protocol: string; minor: number; bytePath: BytePathEndpoint; deviceName?: string }>
   stop(): Promise<void>
   engineProtocol(): Promise<{ protocol: string; minor: number }>
   bytePathEndpoint(): Promise<BytePathEndpoint>

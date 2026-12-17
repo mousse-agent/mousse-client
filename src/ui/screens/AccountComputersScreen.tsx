@@ -6,8 +6,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { HiddenEmail } from '../components/HiddenEmail'
 import type { AccountDevice } from '../../net/engine/contract'
 import {
-  accountComputerName,
   accountConnectState,
+  accountDeviceName,
   groupedShortId,
   type AccountComputersApi,
   type AccountConnectState,
@@ -118,7 +118,7 @@ export function AccountComputerList({ accounts, email, onConnect, onPair }: Acco
         {devices.map((device) => {
           const kept = accounts.has(device.identity)
           const state = kept ? accountConnectState(accounts.status(device.identity)) : undefined
-          const name = accountComputerName(device)
+          const name = accountDeviceName(accounts, device)
           return (
             <li key={device.identity} className="m-account-computers__row">
               <span className="m-row__icon"><Monitor size={22} />{state && <StatusDot state={state === 'connected' ? 'online' : state === 'waiting' || state === 'connecting' ? 'waiting' : 'offline'} />}</span>

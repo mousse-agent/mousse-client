@@ -25,7 +25,7 @@ import { plusErrorText } from '../../plus/plusApi'
 import type { AccountDevice, PlusStatus } from '../../net/engine/contract'
 import { openLink } from '../timeline/actions'
 import { useAccountComputers } from './AccountComputersScreen'
-import { accountComputerName } from '../../connection/accountComputers'
+import { accountDeviceName } from '../../connection/accountComputers'
 import '../theme/plus.css'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
@@ -265,7 +265,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   // An account computer this phone connected to is in the list above already.
   const notConnected = (account.devices ?? []).filter((device) => !list.some((computer) => computer.nodeId === device.identity))
   const accountRow = (device: AccountDevice) => {
-    const name = accountComputerName(device)
+    const name = accountDeviceName(connection.accounts, device)
     const platform = device.platform.trim()
     return (
       <SettingsRow

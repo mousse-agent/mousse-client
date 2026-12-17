@@ -34,6 +34,16 @@ describe('Your computers', () => {
     expect(onPair).toHaveBeenCalled()
   })
 
+  it('lists a computer connected before under the name it said itself, and connects under it', async () => {
+    const onConnect = vi.fn()
+    render(<AccountComputerList accounts={createFakeAccounts({ names: { [MAC]: 'Studio' } })} onConnect={onConnect} />)
+    expect(await screen.findByText('Studio')).toBeTruthy()
+    expect(screen.queryByText('Mac')).toBeNull()
+    expect(screen.getByText('Linux computer')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect to Studio' }))
+    expect(onConnect).toHaveBeenCalledWith(MAC, 'Studio')
+  })
+
   it('says where to sign in when the account has no computers, and refreshes', async () => {
     const accounts = createFakeAccounts({ devices: [] })
     render(<AccountComputerList accounts={accounts} onConnect={vi.fn()} />)
