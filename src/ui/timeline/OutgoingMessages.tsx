@@ -6,6 +6,7 @@
 import { AttachmentTile } from '../components/AttachmentTile'
 import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { UploadMark, type UploadPhase } from '../components/UploadMark'
+import { SendingClock } from '../components/SendingClock'
 import { createContext, useContext, useMemo } from 'react'
 import type { ChatItem } from '../../connection/types'
 import { removeOutgoing, unshownOutgoing, useOutgoingMessages, type OutgoingMessage } from '../lib/outgoingMessages'
@@ -65,7 +66,7 @@ export function Outgoing({ scope, message }: { scope: string; message: OutgoingM
         ) : (
           // The ring on the tiles (or the live line under a new thread's first message) is the only sign it is sending:
           // the row shows the time, as the sent message's does.
-          <time className="m-tl-toolbar__time" dateTime={new Date(message.createdAt).toISOString()}>{formatTimestamp(message.createdAt)}</time>
+          <time className="m-tl-toolbar__time" dateTime={new Date(message.createdAt).toISOString()}>{formatTimestamp(message.createdAt)}{message.state === 'sending' && <SendingClock />}</time>
         )}
       </div>
     </div>

@@ -35,7 +35,7 @@ describe('bot chat and the outbox', () => {
     expect(rows).toEqual(['pending:k1', 'pending:k2'])
     expect(screen.getByText(/plan\.pdf/)).toBeInTheDocument()
     expect(screen.queryByText('to another bot')).not.toBeInTheDocument()
-    expect(screen.getByText('Waiting to send…')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Waiting to send' })).toBeInTheDocument()
   })
 
   it('keeps a message that failed while the chat was closed in the chat, with why', async () => {
@@ -43,7 +43,7 @@ describe('bot chat and the outbox', () => {
     await outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'Book the table' }, async () => undefined).catch(() => undefined)
     expect(outbox.items()[0]!.state).toBe('failed')
     render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} />)
-    expect(await screen.findByText('Not sent: Couldn’t reach Studio.')).toBeInTheDocument()
+    expect(await screen.findByText('Not sent')).toBeInTheDocument()
     expect(document.querySelector('[data-message-id="pending:k1"]')).toHaveTextContent('Book the table')
   })
 })
@@ -78,7 +78,7 @@ describe('a send that fails through the outbox', () => {
     const input = await screen.findByPlaceholderText('Message Pip')
     fireEvent.change(input, { target: { value: text } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await screen.findByText('Waiting to send…')
+    await screen.findByRole('img', { name: 'Waiting to send' })
   }
 
   it('stays in the chat after it fails, also after the chat closes, and Retry sends it once with the same key', async () => {
@@ -90,7 +90,7 @@ describe('a send that fails through the outbox', () => {
     await fail()
     expect(outbox.items().map((item) => item.state)).toEqual(['failed'])
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
-    expect(await screen.findByText('Not sent: Couldn’t reach Studio.')).toBeInTheDocument()
+    expect(await screen.findByText('Not sent')).toBeInTheDocument()
     await open()
     // The read after the send fails too: the sent message still shows, from Retry's own answer.
     bots.chat = vi.fn(async () => { throw new Error('The computer stopped answering.') })
@@ -107,12 +107,12 @@ describe('a send that fails through the outbox', () => {
     await send('Book the table')
     first.unmount()
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
-    await screen.findByText('Waiting to send…')
+    await screen.findByRole('img', { name: 'Waiting to send' })
     bots.chat = vi.fn(async () => { throw new Error('The computer stopped answering.') })
     await open()
     await waitFor(() => expect(delivered.map((entry) => entry.text)).toEqual(['Book the table']))
     await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
-    expect(screen.queryByText('Waiting to send…')).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Waiting to send' })).not.toBeInTheDocument()
   })
 
   it('a failed send the computer shows as sent after all is not offered again', async () => {
@@ -138,7 +138,7 @@ describe('a send that fails through the outbox', () => {
     const input = screen.getByPlaceholderText('Message Pip')
     fireEvent.change(input, { target: { value: 'And a taxi' } })
     await fail()
-    expect(await screen.findByText('Not sent: Couldn’t reach Studio.')).toBeInTheDocument()
+    expect(await screen.findByText('Not sent')).toBeInTheDocument()
     expect(input).toHaveValue('And a taxi')
   })
 
@@ -245,13 +245,13 @@ describe('a send whose answer never comes back', () => {
     const view = render(<BotChat bot={bot} bots={bots} outbox={outbox} live />)
     await screen.findByText('Hello there')
     await sendText('Book the table')
-    await screen.findByText('Sending…')
+    await screen.findByRole('img', { name: 'Sending' })
     await sendText('And a taxi')
     await waitFor(() => expect(delivered).toEqual(['Book the table']))
     // The bot's lists move on (the computer saved the message), so the chat is read again and shows it.
     view.rerender(<BotChat bot={{ ...bot, last: { text: 'Book the table', at: '2026-11-12T10:05:00.000Z', author: 'owner' } }} bots={bots} outbox={outbox} live />)
     await waitFor(() => expect(delivered).toEqual(['Book the table', 'And a taxi']))
-    await waitFor(() => expect(screen.queryByText('Sending…')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Sending' })).not.toBeInTheDocument())
     expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table')
     expect(document.querySelector('[data-message-id="sent-2"]')).toHaveTextContent('And a taxi')
     expect(document.querySelectorAll('[data-message-id^="pending:"]')).toHaveLength(0)
@@ -273,7 +273,7 @@ describe('a send whose answer never comes back', () => {
     await sendText('Book the table')
     await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
     expect(screen.queryByText(/Not sent/)).not.toBeInTheDocument()
-    expect(screen.queryByText('Sending…')).not.toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Sending' })).not.toBeInTheDocument()
     await waitFor(() => expect(outbox.items()).toEqual([]))
   })
 })

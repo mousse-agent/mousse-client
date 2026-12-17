@@ -216,6 +216,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       await session.send(threadId, trimmed, options)
       // The computer took it: its copy takes the row's place as it arrives, or the row goes after a while regardless.
       if (shown) {
+        setOnTheWay((current) => current.map((entry) => (entry.key === shown.key ? { ...entry, sent: true } : entry)))
         const timer = setTimeout(() => {
           settleTimers.current.delete(timer)
           dropOnTheWay(shown.key)

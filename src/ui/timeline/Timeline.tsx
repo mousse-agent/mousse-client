@@ -65,6 +65,7 @@ import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIco
 import { Collapse } from '../components/Collapse'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
 import { OUTGOING_ROW_PREFIX, OutgoingRow } from './OutgoingMessages'
+import { SendingClock } from '../components/SendingClock'
 
 // ---- Message actions ----
 
@@ -211,7 +212,7 @@ function UserToolbar({ items }: { items: ChatItem[] }) {
   const words = items.map((item) => item.text.trim()).filter(Boolean).join('\n\n')
   return (
     <div className="m-tl-toolbar m-tl-toolbar--user">
-      {last.createdAt > 0 && <time className="m-tl-toolbar__time" dateTime={new Date(last.createdAt).toISOString()}>{formatTimestamp(last.createdAt)}</time>}
+      {last.createdAt > 0 && <time className="m-tl-toolbar__time" dateTime={new Date(last.createdAt).toISOString()}>{formatTimestamp(last.createdAt)}{last.sending && <SendingClock />}</time>}
       {words && <CopyButton text={items.length === 1 ? last.text : words} />}
       {words && (items.length === 1 ? <SelectMessageButton id={last.id} /> : <SelectMessagesButton ids={items.map((item) => item.id)} />)}
     </div>

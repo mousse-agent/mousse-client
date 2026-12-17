@@ -37,6 +37,7 @@ import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
 import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
+import { SendingClock } from '../components/SendingClock'
 import type { Outbox, OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
@@ -834,21 +835,29 @@ const Message = memo(function Message({
   )
 }, sameMessage)
 
-/** `media`: the message on its way shows pictures or videos, whose ring is its only sign of sending: its time shows. */
+/**
+ * The time under a group. A message on its way shows its time with a small clock beside it, gone once it is sent; one
+ * with pictures or videos (`media`) has the ring on them as its sign instead.
+ */
 function GroupTime({ message, pending, waiting, media }: { message: BotChatMessage; pending: boolean; waiting?: boolean; media?: boolean }) {
   return (
     <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
-      {pending && !media ? <span>{waiting ? 'Waiting to send…' : 'Sending…'}</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
+      <time dateTime={message.at}>{botGroupTime(message.at)}</time>
+      {pending && !media && <SendingClock label={waiting ? 'Waiting to send' : 'Sending'} />}
     </div>
   )
 }
 
-/** Under a message the outbox could not send: why, and Retry or Delete. Calm, like the connection notice. */
-function FailedSendLine({ error, onRetry, onDelete }: { error: string; onRetry(): void; onDelete(): void }) {
+/**
+ * Under a message the outbox could not send, after its quiet retries: "Not sent · Retry · Delete", calm like the
+ * connection notice. `error` is said only when it tells the owner something (a refusal); a computer out of reach is
+ * already said by the connection notice.
+ */
+function FailedSendLine({ error, onRetry, onDelete }: { error?: string; onRetry(): void; onDelete(): void }) {
   return (
     <p className="bot-group-time bot-failed-send" data-author="owner" role="status">
-      <span>Not sent: {error.replace(/\.$/, '')}.</span>{' '}
-      <button type="button" onClick={onRetry}>Retry</button>{' '}
+      <span>{error ? `Not sent: ${error.replace(/\.$/, '')}` : 'Not sent'}</span>{' · '}
+      <button type="button" onClick={onRetry}>Retry</button>{' · '}
       <button type="button" onClick={onDelete}>Delete</button>
     </p>
   )
@@ -1083,13 +1092,16 @@ export function BotChat({
    * (same key, files and reply) or deletes it. The composer and its draft are left alone.
    */
   const failedSends = useMemo(() => {
-    const failed = new Map<string, { key: string; error: string }>()
+    const failed = new Map<string, { key: string; error?: string }>()
     const confirmed = confirmedKeysOf(chat?.messages)
     for (const item of queued) {
       const meta = item.state === 'failed' ? sendMetaOf(item, bot.id) : undefined
       if (!meta || confirmed.has(item.key)) continue
       const unsupported = Boolean(meta.files?.length) && isBotsUnsupported(item.cause)
-      failed.set(`pending:${item.key}`, { key: item.key, error: unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : item.error ?? 'Not sent.' })
+      // Out of reach after the quiet retries: the connection notice says so, so the line says only "Not sent".
+      const reachable = !isLinkDown(item.cause) && !isUnreachable(item.cause)
+      const error = unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : reachable ? item.error : undefined
+      failed.set(`pending:${item.key}`, { key: item.key, ...(error ? { error } : {}) })
     }
     return failed
   }, [queued, bot.id, chat])

@@ -282,6 +282,8 @@ export interface ChatItem {
    * running reply, in a quiet "Steering" state (`steersOnTheWay.ts`).
    */
   steering?: boolean
+  /** Drawn here for a message of the person's on its way that the computer has not taken yet (`sendsOnTheWay.ts`). */
+  sending?: boolean
   /** Mousse's notice to the agent (a subagent's result, a note, a wake-up): shown as quiet rows, not as your message. */
   notice?: import('./mousseNotices').ChatNotice
   /** Another thread's agent (or a bot) sent this message: its words only, under who sent it. */
