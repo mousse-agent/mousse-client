@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Report a problem from Settings or an error. You see the cleaned draft first, and it is sent anonymously.
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.
 - Connection settings show your own relay's address. Mousse's relays still only say Mousse relay.

@@ -31,11 +31,11 @@ export function installMatchMedia(matches: (query: string) => boolean = () => fa
  * `strict` renders the app as main.tsx does, in React's StrictMode (effects run twice as they mount). `onCommit` is
  * called after each commit, with the page as that commit left it: a test reads what was on screen at every step.
  */
-export function renderApp(options: FakeConnectionOptions & { routes?: Route[]; plus?: AppProps['plus']; strict?: boolean; onCommit?: () => void } = {}) {
-  const { routes, plus, strict, onCommit, ...fake } = options
+export function renderApp(options: FakeConnectionOptions & { routes?: Route[]; plus?: AppProps['plus']; reports?: AppProps['reports']; strict?: boolean; onCommit?: () => void } = {}) {
+  const { routes, plus, reports, strict, onCommit, ...fake } = options
   const connection = createFakeConnection({ latencyMs: 0, stageDelayMs: 15, tickMs: 5, ...fake })
   const Strict = strict ? StrictMode : ({ children }: { children?: ReactNode }) => <>{children}</>
-  const app = <App connection={connection} initialRoutes={routes} plus={plus} />
+  const app = <App connection={connection} initialRoutes={routes} plus={plus} reports={reports} />
   const utils = render(<Strict>{onCommit ? <Profiler id="app" onRender={onCommit}>{app}</Profiler> : app}</Strict>)
   return { connection, ...utils }
 }

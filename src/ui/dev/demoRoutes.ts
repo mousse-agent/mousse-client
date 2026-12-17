@@ -8,6 +8,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=thread:node-studio:t-redesign
  *   ?signedIn&screen=new:node-studio
  *   ?signedIn&screen=settings
+ *   ?signedIn&screen=reports  (Settings › Your reports; fakePlus.ts's &reports and &revoke switches pick the answers)
  *   ?signedIn&screen=speed:node-studio  (Settings › a computer's Connection and speed, over made-up data)
  *   ?signedIn&screen=bot:node-studio:bot-inbox
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
@@ -22,6 +23,7 @@ export function demoRoutesFromQuery(search: string): Route[] | undefined {
   const [name, nodeId, threadId, tab] = screen.split(':')
   const root: Route = { name: 'home' }
   if (name === 'settings') return [root, { name: 'settings' }]
+  if (name === 'reports') return [root, { name: 'settings' }, { name: 'reports' }]
   if (name === 'speed' && nodeId) return [root, { name: 'settings' }, { name: 'speed', nodeId, computerName: 'Studio Mac' }]
   if (name === 'new') return [root, { name: 'new', ...(nodeId ? { nodeId } : {}) }]
   if (name === 'thread' && nodeId && threadId) return [root, { name: 'thread', nodeId, threadId }]

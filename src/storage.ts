@@ -59,3 +59,37 @@ export const computerPinStorage = {
     await Preferences.set({ key: COMPUTER_PINS, value: text })
   },
 }
+
+async function secureRemove(key: string): Promise<void> {
+  try {
+    await SecureStorage.removeItem(key)
+  } catch {
+    if (Capacitor.isNativePlatform()) {
+      throw new Error('Secure storage is unavailable. Secrets cannot be stored on this device.')
+    }
+    await Preferences.remove({ key })
+  }
+}
+
+/**
+ * The reports filed from this phone (src/reports/filedReports.ts): the list (number, title, when) in the app's
+ * preferences, and each report's revoke token apart in secure storage. A token is read only to revoke its report.
+ */
+const FILED_REPORTS = 'mousse.reports.filed.v1'
+const reportTokenKey = (number: number) => `mousse.reports.token.${number}`
+
+export const filedReportStorage = {
+  async read(): Promise<string | null> {
+    const { value } = await Preferences.get({ key: FILED_REPORTS })
+    return value ?? null
+  },
+  async write(text: string): Promise<void> {
+    await Preferences.set({ key: FILED_REPORTS, value: text })
+  },
+}
+
+export const reportTokenStorage = {
+  get: (number: number): Promise<string | null> => secureGet(reportTokenKey(number)),
+  set: (number: number, token: string): Promise<void> => secureSet(reportTokenKey(number), token),
+  remove: (number: number): Promise<void> => secureRemove(reportTokenKey(number)),
+}

@@ -64,6 +64,17 @@ export function perfReport(engine: EnginePerfSpan[], js: JsPerfSpan[]): string {
   return rows.join('\n')
 }
 
+/**
+ * The connection part of Copy diagnostics: the computer, its status, the path lines and the saved reaches, with every
+ * relay address that may not show replaced by the relay's name. A problem report adds it (cleaned again) when the
+ * person includes diagnostics.
+ */
+export function connectionCopyLines(name: string, info: EngineConnectionInfo | undefined, reaches: readonly EngineReach[]): string {
+  const reachLines = reaches.map((r) => `reach ${r.kind} ${reachText(r)}${r.last ? ' (last)' : ''}`)
+  const status = `status ${info ? info.kind : 'unknown'}`
+  return withoutRelayAddresses([name, status, ...connectionLines(info), ...reachLines].join('\n'), reaches)
+}
+
 async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text)
 }
@@ -142,11 +153,9 @@ export function ConnectionSpeedScreen({ connection, identity, name, onBack, copy
   const lines = connectionLines(info).map(plain)
 
   async function onCopy() {
-    const reachLines = reaches.map((r) => `reach ${r.kind} ${reachText(r)}${r.last ? ' (last)' : ''}`)
-    const status = `status ${info ? info.kind : 'unknown'}`
     try {
       const crash = await lastCrash().catch(() => null)
-      await copy(plain([`${name ?? identity}`, status, ...lines, ...reachLines, report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n')))
+      await copy(plain([connectionCopyLines(name ?? identity, info, reaches), report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n')))
       setCopied(true)
     } catch (cause) {
       setError(errorMessage(cause))

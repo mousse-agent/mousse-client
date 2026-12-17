@@ -44,6 +44,8 @@ export type Route =
   | { name: 'accountConnect'; identity: string; computerName: string }
   /** Live connection path and MoussePerf speed diagnostics for one computer. */
   | { name: 'speed'; nodeId: string; computerName?: string }
+  /** Settings › Your reports: the problem reports filed from this phone, with Revoke. */
+  | { name: 'reports' }
 
 interface RouterValue {
   route: Route

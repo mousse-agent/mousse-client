@@ -1,0 +1,56 @@
+/* Problem reports: the report sheet, an error's Report action, and Settings › Your reports
+   (mousse/src/renderer/styles/bugReports.css at phone sizes). */
+.m-report { gap: 14px; }
+.m-report__lede { margin: 0; font-size: 14px; line-height: 1.45; color: var(--text-secondary); }
+.m-report__intro { margin: 0 4px 12px; font-size: 14px; line-height: 1.45; color: var(--text-secondary); }
+.m-report__muted { margin: 0; display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; line-height: 1.45; color: var(--text-secondary); }
+.m-report__body { min-height: 9em; resize: vertical; font-size: 14px; line-height: 1.45; }
+.m-report__check { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.m-report__check input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--accent); }
+.m-report__check-text { display: flex; flex-direction: column; gap: 2px; font-size: 15px; line-height: 1.35; }
+.m-report__check-text .m-report__muted { display: block; }
+.m-report__preview {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 14em;
+  overflow: auto;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ui-ink) 5%, transparent);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+.m-report__footer { display: flex; flex-direction: column; gap: 8px; }
+.m-report__who { margin: 0; font-size: 13px; line-height: 1.4; color: var(--text-secondary); text-align: center; }
+.m-report__buttons { display: flex; gap: 8px; justify-content: flex-end; }
+.m-report__buttons > .m-button { flex: 1 1 0; }
+.m-report__outcome { display: flex; flex-direction: column; gap: 8px; padding: 4px 0 8px; }
+.m-report__outcome strong { font-size: 16px; font-weight: 600; }
+.m-report__outcome a, .m-report__confirm a { color: var(--accent); }
+.m-report__confirm { display: flex; flex-direction: column; gap: 10px; }
+.m-report__confirm p { margin: 0; overflow-wrap: anywhere; }
+.m-report__rows { list-style: none; margin: 0; }
+.m-report__row-actions { gap: 2px; }
+
+/* An error's Report: quiet text under the error's message, as the desktop's `bug-report-action`. */
+.m-report-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  margin: 2px 0 -6px -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-secondary);
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.m-report-action:active { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.m-report-action--done { color: var(--accent); }
