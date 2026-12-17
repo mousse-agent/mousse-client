@@ -9,7 +9,7 @@ import { useThreadQueue } from '../hooks/useThreadQueue'
 import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
 import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
-import { keepInPlace } from '../lib/keepInPlace'
+import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { planApprovalText } from '../timeline/context'
@@ -58,11 +58,11 @@ export interface ThreadViewProps {
 }
 
 /** The first message the reader sees, and where its row is on screen. */
-function topRow(scroller: HTMLElement): { id: string; at: number } | undefined {
+function topRow(scroller: HTMLElement): { id: string; at: number; from: ScrollMark } | undefined {
   const top = scroller.getBoundingClientRect().top
   for (const row of Array.from(scroller.querySelectorAll('[data-item-id]'))) {
     const box = row.getBoundingClientRect()
-    if (box.bottom > top) return { id: row.getAttribute('data-item-id')!, at: box.top }
+    if (box.bottom > top) return { id: row.getAttribute('data-item-id')!, at: box.top, from: markScroll(scroller) }
   }
   return undefined
 }
@@ -70,8 +70,8 @@ function topRow(scroller: HTMLElement): { id: string; at: number } | undefined {
 /** A message's row in `scroller` now: a page can move it into another turn, drawn anew. */
 const rowOf = (scroller: HTMLElement, id: string) => scroller.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
 
-/** How far from the top (in screens) older turns the phone holds start to be drawn. */
-const EARLIER_AHEAD = 1.5
+/** How far from the top (in screens) older turns the phone holds start to be drawn: far enough that a fast fling does not reach the top first. */
+const EARLIER_AHEAD = 3
 
 /** Where the reader was before a quote sent them to the message it quoted: following the latest, or a row and its top. */
 type BackSpot = { following: boolean; id?: string; at?: number; turns?: string[]; turnAt?: number }
@@ -225,7 +225,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
    * and where its row is on screen (kept up to date until the page comes). Once that oldest message is no longer the
    * oldest, the page is in front, and the reader's message is put back where it was.
    */
-  const prepended = useRef<{ first: string | undefined; id?: string; at?: number }>()
+  const prepended = useRef<{ first: string | undefined; id?: string; at?: number; from?: ScrollMark }>()
   /** Lets go of the row held in place after older messages came in. */
   const letGo = useRef<() => void>()
   useEffect(() => () => letGo.current?.(), [])
@@ -258,11 +258,11 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
       if (!following.current) {
         letGo.current?.()
         const row = held.id ? rowOf(element, held.id) : null
-        const keep = row && held.at !== undefined ? { row, at: held.at } : undefined
+        const keep = row && held.at !== undefined ? { row, at: held.at, from: held.from } : undefined
         // The page is in, out of sight above what was drawn: a reader still at the top sees it come in, with their row
         // kept in place as it is drawn; otherwise the row is kept in place here.
         const drawn = element.scrollTop < element.clientHeight * EARLIER_AHEAD && !!turnWindow.current?.showEarlier(keep)
-        if (keep && !drawn) letGo.current = keepInPlace(element, keep.row, keep.at, transcript.current)
+        if (keep && !drawn) letGo.current = keepInPlace(element, keep.row, keep.at, transcript.current, keep.from)
         return
       }
     } else if (held) Object.assign(held, topRow(element))

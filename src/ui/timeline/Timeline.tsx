@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, use
 import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
-import { keepInPlace } from '../lib/keepInPlace'
+import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { Pause } from '../components/icons'
 import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
@@ -915,7 +915,7 @@ export interface TurnWindow {
    * Draws older turns the phone holds, keeping what the reader sees in place: the first turn drawn, or the row `keep`
    * at its top on screen. False when every one is drawn.
    */
-  showEarlier(keep?: { row: Element; at: number }): boolean
+  showEarlier(keep?: { row: Element; at: number; from?: ScrollMark }): boolean
   /** Draws the newest turns only again: the reader went to the latest, and older turns drawn on the way up go. */
   showLatest(): void
   /** Stops keeping the turn the reader saw in place: the view is sent elsewhere (a quote shown). */
@@ -1071,16 +1071,19 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     return keep
   }, [turns, firstShown, selection.ids, selection.textOf])
   // The turn the reader saw at the top before older ones were drawn above it, and where it was: it stays there.
-  const revealing = useRef<{ element: Element; top: number }>()
+  const revealing = useRef<{ element: Element; top: number; from?: ScrollMark }>()
   const windowState = useRef({ turns, firstShown, kept: keepMounted.size })
   windowState.current = { turns, firstShown, kept: keepMounted.size }
-  const showEarlier = useCallback((keep?: { row: Element; at: number }): boolean => {
+  const showEarlier = useCallback((keep?: { row: Element; at: number; from?: ScrollMark }): boolean => {
     const { turns: all, firstShown: first, kept } = windowState.current
     if (first === 0) return false
     if (revealing.current) return true
     const element = timelineRef.current?.querySelectorAll('.m-tl-turn')[kept]
-    if (keep) revealing.current = { element: keep.row, top: keep.at }
-    else if (element) revealing.current = { element, top: element.getBoundingClientRect().top }
+    if (keep) revealing.current = { element: keep.row, top: keep.at, from: keep.from }
+    else if (element) {
+      const scroller = scrollerOf(timelineRef.current)
+      revealing.current = { element, top: element.getBoundingClientRect().top, from: scroller ? markScroll(scroller) : undefined }
+    }
     const next = Math.max(0, first - TURN_STEP)
     setFrom({ key: all[next]!.key, count: all.length - next })
     return true
@@ -1117,7 +1120,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     const scroller = scrollerOf(timelineRef.current)
     if (!held?.element.isConnected || !scroller) return
     holding.current?.()
-    holding.current = keepInPlace(scroller, held.element, held.top, timelineRef.current)
+    holding.current = keepInPlace(scroller, held.element, held.top, timelineRef.current, held.from)
   }, [from, firstShown])
   const lastTurn = turns[turns.length - 1]
   const lastHasError = !!lastTurn?.replies.some((item) => item.error || item.status === 'error')

@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Applets start by themselves just before you scroll to them, with no Run button to tap.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.
 - Connection settings show your own relay's address. Mousse's relays still only say Mousse relay.
+- Flinging up a long thread no longer jumps back as older messages load, and the end of a fling stretches softly.
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
 - Your Mousse ID email is scrambled and blurred until you tap its eye, and hides again when you leave.
