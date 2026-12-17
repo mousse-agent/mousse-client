@@ -1,5 +1,4 @@
 import { ProfileAvatar } from '../components/ProfileAvatar'
-import { HiddenEmail } from '../components/HiddenEmail'
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import type { Computer } from '../../connection/types'
@@ -340,7 +339,7 @@ export function plusPlanText(status: Pick<PlusStatus, 'plan' | 'periodEndsAt'>, 
 }
 
 /**
- * Settings › Account with Mousse ID: the account's email (hidden until tapped) and plan, Manage in dashboard, and Sign out (the phone is
+ * Settings › Account with Mousse Plus: the account's email and plan, Manage in dashboard, and Sign out (the phone is
  * unlinked from the account, and the app goes back to its first screen unless a paired computer keeps it open). A phone
  * that came in by pairing alone can sign in from here.
  */
@@ -377,17 +376,11 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
         ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>
         : <Button variant="primary" block onClick={() => router.push({ name: 'plusSignIn' })}>Sign in with Mousse ID</Button>}
     >
-      {/* The account by its picture and Mousse ID; the email shows here only, scrambled until the eye is tapped. */}
+      {/* The account by its picture and Mousse ID; the email shows here only, nowhere else in the app. */}
       <SettingsRow
         leading={profile ? <ProfileAvatar profile={profile} size={36} /> : <MousseLogo size={28} />}
         title={profile?.username ?? 'Mousse ID'}
-        description={
-          <span className="m-plus-card__email">
-            {status.linked
-              ? status.linkedAccount ? <HiddenEmail email={status.linkedAccount} /> : 'Signed in'
-              : 'Not signed in · using paired computers'}
-          </span>
-        }
+        description={<span className="m-plus-card__email">{status.linked ? status.linkedAccount ?? 'Signed in' : 'Not signed in · using paired computers'}</span>}
         testId="plus-account"
       />
       {profile && (
