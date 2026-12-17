@@ -517,6 +517,9 @@ describe('the Browser screen’s page, frames and control', () => {
     expect(pageWhileTyping(asked, under, keyboardShown(380, 760))).toBe(asked)
     expect(pageWhileTyping(asked, under, false)).toBe(under)
     expect(pageWhileTyping(undefined, under, true)).toBe(under)
+    // The phone turned while typing: the new width is asked all the same.
+    const turned = { width: 700, height: 300, scale: 2 }
+    expect(pageWhileTyping(asked, turned, true)).toBe(turned)
   })
 
   it('tells whether the computer lets a device use the page, apart from the rows the panel needs', async () => {

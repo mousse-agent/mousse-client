@@ -22,6 +22,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A reply's quote is one short line above your words. Tap it to go to that message, or see "Original not found".
 - A computer you can't reach for a while says it may be offline or may have declined, with Stop trying.
 - Connect to your Mousse Plus computers without pairing: tap Connect, then choose Allow on the computer.
+- The Browser screen keeps the page still while you tap and type, types each letter once, and shows icons, not words.
 - After signing in to create a Group, check its status from Home if the reply was interrupted.
 - On supported phones, open Groups from the welcome screen and use your own server without signing in.
 - On supported phones, create a Group from the Bots tab even without a paired computer.

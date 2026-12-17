@@ -249,9 +249,12 @@ export function keyboardShown(visibleHeight: number, tallestHeight: number): boo
   return tallestHeight > 0 && visibleHeight < tallestHeight * 0.75
 }
 
-/** The page size to ask: the last one asked while the soft keyboard is open, so the page does not lay out again under it. */
+/**
+ * The page size to ask: the last one asked while the soft keyboard is open, so the page does not lay out again under it.
+ * A new width (the phone turned) is asked all the same.
+ */
 export function pageWhileTyping(asked: BrowserPageSize | undefined, next: BrowserPageSize, keyboard: boolean): BrowserPageSize {
-  return keyboard && asked ? asked : next
+  return keyboard && asked && asked.width === next.width ? asked : next
 }
 
 export const samePageSize = (a: BrowserPageSize | undefined, b: BrowserPageSize | undefined): boolean =>
