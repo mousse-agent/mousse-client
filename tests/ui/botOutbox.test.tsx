@@ -259,7 +259,7 @@ describe('a send whose answer never comes back', () => {
   })
 
   it('reads the chat again when it fails, so one that reached the computer shows as sent', async () => {
-    const outbox = new Outbox({ whenOpen: () => Promise.resolve() }, { giveUpAfterMs: 0 })
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() }, { giveUpAfterMs: 100 })
     const saved: BotChatMessage[] = [{ seq: 1, id: 'm1', at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Hello there', chips: [] }]
     const bots = stubBots()
     bots.chat = vi.fn(async () => ({ messages: [...saved] }))

@@ -52,12 +52,50 @@ export interface OutboxOptions {
   longAttemptMs?: number
   /** How long one item keeps trying, from when it was queued, however far its attempts got. */
   maxTryingMs?: number
+  /**
+   * How long an attempt with files may go on past the give-up window with none of its bytes reaching the computer: a
+   * slow upload that keeps moving finishes, a stalled one fails.
+   */
+  uploadStallMs?: number
 }
 
 export const OUTBOX_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000]
 export const OUTBOX_GIVE_UP_MS = 60_000
 export const OUTBOX_LONG_ATTEMPT_MS = 5_000
 export const OUTBOX_MAX_TRYING_MS = 30 * 60_000
+export const OUTBOX_UPLOAD_STALL_MS = 90_000
+
+/** An item that carries files: its attempts are timed by their bytes going up, not by the window alone. */
+const carriesFiles = (meta: unknown): boolean => Array.isArray((meta as { files?: unknown } | null)?.files) && ((meta as { files: unknown[] }).files.length > 0)
+
+/**
+ * `work`, or `timeout()` once `deadline()` (read again each time it comes) has passed. Work already done (a link open
+ * now) always wins: the first check comes after it.
+ */
+function by<T>(work: Promise<T>, deadline: () => number, timeout: () => Error): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let done = false
+    const check = () => {
+      if (done) return
+      const left = deadline() - Date.now()
+      if (left > 0) {
+        timer = setTimeout(check, left)
+        return
+      }
+      done = true
+      reject(timeout())
+    }
+    work.then(
+      (value) => { done = true; clearTimeout(timer); resolve(value) },
+      (error: unknown) => { done = true; clearTimeout(timer); reject(error) },
+    )
+    timer = setTimeout(check, Math.max(0, deadline() - Date.now()))
+  })
+}
+
+const notConnectedInTime = () => Object.assign(new Error('The computer wasn’t connected in time.'), { code: 'offline' })
+const noAnswerInTime = () => Object.assign(new Error('The computer didn’t answer in time.'), { code: 'deadline_exceeded' })
 /** How many answers of items that went are kept for `answer`. */
 const OUTBOX_ANSWERS_KEPT = 64
 
@@ -238,28 +276,39 @@ export class Outbox {
     const window = this.options.giveUpAfterMs ?? OUTBOX_GIVE_UP_MS
     // However far its attempts get, an item stops trying in the end, so it never shows as sending for good.
     const last = entry.item.queuedAt + (this.options.maxTryingMs ?? OUTBOX_MAX_TRYING_MS)
-    let until = entry.item.queuedAt + window
+    // The window for its answer starts once it is first in line (time spent behind another item is not its own). Its
+    // wait for the link counts from when it was queued, as everything queued waited on that same link.
+    let until = Math.max(entry.item.queuedAt, Date.now()) + window
+    let linkUntil = entry.item.queuedAt + window
     // The most bytes of its files the computer was seen to hold: only more than that is progress.
     let furthest = -1
     // Read afresh after each wait: `confirm` may have settled the item meanwhile.
     const seen = (): { value: unknown } | undefined => entry.confirmed
+    const files = carriesFiles(entry.item.meta)
+    const stall = this.options.uploadStallMs ?? OUTBOX_UPLOAD_STALL_MS
     for (let tries = 0; ; tries++) {
       this.mark(entry, 'waiting')
-      // Only an item's first wait may ask a failed link to try again; its own retries wait on the link as it is.
-      await this.gate.whenOpen(tries === 0)
+      // Only an item's first wait may ask a failed link to try again; its own retries wait on the link as it is. The
+      // wait counts against the window: once it is over, the item fails, never starts on a link that comes back later.
+      await by(this.gate.whenOpen(tries === 0), () => Math.min(until, linkUntil), notConnectedInTime)
       const held = seen()
       if (held) return held.value
+      if (Date.now() >= until) throw notConnectedInTime()
       this.mark(entry, 'sending')
       const started = Date.now()
       let moved = false
+      // When bytes of its files last reached the computer: an upload that keeps moving may run past the window.
+      let lastBytes = started
       const offUploads = subscribeUploads(() => {
         const sent = uploadProgress(entry.item.key)?.sent
         if (sent === undefined || sent <= furthest) return
         if (furthest >= 0) moved = true
         furthest = sent
+        lastBytes = Date.now()
       })
       try {
-        return await entry.run(entry.item.key)
+        // A call without files never runs past what is left of the window; one with files, until its bytes stall.
+        return await by(entry.run(entry.item.key), () => (files ? Math.max(until, lastBytes + stall) : until), noAnswerInTime)
       } catch (error) {
         const held = seen()
         if (held) return held.value
@@ -269,6 +318,7 @@ export class Outbox {
         // it stays inside the window, so it fails in time.
         if (moved && Date.now() - started >= (this.options.longAttemptMs ?? OUTBOX_LONG_ATTEMPT_MS)) {
           until = Math.min(Date.now() + window, last)
+          linkUntil = until
           tries = 0
         }
         // Only a failure on the way is tried again, with the same key; a refusal is the answer.

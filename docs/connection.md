@@ -37,7 +37,10 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   their order, retries a send that could not reach the computer with the same key, and fails it only on a refusal or
   a real link failure. A send whose call only waits (unanswered until its deadline, or until the link under it drops)
   is tried again only inside its quiet window; only bytes of its files going up start that window again, and no item
-  keeps trying for more than 30 minutes, so a message never shows as on its way for good. While it is on its way a
+  keeps trying for more than 30 minutes, so a message never shows as on its way for good. The window covers the wait
+  for the link too: an item never starts on a link that comes back after its window, and a call without files never
+  runs past what is left of it, so what is queued behind goes on. A call with files runs as long as its bytes keep
+  going up, and ends once they stall (`uploadStallMs`). While it is on its way a
   message shows a small clock by its time (`SendingClock`), and once it fails, "Not sent" with Retry and Delete. A screen that sees the computer already holds an item (a chat read shows its key) settles it with `confirm`,
   so what is queued behind it goes on without waiting for a lost answer. A failed item stays in the outbox, with its key and everything it carried, until the person
   sends it again (`retry`) or deletes it (`forget`). Screens read `outbox.items()` to show what is waiting and what
