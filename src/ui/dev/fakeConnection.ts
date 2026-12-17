@@ -1,6 +1,7 @@
 // A deterministic, in-memory MousseConnection for development, screenshots and
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
+import { replyDemoOn, replyDemoThreadItems } from './replyDemo'
 import type { AccountComputersApi } from '../../connection/accountComputers'
 import { registerQuote } from '../lib/composerQuotes'
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
@@ -165,6 +166,8 @@ function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === SECRET_THREAD_ID) return secretThreadItems(BASE_TIME)
   if (threadId === LONG_MESSAGES_THREAD_ID) return longMessageItems(BASE_TIME)
   if (threadId === LONG_THREAD_ID) registerQuote(LONG_THREAD_QUOTE)
+  // `?replies`: its last messages quote a far-back reply as the desktop does, and words no message has (replyDemo.ts).
+  if (threadId === LONG_THREAD_ID && replyDemoOn()) return [...longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS), ...replyDemoThreadItems(BASE_TIME + 60_000)]
   if (threadId === LONG_THREAD_ID) return longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS)
   if (threadId === SHOWCASE_LIVE_THREAD_ID) return showcaseLiveItems(Date.now())
   if (threadId === 't-redesign') {

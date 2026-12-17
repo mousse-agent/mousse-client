@@ -19,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message to a bot no longer stays on Sending… when the computer is slow to answer.
 - Resume lets the agent go on from the page it asked you about; tabs where it waits for you are marked.
 - A phone unlinked in the Mousse Plus dashboard signs out by itself, and Sign out always works.
+- A reply's quote is one short line above your words. Tap it to go to that message, or see "Original not found".
 - A computer you can't reach for a while says it may be offline or may have declined, with Stop trying.
 - Connect to your Mousse Plus computers without pairing: tap Connect, then choose Allow on the computer.
 - After signing in to create a Group, check its status from Home if the reply was interrupted.

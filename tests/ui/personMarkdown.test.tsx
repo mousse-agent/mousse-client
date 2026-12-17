@@ -92,7 +92,7 @@ describe('escapeCasualMarkdown', () => {
 })
 
 describe('a person message in the timeline', () => {
-  it('renders bold, italic, nested lists, code, headings, quotes and tables like a reply', () => {
+  it('renders bold, italic, nested lists, code, headings and tables like a reply, and a quote paragraph as a reply quote', () => {
     const { text } = renderPerson(person([
       '# Plan',
       '',
@@ -119,7 +119,9 @@ describe('a person message in the timeline', () => {
     expect(box.querySelector('em')).toHaveTextContent('calm')
     expect(box.querySelector('code.m-md-code')).toHaveTextContent('npm test')
     expect(box.querySelector('ol.m-md-ol > li > ul.m-md-ul > li')).toHaveTextContent('nested')
-    expect(box.querySelector('blockquote.m-md-quote')).toHaveTextContent('quoted')
+    // A paragraph of `>` lines is what the desktop and the phone send a reply's quote as: a quote pill, as on the desktop.
+    expect(box.querySelector('blockquote')).toBeNull()
+    expect(box.querySelector('.m-sent-quote')).toHaveTextContent('quoted')
     expect(box.querySelector('table.m-md-table td')).toHaveTextContent('1')
     expect(box.querySelector('.m-code')).toHaveTextContent('const x = 1')
     expect(box.textContent).not.toContain('**')
@@ -163,13 +165,14 @@ describe('a person message in the timeline', () => {
     expect(within(text()).getByRole('link', { name: 'the docs' })).toHaveAttribute('href', 'https://example.com/')
   })
 
-  it('keeps sent quotes as pills and copies the original Markdown', async () => {
+  it('shows the quote a message opens with as a reply chip over its words, and copies the original Markdown', async () => {
     registerQuote({ text: 'the old reply', sourceId: 'a1' })
     const message = '"the old reply"\n\nPlease **retry**'
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    const { text } = renderPerson(person(message))
-    expect(within(text()).getByText('the old reply')).toHaveClass('m-sent-quote__text')
+    const { text, container } = renderPerson(person(message))
+    expect(within(container.querySelector<HTMLElement>('[data-role="user"]')!).getByText('the old reply')).toHaveClass('m-reply-chip__text')
+    expect(text()).toHaveTextContent(/^Please retry$/)
     expect(text().querySelector('strong')).toHaveTextContent('retry')
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(message))

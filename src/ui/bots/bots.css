@@ -362,8 +362,6 @@ button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: po
 }
 .bot-react-emoji.is-mine { background: rgba(var(--accent-rgb), .2); }
 .bot-react-emoji:active { background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
-.bot-msg.is-shown { animation: bot-message-shown 1.4s ease-out; border-radius: 12px; }
-@keyframes bot-message-shown { from { background: rgba(var(--accent-rgb), .16); } to { background: transparent; } }
 
 /* Replies & quotes. */
 .bot-quote {
@@ -382,6 +380,8 @@ button.bot-reaction { color: inherit; font: inherit; font-size: 13px; cursor: po
 .bot-quote > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-reply-quote { max-width: min(100%, 520px); margin-bottom: 7px; text-align: left; }
 .bot-you > .bot-reply-quote { margin-bottom: 3px; }
+/* A reply after another message of yours keeps a little room from the bubble above. */
+.bot-you:not(.is-group-start) > .bot-reply-quote { margin-top: 4px; }
 .bot-reply-quote:not(:disabled):active { background: var(--quote-bg-pressed); }
 .bot-reply-quote:disabled > span { font-style: italic; color: var(--text-secondary); }
 .bot-reply-button { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--text-secondary); }
@@ -1424,7 +1424,6 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-chat button:focus-visible, .bot-about button:focus-visible, .bot-list button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .bot-msg.is-shown { animation: none; }
   .bot-mascot__body { animation: none; }
   .bot-typing-dots > i { animation: none; opacity: 0.6; }
   .bot-typing-row .bot-typing-status { color: var(--text-secondary); background: none; animation: none; }
