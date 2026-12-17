@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Reports, type ReportListStorage, type ReportTokenStorage } from '../../src/reports/filedReports'
 import { createFakeReportsServer, type FakeReportsOptions } from '../../src/ui/dev/fakePlus'
 import { reportError, resetReports } from '../../src/ui/reports/reportStore'
-import { ReportOutcome, retryText, STILL_READING_TEXT } from '../../src/ui/reports/ReportSheet'
+import { ReportHost, ReportOutcome, retryText, STILL_READING_TEXT } from '../../src/ui/reports/ReportSheet'
+import { ReportsProvider } from '../../src/ui/reports/reportsContext'
+import { ConnectionProvider, useComputers } from '../../src/ui/hooks/connection'
+import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import { readReportContext, REPORT_TIMING } from '../../src/ui/reports/reportContext'
 import { revokeText } from '../../src/ui/reports/YourReportsScreen'
 import type { FiledReport } from '../../src/reports/filedReports'
@@ -268,6 +271,7 @@ describe('what a report knows to clean', () => {
     ['rejects', () => Promise.reject(new Error('engine gone'))],
     ['throws at once', () => { throw new Error('engine gone') }],
     ['answers something that isn’t a list', async () => ({ reaches: 'nope' })],
+    ['answers a list with an unreadable entry', async () => [{ kind: 'network' }]],
     ['answers nothing', async () => undefined],
   ])('never rejects when reading the addresses %s, and says it isn’t complete', async (_how, reaches) => {
     const context = await readReportContext({ connection: engine(reaches), computers, lastCrash: async () => null, userAgent: '' }, 30)
@@ -293,6 +297,44 @@ describe('when File waits for the context', () => {
     speed(connection).reaches = () => late
     return () => act(() => land())
   }
+
+  it('waits for a refreshed computer list even while the previous context is complete', async () => {
+    const { server, reports } = setup()
+    const connection = createFakeConnection({ signedIn: true })
+    connection.listComputers = async () => []
+    function ReloadComputers() {
+      const { reload, data } = useComputers()
+      return <button onClick={reload}>Reload computers ({data?.length ?? 'loading'})</button>
+    }
+    render(
+      <ConnectionProvider connection={connection}>
+        <ReportsProvider reports={reports}>
+          <ReloadComputers />
+          <ReportHost />
+        </ReportsProvider>
+      </ConnectionProvider>,
+    )
+    await screen.findByRole('button', { name: 'Reload computers (0)' })
+    act(() => reportError({ title: 'Request failed', message: 'No response', surface: 'thread' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
+    const title = await within(sheet).findByLabelText('Title')
+    fireEvent.change(title, { target: { value: 'No response from studio.tail1234.ts.net' } })
+
+    const land = slowReaches(connection)
+    connection.listComputers = async () => [{ nodeId: 'new-studio', name: 'New Studio', kind: 'computer', online: true, enrolled: true }]
+    fireEvent.click(screen.getByRole('button', { name: 'Reload computers (0)', hidden: true }))
+    await screen.findByRole('button', { name: 'Reload computers (1)', hidden: true })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await within(sheet).findByRole('button', { name: 'Checking…' })
+    expect(server.requests).toHaveLength(0)
+    await land()
+    await within(sheet).findByText(/Some details were taken out/)
+    expect(title).toHaveValue('No response from [address]')
+    expect(server.requests).toHaveLength(0)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await screen.findByText(/Reported ·/)
+    expect(server.requests).toHaveLength(1)
+  })
 
   it('takes late addresses out of a draft nobody has touched when they land', async () => {
     const { reports } = setup()

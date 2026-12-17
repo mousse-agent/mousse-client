@@ -127,24 +127,25 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
     .replace(/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, '[secret]')
   // Paths before names: a project called `data`, `var` or `home` must not break `/data/user/0/…` or `/home/alex/…`
   // apart before the path rules see them.
-  out = withoutPaths(out)
   // Addresses before names and IPs, so `studio.local:7443` goes whole.
-  const hosts = [...new Set((context.addresses ?? []).map(hostOf).filter((host) => host.length >= 3))]
+  const addressPatterns = [...new Set((context.addresses ?? []).map(hostOf).filter((host) => host.length >= 3))]
     .sort((a, b) => b.length - a.length)
-  for (const host of hosts) {
-    const bare = escapeRegExp(host)
-    // Its port goes too, also at the end of a sentence (`… at studio.local:7443.`); a longer name it starts doesn't.
-    out = out.replace(new RegExp(`(?<![\\w.:-])(?:\\[${bare}\\]|${bare})\\.?(?::\\d{1,5})?(?![\\w-]|\\.[\\w-])`, 'gi'), '[address]')
-  }
-  // The text's paths are cleaned by now, so each name is also looked for as it reads with its paths cleaned the same
-  // way: a folder `/Users/alex/code/app` is `~/code/app` by now, `C:\Users\alex\app` is `~\app`, and a thread called
-  // `Fix /Users/alex/api build` is `Fix ~/api build`. A form with nothing of its own left (`~`, `[file]`) is skipped.
+    .map((host) => {
+      const bare = escapeRegExp(host)
+      // Include the port at the end of a sentence and leave longer hostnames alone.
+      return new RegExp(`(?<![\\w.:-])(?:\\[${bare}\\]|${bare})\\.?(?::\\d{1,5})?(?![\\w-]|\\.[\\w-])`, 'gi')
+    })
+  const withoutAddresses = (text: string) => addressPatterns.reduce((next, pattern) => next.replace(pattern, '[address]'), text)
+  out = withoutAddresses(withoutPaths(out))
+  // Match names in the forms that can reach this pass, including a draft already cleaned before addresses arrived.
   const given = (context.names ?? []).map((name) => ({ text: name.text.trim(), as: name.as }))
-  const pathCleaned = given.flatMap((name) => {
-    const text = withoutPaths(name.text)
-    return text !== name.text && hasOwnText(text) ? [{ text, as: name.as }] : []
+  const variants = given.flatMap((name) => {
+    const pathCleaned = withoutPaths(name.text)
+    return [...new Set([pathCleaned, withoutAddresses(pathCleaned)])]
+      .filter((text) => text !== name.text && hasOwnText(text))
+      .map((text) => ({ text, as: name.as }))
   })
-  const names = [...given, ...pathCleaned].filter((name) => name.text.length >= 3 && !APP_WORDS.has(name.text.toLowerCase()))
+  const names = [...given, ...variants].filter((name) => name.text.length >= 3 && !APP_WORDS.has(name.text.toLowerCase()))
     .sort((a, b) => b.text.length - a.text.length)
   const withoutNames = (text: string) => names.reduce((next, name) => next.replace(wholeName(name.text), name.as), text)
   out = withoutNames(out)
@@ -156,9 +157,9 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
   return withoutNames(out)
 }
 
-/** Whether a path-cleaned name still says something of its own: three letters or digits besides `~` and `[file]`. */
+/** Whether a cleaned name has three letters or digits of its own. */
 function hasOwnText(text: string): boolean {
-  return text.replace(/\[file\]|~/g, '').replace(/[^\p{L}\p{N}]/gu, '').length >= 3
+  return text.replace(/\[(?:file|address)\]/g, '').replace(/[^\p{L}\p{N}]/gu, '').length >= 3
 }
 
 /**

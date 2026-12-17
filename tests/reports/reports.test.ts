@@ -281,7 +281,9 @@ describe('revoking a report', () => {
   it.each([
     [200, '<html>Sign in to the hotel Wi-Fi</html>'],
     [403, '<html>Blocked by your network</html>'],
+    [403, { status: 'forbidden', message: 'Access denied' }],
     [404, { message: 'Not here' }],
+    [404, { status: 'not_found' }],
   ])('takes only Plus’s own answer for Revoke, not a %s from a portal or proxy', async (status, data) => {
     const { server, storage, reports, entry } = await fileOne()
     const real = server.http

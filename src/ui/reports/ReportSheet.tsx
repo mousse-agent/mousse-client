@@ -73,7 +73,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const [draft, setDraft] = useState<ReportDraft>()
   // The context the sheet shows (the diagnostics preview), and the newest one, which File uses.
   const [context, setContext] = useState<ReportContext>()
-  const newest = useRef<ReportContext>()
+  const newest = useRef<{ context: ReportContext; computers: typeof computerList }>()
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [include, setInclude] = useState(false)
@@ -94,7 +94,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const filing = useRef(false)
   const closing = useRef(false)
   // Wakes a File waiting for the context.
-  const waiting = useRef(new Set<() => void>())
+  const waiting = useRef<() => void>()
 
   useEffect(() => {
     let live = true
@@ -102,7 +102,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
     // one they changed keeps their words, and File cleans them with it before anything goes.
     const take = (next: ReportContext) => {
       if (!live) return
-      newest.current = next
+      newest.current = { context: next, computers: computerList }
       setContext(next)
       const untouched = !built.current || (typed.current.title === built.current.title && typed.current.body === built.current.body)
       if (untouched && !filing.current) {
@@ -113,24 +113,28 @@ function ReportSheet({ open }: { open: OpenReport }) {
         setBody(built.current.body)
       }
       setPhase((now) => (now.at === 'loading' ? { at: 'editing' } : now))
-      for (const wake of [...waiting.current]) wake()
-      waiting.current.clear()
+      waiting.current?.()
     }
-    void readReportContext({ connection, computers: computerList, store: computer, known: newest.current?.clean }).then((read) => {
+    void readReportContext({ connection, computers: computerList, store: computer, known: newest.current?.context.clean }).then((read) => {
       take(read)
       void read.later?.then(take)
     })
     return () => { live = false }
   }, [open, connection, computerList, computer])
 
-  /** The newest context once it is complete, or as it is when `ms` have passed or the sheet closes. */
-  const settled = async (ms: number): Promise<ReportContext | undefined> => {
+  const contextIsCurrent = () => {
+    const read = newest.current
+    return read?.context.complete && read.computers === computers.get().data
+  }
+
+  /** Wait for a complete read of the current computer list, even if the previous read was complete. */
+  const waitForContext = async (ms: number): Promise<void> => {
     const deadline = Date.now() + ms
-    for (;;) {
-      const now = newest.current
+    while (!closing.current && !contextIsCurrent()) {
       const left = deadline - Date.now()
-      if (!now || now.complete || closing.current || left <= 0) return now
-      await within(new Promise<void>((wake) => { waiting.current.add(wake) }), left, undefined)
+      if (left <= 0) return
+      await within(new Promise<void>((wake) => { waiting.current = wake }), left, undefined)
+      waiting.current = undefined
     }
   }
 
@@ -138,7 +142,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const close = () => {
     if (phase.at === 'sending') return
     closing.current = true
-    for (const wake of [...waiting.current]) wake()
+    waiting.current?.()
     setShown(false)
   }
   useEffect(() => {
@@ -148,22 +152,22 @@ function ReportSheet({ open }: { open: OpenReport }) {
   }, [shown])
 
   const send = async () => {
-    if (phase.at !== 'editing' || !draft || !title.trim()) return
+    if (phase.at !== 'editing' || filing.current || closing.current || !draft || !title.trim()) return
     // What the person sees as they press: nothing else may go.
     const seen = { title, body, diagnostics: include && !without ? context?.diagnostics : undefined }
     setNotice(undefined)
     setFailure(undefined)
     filing.current = true
     setPhase({ at: 'checking' })
-    let ready: ReportContext | undefined
     try {
-      ready = without ? newest.current : await settled(REPORT_TIMING.fileWaitMs)
+      if (!without) await waitForContext(REPORT_TIMING.fileWaitMs)
     } finally {
       filing.current = false
       setPhase({ at: 'editing' })
     }
+    const ready = newest.current?.context
     if (closing.current || !ready) return
-    if (!ready.complete && !without) {
+    if (!without && !contextIsCurrent()) {
       setNotice('held')
       return
     }
@@ -195,7 +199,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
 
   // The way out of a hold: the computers' details are left out, the text is cleaned with what is known, and shown.
   const sendWithout = () => {
-    const clean = newest.current?.clean ?? {}
+    const clean = newest.current?.context.clean ?? {}
     setWithout(true)
     setInclude(false)
     setTitle(cleanReportText(title, clean))
@@ -259,12 +263,14 @@ function ReportSheet({ open }: { open: OpenReport }) {
           </p>
           {notice && (
             <Notice tone="info">
-              {NOTICE_TEXT[notice]}
-              {notice === 'held' && (
-                <span className="m-report__notice-action">
-                  <Button variant="ghost" onClick={sendWithout}>Send without computer details</Button>
-                </span>
-              )}
+              <div>
+                {NOTICE_TEXT[notice]}
+                {notice === 'held' && (
+                  <span className="m-report__notice-action">
+                    <Button variant="ghost" onClick={sendWithout}>Send without computer details</Button>
+                  </span>
+                )}
+              </div>
             </Notice>
           )}
           {failure && <Notice>{failure}</Notice>}

@@ -135,7 +135,8 @@ async function readReaches(engine: Pick<SpeedEngine, 'reaches'>, nodeId: string)
   try {
     const reaches: unknown = await engine.reaches(nodeId)
     if (!Array.isArray(reaches)) return { reaches: [], ok: false }
-    return { reaches: reaches.filter((reach): reach is EngineReach => typeof (reach as EngineReach | null)?.host === 'string'), ok: true }
+    const readable = reaches.filter((reach): reach is EngineReach => typeof reach?.host === 'string' && reach.host.trim().length > 0)
+    return { reaches: readable, ok: readable.length === reaches.length }
   } catch {
     return { reaches: [], ok: false }
   }

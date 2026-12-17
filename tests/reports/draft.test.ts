@@ -151,6 +151,18 @@ describe('cleaning a report', () => {
       .toBe('No answer from [address]. Then studio.tail1234.ts.network.')
   })
 
+  it('cleans a thread title containing both a home path and a computer address', () => {
+    const text = 'Build /Users/demo/example on studio.local:7443'
+    const names: CleanContext = { names: [{ text, as: '[thread]' }, { text: 'example', as: '[project]' }] }
+    const withAddress = { ...names, addresses: ['studio.local:7443'] }
+    for (const input of [text, cleanReportText(text), cleanReportText(text, { addresses: withAddress.addresses })]) {
+      const cleaned = cleanReportText(input, withAddress)
+      expect(cleaned).toBe('[thread]')
+      expect(cleanReportText(cleaned, withAddress)).toBe(cleaned)
+    }
+    expect(cleanReportText('Call studio.local:7443', withAddress)).toBe('Call [address]')
+  })
+
   it('is final after one pass when a shortened home folder is a project’s path', () => {
     const projects: CleanContext = { names: [{ text: '~/code/app', as: '[folder]' }] }
     const once = cleanReportText('Couldn’t start the agent in /Users/alex/code/app.', projects)

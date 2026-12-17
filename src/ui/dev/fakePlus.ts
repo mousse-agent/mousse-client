@@ -239,9 +239,9 @@ export function createFakeReportsServer(options: FakeReportsOptions = {}): FakeR
     if (body.action === 'revoke') {
       if (revoke === 'limited') return { status: 429, data: { status: 'limited', message: 'Too many revokes from this network. Try again in a few minutes.', retryAfter: 300 } }
       const ofIssue = filings.filter((filing) => filing.number === body.number)
-      if (revoke === 'missing' || ofIssue.length === 0) return { status: 404, data: { status: 'not_found' } }
+      if (revoke === 'missing' || ofIssue.length === 0) return { status: 404, data: { status: 'not_found', message: 'No report with that number was sent through Mousse.' } }
       const filing = ofIssue.find((other) => other.revokeToken === body.revokeToken)
-      if (revoke === 'forbidden' || !filing) return { status: 403, data: { status: 'forbidden' } }
+      if (revoke === 'forbidden' || !filing) return { status: 403, data: { status: 'forbidden', message: 'That revoke token is not right for this report.' } }
       filing.revoked = true
       // As Plus: the filer's withdrawal closes the issue (not planned) once no +1 from others is live; a +1's only
       // takes the +1 back.
