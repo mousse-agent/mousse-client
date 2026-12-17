@@ -113,6 +113,11 @@ export class EngineMousseConnection implements MousseConnection {
   /** A `joinAccountComputers` running, and whether another should follow it. */
   private joining?: Promise<void>
   private joinAgain = false
+  /**
+   * Goes up when the account's computers are dropped (a sign-out, another Plus URL): a connect that started before
+   * belongs to the old account and saves nothing.
+   */
+  private accountEpoch = 0
   /** Account calls still running, per identity (`inOrder`). */
   private readonly accountQueue = new Map<string, Promise<void>>()
 
@@ -255,6 +260,7 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   private forgetAccountComputers(): void {
+    this.accountEpoch++
     // A later sign-in reaches every computer of its account again.
     this.setStopped(() => this.stoppedAccounts.clear())
     const gone = this.accountComputers
@@ -312,6 +318,10 @@ export class EngineMousseConnection implements MousseConnection {
 
   private async joinAccountComputersOnce(): Promise<void> {
     if (!this.plugin.accountDevices || !this.plugin.accountConnect) return
+    // The list is the account's of this moment: a sign-out or another Plus URL meanwhile ends the pass.
+    const epoch = this.accountEpoch
+    const url = await this.plusUrlNow()
+    if (url === undefined) return
     let devices: AccountDevice[]
     try {
       devices = await this.accounts.devices()
@@ -319,16 +329,46 @@ export class EngineMousseConnection implements MousseConnection {
       return
     }
     for (const device of devices) {
-      const identity = device.identity.toLowerCase()
-      if (this.accounts.has(identity) || this.stoppedAccounts.has(identity)) continue
-      // Paired already: the engine reaches it through the pairing.
-      if (this.computers.has(identity)) continue
+      if (epoch !== this.accountEpoch) return
       try {
-        await this.accounts.connect(identity, accountComputerName(device))
+        await this.connectAccount(device.identity.toLowerCase(), accountComputerName(device), { epoch, url })
       } catch {
         /* Signed out meanwhile, or the engine refused it: Connect in Your computers still offers it. */
       }
     }
+  }
+
+  /**
+   * Connect, by hand or (`auto`) from `joinAccountComputersOnce`, in order with the other calls for `identity`. An
+   * automatic one decides in that order whether it still applies: a Cancel queued before it wins, and so do a
+   * pairing, a sign-out and another Plus URL. Only Connect by hand ends a stop by hand.
+   */
+  private connectAccount(identity: string, name: string, auto?: { epoch: number; url: string }): Promise<void> {
+    return this.inOrder(identity, async () => {
+      if (auto && (auto.epoch !== this.accountEpoch || this.accounts.has(identity) || this.stoppedAccounts.has(identity) || this.computers.has(identity))) return
+      const call = this.plugin.accountConnect?.bind(this.plugin)
+      if (!call) throw Object.assign(new Error('Your account’s computers aren’t in this version of the app.'), { code: 'UNIMPLEMENTED' })
+      const epoch = this.accountEpoch
+      const url = await this.plusUrlNow()
+      if (auto && url !== auto.url) return
+      await call({ identity, name })
+      if (epoch !== this.accountEpoch) {
+        // Signed out (or another Plus URL) while the engine took it: it belonged to the old account.
+        await this.plugin.accountDisconnect?.({ identity }).catch(() => undefined)
+        if (auto) return
+        throw Object.assign(new Error('This phone isn’t signed in to Mousse ID.'), { code: 'not_linked' })
+      }
+      this.dropSession(identity)
+      const saved = loadAccountUrl(this.accountStorage)
+      if (url !== undefined && url !== saved) {
+        // The first computer of another Plus URL: the old URL's ones are not this account's.
+        if (saved !== undefined) this.saveAccounts([])
+        saveAccountUrl(url, this.accountStorage)
+      }
+      this.saveAccounts([...this.accountComputers.filter((c) => c.identity !== identity), { identity, name }])
+      if (!auto) this.setStopped(() => this.stoppedAccounts.delete(identity))
+      this.announceAccounts()
+    })
   }
 
   /** The saved account computers go to the engine again; one it refuses as signed out is forgotten. */
@@ -355,21 +395,7 @@ export class EngineMousseConnection implements MousseConnection {
       devices: async () => (await need('accountDevices')()).devices.filter((d) => d.kind === 'computer'),
       refresh: async () => { await need('accountRefresh')() },
       shortId: async () => (await need('accountShortId')()).shortId,
-      connect: (identity, name) => this.inOrder(identity, async () => {
-        const call = need('accountConnect')
-        const url = await this.plusUrlNow()
-        await call({ identity, name })
-        this.dropSession(identity)
-        const saved = loadAccountUrl(this.accountStorage)
-        if (url !== undefined && url !== saved) {
-          // The first computer of another Plus URL: the old URL's ones are not this account's.
-          if (saved !== undefined) this.saveAccounts([])
-          saveAccountUrl(url, this.accountStorage)
-        }
-        this.saveAccounts([...this.accountComputers.filter((c) => c.identity !== identity), { identity, name }])
-        this.setStopped(() => this.stoppedAccounts.delete(identity))
-        this.announceAccounts()
-      }),
+      connect: (identity, name) => this.connectAccount(identity, name),
       disconnect: (identity) => this.inOrder(identity, async () => {
         await need('accountDisconnect')({ identity })
         this.saveAccounts(this.accountComputers.filter((c) => c.identity !== identity))
@@ -569,6 +595,8 @@ export class EngineMousseConnection implements MousseConnection {
       await this.plugin.forgetComputer({ identity }).catch(() => undefined)
     } else {
       await this.plugin.forgetComputer({ identity })
+      // On the account too, it isn't reached through the account instead on its own: Connect brings it back.
+      this.setStopped(() => this.stoppedAccounts.add(identity))
     }
     try {
       await this.forgotten?.(identity)

@@ -326,6 +326,66 @@ describe('EngineMousseConnection reaching the account’s computers on its own',
     expect(again.accounts.has(DESK)).toBe(true)
   })
 
+  it('never undoes a Cancel made while a Connect waits, when the account changes meanwhile', async () => {
+    let finish!: () => void
+    const slowConnect = new Promise<void>((resolve) => { finish = resolve })
+    const storage = memoryStorage()
+    const { plugin: p, order, accountChanged } = plugin({ slowConnect, devices: [] })
+    const conn = connection(p, storage)
+    await conn.start()
+    const connecting = conn.accounts.connect(DESK, 'Mac')
+    const cancelling = conn.accounts.disconnect(DESK)
+    accountChanged([{ identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' }])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    finish()
+    await Promise.all([connecting, cancelling])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(order.filter((o) => o !== 'list')).toEqual([`connect ${DESK}`, `disconnect ${DESK}`])
+    expect(conn.accounts.has(DESK)).toBe(false)
+  })
+
+  it('keeps nothing of a connect the engine took as the phone signed out', async () => {
+    let finish!: () => void
+    const slowConnect = new Promise<void>((resolve) => { finish = resolve })
+    const storage = memoryStorage()
+    const { plugin: p, order, unlinked } = plugin({ slowConnect })
+    const conn = connection(p, storage)
+    await conn.start()
+    await vi.waitFor(() => expect(order).toContain(`connect ${DESK}`))
+    unlinked()
+    finish()
+    await vi.waitFor(() => expect(order).toContain(`disconnect ${DESK}`))
+    expect(conn.accounts.has(DESK)).toBe(false)
+    expect(loadAccountComputers(storage)).toEqual([])
+  })
+
+  it('stops a pass when another Plus URL opens meanwhile', async () => {
+    let finish!: () => void
+    const slowConnect = new Promise<void>((resolve) => { finish = resolve })
+    const { plugin: p, order, plusState } = plugin({ slowConnect, devices: [
+      { identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' },
+      { identity: WIN, endpoint: 'w', kind: 'computer', platform: 'Windows x86_64' },
+    ] })
+    const conn = connection(p)
+    await conn.start()
+    await vi.waitFor(() => expect(order).toContain(`connect ${DESK}`))
+    plusState.url = 'https://plus.example.com'
+    finish()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(order).not.toContain(`connect ${WIN}`)
+  })
+
+  it('does not reach through the account a paired computer forgotten here', async () => {
+    const { plugin: p, order, paired, accountChanged } = plugin({ paired: true, devices: [] })
+    paired(DESK, 'Mac')
+    const conn = connection(p)
+    await conn.start()
+    await conn.forgetComputer(DESK)
+    accountChanged([{ identity: DESK, endpoint: 'e', kind: 'computer', platform: 'macOS arm64' }])
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(order).not.toContain(`connect ${DESK}`)
+  })
+
   it('reaches every computer again after signing out and in', async () => {
     const storage = memoryStorage()
     const first = plugin()
