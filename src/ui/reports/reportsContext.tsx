@@ -40,7 +40,7 @@ export function useFiledReports(): FiledReport[] | null {
   const [list, setList] = useState<FiledReport[] | null>(null)
   useEffect(() => {
     let live = true
-    const read = () => { reports.list().then((next) => { if (live) setList(next) }, () => { if (live) setList([]) }) }
+    const read = () => { reports.list().then((next) => { if (live) setList(next) }, () => { if (live) setList((previous) => previous ?? []) }) }
     read()
     const stop = reports.subscribe(read)
     return () => { live = false; stop() }

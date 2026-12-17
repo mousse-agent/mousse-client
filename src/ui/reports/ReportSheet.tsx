@@ -1,10 +1,9 @@
 // The problem report, over every screen (one at a time): the draft exactly as it will go out, already cleaned of the
 // person's names, addresses, paths and keys, editable, with diagnostics only when turned on. Nothing is sent until
-// they press File on GitHub. It goes anonymously through Mousse (Plus files it as its bot); when Mousse can't take it
-// the sheet offers GitHub's prefilled page with the same draft instead. As the desktop's BugReportDialog.tsx.
+// they press File on GitHub. It goes anonymously through Mousse (Plus files it as its bot).
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Capacitor } from '@capacitor/core'
-import { buildReportDraft, cleanReportText, diagnosticsPreview, diagnosticsSection, finalDraft, withoutSignature, type ReportDiagnostics, type ReportDraft } from '../../reports/draft'
+import { buildReportDraft, cleanReportText, prepareReport, withoutSignature, type ReportDraft } from '../../reports/draft'
 import type { FileOutcome } from '../../reports/filedReports'
 import { useConnectionContext } from '../hooks/connection'
 import { Sheet } from '../components/Sheet'
@@ -23,9 +22,10 @@ export const ANONYMOUS_LINE = 'Sent anonymously through Mousse. You see it first
 export const STILL_READING_TEXT = 'Still reading how this phone reaches your computers, so their addresses can be taken out. Try again in a moment.'
 
 /** What the notice over the draft says. */
-type NoticeKind = 'cleaned' | 'changed' | 'held' | 'without'
+type NoticeKind = 'cleaned' | 'shortened' | 'changed' | 'held' | 'without'
 export const NOTICE_TEXT: Record<NoticeKind, string> = {
   cleaned: 'Some details were taken out. Check the draft and send again.',
+  shortened: 'Details were shortened to fit the report. Check the draft and send again.',
   changed: 'The diagnostics changed while they were read. Check them and send again.',
   held: STILL_READING_TEXT,
   without: 'Your computers’ details are left out, and so are the diagnostics. Names and addresses this phone couldn’t read may still be in the text, so check it, then press File on GitHub.',
@@ -67,13 +67,12 @@ export function ReportHost() {
 function ReportSheet({ open }: { open: OpenReport }) {
   const reports = useReports()
   const { connection, computers, computer } = useConnectionContext()
-  // The computer list as it loads: the context is read again when it changes.
-  const computerList = useSyncExternalStore(computers.subscribe, computers.get).data
+  const computerView = useSyncExternalStore(computers.subscribe, computers.get)
   const [phase, setPhase] = useState<Phase>({ at: 'loading' })
   const [draft, setDraft] = useState<ReportDraft>()
   // The context the sheet shows (the diagnostics preview), and the newest one, which File uses.
   const [context, setContext] = useState<ReportContext>()
-  const newest = useRef<{ context: ReportContext; computers: typeof computerList }>()
+  const newest = useRef<{ context: ReportContext; view: typeof computerView }>()
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [include, setInclude] = useState(false)
@@ -97,34 +96,47 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const waiting = useRef<() => void>()
 
   useEffect(() => {
+    // A list read that started before opening is fine if it is still in progress and succeeds.
+    if (!computers.get().loading) computers.reload()
+    return connection.onComputersChange?.(computers.reload)
+  }, [computers, connection])
+
+  useEffect(() => {
+    if (computerView !== computers.get()) return
     let live = true
     // A context read now, or the whole one landing later. A draft the person hasn't touched is built again with it;
     // one they changed keeps their words, and File cleans them with it before anything goes.
     const take = (next: ReportContext) => {
-      if (!live) return
-      newest.current = { context: next, computers: computerList }
+      if (!live || computerView !== computers.get()) return
+      newest.current = { context: next, view: computerView }
       setContext(next)
       const untouched = !built.current || (typed.current.title === built.current.title && typed.current.body === built.current.body)
       if (untouched && !filing.current) {
         const rebuilt = buildReportDraft(open.source, next.clean)
         built.current = { title: rebuilt.title, body: withoutSignature(rebuilt) }
-        setDraft(rebuilt)
+        setDraft((previous) => previous ?? rebuilt)
         setTitle(built.current.title)
         setBody(built.current.body)
       }
       setPhase((now) => (now.at === 'loading' ? { at: 'editing' } : now))
       waiting.current?.()
     }
-    void readReportContext({ connection, computers: computerList, store: computer, known: newest.current?.context.clean }).then((read) => {
+    void readReportContext({
+      connection,
+      computers: computerView.data,
+      listCurrent: !computerView.loading && computerView.error === undefined,
+      store: computer,
+      known: newest.current?.context.clean,
+    }).then((read) => {
       take(read)
       void read.later?.then(take)
     })
     return () => { live = false }
-  }, [open, connection, computerList, computer])
+  }, [open, connection, computers, computerView, computer])
 
   const contextIsCurrent = () => {
     const read = newest.current
-    return read?.context.complete && read.computers === computers.get().data
+    return read?.context.complete && read.view === computers.get()
   }
 
   /** Wait for a complete read of the current computer list, even if the previous read was complete. */
@@ -151,49 +163,45 @@ function ReportSheet({ open }: { open: OpenReport }) {
     return () => clearTimeout(timer)
   }, [shown])
 
+  const preview = draft && prepareReport(draft, { title, body }, include && !without ? context?.diagnostics : undefined)
+
   const send = async () => {
-    if (phase.at !== 'editing' || filing.current || closing.current || !draft || !title.trim()) return
-    // What the person sees as they press: nothing else may go.
-    const seen = { title, body, diagnostics: include && !without ? context?.diagnostics : undefined }
+    if (phase.at !== 'editing' || filing.current || closing.current || !draft || !preview || !title.trim()) return
     setNotice(undefined)
     setFailure(undefined)
     filing.current = true
     setPhase({ at: 'checking' })
     try {
-      if (!without) await waitForContext(REPORT_TIMING.fileWaitMs)
-    } finally {
-      filing.current = false
-      setPhase({ at: 'editing' })
-    }
-    const ready = newest.current?.context
-    if (closing.current || !ready) return
-    if (!without && !contextIsCurrent()) {
-      setNotice('held')
-      return
-    }
-    // What would go: the text cleaned with the newest names and addresses, and the newest diagnostics. When any of it
-    // differs from what the person saw, they see it first and press again.
-    const next = {
-      title: cleanReportText(seen.title, ready.clean),
-      body: cleanReportText(seen.body, ready.clean),
-      diagnostics: include && !without ? ready.diagnostics : undefined,
-    }
-    const sameText = next.title === seen.title && next.body === seen.body
-    if (!sameText || diagnosticsText(next.diagnostics) !== diagnosticsText(seen.diagnostics)) {
-      setTitle(next.title)
-      setBody(next.body)
-      setNotice(sameText ? 'changed' : 'cleaned')
-      return
-    }
-    const final = finalDraft(draft, { title: next.title, body: next.body }, next.diagnostics, person)
-    setPhase({ at: 'sending' })
-    try {
-      const outcome = await reports.file(final)
+      if (!without) {
+        if (notice === 'held' && !computers.get().loading) computers.reload()
+        await waitForContext(REPORT_TIMING.fileWaitMs)
+      }
+      const ready = newest.current?.context
+      if (closing.current) return
+      if (!ready || (!without && !contextIsCurrent())) {
+        setNotice('held')
+        return
+      }
+      const next = prepareReport(draft, {
+        title: cleanReportText(title, ready.clean),
+        body: cleanReportText(body, ready.clean),
+      }, include && !without ? ready.diagnostics : undefined)
+      const sameText = next.draft.title === title && next.details === body
+      if (!sameText || next.diagnostics !== preview.diagnostics || next.diagnosticsOmitted !== preview.diagnosticsOmitted) {
+        setTitle(next.draft.title)
+        setBody(next.details)
+        setNotice(sameText ? 'changed' : next.shortened ? 'shortened' : 'cleaned')
+        return
+      }
+      setPhase({ at: 'sending' })
+      const outcome = await reports.file(next.draft)
       if (open.key && (outcome.status === 'filed' || outcome.status === 'existing')) markReported(open.key, outcome)
       setPhase({ at: 'done', outcome })
     } catch {
       setFailure('The report couldn’t be saved on this phone. Try again.')
-      setPhase({ at: 'editing' })
+    } finally {
+      filing.current = false
+      setPhase((now) => now.at === 'done' ? now : { at: 'editing' })
     }
   }
 
@@ -234,7 +242,6 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const editing = phase.at !== 'loading'
   const busy = phase.at === 'checking' || phase.at === 'sending'
   const sending = phase.at === 'sending'
-  const diagnostics = context?.diagnostics
   return (
     <Sheet
       open={shown}
@@ -307,18 +314,14 @@ function ReportSheet({ open }: { open: OpenReport }) {
               </span>
             </span>
           </label>
-          {include && diagnostics && (
-            <pre className="m-report__preview" aria-label="Diagnostics that will be added">{diagnosticsPreview(diagnostics)}</pre>
+          {include && preview?.diagnostics && (
+            <pre className="m-report__preview" aria-label="Diagnostics that will be added">{preview.diagnostics}</pre>
           )}
+          {include && preview?.diagnosticsOmitted && <Notice tone="info">The diagnostics are too large to include in this report.</Notice>}
         </form>
       )}
     </Sheet>
   )
-}
-
-/** The diagnostics as they would be added, to tell whether they changed. */
-function diagnosticsText(diagnostics: ReportDiagnostics | undefined): string {
-  return diagnostics ? diagnosticsSection(diagnostics) : ''
 }
 
 /** What sending came to. */
@@ -354,12 +357,20 @@ export function ReportOutcome({ outcome, now }: { outcome: FileOutcome; now?: nu
         <div className="m-report__outcome" role="status">
           <strong>Not sent</strong>
           <p className="m-report__muted">
-            {outcome.why === 'offline' ? 'Couldn’t reach Mousse. The phone may be offline.' : 'Mousse can’t send reports right now.'}
-            {outcome.message ? ` ${outcome.message}` : ''}
+            The phone is offline.
           </p>
           <p className="m-report__muted">
             You can open the same draft on GitHub and submit it there from your GitHub account. That issue is public and shows your name.
           </p>
+        </div>
+      )
+    case 'not_sent':
+      return <div className="m-report__outcome" role="status"><strong>Not sent</strong><p className="m-report__muted">{outcome.message}</p></div>
+    case 'unconfirmed':
+      return (
+        <div className="m-report__outcome" role="status">
+          <strong>Delivery unconfirmed</strong>
+          <p className="m-report__muted">Mousse may have filed this report. Check the GitHub issue list before sending it again.</p>
         </div>
       )
   }

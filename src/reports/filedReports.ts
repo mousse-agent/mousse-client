@@ -3,7 +3,7 @@
 // secure storage, is read only to revoke, and never reaches the screen or a log. One entry and one token per filing,
 // under a local id: two filings that land on the same issue (one opened it, a later one added a +1) each keep their own
 // token, and Revoke on either takes back only what that filing did.
-import { fileReport, revokeReport, type ReportsHttp } from './reportsApi'
+import { fileReport, reportOrigin, revokeReport, type ReportsHttp } from './reportsApi'
 import { isSignature, prefilledIssueUrl, reportIssueUrl, type ReportDraft } from './draft'
 
 /** A report filed from this phone. */
@@ -25,21 +25,23 @@ export type FileOutcome =
   | { status: 'filed' | 'existing'; number: number; url: string; unlisted?: true }
   /** Too many reports for now; nothing was sent. `retryAt`: when one may go again (ms), when Plus said. */
   | { status: 'limited'; message: string; retryAt?: number }
-  /** Mousse could not send it: the person can open GitHub's prefilled page (`url`) and send it from their account. */
-  | { status: 'browser'; url: string; why: 'unavailable' | 'offline'; message?: string }
+  /** The phone was offline before attempting a request. The full draft fits in GitHub's prefilled page. */
+  | { status: 'browser'; url: string }
+  | { status: 'not_sent'; message: string }
+  | { status: 'unconfirmed' }
 
 /**
  * `removable`: there is nothing left to revoke from here (no key on this phone, or Plus doesn't know the report), so
  * the person may take it off the list. `retryAt`: when a limited Revoke may go again (ms), when Plus said.
  */
-export type RevokeOutcome = { status: 'revoked' } | { status: 'failed'; message: string; removable?: true; retryAt?: number }
+export type RevokeOutcome = { status: 'revoked'; stillListed?: true } | { status: 'failed'; message: string; removable?: true; retryAt?: number }
 
 export interface ReportListStorage {
   read(): Promise<string | null>
   write(text: string): Promise<void>
 }
 
-/** Revoke tokens by filing id (`FiledReport.id`). */
+/** Secure records by filing id (`FiledReport.id`). Older versions stored the token alone. */
 export interface ReportTokenStorage {
   get(id: string): Promise<string | null>
   set(id: string, token: string): Promise<void>
@@ -56,6 +58,7 @@ export interface ReportsOptions {
   /** `android`, `ios` or `web`. */
   platform: string
   now?: () => number
+  online?: () => boolean
 }
 
 /** The same problem goes from here at most once in this long; again, the earlier report is shown. */
@@ -66,6 +69,22 @@ const KEEP = 200
 export const LIMITED_TEXT = 'Too many reports from this phone for now.'
 export const REVOKE_LIMITED_TEXT = 'Too many revokes from this phone for now.'
 export const UNREACHABLE_TEXT = 'Couldn’t reach Mousse. Check your internet connection and try again.'
+const OFFLINE_TEXT = 'The phone is offline. Try again when it is connected.'
+
+interface WithdrawalKey {
+  origin: string
+  token: string
+}
+
+function readWithdrawalKey(saved: string): WithdrawalKey | undefined {
+  try {
+    const key = JSON.parse(saved) as Partial<WithdrawalKey> | null
+    if (typeof key?.origin === 'string' && reportOrigin(key.origin) === key.origin && typeof key.token === 'string' && key.token) {
+      return { origin: key.origin, token: key.token }
+    }
+  } catch { /* An older record has no verified origin. Leave it as stored. */ }
+  return undefined
+}
 
 function validFiled(value: unknown): value is FiledReport {
   const entry = value as FiledReport
@@ -85,6 +104,8 @@ export class Reports {
   private readonly now: () => number
   /** Refusals (403) of each filing's key this session: one refused again may be taken off the list. */
   private readonly refused = new Map<string, number>()
+  private readonly filing = new Map<string, Promise<FileOutcome>>()
+  private readonly unconfirmed = new Set<string>()
 
   constructor(private readonly options: ReportsOptions) {
     this.now = options.now ?? Date.now
@@ -95,20 +116,34 @@ export class Reports {
     return [...(await this.read())].reverse()
   }
 
-  /**
-   * Sends a draft the person saw and approved. On a 503 or with no answer, nothing was sent: the outcome carries
-   * GitHub's prefilled page with the same draft. Never rejects: once Plus filed it, the outcome says so even when the
-   * list couldn't be saved.
-   */
-  async file(draft: ReportDraft): Promise<FileOutcome> {
+  /** One request per draft while it is in flight. An unconfirmed draft stays unconfirmed for this session. */
+  file(draft: ReportDraft): Promise<FileOutcome> {
+    const key = draft.signature
+    const pending = this.filing.get(key)
+    if (pending) return pending
+    if (this.unconfirmed.has(key)) return Promise.resolve({ status: 'unconfirmed' })
+    const filing = this.fileOnce(draft).finally(() => this.filing.delete(key))
+    this.filing.set(key, filing)
+    return filing
+  }
+
+  private async fileOnce(draft: ReportDraft): Promise<FileOutcome> {
+    // A read failure before dispatch means we cannot safely deduplicate or save the filing.
+    const list = await this.read()
     // An error's signature finds the same problem: it goes once a day from here. A report the person wrote has a
-    // signature of its own (`writtenSignature`) and always goes.
+    // signature of its own.
     if (isSignature(draft.signature)) {
       const now = this.now()
-      const same = (await this.read()).reverse().find((entry) => entry.signature === draft.signature && now - Date.parse(entry.filedAt) < SAME_PROBLEM_MS)
+      const same = list.reverse().find((entry) => entry.signature === draft.signature && now - Date.parse(entry.filedAt) < SAME_PROBLEM_MS)
       if (same) return { status: same.existing ? 'existing' : 'filed', number: same.number, url: reportIssueUrl(same.number) }
     }
-    const answer = await fileReport(this.options.http, this.options.plusUrl(), draft, { appVersion: this.options.appVersion, platform: this.options.platform })
+    if (!(this.options.online?.() ?? globalThis.navigator?.onLine ?? true)) {
+      const url = prefilledIssueUrl(draft)
+      return url ? { status: 'browser', url } : { status: 'not_sent', message: OFFLINE_TEXT }
+    }
+    const origin = reportOrigin(this.options.plusUrl())
+    if (!origin) return { status: 'not_sent', message: 'Check the Mousse Plus address in Settings and try again.' }
+    const answer = await fileReport(this.options.http, origin, draft, { appVersion: this.options.appVersion, platform: this.options.platform })
     switch (answer.status) {
       case 'filed':
       case 'existing': {
@@ -121,10 +156,10 @@ export class Reports {
           ...(answer.status === 'existing' ? { existing: true } : {}),
         }
         const outcome = { status: answer.status, number: answer.number, url: reportIssueUrl(answer.number) }
-        // The token first: a report listed here can be revoked. One that could not be kept is still listed, and can be
-        // taken off the list. Each filing is its own entry: an earlier one for the same issue stays as it was.
-        await this.options.tokens.set(entry.id, answer.revokeToken).catch(() => undefined)
+        // Save the origin beside the credential before making the filing visible in the list.
         try {
+          const key: WithdrawalKey = { origin, token: answer.revokeToken }
+          await this.options.tokens.set(entry.id, JSON.stringify(key))
           await this.update((list) => [...list, entry])
         } catch {
           // It went all the same. A token no entry points at is never read again, so it goes too.
@@ -139,10 +174,9 @@ export class Reports {
           message: answer.message ?? LIMITED_TEXT,
           ...(answer.retryAfter !== undefined ? { retryAt: this.now() + answer.retryAfter * 1000 } : {}),
         }
-      case 'unavailable':
-        return { status: 'browser', url: prefilledIssueUrl(draft), why: 'unavailable', ...(answer.message ? { message: answer.message } : {}) }
-      case 'unreachable':
-        return { status: 'browser', url: prefilledIssueUrl(draft), why: 'offline' }
+      case 'unconfirmed':
+        this.unconfirmed.add(draft.signature)
+        return { status: 'unconfirmed' }
     }
   }
 
@@ -151,21 +185,25 @@ export class Reports {
    * nothing left to revoke from here, the outcome says the person may `remove` it instead.
    */
   async revoke(id: string): Promise<RevokeOutcome> {
-    const entry = (await this.read()).find((other) => other.id === id)
+    const list = await this.read().catch(() => undefined)
+    if (!list) return { status: 'failed', message: 'This phone couldn’t read Your reports just now. Try again.' }
+    const entry = list.find((other) => other.id === id)
     if (!entry) return { status: 'failed', message: 'This report isn’t on this phone’s list any more.' }
     const { number } = entry
     // A key that couldn't be read may still be there: try again, and never offer to forget it.
-    const read = await this.options.tokens.get(id).then((token) => ({ token }), () => undefined)
+    const read = await this.options.tokens.get(id).then((saved) => ({ saved }), () => undefined)
     if (!read) return { status: 'failed', message: `This phone couldn’t read its key for #${number} just now. Try again.` }
-    const { token } = read
-    if (!token) {
+    if (!read.saved) {
       return { status: 'failed', removable: true, message: `This phone has no key for #${number} any more, so it can’t revoke it. You can ask on the issue instead.` }
     }
-    const answer = await revokeReport(this.options.http, this.options.plusUrl(), number, token)
+    const key = readWithdrawalKey(read.saved)
+    if (!key) {
+      return { status: 'failed', message: 'This phone doesn’t know which Mousse Plus service filed this report. Its key is still saved. You can ask on the issue instead.' }
+    }
+    const answer = await revokeReport(this.options.http, key.origin, number, key.token)
     switch (answer.status) {
       case 'revoked':
-        await this.remove(id)
-        return { status: 'revoked' }
+        return this.remove(id).then(() => ({ status: 'revoked' }), () => ({ status: 'revoked', stillListed: true }))
       case 'forbidden': {
         const times = (this.refused.get(id) ?? 0) + 1
         this.refused.set(id, times)
@@ -201,12 +239,9 @@ export class Reports {
   }
 
   private async read(): Promise<FiledReport[]> {
-    try {
-      const parsed = JSON.parse((await this.options.list.read()) ?? '[]') as unknown
-      return Array.isArray(parsed) ? parsed.filter(validFiled) : []
-    } catch {
-      return []
-    }
+    const parsed: unknown = JSON.parse((await this.options.list.read()) ?? '[]')
+    if (!Array.isArray(parsed) || !parsed.every(validFiled)) throw new Error('Couldn’t read Your reports')
+    return parsed
   }
 
   private update(change: (list: FiledReport[]) => FiledReport[]): Promise<void> {
@@ -218,6 +253,7 @@ export class Reports {
       for (const dropped of changed.slice(0, changed.length - list.length)) await this.options.tokens.remove(dropped.id).catch(() => undefined)
     })
     this.chain = next.catch(() => undefined)
-    return next.finally(() => { for (const listener of [...this.listeners]) listener() })
+    void next.then(() => { for (const listener of [...this.listeners]) listener() }).catch(() => undefined)
+    return next
   }
 }

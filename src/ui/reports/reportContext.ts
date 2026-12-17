@@ -40,6 +40,8 @@ export interface ReportContextInput {
   connection: MousseConnection
   /** The account's computers; undefined while the list hasn't loaded. */
   computers: readonly Computer[] | undefined
+  /** False while the account is refreshing its saved list or after a refresh failed. */
+  listCurrent?: boolean
   /** A computer's store, read without connecting. */
   store?(nodeId: string): ComputerStore
   /** What an earlier read knew. It is kept, so a quick re-read never has fewer names or addresses than the last one. */
@@ -88,7 +90,7 @@ function joined(a: CleanContext | undefined, b: CleanContext): CleanContext {
 /**
  * The names and addresses to take out of a report, and its diagnostics, cleaned. Never rejects, and answers within
  * `timeoutMs`, so the draft is never stuck on "Preparing". When the rest takes longer, it answers with what it has
- * (`complete` false) and `later`, the whole context, which always comes.
+ * (`complete` false) and `later`, which resolves when those reads finish.
  */
 export async function readReportContext(input: ReportContextInput, timeoutMs = REPORT_TIMING.contextMs): Promise<ReportContext> {
   const userAgent = input.userAgent ?? globalThis.navigator?.userAgent ?? ''
@@ -96,7 +98,13 @@ export async function readReportContext(input: ReportContextInput, timeoutMs = R
   try {
     const listed = namesToClean(input.computers ?? [], input.store)
     const fallback = (): ReportContext => ({ clean: joined(input.known, { names: listed.names, addresses: [] }), diagnostics: base, complete: false })
-    const full = readAll(input, listed, userAgent, timeoutMs).catch(fallback)
+    if (input.listCurrent === false) return fallback()
+    const full = (async () => {
+      if (!isEngineConnection(input.connection)) return readAll(input, listed, userAgent, timeoutMs)
+      const computers = await input.connection.listComputers({ fresh: true })
+      const known = fallback().clean
+      return readAll({ ...input, computers, known }, namesToClean(computers, input.store), userAgent, timeoutMs)
+    })().catch(fallback)
     const early = await within<ReportContext | undefined>(full, timeoutMs, undefined)
     return early ?? { ...fallback(), later: full }
   } catch {

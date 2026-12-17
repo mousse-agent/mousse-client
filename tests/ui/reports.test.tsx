@@ -10,12 +10,15 @@ import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import { readReportContext, REPORT_TIMING } from '../../src/ui/reports/reportContext'
 import { revokeText } from '../../src/ui/reports/YourReportsScreen'
 import type { FiledReport } from '../../src/reports/filedReports'
-import type { EngineReach } from '../../src/net/engine/contract'
+import { REPORT_BODY_MAX } from '../../src/reports/draft'
+import type { ListsCache } from '../../src/connection/computerStore'
+import type { EngineReach, MousseNetPluginInterface } from '../../src/net/engine/contract'
+import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import type { ChatItem, Computer, MousseConnection } from '../../src/connection/types'
 import { installMatchMedia, renderApp } from './helpers'
 
-function setup(options: FakeReportsOptions = {}) {
+function setup(options: FakeReportsOptions = {}, online = () => true) {
   const server = createFakeReportsServer(options)
   let text: string | null = null
   const tokens = new Map<string, string>()
@@ -25,7 +28,7 @@ function setup(options: FakeReportsOptions = {}) {
     set: async (id, token) => { tokens.set(id, token) },
     remove: async (id) => { tokens.delete(id) },
   }
-  const reports = new Reports({ http: server.http, plusUrl: () => 'https://api.mousse.work', list, tokens: tokenStorage, appVersion: '0.5.0', platform: 'android' })
+  const reports = new Reports({ http: server.http, plusUrl: () => 'https://api.mousse.work', list, tokens: tokenStorage, appVersion: '0.5.0', platform: 'android', online })
   return { server, reports, tokens }
 }
 
@@ -94,13 +97,36 @@ describe('reporting a problem', () => {
     fireEvent.click(within(sheet).getByRole('checkbox', { name: /Include diagnostics/ }))
     const preview = within(sheet).getByLabelText('Diagnostics that will be added')
     expect(preview).toHaveTextContent(/App: Mousse for phones/)
-    expect(preview).toHaveTextContent(/\[computer\]/)
+    await waitFor(() => expect(preview).toHaveTextContent(/\[computer\]/))
     expect(preview.textContent).not.toMatch(/Studio Mac|Linux workstation/)
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
     await screen.findByText(/Reported ·/)
     const sent = server.requests[0].body.body as string
     expect(sent).toContain('### Diagnostics')
     expect(sent).not.toMatch(/Studio Mac|Linux workstation/)
+  })
+
+  it('shows the final sized details and sends exactly the previewed diagnostics', async () => {
+    const { server, reports } = setup()
+    renderApp({ signedIn: true, routes: SETTINGS, reports })
+    const sheet = await openReportAProblem()
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Synthetic problem' } })
+    const details = within(sheet).getByLabelText('Details') as HTMLTextAreaElement
+    fireEvent.change(details, { target: { value: 'x'.repeat(REPORT_BODY_MAX) } })
+    fireEvent.click(within(sheet).getByRole('checkbox', { name: /Include diagnostics/ }))
+    const diagnostics = within(sheet).getByLabelText('Diagnostics that will be added')
+    await waitFor(() => expect(diagnostics).toHaveTextContent('Connection:'))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await within(sheet).findByText(/Details were shortened/)
+    expect(server.requests).toHaveLength(0)
+    const shown = details.value
+    const preview = diagnostics.textContent
+    expect(shown.length).toBeLessThan(REPORT_BODY_MAX)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await screen.findByText(/Reported ·/)
+    const sent = server.requests[0].body
+    expect(sent.body).toBe(`${shown}\n\n${preview}\n\n<!-- ${sent.signature} -->`)
+    expect(String(sent.body).length).toBeLessThanOrEqual(REPORT_BODY_MAX)
   })
 
   it('shows Plus’s message and when to try again when too many reports came', async () => {
@@ -114,18 +140,16 @@ describe('reporting a problem', () => {
     expect(screen.getByText('You can try again in 10 minutes.')).toBeInTheDocument()
   })
 
-  it.each([
-    ['unavailable' as const, 'Mousse can’t send reports right now.'],
-    ['offline' as const, 'Couldn’t reach Mousse. The phone may be offline.'],
-  ])('offers GitHub’s prefilled page when Mousse is %s', async (file, why) => {
-    const { reports } = setup({ file })
+  it('offers GitHub’s prefilled page when the phone is offline before trying to send', async () => {
+    const { reports, server } = setup({}, () => false)
     const opened = vi.spyOn(window, 'open').mockImplementation(() => null)
     renderApp({ signedIn: true, routes: SETTINGS, reports })
     const sheet = await openReportAProblem()
     fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Voice stops' } })
     fireEvent.change(within(sheet).getByLabelText('Details'), { target: { value: 'It stops after a minute.' } })
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
-    expect(await screen.findByText(new RegExp(why.replace(/[.]/g, '\\.')))).toBeInTheDocument()
+    expect(await screen.findByText('The phone is offline.')).toBeInTheDocument()
+    expect(server.requests).toHaveLength(0)
     expect(screen.getByText(/submit it there from your GitHub account/)).toBeInTheDocument()
     const done = screen.getByRole('dialog', { name: 'Report a problem' })
     fireEvent.click(within(done).getByRole('button', { name: 'Open on GitHub' }))
@@ -136,6 +160,17 @@ describe('reporting a problem', () => {
     // Back keeps the draft for another try.
     fireEvent.click(within(done).getByRole('button', { name: 'Back' }))
     expect(await within(screen.getByRole('dialog', { name: 'Report a problem' })).findByLabelText('Title')).toHaveValue('Voice stops')
+  })
+
+  it('shows unconfirmed delivery without a second filing route', async () => {
+    const { reports, server } = setup({ file: 'unavailable' })
+    renderApp({ signedIn: true, routes: SETTINGS, reports })
+    const sheet = await openReportAProblem()
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Synthetic problem' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    expect(await screen.findByText('Delivery unconfirmed')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open on GitHub' })).toBeNull()
+    expect(server.requests).toHaveLength(1)
   })
 })
 
@@ -239,6 +274,23 @@ describe('what a report knows to clean', () => {
     expect(loaded.complete).toBe(true)
   })
 
+  it('requires a successful native list read even with computer names already on the phone', async () => {
+    const listComputers = vi.fn()
+      .mockRejectedValueOnce(new Error('Synthetic native list failure'))
+      .mockResolvedValueOnce({ revision: 1, computers: [] })
+    const connection = new EngineMousseConnection({
+      plugin: { listComputers } as unknown as MousseNetPluginInterface,
+      openSessionLink: async () => { throw new Error('The report should not open a session') },
+      threadCache: null,
+    })
+    const input = { connection, computers, lastCrash: async () => null, userAgent: '' }
+    const failed = await readReportContext(input)
+    expect(failed.complete).toBe(false)
+    expect(failed.clean.names).toContainEqual({ text: 'Studio Mac', as: '[computer]' })
+    expect((await readReportContext(input)).complete).toBe(true)
+    expect(listComputers).toHaveBeenCalledTimes(2)
+  })
+
   it('answers in time without slow addresses, and brings them when they land', async () => {
     let land: (reaches: EngineReach[]) => void = () => undefined
     const late = new Promise<EngineReach[]>((resolve) => { land = resolve })
@@ -298,22 +350,26 @@ describe('when File waits for the context', () => {
     return () => act(() => land())
   }
 
-  it('waits for a refreshed computer list even while the previous context is complete', async () => {
-    const { server, reports } = setup()
-    const connection = createFakeConnection({ signedIn: true })
-    connection.listComputers = async () => []
+  function renderReportHost(connection: MousseConnection, reports: Reports, listsCache?: ListsCache) {
     function ReloadComputers() {
       const { reload, data } = useComputers()
       return <button onClick={reload}>Reload computers ({data?.length ?? 'loading'})</button>
     }
     render(
-      <ConnectionProvider connection={connection}>
+      <ConnectionProvider connection={connection} listsCache={listsCache}>
         <ReportsProvider reports={reports}>
           <ReloadComputers />
           <ReportHost />
         </ReportsProvider>
       </ConnectionProvider>,
     )
+  }
+
+  it('waits for a refreshed computer list even while the previous context is complete', async () => {
+    const { server, reports } = setup()
+    const connection = createFakeConnection({ signedIn: true })
+    connection.listComputers = async () => []
+    renderReportHost(connection, reports)
     await screen.findByRole('button', { name: 'Reload computers (0)' })
     act(() => reportError({ title: 'Request failed', message: 'No response', surface: 'thread' }))
     const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
@@ -334,6 +390,66 @@ describe('when File waits for the context', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
     await screen.findByText(/Reported ·/)
     expect(server.requests).toHaveLength(1)
+  })
+
+  it.each(['pending', 'failed'] as const)('holds while a %s refresh retains the previous computer list', async (refresh) => {
+    const { server, reports } = setup()
+    const connection = createFakeConnection({ signedIn: true })
+    connection.listComputers = async () => []
+    renderReportHost(connection, reports)
+    await screen.findByRole('button', { name: 'Reload computers (0)' })
+    act(() => reportError({ title: 'Request failed', message: 'No response', surface: 'thread' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
+    const title = await within(sheet).findByLabelText('Title')
+    fireEvent.change(title, { target: { value: 'Synthetic connection failure' } })
+    fireEvent.click(within(sheet).getByRole('checkbox', { name: /Include diagnostics/ }))
+    connection.listComputers = refresh === 'pending'
+      ? () => new Promise(() => undefined)
+      : async () => { throw new Error('Synthetic list failure') }
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reload computers (0)', hidden: true })))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await within(sheet).findByText(STILL_READING_TEXT)
+    expect(server.requests).toHaveLength(0)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Send without computer details' }))
+    expect(within(sheet).queryByLabelText('Diagnostics that will be added')).toBeNull()
+    expect(server.requests).toHaveLength(0)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await screen.findByText(/Reported ·/)
+    expect(server.requests).toHaveLength(1)
+    expect(server.requests[0].body.body).not.toContain('Diagnostics')
+  })
+
+  it('redacts an edited preview of a path-like title when the matching thread arrives late', async () => {
+    const { server, reports } = setup()
+    const connection = createFakeConnection({ signedIn: true })
+    const privateTitle = 'Build /Users/demo/quartz-lab on 192.0.2.71'
+    let load: (computers: Computer[]) => void = () => undefined
+    const pending = new Promise<Computer[]>((resolve) => { load = resolve })
+    connection.listComputers = () => pending
+    speed(connection).reaches = async () => [{ kind: 'network', host: '192.0.2.71', last: true }]
+    renderReportHost(connection, reports, {
+      read: () => ({ projects: [], chats: [], bots: [], status: {}, receivedAt: 0,
+        threads: [{ id: 'synthetic-thread', title: privateTitle, createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: true, started: true }],
+      }),
+      write: () => undefined, remove: () => undefined, clearAccount: () => undefined,
+    })
+    act(() => reportError({ title: privateTitle, message: 'Synthetic failure', surface: 'thread' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
+    const title = await within(sheet).findByLabelText('Title')
+    const details = within(sheet).getByLabelText('Details')
+    expect(title).toHaveValue('Build ~/quartz-lab on [ip]')
+    fireEvent.change(details, { target: { value: 'Seen in Build ~/quartz-lab on [ip]' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await within(sheet).findByRole('button', { name: 'Checking…' })
+    await act(() => load([{ nodeId: 'synthetic-node', name: 'Synthetic computer', kind: 'computer', online: false, enrolled: true }]))
+    await within(sheet).findByText(/Some details were taken out/)
+    expect(title).toHaveValue('[thread]')
+    expect(details).toHaveValue('Seen in [thread]')
+    expect(server.requests).toHaveLength(0)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await screen.findByText(/Reported ·/)
+    expect(server.requests[0].body).toMatchObject({ title: '[thread]', body: expect.stringMatching(/^Seen in \[thread\]\n\n<!--/) })
+    expect(JSON.stringify(server.requests[0].body)).not.toMatch(/quartz-lab|192\.0\.2\.71/)
   })
 
   it('takes late addresses out of a draft nobody has touched when they land', async () => {
@@ -386,7 +502,7 @@ describe('when File waits for the context', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
     await screen.findByText(/Reported ·/)
     expect(server.requests).toHaveLength(1)
-    expect(server.requests[0].body.body).toContain('<summary>Connection</summary>')
+    expect(server.requests[0].body.body).toContain(after)
   })
 
   it('holds when the addresses never come, then can send without the computers’ details, shown first', async () => {

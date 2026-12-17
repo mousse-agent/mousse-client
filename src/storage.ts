@@ -82,7 +82,8 @@ const reportTokenKey = (id: string) => `mousse.reports.token.${id}`
 export const filedReportStorage = {
   async read(): Promise<string | null> {
     const { value } = await Preferences.get({ key: FILED_REPORTS })
-    return value ?? null
+    if (value !== null && typeof value !== 'string') throw new Error('Couldn’t read Your reports')
+    return value
   },
   async write(text: string): Promise<void> {
     await Preferences.set({ key: FILED_REPORTS, value: text })

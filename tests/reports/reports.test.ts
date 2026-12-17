@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildReportDraft, finalDraft, withoutSignature, type ReportDraft } from '../../src/reports/draft'
-import { Reports, type ReportListStorage, type ReportTokenStorage } from '../../src/reports/filedReports'
+import { buildReportDraft, prepareReport, withoutSignature, type ReportDraft } from '../../src/reports/draft'
+import { Reports, type ReportListStorage, type ReportTokenStorage, type ReportsOptions } from '../../src/reports/filedReports'
 import { REPORTS_TIMEOUT_MS } from '../../src/reports/reportsApi'
 import { createFakeReportsServer, type FakeReportsOptions } from '../../src/ui/dev/fakePlus'
 
@@ -23,7 +23,7 @@ function memoryStorage() {
   return { list, tokens: tokenStorage, saved: tokens, listText: () => text, failWrites: (fail: boolean) => { failWrites = fail } }
 }
 
-function setup(options: FakeReportsOptions = {}, now: () => number = () => Date.UTC(2026, 11, 17, 10)) {
+function setup(options: FakeReportsOptions = {}, now: () => number = () => Date.UTC(2026, 11, 17, 10), overrides: Partial<ReportsOptions> = {}) {
   const server = createFakeReportsServer(options)
   const storage = memoryStorage()
   const reports = new Reports({
@@ -34,19 +34,20 @@ function setup(options: FakeReportsOptions = {}, now: () => number = () => Date.
     appVersion: '0.5.0',
     platform: 'android',
     now,
+    ...overrides,
   })
   return { server, storage, reports }
 }
 
 function draft(message = 'The run failed: boom'): ReportDraft {
   const built = buildReportDraft({ kind: 'button', title: 'The run failed', message, surface: 'thread' })
-  return finalDraft(built, { title: built.title, body: withoutSignature(built) })
+  return prepareReport(built, { title: built.title, body: withoutSignature(built) }).draft
 }
 
 /** A report the person wrote in Settings › Report a problem. */
 function written(title: string, body: string): ReportDraft {
   const built = buildReportDraft({ kind: 'person', title: '', message: '', surface: 'settings' })
-  return finalDraft(built, { title, body }, undefined, true)
+  return prepareReport(built, { title, body }).draft
 }
 
 const consoleCalls: unknown[][] = []
@@ -81,7 +82,7 @@ describe('filing a report through Mousse', () => {
     // The revoke token is kept apart, in secure storage under the filing's own id, and nowhere in the list.
     const token = server.issues.get(412)!.revokeToken
     expect(listed.id).toMatch(/^[0-9a-f]{24}$/)
-    expect(storage.saved.get(listed.id)).toBe(token)
+    expect(JSON.parse(storage.saved.get(listed.id)!)).toEqual({ origin: 'https://api.mousse.work', token })
     expect(storage.listText()).not.toContain(token)
     expect(JSON.stringify(outcome)).not.toContain(token)
   })
@@ -137,13 +138,13 @@ describe('filing a report through Mousse', () => {
     expect(filed).toMatchObject({ number: 412 })
     expect(filed.existing).toBeUndefined()
     expect(plusOne.id).not.toBe(filed.id)
-    expect(storage.saved.get(filed.id)).toBe(filedToken)
-    expect(storage.saved.get(plusOne.id)).toBe(plusOneToken)
+    expect(JSON.parse(storage.saved.get(filed.id)!)).toMatchObject({ token: filedToken })
+    expect(JSON.parse(storage.saved.get(plusOne.id)!)).toMatchObject({ token: plusOneToken })
     // Revoke on the first filing sends its own token, and takes back only that filing.
     expect(await reports.revoke(filed.id)).toEqual({ status: 'revoked' })
     expect(server.requests.at(-1)!.body).toMatchObject({ action: 'revoke', number: 412, revokeToken: filedToken })
     expect((await reports.list()).map((entry) => entry.id)).toEqual([plusOne.id])
-    expect(storage.saved.get(plusOne.id)).toBe(plusOneToken)
+    expect(JSON.parse(storage.saved.get(plusOne.id)!)).toMatchObject({ token: plusOneToken })
   })
 
   it('still says it was filed when the list can’t be saved after, and keeps no token for it', async () => {
@@ -180,23 +181,74 @@ describe('filing a report through Mousse', () => {
     expect(await reports.list()).toEqual([])
   })
 
-  it('offers GitHub’s prefilled page with the same draft when Plus can’t file reports (503)', async () => {
-    const { reports } = setup({ file: 'unavailable' })
+  it('offers the whole draft in GitHub only when offline before dispatch', async () => {
+    const { reports, server } = setup({}, undefined, { online: () => false })
     const sent = draft()
     const outcome = await reports.file(sent)
-    expect(outcome).toMatchObject({ status: 'browser', why: 'unavailable', message: 'Reports are paused for maintenance.' })
+    expect(outcome).toMatchObject({ status: 'browser' })
     const url = new URL((outcome as { url: string }).url)
     expect(`${url.origin}${url.pathname}`).toBe('https://github.com/mousse-agent/mousse-client/issues/new')
     expect(url.searchParams.get('title')).toBe(sent.title)
     expect(url.searchParams.get('body')).toBe(sent.body)
     expect(await reports.list()).toEqual([])
+    expect(server.requests).toHaveLength(0)
   })
 
-  it('offers the same page when the phone is offline or Plus doesn’t answer', async () => {
-    const { reports } = setup({ file: 'offline' })
-    const outcome = await reports.file(draft())
-    expect(outcome).toMatchObject({ status: 'browser', why: 'offline' })
-    expect(await reports.list()).toEqual([])
+  it.each(['unavailable', 'offline'] as const)('gives no alternate route after dispatch returns %s', async (file) => {
+    const { reports, server } = setup({ file })
+    expect(await reports.file(draft())).toEqual({ status: 'unconfirmed' })
+    expect(await reports.file(draft())).toEqual({ status: 'unconfirmed' })
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('coalesces simultaneous calls for an error and keeps the filing key when the reply arrives', async () => {
+    const { reports, server, storage } = setup({ latencyMs: 20 })
+    const first = reports.file(draft())
+    const duplicate = reports.file(draft())
+    expect(duplicate).toBe(first)
+    expect(await first).toMatchObject({ status: 'filed', number: 412 })
+    expect(server.requests).toHaveLength(1)
+    expect((await reports.list())).toHaveLength(1)
+    expect(storage.saved.size).toBe(1)
+  })
+
+  it('reports an unconfirmed delivery when a filing succeeds but its reply is lost', async () => {
+    const server = createFakeReportsServer()
+    const { reports } = setup({}, undefined, { http: async (request) => {
+      await server.http(request)
+      throw new Error('Reply lost')
+    } })
+    expect(await reports.file(draft())).toEqual({ status: 'unconfirmed' })
+    expect(await reports.file(draft())).toEqual({ status: 'unconfirmed' })
+    expect(server.issues.size).toBe(1)
+    expect(server.requests).toHaveLength(1)
+  })
+
+  it('leaves existing entries and keys intact if preferences fail before dispatch or during append', async () => {
+    const server = createFakeReportsServer()
+    const storage = memoryStorage()
+    const read = storage.list.read
+    let failAfterSend = false
+    const reports = new Reports({
+      http: async (request) => {
+        const answer = await server.http(request)
+        if (failAfterSend) storage.list.read = async () => { throw new Error('Preferences unavailable') }
+        return answer
+      },
+      plusUrl: () => 'https://reports.example.test',
+      list: storage.list, tokens: storage.tokens, appVersion: '0.5.0', platform: 'android',
+    })
+    await reports.file(written('First problem', 'Sample text'))
+    const previous = storage.listText()
+    const keys = [...storage.saved]
+    storage.list.read = async () => { throw new Error('Preferences unavailable') }
+    await expect(reports.file(written('Second problem', 'Sample text'))).rejects.toThrow('Preferences unavailable')
+    expect(server.requests).toHaveLength(1)
+    storage.list.read = read
+    failAfterSend = true
+    expect(await reports.file(written('Third problem', 'Sample text'))).toMatchObject({ status: 'filed', unlisted: true })
+    expect(storage.listText()).toBe(previous)
+    expect([...storage.saved]).toEqual(keys)
   })
 })
 
@@ -295,7 +347,7 @@ describe('revoking a report', () => {
     }
     // Nothing was dropped or offered for removal, and the key still works once Plus answers.
     expect(await reports.list()).toHaveLength(1)
-    expect(storage.saved.get(entry.id)).toBe(server.issues.get(412)!.revokeToken)
+    expect(JSON.parse(storage.saved.get(entry.id)!)).toMatchObject({ token: server.issues.get(412)!.revokeToken })
     options.http = real
     expect(await reports.revoke(entry.id)).toEqual({ status: 'revoked' })
   })
@@ -319,5 +371,64 @@ describe('revoking a report', () => {
     server.set({ file: 'offline' })
     await reports.revoke(entry.id)
     expect(JSON.stringify(consoleCalls)).not.toContain(token)
+  })
+
+  it('uses only the HTTPS origin that supplied the key, even after the preference changes', async () => {
+    let plus = 'https://reports.example.test:7443/'
+    const { server, reports, storage } = setup({}, undefined, { plusUrl: () => plus })
+    await reports.file(draft())
+    const [entry] = await reports.list()
+    plus = 'https://new-preference.example.test'
+    expect(await reports.revoke(entry.id)).toEqual({ status: 'revoked' })
+    expect(server.requests.map((request) => request.url)).toEqual(Array(2).fill('https://reports.example.test:7443/v1/reports'))
+    expect(storage.saved.size).toBe(0)
+  })
+
+  it('keeps a legacy entry and raw key without sending it anywhere', async () => {
+    const { reports, entry, storage, server } = await fileOne()
+    const legacyKey = server.filings[0].revokeToken
+    storage.saved.set(entry.id, legacyKey)
+    const outcome = await reports.revoke(entry.id)
+    expect(outcome).toMatchObject({ status: 'failed', message: expect.stringContaining('Its key is still saved') })
+    expect(outcome).not.toHaveProperty('removable')
+    expect(server.requests).toHaveLength(1)
+    expect(await reports.list()).toEqual([entry])
+    expect(storage.saved.get(entry.id)).toBe(legacyKey)
+  })
+
+  it('keeps all saved entries and keys if reading preferences fails during withdrawal or removal', async () => {
+    const { reports, entry, storage, server } = await fileOne()
+    await reports.file(written('Another problem', 'Sample text'))
+    const previous = storage.listText()
+    const keys = [...storage.saved]
+    storage.list.read = async () => { throw new Error('Preferences unavailable') }
+    expect(await reports.revoke(entry.id)).toMatchObject({ status: 'failed' })
+    await expect(reports.remove(entry.id)).rejects.toThrow('Preferences unavailable')
+    expect(server.requests).toHaveLength(2)
+    expect(storage.listText()).toBe(previous)
+    expect([...storage.saved]).toEqual(keys)
+  })
+
+  it('preserves saved keys when withdrawal succeeds but its preferences update cannot read the list', async () => {
+    const server = createFakeReportsServer()
+    const storage = memoryStorage()
+    const reports = new Reports({
+      http: async (request) => {
+        const response = await server.http(request)
+        if (request.body.action === 'revoke') storage.list.read = async () => { throw new Error('Preferences unavailable') }
+        return response
+      },
+      plusUrl: () => 'https://reports.example.test',
+      list: storage.list, tokens: storage.tokens, appVersion: '0.5.0', platform: 'android',
+    })
+    await reports.file(written('First problem', 'Sample text'))
+    await reports.file(written('Second problem', 'Sample text'))
+    const [entry] = await reports.list()
+    const previous = storage.listText()
+    const keys = [...storage.saved]
+    expect(await reports.revoke(entry.id)).toEqual({ status: 'revoked', stillListed: true })
+    expect(server.issues.get(entry.number)?.open).toBe(false)
+    expect(storage.listText()).toBe(previous)
+    expect([...storage.saved]).toEqual(keys)
   })
 })

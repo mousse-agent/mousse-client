@@ -2,12 +2,12 @@
 // cleans it again and keeps nothing about who sent it. Filing gives back a revoke token, the only way to take the
 // report back later: it is a secret, kept in secure storage (filedReports.ts) and never shown or logged.
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
+import { checkPlusAddress, DEFAULT_PLUS_URL } from '../plus/plusAddress'
 import { REPORT_REPOSITORY, type ReportDraft } from './draft'
 
 /**
- * How long one call may take before the phone says Mousse can't be reached. Longer than Plus's worst case (30 s for a
- * request, then up to 2 s to store what GitHub did and 5 s to take back an issue it couldn't store): a slow filing
- * that went is never given up on, which would lose its revoke token and offer GitHub's page for a second copy.
+ * Allow time for a slow response and its withdrawal key. Plus gives a request 30 seconds, then up to 2 seconds to
+ * store what GitHub did and 5 seconds to take back an issue it couldn't store.
  */
 export const REPORTS_TIMEOUT_MS = 40_000
 
@@ -38,6 +38,7 @@ export const nativeReportsHttp: ReportsHttp = async ({ url, body, timeoutMs }) =
       headers: { 'content-type': 'application/json', accept: 'application/json' },
       data: body,
       responseType: 'json',
+      disableRedirects: true,
       connectTimeout: timeoutMs,
       readTimeout: timeoutMs,
     })
@@ -45,6 +46,7 @@ export const nativeReportsHttp: ReportsHttp = async ({ url, body, timeoutMs }) =
   }
   const response = await fetch(url, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
@@ -62,10 +64,8 @@ export type FileAnswer =
   | { status: 'filed' | 'existing'; number: number; revokeToken: string }
   /** Too many reports from here: nothing was sent. `retryAfter` in seconds, when Plus said. */
   | { status: 'limited'; message?: string; retryAfter?: number }
-  /** Plus can't file reports now (503), or answered in a way the phone doesn't know. */
-  | { status: 'unavailable'; message?: string }
-  /** Nothing answered: the phone is offline, or Plus can't be reached. */
-  | { status: 'unreachable' }
+  /** Plus may have filed it even when a response was missing or indicated a failure. */
+  | { status: 'unconfirmed' }
 
 export type RevokeAnswer =
   | { status: 'revoked' }
@@ -81,6 +81,12 @@ export type RevokeAnswer =
 /** The reports endpoint of the Plus at `plusUrl`. */
 export function reportsEndpoint(plusUrl: string): string {
   return `${plusUrl.replace(/\/+$/, '')}/v1/reports`
+}
+
+/** The HTTPS origin accepted by Advanced, including the canonical name of the hosted service. */
+export function reportOrigin(address: string): string | undefined {
+  const checked = checkPlusAddress(address)
+  return checked.ok && address.trim() ? checked.address || DEFAULT_PLUS_URL : undefined
 }
 
 const record = (value: unknown): Record<string, unknown> =>
@@ -120,22 +126,21 @@ export async function fileReport(http: ReportsHttp, plusUrl: string, draft: Repo
     ...(about.appVersion ? { appVersion: about.appVersion } : {}),
     ...(about.platform ? { platform: about.platform } : {}),
   })
-  if (!response) return { status: 'unreachable' }
+  if (!response) return { status: 'unconfirmed' }
   const data = record(response.data)
   if (response.status === 200) {
     const { status, number, revokeToken } = data
     if ((status === 'filed' || status === 'existing') && Number.isSafeInteger(number) && (number as number) > 0 && typeof revokeToken === 'string' && revokeToken.length >= 16) {
       return { status, number: number as number, revokeToken }
     }
-    return { status: 'unavailable' }
   }
-  if (response.status === 429) {
+  if (response.status === 429 && data.status === 'limited') {
     const message = messageOf(data)
     const retryAfter = retryAfterOf(response)
     return { status: 'limited', ...(message ? { message } : {}), ...(retryAfter !== undefined ? { retryAfter } : {}) }
   }
-  const message = response.status === 503 ? messageOf(data) : undefined
-  return { status: 'unavailable', ...(message ? { message } : {}) }
+  // Plus can return 503 after a GitHub write whose cleanup was best effort.
+  return { status: 'unconfirmed' }
 }
 
 /** Takes report `number` back with its token. Never throws. */
@@ -148,11 +153,10 @@ export async function revokeReport(http: ReportsHttp, plusUrl: string, number: n
   if (response.status === 200 && status === 'revoked') return { status: 'revoked' }
   if (response.status === 403 && status === 'forbidden' && detail === 'That revoke token is not right for this report.') return { status: 'forbidden' }
   if (response.status === 404 && status === 'not_found' && detail === 'No report with that number was sent through Mousse.') return { status: 'not_found' }
-  if (response.status === 429) {
-    const message = messageOf(response.data)
+  const message = typeof detail === 'string' && !detail.includes(revokeToken) ? messageOf(response.data) : undefined
+  if (response.status === 429 && status === 'limited') {
     const retryAfter = retryAfterOf(response)
     return { status: 'limited', ...(message ? { message } : {}), ...(retryAfter !== undefined ? { retryAfter } : {}) }
   }
-  const message = response.status === 503 ? messageOf(response.data) : undefined
-  return { status: 'unavailable', ...(message ? { message } : {}) }
+  return { status: 'unavailable', ...(response.status === 503 && message ? { message } : {}) }
 }

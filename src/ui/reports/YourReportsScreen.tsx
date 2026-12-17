@@ -55,7 +55,9 @@ export function YourReportsScreen({ onBack }: { onBack(): void }) {
     setBusy(false)
     if (outcome.status === 'revoked') {
       setOpen(false)
-      showToast({ key: 'report-revoked', tone: 'success', message: `Report #${confirm.number} revoked.` })
+      const revoked = `Report #${confirm.number} revoked.`
+      const message = outcome.stillListed ? `${revoked} It’s still in Your reports because this phone couldn’t update the list.` : revoked
+      showToast({ key: 'report-revoked', tone: 'success', message })
     } else {
       setProblem(outcome)
     }

@@ -5,10 +5,11 @@ import {
   cleanStack,
   cutText,
   diagnosticsSection,
-  finalDraft,
+  prepareReport,
   isSignature,
   prefilledIssueUrl,
   reportSignature,
+  REPORT_BODY_MAX,
   withoutSignature,
   type CleanContext,
 } from '../../src/reports/draft'
@@ -163,6 +164,25 @@ describe('cleaning a report', () => {
     expect(cleanReportText('Call studio.local:7443', withAddress)).toBe('Call [address]')
   })
 
+  it('recognizes private titles after early passes have removed generic identifiers and secrets', () => {
+    const titles = [
+      'Build /Users/demo/quartz-lab on 192.0.2.71',
+      'Fix C:\\Users\\demo\\quartz-lab for person@example.test',
+      'Recover /Users/demo/quartz-lab after token abcdefghijk12345',
+    ]
+    const known: CleanContext = {
+      addresses: ['192.0.2.71'],
+      names: titles.map((text) => ({ text, as: '[thread]' })),
+    }
+    for (const title of titles) {
+      const early = cleanReportText(title)
+      expect(early).not.toBe(title)
+      expect(cleanReportText(early, known)).toBe('[thread]')
+      expect(cleanReportText(title, known)).toBe('[thread]')
+      expect(cleanReportText('[thread]', known)).toBe('[thread]')
+    }
+  })
+
   it('is final after one pass when a shortened home folder is a project’s path', () => {
     const projects: CleanContext = { names: [{ text: '~/code/app', as: '[folder]' }] }
     const once = cleanReportText('Couldn’t start the agent in /Users/alex/code/app.', projects)
@@ -252,36 +272,45 @@ describe('a report’s draft', () => {
   it('is sent as shown, with diagnostics only when turned on and the signature as a hidden line', () => {
     const draft = buildReportDraft({ kind: 'button', title: 'Request failed', message: 'boom', surface: 'thread' })
     const shown = withoutSignature(draft)
-    const plain = finalDraft(draft, { title: 'Request failed', body: shown })
+    const plain = prepareReport(draft, { title: 'Request failed', body: shown }).draft
     expect(plain.body).toBe(`${shown}\n\n<!-- ${draft.signature} -->`)
     const diagnostics = { app: 'Mousse for phones 0.5.0', os: 'Android 15', connections: ['[computer]\nstatus connected'] }
-    const withDiagnostics = finalDraft(draft, { title: 'Request failed', body: shown }, diagnostics)
-    expect(withDiagnostics.body).toContain(diagnosticsSection(diagnostics))
-    // A report the person writes gets a signature of its own, not one from its title.
-    const person = finalDraft(draft, { title: 'Voice stops', body: 'It stops.' }, undefined, true)
+    const withDiagnostics = prepareReport(draft, { title: 'Request failed', body: shown }, diagnostics)
+    expect(withDiagnostics.diagnostics).toBe(diagnosticsSection(diagnostics))
+    expect(withDiagnostics.draft.body).toContain(withDiagnostics.diagnostics)
+    const written = buildReportDraft({ kind: 'person', title: '', message: '' })
+    const person = prepareReport(written, { title: 'Voice stops', body: 'It stops.' }).draft
     expect(person.signature).toMatch(/^mousse-note-[0-9a-f]{16}$/)
     expect(person.signature).not.toBe(reportSignature({ title: 'Voice stops', message: '' }))
     expect(isSignature(person.signature)).toBe(false)
     expect(person.body).toBe(`It stops.\n\n<!-- ${person.signature} -->`)
+    expect(person.signature).toBe(written.signature)
   })
 
-  it('opens GitHub’s prefilled page for the phone’s repository, cut to fit a URL', () => {
-    const url = prefilledIssueUrl({ title: 'Voice stops', body: 'x'.repeat(20_000) })
-    expect(url.startsWith('https://github.com/mousse-agent/mousse-client/issues/new?title=Voice%20stops&body=')).toBe(true)
-    expect(url.length).toBeLessThanOrEqual(7_600)
-    expect(decodeURIComponent(url)).toContain('(cut to fit)')
+  it('prefills the entire draft when it fits in a GitHub URL', () => {
+    const title = 'Voice stops 🎤'
+    const body = 'Voice stops after a minute. 😀'
+    const url = new URL(prefilledIssueUrl({ title, body })!)
+    expect(`${url.origin}${url.pathname}`).toBe('https://github.com/mousse-agent/mousse-client/issues/new')
+    expect(url.searchParams.get('title')).toBe(title)
+    expect(url.searchParams.get('body')).toBe(body)
+    expect(prefilledIssueUrl({ title, body: '😀'.repeat(3_001) })).toBeUndefined()
   })
 
-  it('cuts by whole characters, so a body full of emoji still makes a page', () => {
-    // Odd lengths of two-unit emoji put the first cuts in the middle of one.
-    for (const prefix of ['', 'a', 'ab']) {
-      const body = prefix + '😀'.repeat(3_001)
-      const url = prefilledIssueUrl({ title: 'Voice stops 🎤', body })
-      const sent = new URL(url).searchParams.get('body')!
-      expect(sent.endsWith('(cut to fit)')).toBe(true)
-      expect(sent).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
-      expect(new URL(url).searchParams.get('title')).toBe('Voice stops 🎤')
-    }
+  it('reserves space for whole diagnostics and fits the text by whole characters', () => {
+    const draft = buildReportDraft({ kind: 'button', title: 'Voice stops', message: 'Example' })
+    const diagnostics = { app: 'Mousse for phones', os: 'Android', connections: ['Synthetic offline connection'], crash: 'Synthetic last crash' }
+    const body = 'a' + '😀'.repeat(REPORT_BODY_MAX)
+    const prepared = prepareReport(draft, { title: draft.title, body }, diagnostics)
+    expect(prepared.shortened).toBe(true)
+    expect(prepared.details).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+    expect(prepared.draft.body.length).toBeLessThanOrEqual(REPORT_BODY_MAX)
+    expect(prepared.draft.body).toBe(`${prepared.details}\n\n${prepared.diagnostics}\n\n<!-- ${draft.signature} -->`)
+    expect(prepared.diagnostics).toBe(diagnosticsSection(diagnostics))
+    const omitted = prepareReport(draft, { title: draft.title, body }, { ...diagnostics, crash: body })
+    expect(omitted.diagnosticsOmitted).toBe(true)
+    expect(omitted.diagnostics).toBe('')
+    expect(omitted.draft.body).not.toContain('### Diagnostics')
     // Half an emoji left by an earlier cut is replaced, not thrown on.
     expect(() => prefilledIssueUrl({ title: 'x\uD83D', body: 'y\uD83D' })).not.toThrow()
     // Titles and bodies are cut the same way.

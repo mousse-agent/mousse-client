@@ -1,5 +1,5 @@
 // A problem report: the draft an error's Report button or Settings › Report a problem builds, what is cleaned out of
-// it, the signature that finds the same problem again, and GitHub's prefilled page for when Mousse can't send it.
+// it, the signature that finds the same problem again, and the option to prepare a GitHub issue when offline.
 // It follows the desktop's (mousse/src/shared/bugReports.ts), with what a phone adds: its own storage paths, and the
 // names of its computers and threads, which never leave it.
 //
@@ -108,13 +108,8 @@ const APP_WORDS = new Set(['mousse', 'mousse-client', 'mousse-plus', 'mousse-net
 /** IPv6: eight groups, or a `::` form with at least three groups. Times (`10:42:13`) have fewer and stay. */
 const IPV6 = /(?<![\w:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?=(?:[0-9a-f]{0,4}:){3})(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6}|(?:[0-9a-f]{1,4}:){2,6}:)(?![\w:])/gi
 
-/**
- * Takes the person out of a text: secrets and tokens, the phone's computer and thread names and the addresses it
- * reaches them at, home folders and phone storage paths, emails, IP addresses and long hex strings that may be ids.
- * What is left is the problem as Mousse words it.
- */
-export function cleanReportText(text: string, context: CleanContext = {}): string {
-  let out = text
+function withoutSecrets(text: string): string {
+  return text
     .replace(/\b(?:Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '[secret]')
     .replace(/\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}\b/g, '[secret]')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]{10,}\b/g, '[secret]')
@@ -125,8 +120,19 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
     .replace(/([?&#](?:api[_-]?key|key|token|secret|password|access_token|auth|sig|signature|code|v)=)[^&#\s]+/gi, '$1[secret]')
     .replace(/((?:api[_-]?key|token|secret|password|passwd|authorization)["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi, '$1[secret]')
     .replace(/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, '[secret]')
-  // Paths before names: a project called `data`, `var` or `home` must not break `/data/user/0/…` or `/home/alex/…`
-  // apart before the path rules see them.
+}
+
+function withoutIdentifiers(text: string): string {
+  return text
+    .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[ip]')
+    .replace(IPV6, '[ip]')
+    .replace(/\b[0-9a-f]{32,}\b/gi, '[id]')
+}
+
+/** Removes secrets, private paths, known names and addresses, and common identifiers from a report. */
+export function cleanReportText(text: string, context: CleanContext = {}): string {
+  // Paths before names, so a project called `data`, `var` or `home` can't break a private path.
   // Addresses before names and IPs, so `studio.local:7443` goes whole.
   const addressPatterns = [...new Set((context.addresses ?? []).map(hostOf).filter((host) => host.length >= 3))]
     .sort((a, b) => b.length - a.length)
@@ -136,30 +142,27 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
       return new RegExp(`(?<![\\w.:-])(?:\\[${bare}\\]|${bare})\\.?(?::\\d{1,5})?(?![\\w-]|\\.[\\w-])`, 'gi')
     })
   const withoutAddresses = (text: string) => addressPatterns.reduce((next, pattern) => next.replace(pattern, '[address]'), text)
-  out = withoutAddresses(withoutPaths(out))
-  // Match names in the forms that can reach this pass, including a draft already cleaned before addresses arrived.
+  const withoutSecretsAndPaths = (value: string) => withoutPaths(withoutSecrets(value))
+  const out = withoutAddresses(withoutSecretsAndPaths(text))
+  // Earlier previews can contain generic redactions in places that a later read knows as addresses or names.
   const given = (context.names ?? []).map((name) => ({ text: name.text.trim(), as: name.as }))
   const variants = given.flatMap((name) => {
-    const pathCleaned = withoutPaths(name.text)
-    return [...new Set([pathCleaned, withoutAddresses(pathCleaned)])]
+    const partial = withoutSecretsAndPaths(name.text)
+    const withAddresses = withoutAddresses(partial)
+    return [...new Set([partial, withAddresses, withoutIdentifiers(partial), withoutIdentifiers(withAddresses)])]
       .filter((text) => text !== name.text && hasOwnText(text))
       .map((text) => ({ text, as: name.as }))
   })
   const names = [...given, ...variants].filter((name) => name.text.length >= 3 && !APP_WORDS.has(name.text.toLowerCase()))
     .sort((a, b) => b.text.length - a.text.length)
   const withoutNames = (text: string) => names.reduce((next, name) => next.replace(wholeName(name.text), name.as), text)
-  out = withoutNames(out)
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
-    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[ip]')
-    .replace(IPV6, '[ip]')
-    .replace(/\b[0-9a-f]{32,}\b/gi, '[id]')
   // Names again, so cleaning once is final and a draft sent as shown is never changed on the way out.
-  return withoutNames(out)
+  return withoutNames(withoutIdentifiers(withoutNames(out)))
 }
 
 /** Whether a cleaned name has three letters or digits of its own. */
 function hasOwnText(text: string): boolean {
-  return text.replace(/\[(?:file|address)\]/g, '').replace(/[^\p{L}\p{N}]/gu, '').length >= 3
+  return text.replace(/\[(?:secret|file|address|email|ip|id)\]/g, '').replace(/[^\p{L}\p{N}]/gu, '').length >= 3
 }
 
 /**
@@ -253,7 +256,7 @@ export function isSignature(text: string): boolean {
  * never matches another report. Two people who both title theirs "App crashes" each get their own issue, with their
  * own words, and the phone's once-a-day check (for errors) leaves it alone.
  */
-export function writtenSignature(title: string, body: string): string {
+function writtenSignature(title: string, body: string): string {
   const random = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
   return `mousse-note-${hash64(`${title}\n${body}\n${random}`)}`
 }
@@ -275,20 +278,10 @@ export function diagnosticsSection(diagnostics: ReportDiagnostics): string {
     ...(diagnostics.runtime ? [`- Runtime: ${diagnostics.runtime}`] : []),
   ]
   for (const block of diagnostics.connections) {
-    lines.push('', '<details><summary>Connection</summary>', '', '```', block, '```', '', '</details>')
+    lines.push('', 'Connection:', block)
   }
-  if (diagnostics.crash) lines.push('', '<details><summary>Last crash</summary>', '', '```', diagnostics.crash, '```', '', '</details>')
+  if (diagnostics.crash) lines.push('', 'Last crash:', diagnostics.crash)
   return lines.join('\n')
-}
-
-/** The diagnostics as the draft screen shows them: the section without its markup. */
-export function diagnosticsPreview(diagnostics: ReportDiagnostics): string {
-  return diagnosticsSection(diagnostics)
-    .replace(/^### Diagnostics\n\n/, '')
-    .replace(/<details><summary>(.*?)<\/summary>/g, '$1:')
-    .replace(/<\/details>|```/g, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
 }
 
 /**
@@ -317,18 +310,19 @@ export function buildReportDraft(source: ReportSource, context: CleanContext = {
   return { title, body: cutText(body.join('\n'), REPORT_BODY_MAX), signature: reportSignature(source) }
 }
 
-/**
- * The draft as sent: the title and body as the person left them, the diagnostics section when they turned it on, and
- * the hidden signature line. A report the person wrote themselves gets a signature of its own (`writtenSignature`).
- */
-export function finalDraft(draft: ReportDraft, edited: { title: string; body: string }, diagnostics?: ReportDiagnostics, person = false): ReportDraft {
-  const title = cutText(edited.title.replace(/\s+/g, ' ').trim(), REPORT_TITLE_MAX)
-  const base = edited.body.replace(`<!-- ${draft.signature} -->`, '').trimEnd()
-  const signature = person ? writtenSignature(title, base) : draft.signature
+/** Account for the signature and whole diagnostics before showing the payload or filing it. */
+export function prepareReport(draft: ReportDraft, edited: { title: string; body: string }, diagnostics?: ReportDiagnostics) {
+  const title = cutText(wellFormed(edited.title).replace(/\s+/g, ' ').trim(), REPORT_TITLE_MAX)
+  const signature = draft.signature
   const marker = `<!-- ${signature} -->`
   const room = REPORT_BODY_MAX - marker.length - 2
-  const text = cutText([base, ...(diagnostics ? [diagnosticsSection(diagnostics)] : [])].filter(Boolean).join('\n\n'), room)
-  return { title, body: [text, marker].filter(Boolean).join('\n\n'), signature }
+  const section = diagnostics ? wellFormed(diagnosticsSection(diagnostics)) : ''
+  const preview = section.length <= room ? section : ''
+  const detailsRoom = preview ? Math.max(0, room - preview.length - 2) : room
+  const base = wellFormed(edited.body).replace(marker, '').trimEnd()
+  const details = cutText(base, detailsRoom).trimEnd()
+  const body = [details, preview, marker].filter(Boolean).join('\n\n')
+  return { draft: { title, body, signature }, details, diagnostics: preview, shortened: details !== base, diagnosticsOmitted: Boolean(section && !preview) }
 }
 
 /** The body without its hidden signature line, as the draft screen shows it. */
@@ -337,19 +331,12 @@ export function withoutSignature(draft: ReportDraft): string {
 }
 
 /**
- * GitHub's prefilled new-issue page, for when Mousse can't send the report. The body is cut to fit a URL, by whole
- * characters: half an emoji can't be put in a URL.
+ * GitHub's prefilled new-issue page when the phone is offline before trying to send. Keep the entire approved draft.
  */
-export function prefilledIssueUrl(draft: Pick<ReportDraft, 'title' | 'body'>): string {
-  const base = `${REPORT_ISSUES_URL}/new?title=${encodeURIComponent(wellFormed(draft.title))}&body=`
-  const whole = wellFormed(draft.body)
-  let chars = Array.from(whole)
-  let body = whole
-  while (chars.length > 0 && base.length + encodeURIComponent(body).length > PREFILLED_URL_MAX) {
-    chars = chars.slice(0, Math.floor(chars.length * 0.8))
-    body = chars.join('')
-  }
-  return base + encodeURIComponent(body === whole ? body : `${body}\n\n(cut to fit)`)
+export function prefilledIssueUrl(draft: Pick<ReportDraft, 'title' | 'body'>): string | undefined {
+  const query = new URLSearchParams({ title: draft.title, body: draft.body })
+  const url = `${REPORT_ISSUES_URL}/new?${query}`
+  return url.length <= PREFILLED_URL_MAX ? url : undefined
 }
 
 /** A report's issue. The phone makes the link from the number itself, so it only ever opens the report repository. */
