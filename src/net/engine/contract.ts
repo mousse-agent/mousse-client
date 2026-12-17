@@ -128,6 +128,8 @@ export interface EngineConnectionInfo {
   identity: string
   kind: EngineComputerStatusKind
   path?: EngineConnectionPath
+  /** Kind of the active relay when verified by the engine. */
+  relayKind?: 'mousse'
   connectMs?: number
   directFailed: boolean
   directKind?: EngineDirectKind

@@ -318,6 +318,7 @@ final class MousseNetHost: @unchecked Sendable {
                     "directFailed": info.directFailed,
                 ]
                 if let v = info.path { d["path"] = v }
+                if info.relayKind == .mousse { d["relayKind"] = "mousse" }
                 if let v = info.connectMs { d["connectMs"] = Int(v) }
                 if let v = info.directKind { d["directKind"] = v }
                 if let v = info.changedAtMs { d["changedAtMs"] = Int(v) }

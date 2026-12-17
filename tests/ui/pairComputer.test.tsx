@@ -5,7 +5,7 @@ import { PairComputerScreen, typedIpCode } from '../../src/ui/screens/PairComput
 import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
-import type { EngineComputerStatus, EngineComputersChangedEvent, EngineConnectionInfo, EngineReach, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
+import type { EngineComputerStatus, EngineComputersChangedEvent, EngineConnectionInfo, EnginePerfSpan, EngineReach, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
 
 afterEach(cleanup)
 
@@ -37,7 +37,7 @@ function fakePlugin(computers: EngineComputerStatus[] = [], minor = 4) {
     pairWithIp: vi.fn(async (o: unknown) => { calls.push(['pairWithIp', o]); return { attemptId: `a${++attempt}` } }),
     cancelPairing: vi.fn(async (o: unknown) => void calls.push(['cancel', o])),
     onForeground: vi.fn(), onBackground: vi.fn(), onNetworkChange: vi.fn(),
-    perfSpans: vi.fn(async () => ({ spans: [{ name: 'connect', subject: 'id-studi', startedAtMs: 0, marks: [{ label: 'hello', elapsedMs: 42 }], calls: 1, bytesIn: 10, bytesOut: 20, notes: [] }] })),
+    perfSpans: vi.fn(async (): Promise<{ spans: EnginePerfSpan[] }> => ({ spans: [{ name: 'connect', subject: 'id-studi', startedAtMs: 0, marks: [{ label: 'hello', elapsedMs: 42 }], calls: 1, bytesIn: 10, bytesOut: 20, notes: [] }] })),
     addListener: vi.fn(async (name: 'computersChanged' | 'pairingUpdate', listener: (e: never) => void) => {
       const set = listeners[name] as Set<unknown>
       set.add(listener)
@@ -423,6 +423,68 @@ describe('ConnectionSpeedScreen', () => {
     expect(text).not.toContain('Last crash')
   })
 
+  it('updates the active route and copies the current label and safe diagnostics even without saved reaches', async () => {
+    vi.useFakeTimers()
+    try {
+      const { conn, plugin } = setup()
+      const direct: EngineConnectionInfo = { identity: 'id-studio', kind: 'connected', path: 'direct', directFailed: false }
+      const relay: EngineConnectionInfo = { ...direct, path: 'relay', directProblem: 'via 203.0.113.5:443' }
+      const accountRelay: EngineConnectionInfo = { ...relay, relayKind: 'mousse' }
+      const accountLabel = 'Connected through Mousse relay (your Mousse ID)'
+      const crash = deferred<string>()
+      const copy = vi.fn(async (_text: string) => undefined)
+      plugin.connectionInfo.mockResolvedValue(direct)
+      plugin.reaches.mockResolvedValue({ reaches: [] })
+      plugin.perfSpans.mockResolvedValue({ spans: [{ name: 'connect', subject: 'id-studi', startedAtMs: 0, marks: [], calls: 0, bytesIn: 0, bytesOut: 0, notes: ['via [2001:db8::5]:8443'] }] })
+      render(<ConnectionSpeedScreen connection={conn} identity="id-studio" copy={copy} lastCrash={() => crash.promise} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Advanced diagnostics' }))
+      await act(async () => {})
+      const path = screen.getByTestId('speed-path')
+      expect(path.textContent).toBe('Direct')
+
+      plugin.connectionInfo.mockResolvedValue(accountRelay)
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(path.textContent).toBe(accountLabel)
+      expect(screen.getByTestId('speed-report')).toHaveTextContent('via Address hidden')
+      expect(document.body.textContent).not.toMatch(/203\.0\.113\.5|2001:db8/)
+      fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }))
+
+      const lateRelay = deferred<EngineConnectionInfo>()
+      plugin.connectionInfo.mockReturnValueOnce(lateRelay.promise).mockResolvedValue(direct)
+      await act(() => vi.advanceTimersByTimeAsync(2000))
+      await act(async () => lateRelay.resolve(accountRelay))
+      expect(path.textContent).toBe('Direct')
+      await act(async () => crash.resolve('previous relay: 203.0.113.5:443, then ::ffff:198.51.100.5'))
+      expect(copy.mock.lastCall?.[0]).toContain('\nDirect\n')
+      expect(copy.mock.lastCall?.[0]).toContain('previous relay: Address hidden, then Address hidden')
+      expect(copy.mock.lastCall?.[0]).not.toMatch(/Mousse ID|203\.0\.113\.5|2001:db8|198\.51\.100\.5/)
+
+      plugin.connectionInfo.mockResolvedValue(accountRelay)
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      fireEvent.click(screen.getByRole('button', { name: 'Copied' }))
+      await act(async () => {})
+      expect(copy.mock.lastCall?.[0]).toContain(accountLabel)
+
+      plugin.connectionInfo.mockRejectedValueOnce(new Error('Status unavailable'))
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(path.textContent).toBe('Relay')
+      fireEvent.click(screen.getByRole('button', { name: 'Copied' }))
+      await act(async () => {})
+      expect(copy.mock.lastCall?.[0]).toContain('status connected (last known)\nRelay\n')
+
+      plugin.connectionInfo.mockResolvedValue(relay)
+      plugin.reaches.mockResolvedValue({ reaches: [{ kind: 'relay', host: 'relay.example.mousse.work', last: true }] })
+      await act(() => vi.advanceTimersByTimeAsync(1000))
+      expect(path.textContent).toBe('Relay')
+      fireEvent.click(screen.getByRole('button', { name: 'Copied' }))
+      await act(async () => {})
+      expect(copy.mock.lastCall?.[0]).toContain('status connected\nRelay\n')
+      expect(copy.mock.lastCall?.[0]).not.toMatch(/Mousse ID|relay\.example|203\.0\.113\.5/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('never shows or copies a relay address: a hosted relay reads Mousse relay, another relay has no address', async () => {
     const { conn, plugin } = setup()
     plugin.reaches.mockResolvedValue({ reaches: [
@@ -481,7 +543,8 @@ describe('ConnectionSpeedScreen', () => {
   })
 
   it('names a punched path as direct QUIC', () => {
-    expect(connectionLines({ identity: 'id', kind: 'connected', path: 'direct', directKind: 'quic', directFailed: false })[0]).toBe('Direct (QUIC)')
+    expect(connectionLines({ identity: 'id', kind: 'connected', path: 'direct', directKind: 'quic', directFailed: false, relayKind: 'mousse' })[0]).toBe('Direct (QUIC)')
+    expect(connectionLines({ identity: 'id', kind: 'connecting', path: 'relay', directFailed: false, relayKind: 'mousse' })[0]).toBe('Not connected')
   })
 
   it('adds the phone’s last crash to the diagnostics when there is one', async () => {

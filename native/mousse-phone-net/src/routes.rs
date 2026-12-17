@@ -7,10 +7,10 @@ use mousse_net_core::{
     pairing::Ticket,
     relay::{
         msg::{Class, RELAY_MESSAGE_MAX},
-        proof::{invitation_tag, RelayClientKey},
+        proof::{invitation_tag, RelayClientKey, RelayId},
     },
     relay_endpoint::{
-        decode_keys_answer, derive_key, encode_keys_request, RelayRoute, CALLER_KEY_INFO,
+        decode_keys_answer, derive_key, encode_keys_request, RelayEndpoint, RelayRoute, CALLER_KEY_INFO,
     },
     ErrorCode,
 };
@@ -346,6 +346,8 @@ enum RelayAuth {
     Account(Arc<ComputerAccess>),
 }
 
+pub(crate) type RelayDestination = (RelayId, RelayEndpoint);
+
 /// One relay route with the credentials it is dialled with.
 #[derive(Clone)]
 pub(crate) struct RelayDial {
@@ -354,6 +356,10 @@ pub(crate) struct RelayDial {
 }
 
 impl RelayDial {
+    pub(crate) fn destination(&self) -> RelayDestination {
+        (self.route.relay, self.route.endpoint.clone())
+    }
+
     pub(crate) fn row_id(&self) -> String {
         match self.auth {
             RelayAuth::Account(_) => AlternateRoute::automatic(Way::Relay).id,

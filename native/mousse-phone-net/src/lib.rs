@@ -196,12 +196,19 @@ pub struct EngineComputersChanged {
     pub computers: Vec<EngineComputerStatus>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum EngineRelayKind {
+    Mousse,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct EngineConnectionInfo {
     pub identity: String,
     pub kind: String,
     /// `direct` or `relay`.
     pub path: Option<String>,
+    /// Active relay kind, when verified against the account’s relay fleet.
+    pub relay_kind: Option<EngineRelayKind>,
     pub connect_ms: Option<u32>,
     pub direct_failed: bool,
     /// `lan`, `tailnet`, `public`, `tunnel` or `quic` (a punched UDP path).
@@ -331,7 +338,10 @@ fn computers_of(statuses: &SessionStatuses) -> EngineComputersChanged {
     }
 }
 
-fn info_of(info: MobileConnectionInfo) -> EngineConnectionInfo {
+fn info_of(
+    info: MobileConnectionInfo,
+    relay_kind: Option<EngineRelayKind>,
+) -> EngineConnectionInfo {
     EngineConnectionInfo {
         identity: info.identity,
         kind: kind_text(info.kind).0.into(),
@@ -342,6 +352,8 @@ fn info_of(info: MobileConnectionInfo) -> EngineConnectionInfo {
             }
             .into()
         }),
+        // Manifest v1 contains both account and owner-configured routes, without a source tag.
+        relay_kind,
         connect_ms: info.connect_ms,
         direct_failed: info.direct_failed,
         direct_kind: info.direct_kind.map(|kind| {
@@ -693,13 +705,12 @@ impl PhoneNetEngine {
     }
 
     pub fn connection_info(&self, identity: String) -> Result<EngineConnectionInfo, EngineError> {
-        let info = self
+        let (info, relay) = self
             .sessions()?
-            .connections()
-            .into_iter()
-            .find(|info| info.identity == identity)
+            .connection_details(identity)
             .ok_or(EngineError::NotFound)?;
-        Ok(info_of(info))
+        let relay_kind = relay.and_then(|destination| self.plus.relay_kind(&destination));
+        Ok(info_of(info, relay_kind))
     }
 
     pub fn reaches(&self, identity: String) -> Result<Vec<MobileReach>, EngineError> {
