@@ -129,6 +129,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     const offLan = connection.onComputersChange?.(reload)
     return () => { clearInterval(timer); off(); offLan?.() }
   }, [reload, connection])
+  // Which computers came through the account changes after the engine lists them: read it again then.
+  const [, setAccountsSeen] = useState(0)
+  useEffect(() => connection.accounts?.onChange(() => setAccountsSeen((n) => n + 1)), [connection])
   const troubled = [...views.values()].filter((view) => view.link === 'error' || view.link === 'removed').map((view) => view.nodeId).join(',')
   useEffect(() => {
     if (troubled) reload()
@@ -343,8 +346,13 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     computerState = computers.error
       ? <><Notice>{computers.error}</Notice><Button onClick={reload}>Try again</Button></>
       : <div className="m-loading"><Spinner label="Loading" /></div>
-  } else if (!sidebar && !enrolled.length && connection.accounts && plus.status?.linked) {
-    // Signed in to Mousse Plus with nothing to open yet: the account's computers, to connect to with no pairing.
+  } else if (!sidebar && connection.accounts && plus.status?.linked && enrolled.every((computer) => {
+    const link = views.get(computer.nodeId)?.link
+    return !computer.online && link !== 'error' && link !== 'closed' && !!connection.accounts?.has(computer.nodeId)
+  })) {
+    // Signed in to Mousse Plus with nothing to open yet: the account's computers, each with where reaching it stands
+    // (waiting for Allow, offline) or Connect. One that is online, or whose connection failed, shows its lists or why
+    // they don't come, below.
     computerState = (
       <section className="m-home-computers" aria-labelledby="home-computers-title">
         <h2 id="home-computers-title" className="m-home-computers__title">Your computers</h2>

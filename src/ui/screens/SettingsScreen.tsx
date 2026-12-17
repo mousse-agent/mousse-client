@@ -21,8 +21,10 @@ import { usePlus } from '../hooks/plus'
 import { PlusAddressField } from '../components/PlusAddressField'
 import { PLUS_DASHBOARD_URL, isHostedPlus } from '../../plus/plusAddress'
 import { plusErrorText } from '../../plus/plusApi'
-import type { PlusStatus } from '../../net/engine/contract'
+import type { AccountDevice, PlusStatus } from '../../net/engine/contract'
 import { openLink } from '../timeline/actions'
+import { useAccountComputers } from './AccountComputersScreen'
+import { accountComputerName } from '../../connection/accountComputers'
 import '../theme/plus.css'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
@@ -233,11 +235,16 @@ function SettingsRow({ title, description, leading, control, children, testId }:
   )
 }
 
-/** The paired computers, with Pair a computer as the way to add one. */
+/**
+ * The paired computers and, signed in to Mousse ID, the account's computers this phone hasn't connected to yet (with
+ * Connect on each), with Pair a computer as the way to add one.
+ */
 function DevicesSection({ computers }: { computers: ReturnType<typeof useComputers> }) {
   const connection = useConnection()
   const router = useRouter()
+  const plus = usePlus()
   const engine = isEngineConnection(connection)
+  const account = useAccountComputers(plus.status?.linked ? connection.accounts : undefined)
   const [forgetting, setForgetting] = useState<string>()
   async function forget(nodeId: string) {
     if (!isEngineConnection(connection)) return
@@ -254,6 +261,23 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   const list = computers.data ?? []
   const desktops = list.filter((device) => device.kind === 'computer')
   const phones = list.filter((device) => device.kind === 'phone')
+  // An account computer this phone connected to is in the list above already.
+  const notConnected = (account.devices ?? []).filter((device) => !list.some((computer) => computer.nodeId === device.identity))
+  const accountRow = (device: AccountDevice) => {
+    const name = accountComputerName(device)
+    const platform = device.platform.trim()
+    return (
+      <SettingsRow
+        key={device.identity}
+        leading={<span className="m-row__icon"><Monitor /></span>}
+        title={name}
+        description={[platform, 'Not connected'].filter(Boolean).join(' · ')}
+        control={
+          <Button variant="primary" onClick={() => router.push({ name: 'accountConnect', identity: device.identity, computerName: name })} aria-label={`Connect to ${name}`}>Connect</Button>
+        }
+      />
+    )
+  }
   const row = (device: Computer) => {
     const Icon = device.kind === 'phone' ? Smartphone : Monitor
     const detail = device.kind === 'computer' && !device.enrolled ? `${lastSeen(device)} · not added` : lastSeen(device)
@@ -282,7 +306,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       after={
         <>
           {computers.error && !computers.data && <Notice>{computers.error}</Notice>}
-          {computers.data && !list.length && <p className="m-muted">No paired computers yet.</p>}
+          {computers.data && !list.length && !notConnected.length && <p className="m-muted">No paired computers yet.</p>}
           {/* Pairing runs in the engine: a build without it (the demo) has none to offer. */}
           {engine && <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>}
         </>
@@ -294,6 +318,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
           {phones.length > 0 && <div className="m-set-subrows" role="group" aria-label="Phones">{phones.map(row)}</div>}
         </>
       )}
+      {notConnected.length > 0 && <div className="m-set-subrows" role="group" aria-label="On your Mousse ID account">{notConnected.map(accountRow)}</div>}
     </SettingsGroup>
   )
 }
