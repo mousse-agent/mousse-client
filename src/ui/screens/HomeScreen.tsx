@@ -343,8 +343,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     computerState = computers.error
       ? <><Notice>{computers.error}</Notice><Button onClick={reload}>Try again</Button></>
       : <div className="m-loading"><Spinner label="Loading" /></div>
-  } else if (!sidebar && !enrolled.length && connection.accounts && plus.status?.linked) {
-    // Signed in to Mousse Plus with nothing to open yet: the account's computers, to connect to with no pairing.
+  } else if (!sidebar && connection.accounts && plus.status?.linked && enrolled.every((computer) => !computer.online && connection.accounts?.has(computer.nodeId))) {
+    // Signed in to Mousse Plus with nothing to open yet: the account's computers, each with where reaching it stands
+    // (waiting for Allow, offline) or Connect. One that is online shows its lists, or why they don't come, below.
     computerState = (
       <section className="m-home-computers" aria-labelledby="home-computers-title">
         <h2 id="home-computers-title" className="m-home-computers__title">Your computers</h2>
