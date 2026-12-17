@@ -38,9 +38,12 @@ export function runtimeText(userAgent: string): string | undefined {
 
 export interface ReportContextInput {
   connection: MousseConnection
-  computers: readonly Computer[]
+  /** The account's computers; undefined while the list hasn't loaded. */
+  computers: readonly Computer[] | undefined
   /** A computer's store, read without connecting. */
   store?(nodeId: string): ComputerStore
+  /** What an earlier read knew. It is kept, so a quick re-read never has fewer names or addresses than the last one. */
+  known?: CleanContext
   userAgent?: string
   lastCrash?(): Promise<string | null>
 }
@@ -49,16 +52,17 @@ export interface ReportContext {
   clean: CleanContext
   diagnostics: ReportDiagnostics
   /**
-   * The whole context, still on its way: this one went on without the computers' addresses and connection lines because
-   * they took longer than the limit. The sheet takes it when it lands, and File waits for it.
+   * Everything was read: the computer list, each computer's lists and its saved ways in. File holds a draft until it
+   * is, or until the person chooses to send it with their computers' details left out.
    */
+  complete: boolean
+  /** The whole context, still on its way because the read took longer than the limit. It always resolves. */
   later?: Promise<ReportContext>
 }
 
 /**
- * How long the sheet waits for the computers' addresses, connection lines and last crash before it shows the draft
- * without them (`contextMs`), and how long File waits for addresses still on their way before it says so instead of
- * sending (`fileWaitMs`). Tests shorten them.
+ * How long the sheet waits for the whole context before it shows the draft with what it has (`contextMs`), and how
+ * long File waits for the rest before it holds the draft (`fileWaitMs`). Tests shorten them.
  */
 export const REPORT_TIMING = { contextMs: 3_000, fileWaitMs: 5_000 }
 
@@ -75,29 +79,42 @@ export function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise
   return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
+/** Both lists of names and addresses in one, each once. */
+function joined(a: CleanContext | undefined, b: CleanContext): CleanContext {
+  const names = new Map([...(a?.names ?? []), ...(b.names ?? [])].map((name) => [`${name.as}\u0000${name.text}`, name]))
+  return { names: [...names.values()], addresses: [...new Set([...(a?.addresses ?? []), ...(b.addresses ?? [])])] }
+}
+
 /**
  * The names and addresses to take out of a report, and its diagnostics, cleaned. Never rejects, and answers within
- * `timeoutMs`, so the draft is never stuck on "Preparing". When the computers' addresses take longer, it answers with
- * the names it has and `later`, the whole context, which still comes: a draft never goes without the addresses.
+ * `timeoutMs`, so the draft is never stuck on "Preparing". When the rest takes longer, it answers with what it has
+ * (`complete` false) and `later`, the whole context, which always comes.
  */
 export async function readReportContext(input: ReportContextInput, timeoutMs = REPORT_TIMING.contextMs): Promise<ReportContext> {
   const userAgent = input.userAgent ?? globalThis.navigator?.userAgent ?? ''
-  const names = namesToClean(input)
-  const full = readAll(input, names, userAgent, timeoutMs)
-  const early = await within<ReportContext | undefined>(full, timeoutMs, undefined)
-  return early ?? { clean: { names, addresses: [] }, diagnostics: baseDiagnostics(userAgent), later: full }
+  const base = baseDiagnostics(userAgent)
+  try {
+    const listed = namesToClean(input.computers ?? [], input.store)
+    const fallback = (): ReportContext => ({ clean: joined(input.known, { names: listed.names, addresses: [] }), diagnostics: base, complete: false })
+    const full = readAll(input, listed, userAgent, timeoutMs).catch(fallback)
+    const early = await within<ReportContext | undefined>(full, timeoutMs, undefined)
+    return early ?? { ...fallback(), later: full }
+  } catch {
+    return { clean: joined(input.known, { names: [], addresses: [] }), diagnostics: base, complete: false }
+  }
 }
 
 /**
  * The computer, project, thread, chat and bot names the phone knows, and the computers' ids. A computer whose store
- * can't be read still gives its own name and id; the others are read as usual.
+ * can't be read still gives its own name and id, and the read is not `ok`.
  */
-function namesToClean(input: ReportContextInput): CleanName[] {
+function namesToClean(computers: readonly Computer[], store: ReportContextInput['store']): { names: CleanName[]; ok: boolean } {
   const names: CleanName[] = []
-  for (const computer of input.computers) {
+  let ok = true
+  for (const computer of computers) {
     names.push({ text: computer.name, as: '[computer]' }, { text: computer.nodeId, as: '[computer]' })
     try {
-      const lists = input.store?.(computer.nodeId).view().lists
+      const lists = store?.(computer.nodeId).view().lists
       if (!lists) continue
       for (const project of lists.projects) {
         names.push({ text: project.name, as: '[project]' })
@@ -107,30 +124,42 @@ function namesToClean(input: ReportContextInput): CleanName[] {
       for (const chat of lists.chats) names.push({ text: chat.name, as: '[thread]' })
       for (const bot of lists.bots) names.push({ text: bot.name, as: '[bot]' })
     } catch {
-      // Its lists can't be read now; the sheet reads them again when the computer list changes.
+      ok = false
     }
   }
-  return names
+  return { names: names.filter((name) => typeof name.text === 'string' && name.text.length > 0), ok }
+}
+
+/** One computer's saved ways in. A read that fails or answers something that isn't a list is not `ok`. */
+async function readReaches(engine: Pick<SpeedEngine, 'reaches'>, nodeId: string): Promise<{ reaches: EngineReach[]; ok: boolean }> {
+  try {
+    const reaches: unknown = await engine.reaches(nodeId)
+    if (!Array.isArray(reaches)) return { reaches: [], ok: false }
+    return { reaches: reaches.filter((reach): reach is EngineReach => typeof (reach as EngineReach | null)?.host === 'string'), ok: true }
+  } catch {
+    return { reaches: [], ok: false }
+  }
 }
 
 /**
  * Everything: each computer's saved ways in (their addresses are taken out of the report, so this waits for them
  * however long they take), its connection lines and the last crash (those two only as long as `partMs` allows).
  */
-async function readAll(input: ReportContextInput, names: CleanName[], userAgent: string, timeoutMs: number): Promise<ReportContext> {
+async function readAll(input: ReportContextInput, listed: { names: CleanName[]; ok: boolean }, userAgent: string, timeoutMs: number): Promise<ReportContext> {
   const engine = speedEngine(input.connection)
-  const desktops = input.computers.filter((computer) => computer.kind === 'computer')
+  const desktops = (input.computers ?? []).filter((computer) => computer.kind === 'computer')
   const partMs = Math.max(1, Math.round(timeoutMs * 0.6))
   const reached = await Promise.all(desktops.map(async (computer) => {
-    if (!engine) return { computer, info: undefined, reaches: [] as EngineReach[] }
-    // Called inside a promise, so a call that throws at once is caught like one that fails later.
-    const [info, reaches] = await Promise.all([
+    if (!engine) return { computer, info: undefined, reaches: [] as EngineReach[], ok: true }
+    const [info, read] = await Promise.all([
+      // Called inside a promise, so a call that throws at once is caught like one that fails later.
       within(Promise.resolve().then(() => engine.connectionInfo(computer.nodeId)).catch(() => undefined), partMs, undefined),
-      Promise.resolve().then(() => engine.reaches(computer.nodeId)).catch(() => [] as EngineReach[]),
+      readReaches(engine, computer.nodeId),
     ])
-    return { computer, info, reaches }
+    return { computer, info, ...read }
   }))
-  const clean: CleanContext = { names, addresses: reached.flatMap((entry) => entry.reaches.map((reach) => reach.host)) }
+  const clean = joined(input.known, { names: listed.names, addresses: reached.flatMap((entry) => entry.reaches.map((reach) => reach.host)) })
+  const complete = input.computers !== undefined && listed.ok && reached.every((entry) => entry.ok)
   try {
     const crash = await within((input.lastCrash ?? readLastCrash)().catch(() => null), partMs, null)
     const diagnostics: ReportDiagnostics = {
@@ -138,8 +167,8 @@ async function readAll(input: ReportContextInput, names: CleanName[], userAgent:
       connections: engine ? reached.map((entry) => cleanReportText(connectionCopyLines(entry.computer.name, entry.info, entry.reaches), clean)) : [],
       ...(crash ? { crash: cleanStack(crash, clean) } : {}),
     }
-    return { clean, diagnostics }
+    return { clean, diagnostics, complete }
   } catch {
-    return { clean, diagnostics: baseDiagnostics(userAgent) }
+    return { clean, diagnostics: baseDiagnostics(userAgent), complete }
   }
 }

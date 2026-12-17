@@ -110,6 +110,36 @@ describe('cleaning a report', () => {
     expect(cleanReportText('Build failed in /Users/alex/code/app/src', folder)).toBe('Build failed in [folder]/src')
   })
 
+  it('cleans a name that holds a path in every form, and cleaning twice changes nothing', () => {
+    const names: CleanContext = {
+      names: [
+        { text: 'C:\\Users\\alex\\clients\\acme\\app', as: '[folder]' },
+        { text: '/Users/alex/code/billing', as: '[folder]' },
+        { text: 'Fix /Users/alex/acme-api build', as: '[thread]' },
+        { text: 'Crash in /storage/emulated/0/Notes', as: '[thread]' },
+        // Names that are parts of paths, and a folder that is only a home folder: neither may break a path.
+        ...['data', 'var', 'mobile', 'localhost', 'home'].map((text) => ({ text, as: '[project]' })),
+        { text: '/home/alex', as: '[folder]' },
+      ],
+    }
+    const cases: Array<[string, string]> = [
+      ['Build failed in C:\\Users\\alex\\clients\\acme\\app\\src', 'Build failed in [folder]\\src'],
+      ['Build failed in /Users/alex/code/billing/src', 'Build failed in [folder]/src'],
+      ['Thread “Fix /Users/alex/acme-api build” stopped', 'Thread “[thread]” stopped'],
+      ['Thread Crash in /storage/emulated/0/Notes stopped', 'Thread [thread] stopped'],
+      ['Couldn’t open /data/user/0/com.ryspa.mousse.client/files/a.txt now', 'Couldn’t open [file] now'],
+      ['Couldn’t open /private/var/mobile/Containers/Data/x.txt now', 'Couldn’t open [file] now'],
+      ['Couldn’t open https://localhost/_capacitor_file_/data/user/0/x.png now', 'Couldn’t open [file] now'],
+      ['Couldn’t open /home/alex/notes now', 'Couldn’t open ~/notes now'],
+      ['The data in home is mobile', 'The [project] in [project] is [project]'],
+    ]
+    for (const [text, cleaned] of cases) {
+      const once = cleanReportText(text, names)
+      expect(once).toBe(cleaned)
+      expect(cleanReportText(once, names)).toBe(once)
+    }
+  })
+
   it('takes out the phone’s computer, thread and project names and the addresses it reaches them at', () => {
     const out = cleanReportText(
       'Studio Mac (node-studio) dropped at studio.tail1234.ts.net:7443 over relay.example.org while Payroll migration ran in acme-billing; [fd7a:115c::5]:7443 too',

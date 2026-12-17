@@ -54,3 +54,6 @@
 }
 .m-report-action:active { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .m-report-action--done { color: var(--accent); }
+
+/* The way out of a hold, under its notice. */
+.m-report__notice-action { display: flex; margin-top: 8px; }

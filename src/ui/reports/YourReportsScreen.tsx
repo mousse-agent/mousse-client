@@ -19,6 +19,9 @@ const shortDate = (iso: string): string => {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })
 }
 
+/** Said before Remove from list: what it gives up. */
+export const REMOVE_TEXT = 'Remove from list forgets this phone’s key for it, so it can’t be revoked from this phone after.'
+
 /**
  * What Revoke does to the issue, as far as this phone knows. Plus closes a withdrawn report's issue as not planned only
  * once no +1 on it is live, this phone's own included.
@@ -26,7 +29,7 @@ const shortDate = (iso: string): string => {
 export function revokeText(report: FiledReport, list: readonly FiledReport[]): string {
   if (report.existing) return 'Your +1 is taken back. The issue stays open for the person who filed it.'
   const ownPlusOne = list.some((other) => other.id !== report.id && other.number === report.number && other.existing)
-  if (ownPlusOne) return `This phone also added a +1 to #${report.number}, so the issue stays open until you revoke that too.`
+  if (ownPlusOne) return `This phone also added a +1 to #${report.number}, so the issue stays open until you revoke that too, and no one else added one.`
   return 'The issue is closed on GitHub as not planned, unless others added a +1 to it.'
 }
 
@@ -124,6 +127,7 @@ export function YourReportsScreen({ onBack }: { onBack(): void }) {
               <Notice tone="info">
                 {problem.message}
                 {problem.retryAt !== undefined ? ` ${retryText(problem.retryAt)}` : ''}
+                {problem.removable ? ` ${REMOVE_TEXT}` : ''}
               </Notice>
             )}
           </div>

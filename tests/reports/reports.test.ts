@@ -278,6 +278,26 @@ describe('revoking a report', () => {
     expect(storage.saved.size).toBe(0)
   })
 
+  it.each([
+    [200, '<html>Sign in to the hotel Wi-Fi</html>'],
+    [403, '<html>Blocked by your network</html>'],
+    [404, { message: 'Not here' }],
+  ])('takes only Plus’s own answer for Revoke, not a %s from a portal or proxy', async (status, data) => {
+    const { server, storage, reports, entry } = await fileOne()
+    const real = server.http
+    const portal = async () => ({ status, data })
+    const options = (reports as unknown as { options: { http: typeof real } }).options
+    options.http = portal
+    for (let attempt = 0; attempt < 3; attempt++) {
+      expect(await reports.revoke(entry.id)).toEqual({ status: 'failed', message: 'Mousse can’t revoke reports right now. Try again later.' })
+    }
+    // Nothing was dropped or offered for removal, and the key still works once Plus answers.
+    expect(await reports.list()).toHaveLength(1)
+    expect(storage.saved.get(entry.id)).toBe(server.issues.get(412)!.revokeToken)
+    options.http = real
+    expect(await reports.revoke(entry.id)).toEqual({ status: 'revoked' })
+  })
+
   it('shows Plus’s own message when too many revokes came (429), and keeps the report', async () => {
     const { server, reports, entry } = await fileOne()
     server.set({ revoke: 'limited' })

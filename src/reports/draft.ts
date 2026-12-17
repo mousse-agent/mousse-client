@@ -136,14 +136,15 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
     // Its port goes too, also at the end of a sentence (`… at studio.local:7443.`); a longer name it starts doesn't.
     out = out.replace(new RegExp(`(?<![\\w.:-])(?:\\[${bare}\\]|${bare})\\.?(?::\\d{1,5})?(?![\\w-]|\\.[\\w-])`, 'gi'), '[address]')
   }
-  // A project's folder is also taken out as it reads once its home folder is shortened (`/Users/alex/code/app` is
-  // `~/code/app` by now).
+  // The text's paths are cleaned by now, so each name is also looked for as it reads with its paths cleaned the same
+  // way: a folder `/Users/alex/code/app` is `~/code/app` by now, `C:\Users\alex\app` is `~\app`, and a thread called
+  // `Fix /Users/alex/api build` is `Fix ~/api build`. A form with nothing of its own left (`~`, `[file]`) is skipped.
   const given = (context.names ?? []).map((name) => ({ text: name.text.trim(), as: name.as }))
-  const shortened = given.flatMap((name) => {
-    const short = withoutPaths(name.text)
-    return short !== name.text && short.startsWith('~/') && short.length > 2 ? [{ text: short, as: name.as }] : []
+  const pathCleaned = given.flatMap((name) => {
+    const text = withoutPaths(name.text)
+    return text !== name.text && hasOwnText(text) ? [{ text, as: name.as }] : []
   })
-  const names = [...given, ...shortened].filter((name) => name.text.length >= 3 && !APP_WORDS.has(name.text.toLowerCase()))
+  const names = [...given, ...pathCleaned].filter((name) => name.text.length >= 3 && !APP_WORDS.has(name.text.toLowerCase()))
     .sort((a, b) => b.text.length - a.text.length)
   const withoutNames = (text: string) => names.reduce((next, name) => next.replace(wholeName(name.text), name.as), text)
   out = withoutNames(out)
@@ -153,6 +154,11 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
     .replace(/\b[0-9a-f]{32,}\b/gi, '[id]')
   // Names again, so cleaning once is final and a draft sent as shown is never changed on the way out.
   return withoutNames(out)
+}
+
+/** Whether a path-cleaned name still says something of its own: three letters or digits besides `~` and `[file]`. */
+function hasOwnText(text: string): boolean {
+  return text.replace(/\[file\]|~/g, '').replace(/[^\p{L}\p{N}]/gu, '').length >= 3
 }
 
 /**

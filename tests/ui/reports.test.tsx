@@ -197,25 +197,27 @@ describe('an error’s Report', () => {
 
 describe('what a report knows to clean', () => {
   const computers: Computer[] = [{ nodeId: 'node-studio', name: 'Studio Mac', kind: 'computer', online: true, enrolled: true }]
+  const reach = (host: string) => ({ kind: 'network', host, last: true }) as EngineReach
+  const engine = (reaches: () => unknown, connectionInfo: () => Promise<unknown> = async () => undefined) =>
+    ({ speedDemo: { connectionInfo, reaches } }) as unknown as MousseConnection
 
   it('goes on without the addresses when the computers take too long, so the draft is never stuck', async () => {
     const never = () => new Promise<never>(() => undefined)
-    const connection = { speedDemo: { connectionInfo: never, reaches: never } } as unknown as MousseConnection
-    const context = await readReportContext({ connection, computers, lastCrash: async () => null, userAgent: 'Mozilla/5.0 (Linux; Android 15; wv) Chrome/131.0' }, 30)
+    const context = await readReportContext({ connection: engine(never, never), computers, lastCrash: async () => null, userAgent: 'Mozilla/5.0 (Linux; Android 15; wv) Chrome/131.0' }, 30)
     expect(context.clean.names).toContainEqual({ text: 'Studio Mac', as: '[computer]' })
     expect(context.clean.addresses).toEqual([])
+    expect(context.complete).toBe(false)
     expect(context.diagnostics).toMatchObject({ os: 'Android 15', runtime: 'WebView 131', connections: [] })
   })
 
-  it('still cleans every computer’s name when one computer’s store can’t be read', async () => {
-    const connection = {} as MousseConnection
+  it('still cleans every computer’s name when one computer’s store can’t be read, and says it isn’t complete', async () => {
     const two: Computer[] = [...computers, { nodeId: 'node-laptop', name: 'Travel laptop', kind: 'computer', online: true, enrolled: true }]
     const lists = { projects: [{ id: 'p', name: 'acme-billing', path: '/Users/alex/acme' }], threads: [], chats: [], bots: [] }
     const store = ((nodeId: string) => {
       if (nodeId === 'node-studio') throw new Error('closed')
       return { view: () => ({ lists }) }
     }) as unknown as Parameters<typeof readReportContext>[0]['store']
-    const context = await readReportContext({ connection, computers: two, store, lastCrash: async () => null, userAgent: '' }, 30)
+    const context = await readReportContext({ connection: {} as MousseConnection, computers: two, store, lastCrash: async () => null, userAgent: '' }, 30)
     expect(context.clean.names).toEqual([
       { text: 'Studio Mac', as: '[computer]' },
       { text: 'node-studio', as: '[computer]' },
@@ -224,34 +226,63 @@ describe('what a report knows to clean', () => {
       { text: 'acme-billing', as: '[project]' },
       { text: '/Users/alex/acme', as: '[folder]' },
     ])
+    expect(context.complete).toBe(false)
+  })
+
+  it('isn’t complete before the computer list has loaded', async () => {
+    const context = await readReportContext({ connection: {} as MousseConnection, computers: undefined, lastCrash: async () => null, userAgent: '' }, 30)
+    expect(context).toMatchObject({ clean: { names: [], addresses: [] }, complete: false })
+    const loaded = await readReportContext({ connection: {} as MousseConnection, computers, lastCrash: async () => null, userAgent: '' }, 30)
+    expect(loaded.complete).toBe(true)
   })
 
   it('answers in time without slow addresses, and brings them when they land', async () => {
     let land: (reaches: EngineReach[]) => void = () => undefined
     const late = new Promise<EngineReach[]>((resolve) => { land = resolve })
-    const connection = { speedDemo: { connectionInfo: async () => undefined, reaches: () => late } } as unknown as MousseConnection
-    const context = await readReportContext({ connection, computers, lastCrash: async () => null, userAgent: '' }, 30)
+    const context = await readReportContext({ connection: engine(() => late), computers, lastCrash: async () => null, userAgent: '' }, 30)
     expect(context.clean.addresses).toEqual([])
-    expect(context.later).toBeInstanceOf(Promise)
-    land([{ kind: 'network', host: 'alexs-mbp.local:7443', last: true } as EngineReach])
+    expect(context.complete).toBe(false)
+    land([reach('alexs-mbp.local:7443')])
     const whole = await context.later!
     expect(whole.clean.addresses).toEqual(['alexs-mbp.local:7443'])
+    expect(whole).toMatchObject({ complete: true })
     expect(whole.later).toBeUndefined()
+  })
+
+  it('keeps the addresses an earlier read knew, so a slow re-read never drops them', async () => {
+    const never = () => new Promise<never>(() => undefined)
+    const known = { names: [{ text: 'Old Mac', as: '[computer]' }], addresses: ['alexs-mbp.local:7443'] }
+    const context = await readReportContext({ connection: engine(never), computers, known, lastCrash: async () => null, userAgent: '' }, 30)
+    expect(context.clean.addresses).toEqual(['alexs-mbp.local:7443'])
+    expect(context.clean.names).toEqual(expect.arrayContaining([{ text: 'Old Mac', as: '[computer]' }, { text: 'Studio Mac', as: '[computer]' }]))
   })
 
   it('doesn’t hold the addresses back for a slow connection line', async () => {
     const never = () => new Promise<never>(() => undefined)
-    const connection = { speedDemo: { connectionInfo: never, reaches: async () => [{ kind: 'network', host: 'studio.tail1234.ts.net:7443', last: true }] } } as unknown as MousseConnection
-    const context = await readReportContext({ connection, computers, lastCrash: async () => null, userAgent: '' }, 30)
+    const context = await readReportContext({ connection: engine(async () => [reach('studio.tail1234.ts.net:7443')], never), computers, lastCrash: async () => null, userAgent: '' }, 30)
     expect(context.later).toBeUndefined()
-    expect(context.clean.addresses).toEqual(['studio.tail1234.ts.net:7443'])
+    expect(context).toMatchObject({ complete: true, clean: { addresses: ['studio.tail1234.ts.net:7443'] } })
+  })
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('engine gone'))],
+    ['throws at once', () => { throw new Error('engine gone') }],
+    ['answers something that isn’t a list', async () => ({ reaches: 'nope' })],
+    ['answers nothing', async () => undefined],
+  ])('never rejects when reading the addresses %s, and says it isn’t complete', async (_how, reaches) => {
+    const context = await readReportContext({ connection: engine(reaches), computers, lastCrash: async () => null, userAgent: '' }, 30)
+    const whole = context.later ? await context.later : context
+    expect(whole).toMatchObject({ complete: false, clean: { addresses: [] } })
   })
 })
 
-describe('addresses that come late', () => {
+describe('when File waits for the context', () => {
   const timing = { ...REPORT_TIMING }
   beforeEach(() => { Object.assign(REPORT_TIMING, { contextMs: 40, fileWaitMs: 300 }) })
   afterEach(() => { Object.assign(REPORT_TIMING, timing) })
+
+  type Speed = { reaches: () => Promise<unknown>; connectionInfo: (id: string) => Promise<unknown> }
+  const speed = (connection: unknown) => (connection as { speedDemo: Speed }).speedDemo
 
   /** The fake connection's computers answer their saved ways in only when `land` is called. */
   function slowReaches(connection: unknown) {
@@ -259,11 +290,11 @@ describe('addresses that come late', () => {
     const late = new Promise<EngineReach[]>((resolve) => {
       land = () => resolve([{ kind: 'network', host: 'studio.tail1234.ts.net:7443', last: true } as EngineReach])
     })
-    ;(connection as { speedDemo: { reaches: () => Promise<EngineReach[]> } }).speedDemo.reaches = () => late
+    speed(connection).reaches = () => late
     return () => act(() => land())
   }
 
-  it('are taken out of a draft nobody has touched when they land', async () => {
+  it('takes late addresses out of a draft nobody has touched when they land', async () => {
     const { reports } = setup()
     const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
     await screen.findByRole('heading', { level: 2, name: 'Error reports' })
@@ -275,14 +306,16 @@ describe('addresses that come late', () => {
     await waitFor(() => expect((details as HTMLTextAreaElement).value).toContain('No answer from [address].'))
   })
 
-  it('make File wait for them, then show what they took out before anything goes', async () => {
+  it('waits for late addresses, then shows what they took out before anything goes', async () => {
     const { server, reports } = setup()
     const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
     const land = slowReaches(connection)
     const sheet = await openReportAProblem()
     fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Slow from studio.tail1234.ts.net' } })
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
-    expect(await within(sheet).findByRole('button', { name: 'Sending…' })).toBeDisabled()
+    expect(await within(sheet).findByRole('button', { name: 'Checking…' })).toBeDisabled()
+    // Cancel still works while File waits.
+    expect(within(sheet).getByRole('button', { name: 'Cancel' })).toBeEnabled()
     await land()
     expect(await within(sheet).findByText(/Some details were taken out/)).toBeInTheDocument()
     expect(within(sheet).getByLabelText('Title')).toHaveValue('Slow from [address]')
@@ -292,15 +325,75 @@ describe('addresses that come late', () => {
     expect(JSON.stringify(server.requests[0].body)).not.toContain('tail1234')
   })
 
-  it('never send without them: File says it is still reading', async () => {
+  it('shows diagnostics that changed during the wait, and sends only on a second press', async () => {
+    const { server, reports } = setup()
+    const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
+    const land = slowReaches(connection)
+    const sheet = await openReportAProblem()
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Slow to connect' } })
+    fireEvent.click(within(sheet).getByRole('checkbox', { name: /Include diagnostics/ }))
+    const before = within(sheet).getByLabelText('Diagnostics that will be added').textContent
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await within(sheet).findByRole('button', { name: 'Checking…' })
+    await land()
+    expect(await within(sheet).findByText('The diagnostics changed while they were read. Check them and send again.')).toBeInTheDocument()
+    expect(server.requests).toHaveLength(0)
+    const after = within(sheet).getByLabelText('Diagnostics that will be added').textContent
+    expect(after).not.toBe(before)
+    expect(after).toContain('Connection:')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await screen.findByText(/Reported ·/)
+    expect(server.requests).toHaveLength(1)
+    expect(server.requests[0].body.body).toContain('<summary>Connection</summary>')
+  })
+
+  it('holds when the addresses never come, then can send without the computers’ details, shown first', async () => {
     const { server, reports } = setup()
     const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
     slowReaches(connection)
     const sheet = await openReportAProblem()
-    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Slow from studio.tail1234.ts.net' } })
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Slow on Studio Mac' } })
+    fireEvent.click(within(sheet).getByRole('checkbox', { name: /Include diagnostics/ }))
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
     expect(await within(sheet).findByText(STILL_READING_TEXT)).toBeInTheDocument()
     expect(within(sheet).getByRole('button', { name: 'File on GitHub' })).toBeEnabled()
+    expect(server.requests).toHaveLength(0)
+    // The way out: the computers' details and the diagnostics are left out, and the cleaned text is shown again.
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Send without computer details' }))
+    expect(within(sheet).getByText(/Your computers’ details are left out, and so are the diagnostics/)).toBeInTheDocument()
+    expect(within(sheet).getByLabelText('Title')).toHaveValue('Slow on [computer]')
+    expect(within(sheet).getByRole('checkbox', { name: /Include diagnostics/ })).not.toBeChecked()
+    expect(within(sheet).getByRole('checkbox', { name: /Include diagnostics/ })).toBeDisabled()
+    expect(server.requests).toHaveLength(0)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await screen.findByText(/Reported ·/)
+    expect(server.requests[0].body).toMatchObject({ title: 'Slow on [computer]' })
+    expect(server.requests[0].body.body).not.toContain('Diagnostics')
+  })
+
+  it('holds when reading the addresses fails, and goes back to editing', async () => {
+    const { server, reports } = setup()
+    const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
+    speed(connection).reaches = async () => { throw new Error('engine gone') }
+    const sheet = await openReportAProblem()
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Voice stops' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    expect(await within(sheet).findByText(STILL_READING_TEXT)).toBeInTheDocument()
+    expect(within(sheet).getByLabelText('Title')).toBeEnabled()
+    expect(server.requests).toHaveLength(0)
+  })
+
+  it('sends nothing when Cancel is pressed while File waits', async () => {
+    const { server, reports } = setup()
+    const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
+    const land = slowReaches(connection)
+    const sheet = await openReportAProblem()
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Voice stops' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await within(sheet).findByRole('button', { name: 'Checking…' })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Report a problem' })).toBeNull())
+    await land()
     expect(server.requests).toHaveLength(0)
   })
 })
@@ -321,7 +414,7 @@ describe('your reports', () => {
     const filed = entry('a'.repeat(24))
     const plusOne = entry('b'.repeat(24), true)
     expect(revokeText(filed, [filed])).toBe('The issue is closed on GitHub as not planned, unless others added a +1 to it.')
-    expect(revokeText(filed, [plusOne, filed])).toBe('This phone also added a +1 to #412, so the issue stays open until you revoke that too.')
+    expect(revokeText(filed, [plusOne, filed])).toBe('This phone also added a +1 to #412, so the issue stays open until you revoke that too, and no one else added one.')
     expect(revokeText(plusOne, [plusOne, filed])).toBe('Your +1 is taken back. The issue stays open for the person who filed it.')
   })
 
@@ -344,7 +437,7 @@ describe('your reports', () => {
 
   it.each([
     ['forbidden' as const, 'Mousse didn’t accept this phone’s key for #412, so the report stays as it is.'],
-    ['missing' as const, 'Mousse doesn’t know #412 any more, so there is nothing to revoke from here.'],
+    ['missing' as const, 'Mousse doesn’t know #412 any more, so there is nothing to revoke from here. Remove from list forgets this phone’s key for it, so it can’t be revoked from this phone after.'],
     ['limited' as const, 'Too many revokes from this network. Try again in a few minutes. You can try again in 5 minutes.'],
   ])('says so calmly and keeps the report when Revoke is %s', async (revoke, message) => {
     const { server, reports } = setup()
@@ -372,7 +465,10 @@ describe('your reports', () => {
     fireEvent.click(within(list).getByRole('button', { name: 'Revoke #412' }))
     const confirm = await screen.findByRole('dialog', { name: 'Revoke this report?' })
     fireEvent.click(within(confirm).getByRole('button', { name: 'Revoke' }))
-    fireEvent.click(await within(confirm).findByRole('button', { name: 'Remove from list' }))
+    const remove = await within(confirm).findByRole('button', { name: 'Remove from list' })
+    // Said plainly before Remove: the key goes, and it can't be revoked after.
+    expect(confirm).toHaveTextContent('Remove from list forgets this phone’s key for it, so it can’t be revoked from this phone after.')
+    fireEvent.click(remove)
     expect(await screen.findByText('#412 removed from Your reports.')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText('No reports yet.')).toBeInTheDocument())
     expect(tokens.size).toBe(0)

@@ -142,9 +142,12 @@ export async function fileReport(http: ReportsHttp, plusUrl: string, draft: Repo
 export async function revokeReport(http: ReportsHttp, plusUrl: string, number: number, revokeToken: string): Promise<RevokeAnswer> {
   const response = await post(http, plusUrl, { repository: REPORT_REPOSITORY, action: 'revoke', number, revokeToken })
   if (!response) return { status: 'unreachable' }
-  if (response.status === 200) return { status: 'revoked' }
-  if (response.status === 403) return { status: 'forbidden' }
-  if (response.status === 404) return { status: 'not_found' }
+  // Only Plus's own answers count: a captive portal or proxy can answer 200, 403 or 404 too, and taking one of those
+  // for Plus's would drop a report from the list, or offer to forget a key that still works.
+  const said = record(response.data).status
+  if (response.status === 200 && said === 'revoked') return { status: 'revoked' }
+  if (response.status === 403 && said === 'forbidden') return { status: 'forbidden' }
+  if (response.status === 404 && said === 'not_found') return { status: 'not_found' }
   if (response.status === 429) {
     const message = messageOf(response.data)
     const retryAfter = retryAfterOf(response)
