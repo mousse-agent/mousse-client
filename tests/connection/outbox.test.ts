@@ -125,6 +125,46 @@ describe('outbox', () => {
     expect(run.mock.calls.length).toBeLessThanOrEqual(4)
   })
 
+  it('keeps waiting when the computer says an earlier attempt with the same key is still running there', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { retryDelaysMs: [1_000] })
+    const keys: string[] = []
+    const sent = watch(outbox.enqueue('bot.send', 'k', {}, async (key) => {
+      keys.push(key)
+      // Its outcome is not known yet: the first attempt is still being saved on the computer. Not a refusal.
+      if (keys.length === 1) throw new NetError('outcome_uncertain')
+      return 'saved'
+    }))
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(sent).toMatchObject({ settled: true, value: 'saved' })
+    expect(keys).toEqual(['k', 'k'])
+  })
+
+  it('never starts a message’s upload again while its attempt is still going up, however long it takes', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, maxTryingMs: 5 * 60_000 })
+    let out = 0
+    let most = 0
+    const run = vi.fn(async (key: string) => {
+      out += 1
+      most = Math.max(most, out)
+      // Ten minutes of bytes going up: past the window and the longest wait, then it goes through.
+      for (let minute = 1; minute <= 10; minute++) {
+        await new Promise((resolve) => setTimeout(resolve, 60_000))
+        reportUpload(key, minute * 1_000, 10_000)
+      }
+      out -= 1
+      return 'sent'
+    })
+    const sent = watch(outbox.enqueue('bot.send', 'k', { files: [{}] }, run))
+    await vi.advanceTimersByTimeAsync(11 * 60_000)
+    expect(sent).toMatchObject({ settled: true, value: 'sent' })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(most).toBe(1)
+  })
+
   it('stops trying in the end, even while each attempt gets a little further', async () => {
     const link = gate()
     link.open()

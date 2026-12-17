@@ -7,6 +7,15 @@
 import { isLinkDown, isUnreachable } from './types'
 import { subscribeUploads, uploadProgress } from './uploadProgress'
 
+/**
+ * A failure on the way to the computer, not a refusal by it: the computer could not be reached or did not answer in
+ * time, or another attempt with the same key is still running there (`outcome_uncertain`). The item is tried again
+ * with that key, so whichever attempt the computer keeps, it keeps once.
+ */
+export function failedOnItsWay(error: unknown): boolean {
+  return isUnreachable(error) || (error as { code?: unknown } | null)?.code === 'outcome_uncertain'
+}
+
 export interface OutboxItem<Meta = unknown> {
   /** The idempotency key: the same on every attempt of this item. */
   readonly key: string
@@ -262,9 +271,9 @@ export class Outbox {
           until = Math.min(Date.now() + window, last)
           tries = 0
         }
-        // Only a failure to reach the computer is tried again, with the same key; a refusal is the answer.
+        // Only a failure on the way is tried again, with the same key; a refusal is the answer.
         const wait = delays[Math.min(tries, delays.length - 1)] ?? 0
-        if (!isUnreachable(error) || Date.now() + wait > until) throw error
+        if (!failedOnItsWay(error) || Date.now() + wait > until) throw error
         await new Promise((resolve) => setTimeout(resolve, wait))
         const after = seen()
         if (after) return after.value

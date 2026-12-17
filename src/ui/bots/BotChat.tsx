@@ -38,7 +38,7 @@ import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
-import type { Outbox, OutboxItem } from '../../connection/outbox'
+import { failedOnItsWay, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
   AlertTriangle,
@@ -1099,7 +1099,7 @@ export function BotChat({
       if (!meta || confirmed.has(item.key)) continue
       const unsupported = Boolean(meta.files?.length) && isBotsUnsupported(item.cause)
       // Out of reach after the quiet retries: the connection notice says so, so the line says only "Not sent".
-      const reachable = !isLinkDown(item.cause) && !isUnreachable(item.cause)
+      const reachable = !isLinkDown(item.cause) && !failedOnItsWay(item.cause)
       const error = unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : reachable ? item.error : undefined
       failed.set(`pending:${item.key}`, { key: item.key, ...(error ? { error } : {}) })
     }
