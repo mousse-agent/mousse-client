@@ -252,6 +252,32 @@ describe('revoking a report', () => {
     expect(await reports.list()).toEqual([])
   })
 
+  it('tells a key it couldn’t read apart from a missing one, and never offers to forget it', async () => {
+    const { server, storage, reports, entry } = await fileOne()
+    const get = storage.tokens.get
+    storage.tokens.get = async () => { throw new Error('Keystore is locked') }
+    const outcome = await reports.revoke(entry.id)
+    expect(outcome).toEqual({ status: 'failed', message: 'This phone couldn’t read its key for #412 just now. Try again.' })
+    expect(server.requests).toHaveLength(1)
+    // Once it reads again, Revoke works with the key that was there all along.
+    storage.tokens.get = get
+    expect(await reports.revoke(entry.id)).toEqual({ status: 'revoked' })
+  })
+
+  it('lets a report whose key Plus refuses again be removed from the list (403 twice)', async () => {
+    const { server, storage, reports, entry } = await fileOne()
+    server.set({ revoke: 'forbidden' })
+    expect(await reports.revoke(entry.id)).not.toHaveProperty('removable')
+    expect(await reports.revoke(entry.id)).toEqual({
+      status: 'failed',
+      removable: true,
+      message: 'Mousse didn’t accept this phone’s key for #412, so the report stays as it is.',
+    })
+    await reports.remove(entry.id)
+    expect(await reports.list()).toEqual([])
+    expect(storage.saved.size).toBe(0)
+  })
+
   it('shows Plus’s own message when too many revokes came (429), and keeps the report', async () => {
     const { server, reports, entry } = await fileOne()
     server.set({ revoke: 'limited' })

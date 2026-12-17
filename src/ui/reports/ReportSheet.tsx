@@ -13,11 +13,14 @@ import { ExternalLink } from '../components/icons'
 import { openLink } from '../timeline/actions'
 import { closeReport, markReported, useOpenReport, type OpenReport } from './reportStore'
 import { useReports } from './reportsContext'
-import { readReportContext, type ReportContext } from './reportContext'
+import { readReportContext, REPORT_TIMING, within, type ReportContext } from './reportContext'
 import './reports.css'
 
 /** The line under every draft: how it goes and that nothing goes before the person has seen it. */
 export const ANONYMOUS_LINE = 'Sent anonymously through Mousse. You see it first.'
+
+/** File pressed while the computers' addresses are still being read: nothing goes until they can be taken out. */
+export const STILL_READING_TEXT = 'Still reading how this phone reaches your computers, so their addresses can be taken out. Try again in a moment.'
 
 /** A report that went but couldn't be added to Your reports on this phone. */
 const UNLISTED_TEXT = 'It couldn’t be added to Your reports on this phone, so it can’t be revoked from here.'
@@ -63,6 +66,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const [include, setInclude] = useState(false)
   const [cleaned, setCleaned] = useState(false)
   const [failure, setFailure] = useState<string>()
+  const [held, setHeld] = useState(false)
   const [shown, setShown] = useState(true)
   const titleId = useId()
   const bodyId = useId()
@@ -75,23 +79,27 @@ function ReportSheet({ open }: { open: OpenReport }) {
 
   useEffect(() => {
     let live = true
-    void readReportContext({ connection, computers: computerList ?? [], store: computer }).then((context) => {
+    // A context read now, or the whole one landing later with the computers' addresses. A draft the person hasn't
+    // touched is built again with it; one they changed keeps their words, and File on GitHub cleans them with it before
+    // anything goes.
+    const take = (context: ReportContext) => {
       if (!live) return
       const { phase: current, title: typedTitle, body: typedBody } = latest.current
       if (current.at === 'sending' || current.at === 'done') return
-      const keep = (next: Phase) => setPhase((now) => (now.at === 'sending' || now.at === 'done' ? now : next))
-      // A draft the person hasn't touched is built again with the names now known; one they changed keeps their
-      // words, and File on GitHub cleans them with these names before anything goes.
       const untouched = !built.current || (typedTitle === built.current.title && typedBody === built.current.body)
       if (current.at === 'editing' && !untouched) {
-        keep({ ...current, context })
+        setPhase((now) => (now.at === 'editing' ? { ...now, context } : now))
         return
       }
       const draft = buildReportDraft(open.source, context.clean)
       built.current = { title: draft.title, body: withoutSignature(draft) }
       setTitle(built.current.title)
       setBody(built.current.body)
-      keep({ at: 'editing', draft, context })
+      setPhase((now) => (now.at === 'sending' || now.at === 'done' ? now : { at: 'editing', draft, context }))
+    }
+    void readReportContext({ connection, computers: computerList ?? [], store: computer }).then((context) => {
+      take(context)
+      void context.later?.then(take)
     })
     return () => { live = false }
   }, [open, connection, computerList, computer])
@@ -106,9 +114,24 @@ function ReportSheet({ open }: { open: OpenReport }) {
 
   const send = async () => {
     if (phase.at !== 'editing' || !title.trim()) return
-    const { draft, context } = phase
+    const { draft } = phase
+    let { context } = phase
+    setHeld(false)
+    if (context.later) {
+      // The computers' addresses are still on their way: wait a little for them rather than send without them.
+      setPhase({ at: 'sending', draft, context })
+      const whole = await within(context.later, REPORT_TIMING.fileWaitMs, undefined)
+      if (!whole) {
+        setHeld(true)
+        setPhase({ at: 'editing', draft, context })
+        return
+      }
+      context = whole
+      setPhase({ at: 'editing', draft, context })
+    }
     // What the person typed is cleaned too. When that changes anything, they see it before it can go. (The draft the
-    // sheet opened with is already clean, so this only ever stops what was typed.)
+    // sheet opened with is already clean, so this only ever stops what was typed, or what addresses that came late
+    // take out.)
     const cleanTitle = cleanReportText(title, context.clean)
     const cleanBody = cleanReportText(body, context.clean)
     if (cleanTitle !== title || cleanBody !== body) {
@@ -183,6 +206,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
             addresses, paths and keys are taken out.
           </p>
           {cleaned && <Notice tone="info">Some details were taken out. Check the draft and send again.</Notice>}
+          {held && <Notice tone="info">{STILL_READING_TEXT}</Notice>}
           {failure && <Notice>{failure}</Notice>}
           <label className="m-field__control" htmlFor={titleId}>
             <span className="m-field__label">Title</span>

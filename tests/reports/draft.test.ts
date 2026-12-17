@@ -86,12 +86,39 @@ describe('cleaning a report', () => {
     expect(cleanReportText('see https://example.com/data/data/x')).toBe('see https://example.com/data/data/x')
   })
 
+  it('takes out paths before names, so a project called data, var, mobile, localhost or home can’t break them', () => {
+    const projects: CleanContext = {
+      names: ['data', 'var', 'mobile', 'localhost', 'home', 'Users', 'storage', 'user'].map((text) => ({ text, as: '[project]' })),
+    }
+    const paths = [
+      'file:///data/user/0/com.ryspa.mousse.client/files/clip.m4a',
+      '/data/data/com.ryspa.mousse.client/databases/app.db',
+      'https://localhost/_capacitor_file_/data/user/0/com.ryspa.mousse.client/cache/photo.jpg',
+      '/private/var/mobile/Containers/Data/Application/0A1B2C3D/tmp/upload.bin',
+      '/storage/emulated/0/Download/photo.jpg',
+      'content://media/external/images/1234',
+    ]
+    for (const path of paths) {
+      const out = cleanReportText(`Couldn’t open ${path} now`, projects)
+      expect(out).toBe('Couldn’t open [file] now')
+      expect(cleanReportText(out, projects)).toBe(out)
+    }
+    const home = cleanReportText('Couldn’t open /home/alex/notes and /Users/alex/notes', projects)
+    expect(home).toBe('Couldn’t open ~/notes and ~/notes')
+    // A project's full path still goes once its home folder is shortened.
+    const folder: CleanContext = { names: [{ text: '/Users/alex/code/app', as: '[folder]' }] }
+    expect(cleanReportText('Build failed in /Users/alex/code/app/src', folder)).toBe('Build failed in [folder]/src')
+  })
+
   it('takes out the phone’s computer, thread and project names and the addresses it reaches them at', () => {
     const out = cleanReportText(
       'Studio Mac (node-studio) dropped at studio.tail1234.ts.net:7443 over relay.example.org while Payroll migration ran in acme-billing; [fd7a:115c::5]:7443 too',
       context,
     )
     expect(out).toBe('[computer] ([computer]) dropped at [address] over [address] while [thread] ran in [project]; [address] too')
+    // At the end of a sentence the port goes too, and a longer name that starts the same stays.
+    expect(cleanReportText('No answer from studio.tail1234.ts.net:7443. Then studio.tail1234.ts.network.', context))
+      .toBe('No answer from [address]. Then studio.tail1234.ts.network.')
   })
 
   it('is final after one pass when a shortened home folder is a project’s path', () => {

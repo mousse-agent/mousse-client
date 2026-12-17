@@ -19,6 +19,17 @@ const shortDate = (iso: string): string => {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })
 }
 
+/**
+ * What Revoke does to the issue, as far as this phone knows. Plus closes a withdrawn report's issue as not planned only
+ * once no +1 on it is live, this phone's own included.
+ */
+export function revokeText(report: FiledReport, list: readonly FiledReport[]): string {
+  if (report.existing) return 'Your +1 is taken back. The issue stays open for the person who filed it.'
+  const ownPlusOne = list.some((other) => other.id !== report.id && other.number === report.number && other.existing)
+  if (ownPlusOne) return `This phone also added a +1 to #${report.number}, so the issue stays open until you revoke that too.`
+  return 'The issue is closed on GitHub as not planned, unless others added a +1 to it.'
+}
+
 export function YourReportsScreen({ onBack }: { onBack(): void }) {
   const reports = useReports()
   const list = useFiledReports()
@@ -108,9 +119,7 @@ export function YourReportsScreen({ onBack }: { onBack(): void }) {
         {confirm && (
           <div className="m-report__confirm">
             <p><strong>{confirm.title}</strong> · #{confirm.number}</p>
-            <p className="m-report__muted">{confirm.existing
-              ? 'Your +1 is taken back. The issue stays open for the person who filed it.'
-              : 'The issue is closed on GitHub as not planned.'}</p>
+            <p className="m-report__muted">{revokeText(confirm, list ?? [])}</p>
             {problem && (
               <Notice tone="info">
                 {problem.message}

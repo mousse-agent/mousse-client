@@ -125,33 +125,50 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
     .replace(/([?&#](?:api[_-]?key|key|token|secret|password|access_token|auth|sig|signature|code|v)=)[^&#\s]+/gi, '$1[secret]')
     .replace(/((?:api[_-]?key|token|secret|password|passwd|authorization)["']?\s*[:=]\s*["']?)[^\s"',;]{4,}/gi, '$1[secret]')
     .replace(/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, '[secret]')
+  // Paths before names: a project called `data`, `var` or `home` must not break `/data/user/0/…` or `/home/alex/…`
+  // apart before the path rules see them.
+  out = withoutPaths(out)
   // Addresses before names and IPs, so `studio.local:7443` goes whole.
   const hosts = [...new Set((context.addresses ?? []).map(hostOf).filter((host) => host.length >= 3))]
     .sort((a, b) => b.length - a.length)
   for (const host of hosts) {
     const bare = escapeRegExp(host)
-    out = out.replace(new RegExp(`(?<![\\w.:-])(?:\\[${bare}\\]|${bare})\\.?(?::\\d{1,5})?(?![\\w.-])`, 'gi'), '[address]')
+    // Its port goes too, also at the end of a sentence (`… at studio.local:7443.`); a longer name it starts doesn't.
+    out = out.replace(new RegExp(`(?<![\\w.:-])(?:\\[${bare}\\]|${bare})\\.?(?::\\d{1,5})?(?![\\w-]|\\.[\\w-])`, 'gi'), '[address]')
   }
-  const names = [...(context.names ?? [])].filter((name) => name.text.trim().length >= 3 && !APP_WORDS.has(name.text.trim().toLowerCase()))
+  // A project's folder is also taken out as it reads once its home folder is shortened (`/Users/alex/code/app` is
+  // `~/code/app` by now).
+  const given = (context.names ?? []).map((name) => ({ text: name.text.trim(), as: name.as }))
+  const shortened = given.flatMap((name) => {
+    const short = withoutPaths(name.text)
+    return short !== name.text && short.startsWith('~/') && short.length > 2 ? [{ text: short, as: name.as }] : []
+  })
+  const names = [...given, ...shortened].filter((name) => name.text.length >= 3 && !APP_WORDS.has(name.text.toLowerCase()))
     .sort((a, b) => b.text.length - a.text.length)
-  const withoutNames = (text: string) => names.reduce((next, name) => next.replace(wholeName(name.text.trim()), name.as), text)
+  const withoutNames = (text: string) => names.reduce((next, name) => next.replace(wholeName(name.text), name.as), text)
   out = withoutNames(out)
-    .replace(/content:\/\/[^\s"'`)]+/gi, '[file]')
-    // The app's own files through its web view (`https://localhost/_capacitor_file_/data/user/0/…`).
-    .replace(/(?:https?|capacitor):\/\/localhost(?::\d+)?\/_capacitor_(?:file|content)_[^\s"'`):]*/gi, '[file]')
-    .replace(/(?:file:\/\/)?\/(?:storage\/emulated\/\d+|sdcard|storage\/[0-9A-F]{4}-[0-9A-F]{4})(?:\/[^\s"'`):]*)?/gi, '[file]')
-    // The app's private folders: Android's `/data/user/0/…` and `/data/data/…`, iOS's `/var/mobile/…` and its bundle.
-    .replace(/(?:file:\/\/|(?<![\w.~/-]))\/(?:data\/(?:user(?:_de)?\/\d+|data)|(?:private\/)?var\/(?:mobile|containers))(?:\/[^\s"'`):]*)?/gi, '[file]')
-    .replace(/[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/\s"'`:]+/gi, '~')
-    .replace(/\/(?:Users|home)\/[^/\s"'`:]+/g, '~')
-    .replace(/\/root(?=\/|\b)/g, '~')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[ip]')
     .replace(IPV6, '[ip]')
     .replace(/\b[0-9a-f]{32,}\b/gi, '[id]')
-  // Names again: a home folder shortened above (`/Users/alex/code/app` to `~/code/app`) can now read as a project's
-  // path. Cleaning once is then final, so a draft sent as shown is never changed again on the way out.
+  // Names again, so cleaning once is final and a draft sent as shown is never changed on the way out.
   return withoutNames(out)
+}
+
+/**
+ * The phone's own files and folders as `[file]` (content URIs, the web view's `_capacitor_file_` addresses, shared
+ * storage, Android's `/data/user/0/…` and `/data/data/…`, iOS's `/var/mobile/…` and its bundle), and home folders as
+ * `~`.
+ */
+function withoutPaths(text: string): string {
+  return text
+    .replace(/content:\/\/[^\s"'`)]+/gi, '[file]')
+    .replace(/(?:https?|capacitor):\/\/localhost(?::\d+)?\/_capacitor_(?:file|content)_[^\s"'`):]*/gi, '[file]')
+    .replace(/(?:file:\/\/)?\/(?:storage\/emulated\/\d+|sdcard|storage\/[0-9A-F]{4}-[0-9A-F]{4})(?:\/[^\s"'`):]*)?/gi, '[file]')
+    .replace(/(?:file:\/\/|(?<![\w.~/-]))\/(?:data\/(?:user(?:_de)?\/\d+|data)|(?:private\/)?var\/(?:mobile|containers))(?:\/[^\s"'`):]*)?/gi, '[file]')
+    .replace(/[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/\s"'`:]+/gi, '~')
+    .replace(/\/(?:Users|home)\/[^/\s"'`:]+/g, '~')
+    .replace(/\/root(?=\/|\b)/g, '~')
 }
 
 /** A Safari or Firefox frame, `fn@where:12:3` (or `@where`, `fn@[native code]`). */

@@ -83,6 +83,8 @@ export class Reports {
   /** Writes to the list one at a time. */
   private chain: Promise<unknown> = Promise.resolve()
   private readonly now: () => number
+  /** Refusals (403) of each filing's key this session: one refused again may be taken off the list. */
+  private readonly refused = new Map<string, number>()
 
   constructor(private readonly options: ReportsOptions) {
     this.now = options.now ?? Date.now
@@ -152,7 +154,10 @@ export class Reports {
     const entry = (await this.read()).find((other) => other.id === id)
     if (!entry) return { status: 'failed', message: 'This report isn’t on this phone’s list any more.' }
     const { number } = entry
-    const token = await this.options.tokens.get(id).catch(() => null)
+    // A key that couldn't be read may still be there: try again, and never offer to forget it.
+    const read = await this.options.tokens.get(id).then((token) => ({ token }), () => undefined)
+    if (!read) return { status: 'failed', message: `This phone couldn’t read its key for #${number} just now. Try again.` }
+    const { token } = read
     if (!token) {
       return { status: 'failed', removable: true, message: `This phone has no key for #${number} any more, so it can’t revoke it. You can ask on the issue instead.` }
     }
@@ -161,8 +166,12 @@ export class Reports {
       case 'revoked':
         await this.remove(id)
         return { status: 'revoked' }
-      case 'forbidden':
-        return { status: 'failed', message: `Mousse didn’t accept this phone’s key for #${number}, so the report stays as it is.` }
+      case 'forbidden': {
+        const times = (this.refused.get(id) ?? 0) + 1
+        this.refused.set(id, times)
+        const message = `Mousse didn’t accept this phone’s key for #${number}, so the report stays as it is.`
+        return times > 1 ? { status: 'failed', removable: true, message } : { status: 'failed', message }
+      }
       case 'not_found':
         return { status: 'failed', removable: true, message: `Mousse doesn’t know #${number} any more, so there is nothing to revoke from here.` }
       case 'limited':
@@ -182,6 +191,7 @@ export class Reports {
   async remove(id: string): Promise<void> {
     await this.update((list) => list.filter((entry) => entry.id !== id))
     await this.options.tokens.remove(id).catch(() => undefined)
+    this.refused.delete(id)
   }
 
   /** Calls `listener` when the list changed. */

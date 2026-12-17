@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Reports, type ReportListStorage, type ReportTokenStorage } from '../../src/reports/filedReports'
 import { createFakeReportsServer, type FakeReportsOptions } from '../../src/ui/dev/fakePlus'
 import { reportError, resetReports } from '../../src/ui/reports/reportStore'
-import { ReportOutcome, retryText } from '../../src/ui/reports/ReportSheet'
-import { readReportContext } from '../../src/ui/reports/reportContext'
+import { ReportOutcome, retryText, STILL_READING_TEXT } from '../../src/ui/reports/ReportSheet'
+import { readReportContext, REPORT_TIMING } from '../../src/ui/reports/reportContext'
+import { revokeText } from '../../src/ui/reports/YourReportsScreen'
+import type { FiledReport } from '../../src/reports/filedReports'
+import type { EngineReach } from '../../src/net/engine/contract'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import type { ChatItem, Computer, MousseConnection } from '../../src/connection/types'
 import { installMatchMedia, renderApp } from './helpers'
@@ -204,12 +207,101 @@ describe('what a report knows to clean', () => {
     expect(context.diagnostics).toMatchObject({ os: 'Android 15', runtime: 'WebView 131', connections: [] })
   })
 
-  it('goes on with nothing to clean when the computers’ stores can’t be read', async () => {
+  it('still cleans every computer’s name when one computer’s store can’t be read', async () => {
     const connection = {} as MousseConnection
-    const store = () => { throw new Error('closed') }
-    const context = await readReportContext({ connection, computers, store, lastCrash: async () => null, userAgent: '' }, 30)
-    expect(context.clean).toEqual({ names: [], addresses: [] })
-    expect(context.diagnostics.connections).toEqual([])
+    const two: Computer[] = [...computers, { nodeId: 'node-laptop', name: 'Travel laptop', kind: 'computer', online: true, enrolled: true }]
+    const lists = { projects: [{ id: 'p', name: 'acme-billing', path: '/Users/alex/acme' }], threads: [], chats: [], bots: [] }
+    const store = ((nodeId: string) => {
+      if (nodeId === 'node-studio') throw new Error('closed')
+      return { view: () => ({ lists }) }
+    }) as unknown as Parameters<typeof readReportContext>[0]['store']
+    const context = await readReportContext({ connection, computers: two, store, lastCrash: async () => null, userAgent: '' }, 30)
+    expect(context.clean.names).toEqual([
+      { text: 'Studio Mac', as: '[computer]' },
+      { text: 'node-studio', as: '[computer]' },
+      { text: 'Travel laptop', as: '[computer]' },
+      { text: 'node-laptop', as: '[computer]' },
+      { text: 'acme-billing', as: '[project]' },
+      { text: '/Users/alex/acme', as: '[folder]' },
+    ])
+  })
+
+  it('answers in time without slow addresses, and brings them when they land', async () => {
+    let land: (reaches: EngineReach[]) => void = () => undefined
+    const late = new Promise<EngineReach[]>((resolve) => { land = resolve })
+    const connection = { speedDemo: { connectionInfo: async () => undefined, reaches: () => late } } as unknown as MousseConnection
+    const context = await readReportContext({ connection, computers, lastCrash: async () => null, userAgent: '' }, 30)
+    expect(context.clean.addresses).toEqual([])
+    expect(context.later).toBeInstanceOf(Promise)
+    land([{ kind: 'network', host: 'alexs-mbp.local:7443', last: true } as EngineReach])
+    const whole = await context.later!
+    expect(whole.clean.addresses).toEqual(['alexs-mbp.local:7443'])
+    expect(whole.later).toBeUndefined()
+  })
+
+  it('doesn’t hold the addresses back for a slow connection line', async () => {
+    const never = () => new Promise<never>(() => undefined)
+    const connection = { speedDemo: { connectionInfo: never, reaches: async () => [{ kind: 'network', host: 'studio.tail1234.ts.net:7443', last: true }] } } as unknown as MousseConnection
+    const context = await readReportContext({ connection, computers, lastCrash: async () => null, userAgent: '' }, 30)
+    expect(context.later).toBeUndefined()
+    expect(context.clean.addresses).toEqual(['studio.tail1234.ts.net:7443'])
+  })
+})
+
+describe('addresses that come late', () => {
+  const timing = { ...REPORT_TIMING }
+  beforeEach(() => { Object.assign(REPORT_TIMING, { contextMs: 40, fileWaitMs: 300 }) })
+  afterEach(() => { Object.assign(REPORT_TIMING, timing) })
+
+  /** The fake connection's computers answer their saved ways in only when `land` is called. */
+  function slowReaches(connection: unknown) {
+    let land: () => void = () => undefined
+    const late = new Promise<EngineReach[]>((resolve) => {
+      land = () => resolve([{ kind: 'network', host: 'studio.tail1234.ts.net:7443', last: true } as EngineReach])
+    })
+    ;(connection as { speedDemo: { reaches: () => Promise<EngineReach[]> } }).speedDemo.reaches = () => late
+    return () => act(() => land())
+  }
+
+  it('are taken out of a draft nobody has touched when they land', async () => {
+    const { reports } = setup()
+    const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
+    await screen.findByRole('heading', { level: 2, name: 'Error reports' })
+    const land = slowReaches(connection)
+    act(() => reportError({ title: 'Request failed', message: 'No answer from studio.tail1234.ts.net:7443.', surface: 'thread' }))
+    const details = await within(await screen.findByRole('dialog', { name: 'Report a problem' })).findByLabelText('Details')
+    expect((details as HTMLTextAreaElement).value).toContain('studio.tail1234.ts.net')
+    await land()
+    await waitFor(() => expect((details as HTMLTextAreaElement).value).toContain('No answer from [address].'))
+  })
+
+  it('make File wait for them, then show what they took out before anything goes', async () => {
+    const { server, reports } = setup()
+    const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
+    const land = slowReaches(connection)
+    const sheet = await openReportAProblem()
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Slow from studio.tail1234.ts.net' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    expect(await within(sheet).findByRole('button', { name: 'Sending…' })).toBeDisabled()
+    await land()
+    expect(await within(sheet).findByText(/Some details were taken out/)).toBeInTheDocument()
+    expect(within(sheet).getByLabelText('Title')).toHaveValue('Slow from [address]')
+    expect(server.requests).toHaveLength(0)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await screen.findByText(/Reported ·/)
+    expect(JSON.stringify(server.requests[0].body)).not.toContain('tail1234')
+  })
+
+  it('never send without them: File says it is still reading', async () => {
+    const { server, reports } = setup()
+    const { connection } = renderApp({ signedIn: true, routes: SETTINGS, reports })
+    slowReaches(connection)
+    const sheet = await openReportAProblem()
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Slow from studio.tail1234.ts.net' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    expect(await within(sheet).findByText(STILL_READING_TEXT)).toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: 'File on GitHub' })).toBeEnabled()
+    expect(server.requests).toHaveLength(0)
   })
 })
 
@@ -224,6 +316,15 @@ describe('your reports', () => {
     expect(screen.getByRole('status')).toHaveTextContent('It couldn’t be added to Your reports on this phone, so it can’t be revoked from here.')
   })
 
+  it('says what Revoke does to the issue, and that it stays open while this phone’s own +1 is there', () => {
+    const entry = (id: string, existing?: boolean): FiledReport => ({ id, number: 412, title: 'Voice stops', signature: 'mousse-sig-0123456789ab', filedAt: '2026-12-17T10:00:00Z', ...(existing ? { existing } : {}) })
+    const filed = entry('a'.repeat(24))
+    const plusOne = entry('b'.repeat(24), true)
+    expect(revokeText(filed, [filed])).toBe('The issue is closed on GitHub as not planned, unless others added a +1 to it.')
+    expect(revokeText(filed, [plusOne, filed])).toBe('This phone also added a +1 to #412, so the issue stays open until you revoke that too.')
+    expect(revokeText(plusOne, [plusOne, filed])).toBe('Your +1 is taken back. The issue stays open for the person who filed it.')
+  })
+
   it('lists the reports filed here, and Revoke takes one back after asking (200)', async () => {
     const { server, reports, tokens } = setup()
     await fileOne(reports)
@@ -233,7 +334,7 @@ describe('your reports', () => {
     expect(list).toHaveTextContent('#412')
     fireEvent.click(within(list).getByRole('button', { name: 'Revoke #412' }))
     const confirm = await screen.findByRole('dialog', { name: 'Revoke this report?' })
-    expect(confirm).toHaveTextContent('The issue is closed on GitHub as not planned.')
+    expect(confirm).toHaveTextContent('The issue is closed on GitHub as not planned, unless others added a +1 to it.')
     fireEvent.click(within(confirm).getByRole('button', { name: 'Revoke' }))
     expect(await screen.findByText('Report #412 revoked.')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText('No reports yet.')).toBeInTheDocument())

@@ -48,10 +48,19 @@ export interface ReportContextInput {
 export interface ReportContext {
   clean: CleanContext
   diagnostics: ReportDiagnostics
+  /**
+   * The whole context, still on its way: this one went on without the computers' addresses and connection lines because
+   * they took longer than the limit. The sheet takes it when it lands, and File waits for it.
+   */
+  later?: Promise<ReportContext>
 }
 
-/** How long the sheet waits for the computers' addresses, connection lines and last crash before it goes on without. */
-export const REPORT_CONTEXT_TIMEOUT_MS = 3_000
+/**
+ * How long the sheet waits for the computers' addresses, connection lines and last crash before it shows the draft
+ * without them (`contextMs`), and how long File waits for addresses still on their way before it says so instead of
+ * sending (`fileWaitMs`). Tests shorten them.
+ */
+export const REPORT_TIMING = { contextMs: 3_000, fileWaitMs: 5_000 }
 
 /** The diagnostics that need nothing read: the app and system versions. */
 function baseDiagnostics(userAgent: string): ReportDiagnostics {
@@ -59,70 +68,78 @@ function baseDiagnostics(userAgent: string): ReportDiagnostics {
   return { app: `Mousse for phones ${__APP_VERSION__}`, os: systemText(userAgent), ...(runtime ? { runtime } : {}), connections: [] }
 }
 
-/**
- * The names and addresses to take out of a report, and its diagnostics, cleaned. Never rejects, and answers within
- * `timeoutMs`: when the computers' addresses or the last crash take longer (or reading fails), it goes on with the names
- * it has and no connection lines, so the draft is never stuck on "Preparing". The sheet reads it again when the
- * computer list changes.
- */
-export async function readReportContext(input: ReportContextInput, timeoutMs = REPORT_CONTEXT_TIMEOUT_MS): Promise<ReportContext> {
-  const userAgent = input.userAgent ?? globalThis.navigator?.userAgent ?? ''
-  let names: CleanName[] = []
-  try {
-    names = namesToClean(input)
-  } catch {
-    // A computer's store that can't be read: its names are cleaned when the sheet reads the context again.
-  }
-  const fallback: ReportContext = { clean: { names, addresses: [] }, diagnostics: baseDiagnostics(userAgent) }
+/** `promise`, or `fallback` once `ms` have passed. */
+export function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<ReportContext>((resolve) => { timer = setTimeout(() => resolve(fallback), timeoutMs) })
-  try {
-    return await Promise.race([readAll(input, names, userAgent), late])
-  } catch {
-    return fallback
-  } finally {
-    clearTimeout(timer)
-  }
+  const late = new Promise<T>((resolve) => { timer = setTimeout(() => resolve(fallback), ms) })
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer))
 }
 
-/** The computer, project, thread, chat and bot names the phone knows, and the computers' ids. */
+/**
+ * The names and addresses to take out of a report, and its diagnostics, cleaned. Never rejects, and answers within
+ * `timeoutMs`, so the draft is never stuck on "Preparing". When the computers' addresses take longer, it answers with
+ * the names it has and `later`, the whole context, which still comes: a draft never goes without the addresses.
+ */
+export async function readReportContext(input: ReportContextInput, timeoutMs = REPORT_TIMING.contextMs): Promise<ReportContext> {
+  const userAgent = input.userAgent ?? globalThis.navigator?.userAgent ?? ''
+  const names = namesToClean(input)
+  const full = readAll(input, names, userAgent, timeoutMs)
+  const early = await within<ReportContext | undefined>(full, timeoutMs, undefined)
+  return early ?? { clean: { names, addresses: [] }, diagnostics: baseDiagnostics(userAgent), later: full }
+}
+
+/**
+ * The computer, project, thread, chat and bot names the phone knows, and the computers' ids. A computer whose store
+ * can't be read still gives its own name and id; the others are read as usual.
+ */
 function namesToClean(input: ReportContextInput): CleanName[] {
   const names: CleanName[] = []
   for (const computer of input.computers) {
     names.push({ text: computer.name, as: '[computer]' }, { text: computer.nodeId, as: '[computer]' })
-    const lists = input.store?.(computer.nodeId).view().lists
-    if (!lists) continue
-    for (const project of lists.projects) {
-      names.push({ text: project.name, as: '[project]' })
-      if (project.path) names.push({ text: project.path, as: '[folder]' })
+    try {
+      const lists = input.store?.(computer.nodeId).view().lists
+      if (!lists) continue
+      for (const project of lists.projects) {
+        names.push({ text: project.name, as: '[project]' })
+        if (project.path) names.push({ text: project.path, as: '[folder]' })
+      }
+      for (const thread of lists.threads) names.push({ text: thread.title, as: '[thread]' }, { text: thread.id, as: '[thread]' })
+      for (const chat of lists.chats) names.push({ text: chat.name, as: '[thread]' })
+      for (const bot of lists.bots) names.push({ text: bot.name, as: '[bot]' })
+    } catch {
+      // Its lists can't be read now; the sheet reads them again when the computer list changes.
     }
-    for (const thread of lists.threads) names.push({ text: thread.title, as: '[thread]' }, { text: thread.id, as: '[thread]' })
-    for (const chat of lists.chats) names.push({ text: chat.name, as: '[thread]' })
-    for (const bot of lists.bots) names.push({ text: bot.name, as: '[bot]' })
   }
   return names
 }
 
-async function readAll(input: ReportContextInput, names: CleanName[], userAgent: string): Promise<ReportContext> {
+/**
+ * Everything: each computer's saved ways in (their addresses are taken out of the report, so this waits for them
+ * however long they take), its connection lines and the last crash (those two only as long as `partMs` allows).
+ */
+async function readAll(input: ReportContextInput, names: CleanName[], userAgent: string, timeoutMs: number): Promise<ReportContext> {
   const engine = speedEngine(input.connection)
   const desktops = input.computers.filter((computer) => computer.kind === 'computer')
-  // Each computer's saved ways in, for its connection lines and to take their addresses out of everything.
+  const partMs = Math.max(1, Math.round(timeoutMs * 0.6))
   const reached = await Promise.all(desktops.map(async (computer) => {
-    if (!engine) return { computer, reaches: [] as EngineReach[] }
+    if (!engine) return { computer, info: undefined, reaches: [] as EngineReach[] }
+    // Called inside a promise, so a call that throws at once is caught like one that fails later.
     const [info, reaches] = await Promise.all([
-      engine.connectionInfo(computer.nodeId).catch(() => undefined),
-      engine.reaches(computer.nodeId).catch(() => [] as EngineReach[]),
+      within(Promise.resolve().then(() => engine.connectionInfo(computer.nodeId)).catch(() => undefined), partMs, undefined),
+      Promise.resolve().then(() => engine.reaches(computer.nodeId)).catch(() => [] as EngineReach[]),
     ])
     return { computer, info, reaches }
   }))
   const clean: CleanContext = { names, addresses: reached.flatMap((entry) => entry.reaches.map((reach) => reach.host)) }
-  const crash = await (input.lastCrash ?? readLastCrash)().catch(() => null)
-  const diagnostics: ReportDiagnostics = {
-    ...baseDiagnostics(userAgent),
-    connections: engine
-      ? reached.map((entry) => cleanReportText(connectionCopyLines(entry.computer.name, 'info' in entry ? entry.info : undefined, entry.reaches), clean))
-      : [],
-    ...(crash ? { crash: cleanStack(crash, clean) } : {}),
+  try {
+    const crash = await within((input.lastCrash ?? readLastCrash)().catch(() => null), partMs, null)
+    const diagnostics: ReportDiagnostics = {
+      ...baseDiagnostics(userAgent),
+      connections: engine ? reached.map((entry) => cleanReportText(connectionCopyLines(entry.computer.name, entry.info, entry.reaches), clean)) : [],
+      ...(crash ? { crash: cleanStack(crash, clean) } : {}),
+    }
+    return { clean, diagnostics }
+  } catch {
+    return { clean, diagnostics: baseDiagnostics(userAgent) }
   }
-  return { clean, diagnostics }
 }
