@@ -32,27 +32,29 @@ internal object MousseGroupsStore {
     fun profile(context: Context) = File(root(context), "profile.json")
 }
 
-/** The phone-local Groups capability (`PhoneGroups` in `src/ui/groups/native.ts`). Never reached through a computer. */
-@CapacitorPlugin(name = "MousseGroups")
-class MousseGroupsPlugin : Plugin() {
+/**
+ * The process-wide open profile. The client holds an exclusive SQLite lock, so a recreated Activity (and its new
+ * plugin instance) reuses this profile rather than racing the old one for the lock.
+ */
+internal object MousseGroupsHolder {
     // PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
-    private val worker = Executors.newSingleThreadExecutor()
-    private var backend: MousseGroupsBackend? = null
-    private var profileId = ""
-    private var sessionId = ""
+    val worker: java.util.concurrent.ExecutorService = Executors.newSingleThreadExecutor()
+    var backend: MousseGroupsBackend? = null
+    var profileId = ""
+    var sessionId = ""
+    private var tried = false
 
-    override fun load() {
-        worker.execute(::open)
-    }
-
-    /** Opens the enrolled profile, if there is one. Runs on [worker]. */
-    private fun open() {
+    /** Opens the enrolled profile once per process, if there is one. Runs on [worker]. */
+    fun open(context: Context) {
+        if (tried) return
+        tried = true
         val file = MousseGroupsStore.profile(context)
         if (!file.isFile) return
         backend = try {
             val json = file.readText()
             val type = Class.forName("com.ryspa.mousse.client.MousseGroupsUniffiBackend")
-            type.getConstructor(Context::class.java, String::class.java).newInstance(context, json) as MousseGroupsBackend
+            type.getConstructor(Context::class.java, String::class.java)
+                .newInstance(context.applicationContext, json) as MousseGroupsBackend
         } catch (_: Throwable) {
             null
         }
@@ -61,14 +63,24 @@ class MousseGroupsPlugin : Plugin() {
             sessionId = UUID.randomUUID().toString()
         }
     }
+}
+
+/** The phone-local Groups capability (`PhoneGroups` in `src/ui/groups/native.ts`). Never reached through a computer. */
+@CapacitorPlugin(name = "MousseGroups")
+class MousseGroupsPlugin : Plugin() {
+    private val holder = MousseGroupsHolder
+
+    override fun load() {
+        val context = context.applicationContext
+        holder.worker.execute { holder.open(context) }
+    }
 
     @PluginMethod
-    fun session(call: PluginCall) = worker.execute {
-        val open = backend != null
+    fun session(call: PluginCall) = holder.worker.execute {
         call.resolve(JSObject().apply {
-            put("sessionId", sessionId)
-            put("profileId", profileId)
-            put("channelsV1", open)
+            put("sessionId", holder.sessionId)
+            put("profileId", holder.profileId)
+            put("channelsV1", holder.backend != null)
             // Changes to Groups come in later slices; this one reads them.
             put("writable", false)
         })
@@ -78,9 +90,9 @@ class MousseGroupsPlugin : Plugin() {
     fun protectInput(call: PluginCall) = call.reject("unsupported", "unsupported")
 
     @PluginMethod
-    fun request(call: PluginCall) = worker.execute {
-        val current = backend
-        if (current == null || call.getString("sessionId") != sessionId) return@execute call.reject("closed", "closed")
+    fun request(call: PluginCall) = holder.worker.execute {
+        val current = holder.backend
+        if (current == null || call.getString("sessionId") != holder.sessionId) return@execute call.reject("closed", "closed")
         val operation = OPERATIONS[call.getString("method")]
             ?: return@execute call.reject("unsupported", "unsupported")
         val input = call.getObject("input") ?: JSObject()
@@ -91,15 +103,6 @@ class MousseGroupsPlugin : Plugin() {
         } catch (_: Exception) {
             call.reject("unavailable", "unavailable")
         }
-    }
-
-    override fun handleOnDestroy() {
-        worker.execute {
-            try { backend?.shutdown() } catch (_: Exception) {}
-            backend = null
-            sessionId = ""
-        }
-        worker.shutdown()
     }
 
     private companion object {
