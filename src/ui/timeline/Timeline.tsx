@@ -52,7 +52,6 @@ import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
 import { ReplyImageMessage } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
-import { MORE_ABOVE_ATTRIBUTE } from '../lib/overscroll'
 import { ReadAloudButton } from '../speech/readAloud'
 import { QuestionPrompt } from './QuestionPrompt'
 import type { AnswerStatus } from '../../connection/answerSender'
@@ -1108,7 +1107,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     <TimelineActionsContext.Provider value={actions}>
       <MessageSelectionContext.Provider value={selectionContext}>
       <ImageGalleryContext.Provider value={images}>
-      <div ref={timelineRef} className="m-tl" data-testid="timeline" {...{ [MORE_ABOVE_ATTRIBUTE]: firstShown > 0 ? '' : undefined }}>
+      <div ref={timelineRef} className="m-tl" data-testid="timeline">
         {firstShown > 0 && (
           <button type="button" className="m-tl-earlier" data-testid="show-earlier-turns" onClick={() => showEarlier()}>
             Show earlier messages ({firstShown})

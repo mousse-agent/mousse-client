@@ -21,8 +21,13 @@ const PULL_SCALE = 0.4
 /** The stretch settling back once let go: quick, no overshoot, as EdgeEffect's release. */
 export const RELEASE_MS = 300
 const RELEASE_EASE = 'cubic-bezier(0.2, 0, 0, 1)'
-/** A fling hitting an end: how long its pulse lasts, and how much stretch each px/ms of speed gives. */
-export const PULSE_MS = 340
+/**
+ * A fling hitting an end: how long its pulse lasts, and how much stretch each px/ms of speed gives. The stretch eases
+ * out to its most over the first third, then settles back, so it gives like the system's edge rather than snapping.
+ */
+export const PULSE_MS = 420
+const PULSE_PEAK = 0.35
+const PULSE_RISE_EASE = 'cubic-bezier(0.25, 0.1, 0.25, 1)'
 const PULSE_PER_SPEED = 0.012
 /** Below this speed (px/ms) at the lift, a list coasting to an end is not a fling. */
 const FLING_MIN_SPEED = 0.6
@@ -35,16 +40,6 @@ const SLOP = 8
 
 export const OVERSCROLL_ATTRIBUTE = 'data-overscroll'
 const SCROLLERS = `[${OVERSCROLL_ATTRIBUTE}]`
-/**
- * Marks a list whose top is not its end yet: it draws or reads older messages as the reader gets there. Its top
- * neither stretches nor takes a fling's pulse, which would bounce just as the older messages come in.
- */
-export const MORE_ABOVE_ATTRIBUTE = 'data-more-above'
-
-/** Whether `edge` of `box` is a real end, with nothing more coming past it. */
-function endsAt(box: HTMLElement, edge: Edge): boolean {
-  return edge === 'bottom' || !box.querySelector(`[${MORE_ABOVE_ATTRIBUTE}]`)
-}
 
 /**
  * How much a list stretches for a pull of `pull` px past its end in a `size` px box: 0 at the edge, growing quickly
@@ -112,10 +107,10 @@ function setStretch(parts: readonly Part[], amount: number): void {
 
 const ANIMATION_ID = 'm-stretch'
 
-function animate(parts: readonly Part[], frames: (origin: string) => Keyframe[], ms: number): void {
+function animate(parts: readonly Part[], frames: (origin: string) => Keyframe[], ms: number, easing = RELEASE_EASE): void {
   for (const { element, origin } of parts) {
     if (typeof element.animate !== 'function') continue
-    element.animate(frames(origin), { duration: ms, easing: RELEASE_EASE }).id = ANIMATION_ID
+    element.animate(frames(origin), { duration: ms, easing }).id = ANIMATION_ID
   }
 }
 
@@ -211,7 +206,7 @@ export function attachOverscrollStretch(root: Document | HTMLElement, options: O
       const toward: Edge | undefined = step > 0 ? 'top' : step < 0 ? 'bottom' : undefined
       // A box whose content fits has nothing to stretch past, as Android's own lists.
       if (box.scrollHeight <= box.clientHeight + 1) { mode = 'off'; return }
-      if (!toward || !atEdge(box, toward) || !endsAt(box, toward) || innerScrollTakes(event.target, box, toward)) return
+      if (!toward || !atEdge(box, toward) || innerScrollTakes(event.target, box, toward)) return
       edge = toward
       pullFrom = touch.clientY
       size = box.clientHeight
@@ -259,14 +254,15 @@ export function attachOverscrollStretch(root: Document | HTMLElement, options: O
     const hit: Edge | undefined = current.speed < 0 && atEdge(current.box, 'top') ? 'top' : current.speed > 0 && atEdge(current.box, 'bottom') ? 'bottom' : undefined
     if (!hit) return
     fling = undefined
-    if (prefersReducedMotion() || !endsAt(current.box, hit)) return
+    if (prefersReducedMotion()) return
     const pulse = pulseFor(current.speed, now() - current.at)
     if (!pulse) return
+    // Each half eases on its own; one easing over the whole pulse reached the most in its first few frames, a snap.
     animate(partsOf(current.box, hit), (origin) => [
+      { transformOrigin: origin, transform: 'scaleY(1)', easing: PULSE_RISE_EASE },
+      { transformOrigin: origin, transform: `scaleY(${1 + pulse})`, offset: PULSE_PEAK, easing: RELEASE_EASE },
       { transformOrigin: origin, transform: 'scaleY(1)' },
-      { transformOrigin: origin, transform: `scaleY(${1 + pulse})`, offset: 0.3 },
-      { transformOrigin: origin, transform: 'scaleY(1)' },
-    ], PULSE_MS)
+    ], PULSE_MS, 'linear')
   }
 
   const passive = { passive: true } as const
