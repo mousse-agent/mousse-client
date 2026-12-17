@@ -163,3 +163,59 @@ describe('a send that fails through the outbox', () => {
     expect(outbox.items()).toEqual([])
   })
 })
+
+describe('a send whose answer never comes back', () => {
+  const sendText = async (text: string) => {
+    const input = await screen.findByPlaceholderText('Message Pip')
+    fireEvent.change(input, { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  }
+
+  it('shows as sent once the chat shows it, and the message behind it goes', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    const delivered: string[] = []
+    const saved: BotChatMessage[] = [{ seq: 1, id: 'm1', at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Hello there', chips: [] }]
+    const bots = stubBots()
+    bots.chat = vi.fn(async () => ({ messages: [...saved] }))
+    bots.send = (botId, text, replyTo, key) => outbox.enqueue('bot.send', key!, { botId, text }, (id) => {
+      delivered.push(text)
+      const message = { seq: 10 + delivered.length, id: `sent-${delivered.length}`, at: '2026-11-12T10:05:00.000Z', author: 'owner', kind: 'text', text, chips: [], clientRequestId: id } as BotChatMessage
+      saved.push(message)
+      // The computer keeps the first message, but its answer is lost on the way back.
+      return delivered.length === 1 ? new Promise<BotChatMessage>(() => undefined) : Promise.resolve(message)
+    })
+    const view = render(<BotChat bot={bot} bots={bots} outbox={outbox} live />)
+    await screen.findByText('Hello there')
+    await sendText('Book the table')
+    await screen.findByText('Sending…')
+    await sendText('And a taxi')
+    await waitFor(() => expect(delivered).toEqual(['Book the table']))
+    // The bot's lists move on (the computer saved the message), so the chat is read again and shows it.
+    view.rerender(<BotChat bot={{ ...bot, last: { text: 'Book the table', at: '2026-11-12T10:05:00.000Z', author: 'owner' } }} bots={bots} outbox={outbox} live />)
+    await waitFor(() => expect(delivered).toEqual(['Book the table', 'And a taxi']))
+    await waitFor(() => expect(screen.queryByText('Sending…')).not.toBeInTheDocument())
+    expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table')
+    expect(document.querySelector('[data-message-id="sent-2"]')).toHaveTextContent('And a taxi')
+    expect(document.querySelectorAll('[data-message-id^="pending:"]')).toHaveLength(0)
+    expect(outbox.items()).toEqual([])
+  })
+
+  it('reads the chat again when it fails, so one that reached the computer shows as sent', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() }, { giveUpAfterMs: 0 })
+    const saved: BotChatMessage[] = [{ seq: 1, id: 'm1', at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Hello there', chips: [] }]
+    const bots = stubBots()
+    bots.chat = vi.fn(async () => ({ messages: [...saved] }))
+    bots.send = (botId, text, replyTo, key) => outbox.enqueue('bot.send', key!, { botId, text }, async (id) => {
+      // Kept by the computer, but the call ran out of time before its answer came back.
+      saved.push({ seq: 11, id: 'sent-1', at: '2026-11-12T10:05:00.000Z', author: 'owner', kind: 'text', text, chips: [], clientRequestId: id } as BotChatMessage)
+      throw Object.assign(new Error('The computer didn’t answer.'), { code: 'deadline_exceeded' })
+    })
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live />)
+    await screen.findByText('Hello there')
+    await sendText('Book the table')
+    await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
+    expect(screen.queryByText(/Not sent/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Sending…')).not.toBeInTheDocument()
+    await waitFor(() => expect(outbox.items()).toEqual([]))
+  })
+})

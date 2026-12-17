@@ -70,6 +70,11 @@ export interface FakeConnectionOptions {
   now?: number
   /** How long a message's pictures and files take to go up, in ms (default 0), so the upload's progress can be seen. */
   uploadMs?: number
+  /**
+   * The computer keeps each message sent to a bot, but its answer never comes back: each send runs out of time after
+   * 30 seconds, as from a computer too busy to answer.
+   */
+  lostBotAnswers?: boolean
   /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
   /** The Plus account's computers (`fakeAccounts.ts`). */
@@ -328,6 +333,7 @@ export class FakeSession implements ComputerSession {
     this.background = new FakeBackground(opts.latencyMs)
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
     this.bots.uploadMs = opts.uploadMs
+    this.bots.lostAnswers = opts.lostBotAnswers
   }
 
   watchLists(handlers: ListsHandlers): () => void {
@@ -846,7 +852,8 @@ export class FakeMousseConnection implements MousseConnection {
       latencyMs: options.latencyMs ?? 250,
       sendMs: options.sendMs ?? options.latencyMs ?? 250,
       uploadMs: options.uploadMs ?? 0,
-      usageDemo: options.usageDemo ?? false
+      usageDemo: options.usageDemo ?? false,
+      lostBotAnswers: options.lostBotAnswers ?? false
     }
     if (this.opts.usageDemo) this.computers.push(...usageDemoComputers(BASE_TIME))
   }

@@ -1031,9 +1031,11 @@ export function BotChat({
     const confirmed = confirmedKeysOf(chat?.messages)
     for (const item of queued) {
       const meta = sendMetaOf(item, bot.id)
-      // The computer already shows it (an answer lost on the way, then read): it is no longer pending.
-      if (!meta || confirmed.has(item.key)) continue
       const id = `pending:${item.key}`
+      // The computer already shows it (an answer lost on the way, then read): it is no longer pending, nor is this
+      // view's own copy of it.
+      if (meta && confirmed.has(item.key)) local.delete(id)
+      if (!meta || confirmed.has(item.key)) continue
       const own = local.get(id)
       local.delete(id)
       const quoted = meta.replyTo ? chat?.messages.find((message) => message.id === meta.replyTo) : undefined
@@ -1113,19 +1115,29 @@ export function BotChat({
   }, [bots, live])
   const composerFiles = useMemo(() => botComposerFiles(fileLimit), [fileLimit])
 
-  // A failed message the chat shows as sent after all is given up: there is nothing left to retry.
+  // A message the chat shows reached the computer, whatever its send says: one that failed is given up (there is nothing
+  // left to retry), and one still on its way is done, also when the answer to its send never comes back, so the
+  // messages queued behind it go on.
   useEffect(() => {
     const confirmed = confirmedKeysOf(chat?.messages)
-    for (const item of queued) if (item.state === 'failed' && sendMetaOf(item, bot.id) && confirmed.has(item.key)) outbox?.forget(item.kind, item.key)
+    for (const item of queued) {
+      if (!sendMetaOf(item, bot.id) || !confirmed.has(item.key)) continue
+      if (item.state === 'failed') outbox?.forget(item.kind, item.key)
+      else outbox?.confirm(item.kind, item.key, chat?.messages.find((message) => message.author === 'owner' && message.clientRequestId === item.key))
+    }
   }, [queued, chat, bot.id, outbox])
-  // One of those reached the computer (it left the outbox without failing): read the chat for the message it became.
+  // A message to this bot left the outbox without failing: read the chat for the message it became.
   const waitingKeys = useRef(new Set<string>())
   const putRef = useRef<(incoming: BotChatMessage[]) => void>(undefined)
   useEffect(() => {
     const now = new Set(queued.flatMap((item) => (sendMetaOf(item, bot.id) && item.state !== 'failed' ? [item.key] : [])))
     const failed = new Set(queued.flatMap((item) => (item.state === 'failed' ? [item.key] : [])))
     const delivered = [...waitingKeys.current].filter((key) => !now.has(key) && !failed.has(key))
+    // One that failed may still have reached the computer (its answer was what got lost): the chat read below shows it
+    // as sent then, instead of not sent.
+    const missed = [...waitingKeys.current].some((key) => failed.has(key))
     waitingKeys.current = now
+    if (missed && !delivered.length) void loadLatestRef.current?.()
     if (!delivered.length) return
     // What each one became, from its own answer, so the chat has it even if the read below fails.
     const sent = delivered.flatMap((key) => {

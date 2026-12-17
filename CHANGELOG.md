@@ -16,6 +16,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send in a thread shows at once, with Thinking under it, not under the reply before.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
 - A phone that may only view a computer’s threads sees its browser without Take control or page buttons.
+- A message to a bot no longer stays on Sending… when the computer is slow to answer.
 - Resume lets the agent go on from the page it asked you about; tabs where it waits for you are marked.
 - A phone unlinked in the Mousse Plus dashboard signs out by itself, and Sign out always works.
 - A computer you can't reach for a while says it may be offline or may have declined, with Stop trying.

@@ -18,7 +18,7 @@ async function loadConnection(): Promise<{ connection: MousseConnection; routes?
     const accounts = fakeAccountsFromQuery(location.search)
     if (new URLSearchParams(location.search).has('secretShots')) (await import('./ui/lib/privateScreen')).allowScreenshotsForDemo()
     return {
-      connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn'), uploadMs: Number(new URLSearchParams(location.search).get('uploadMs')) || 0, ...(Number(new URLSearchParams(location.search).get('sendMs')) ? { sendMs: Number(new URLSearchParams(location.search).get('sendMs')) } : {}), usageDemo: new URLSearchParams(location.search).has('usageDemo'), ...(accounts ? { accounts } : {}) }),
+      connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn'), uploadMs: Number(new URLSearchParams(location.search).get('uploadMs')) || 0, ...(Number(new URLSearchParams(location.search).get('sendMs')) ? { sendMs: Number(new URLSearchParams(location.search).get('sendMs')) } : {}), usageDemo: new URLSearchParams(location.search).has('usageDemo'), lostBotAnswers: new URLSearchParams(location.search).has('lostBotAnswers'), ...(accounts ? { accounts } : {}) }),
       routes: demoRoutesFromQuery(location.search),
       plus: fakePlusFromQuery(location.search),
     }
