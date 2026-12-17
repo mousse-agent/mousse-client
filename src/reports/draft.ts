@@ -6,6 +6,8 @@
 // By default a draft holds no data of the person's: the error as Mousse words it, with secrets, paths, emails,
 // addresses and names taken out. Diagnostics join it only when the person turns them on, and the draft they see is
 // exactly what is sent.
+import { utf8 } from '../net/bytes'
+import { fingerprint } from '../net/crypto'
 
 /** Where the phone's reports go. */
 export const REPORT_REPOSITORY = 'mousse-agent/mousse-client'
@@ -55,6 +57,8 @@ export interface ReportDraft {
   body: string
   /** Finds the same problem again (dedupe). */
   signature: string
+  /** Local identity of the normalized written draft, before space is reserved for diagnostics. */
+  writtenFingerprint?: string
 }
 
 /** A name that never leaves the phone, and what it reads as in a report. */
@@ -333,7 +337,15 @@ export function prepareReport(draft: ReportDraft, edited: { title: string; body:
   const base = wellFormed(edited.body).replace(marker, '').trimEnd()
   const details = cutText(base, detailsRoom).trimEnd()
   const body = [details, preview, marker].filter(Boolean).join('\n\n')
-  return { draft: { title, body, signature }, details, diagnostics: preview, shortened: details !== base, diagnosticsOmitted: Boolean(section && !preview) }
+  const writtenFingerprint = isSignature(signature) ? undefined : fingerprint(utf8(JSON.stringify([title, base])))
+  return {
+    draft: { title, body, signature, writtenFingerprint },
+    fullDetails: base,
+    details,
+    diagnostics: preview,
+    shortened: details !== base,
+    diagnosticsOmitted: Boolean(section && !preview),
+  }
 }
 
 /** The body without its hidden signature line, as the draft screen shows it. */

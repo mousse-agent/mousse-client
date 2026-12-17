@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { buildReportDraft, prepareReport, withoutSignature, type ReportDraft } from '../../src/reports/draft'
-import { Reports, type ReportListStorage, type ReportTokenStorage, type ReportsOptions } from '../../src/reports/filedReports'
+import { buildReportDraft, prepareReport, REPORT_BODY_MAX, withoutSignature, type ReportDraft } from '../../src/reports/draft'
+import { Reports, type ReportAttemptStorage, type ReportListStorage, type ReportTokenStorage, type ReportsOptions } from '../../src/reports/filedReports'
 import { REPORTS_TIMEOUT_MS } from '../../src/reports/reportsApi'
 import { createFakeReportsServer, type FakeReportsOptions } from '../../src/ui/dev/fakePlus'
 
@@ -21,10 +21,11 @@ function memoryStorage() {
     set: async (id, token) => { tokens.set(id, token) },
     remove: async (id) => { tokens.delete(id) },
   }
-  const attempts: ReportTokenStorage = {
+  const attempts: ReportAttemptStorage = {
     get: async (key) => pending.get(key) ?? null,
     set: async (key, signature) => { pending.set(key, signature) },
     remove: async (key) => { pending.delete(key) },
+    keys: async () => [...pending.keys()],
   }
   return { list, tokens: tokenStorage, saved: tokens, attempts, pending, listText: () => text, failWrites: (fail: boolean) => { failWrites = fail } }
 }
@@ -89,7 +90,7 @@ describe('filing a report through Mousse', () => {
     // The revoke token is kept apart, in secure storage under the filing's own id, and nowhere in the list.
     const token = server.issues.get(412)!.revokeToken
     expect(listed.id).toMatch(/^[0-9a-f]{24}$/)
-    expect(JSON.parse(storage.saved.get(listed.id)!)).toEqual({ origin: 'https://api.mousse.work', token })
+    expect(JSON.parse(storage.saved.get(listed.id)!)).toMatchObject({ origin: 'https://api.mousse.work', token })
     expect(storage.listText()).not.toContain(token)
     expect(JSON.stringify(outcome)).not.toContain(token)
   })
@@ -114,12 +115,14 @@ describe('filing a report through Mousse', () => {
     expect(first.signature).toMatch(/^mousse-note-[0-9a-f]{16}$/)
     expect(second.signature).not.toBe(first.signature)
     // The same title and body twice still differ: a random value goes into each.
-    expect(written('App crashes', 'It crashes on start.').signature).not.toBe(second.signature)
+    const third = written('App crashes', 'It crashes on start.')
+    expect(third.signature).not.toBe(second.signature)
     expect(await reports.file(first)).toMatchObject({ status: 'filed', number: 412 })
     expect(await reports.file(second)).toMatchObject({ status: 'filed', number: 413 })
-    expect(server.requests.map((request) => request.body.signature)).toEqual([first.signature, second.signature])
+    expect(await reports.file(third)).toMatchObject({ status: 'filed', number: 414 })
+    expect(server.requests.map((request) => request.body.signature)).toEqual([first.signature, second.signature, third.signature])
     expect(server.issues.get(413)!.body).toContain('It crashes on start.')
-    expect(await reports.list()).toHaveLength(2)
+    expect(await reports.list()).toHaveLength(3)
   })
 
   it('waits longer than Plus’s slowest answer before it gives a report up', async () => {
@@ -154,13 +157,29 @@ describe('filing a report through Mousse', () => {
     expect(JSON.parse(storage.saved.get(plusOne.id)!)).toMatchObject({ token: plusOneToken })
   })
 
-  it('still says it was filed when the list can’t be saved after, and keeps no token for it', async () => {
+  it('keeps a confirmed filing and key when the list can’t be written', async () => {
     const { server, storage, reports } = setup()
     storage.failWrites(true)
     const outcome = await reports.file(draft())
-    expect(outcome).toEqual({ status: 'filed', number: 412, url: 'https://github.com/mousse-agent/mousse-client/issues/412', unlisted: true })
+    expect(outcome).toEqual({ status: 'filed', number: 412, url: 'https://github.com/mousse-agent/mousse-client/issues/412', listingPending: expect.any(String) })
     expect(server.requests).toHaveLength(1)
-    expect(storage.saved.size).toBe(0)
+    expect(storage.saved.size).toBe(1)
+    expect(storage.pending.size).toBe(1)
+  })
+
+  it('retains the confirmed result in memory while its protected receipt cannot be verified', async () => {
+    const { reports, server, storage } = setup()
+    const get = storage.tokens.get
+    storage.tokens.get = async () => { throw new Error('Synthetic receipt read failure') }
+    const first = written('Sample problem', 'Sample details')
+    expect(await reports.file(first)).toMatchObject({ status: 'filed', listingPending: expect.any(String) })
+    expect(await reports.file(first, { retryUnconfirmed: true })).toMatchObject({ status: 'filed', listingPending: expect.any(String) })
+    expect(server.requests).toHaveLength(1)
+    storage.tokens.get = get
+    const [entry] = await reports.list()
+    expect(entry.number).toBe(412)
+    expect(JSON.parse(storage.saved.get(entry.id)!)).toMatchObject({ token: server.filings[0].revokeToken })
+    expect(server.requests).toHaveLength(1)
   })
 
   it('takes a token out of secure storage when its report drops off the end of the list', async () => {
@@ -212,7 +231,7 @@ describe('filing a report through Mousse', () => {
     const { reports, server, storage } = setup({ latencyMs: 20 })
     const first = reports.file(draft())
     const duplicate = reports.file(draft())
-    expect(duplicate).toBe(first)
+    expect(await duplicate).toEqual(await first)
     expect(await first).toMatchObject({ status: 'filed', number: 412 })
     expect(server.requests).toHaveLength(1)
     expect((await reports.list())).toHaveLength(1)
@@ -252,6 +271,26 @@ describe('filing a report through Mousse', () => {
     expect(await reopened.file(second, { retryUnconfirmed: true })).toMatchObject({ status: 'filed', number: 412 })
     expect(server.requests.map((request) => request.body.signature)).toEqual([first.signature, first.signature])
     expect(storage.pending.size).toBe(0)
+  })
+
+  it('uses normalized written content as the same identity across diagnostics budgets', async () => {
+    const { reports, server } = setup({ file: 'unavailable' })
+    const edited = { title: 'Report   from the phone', body: 'x'.repeat(REPORT_BODY_MAX) + 'Synthetic ending' }
+    const rebuilt = () => buildReportDraft({ kind: 'person', title: '', message: '' })
+    const withDiagnostics = prepareReport(rebuilt(), edited, {
+      app: 'Test build', os: 'Android', connections: ['Synthetic connection details'],
+    })
+    const withoutDiagnostics = prepareReport(rebuilt(), { title: 'Report from the phone', body: edited.body })
+    expect(withDiagnostics.details.length).toBeLessThan(withoutDiagnostics.details.length)
+    expect(withDiagnostics.draft.writtenFingerprint).toBe(withoutDiagnostics.draft.writtenFingerprint)
+    expect(await reports.file(withDiagnostics.draft)).toEqual({ status: 'unconfirmed' })
+    expect(await reports.file(withoutDiagnostics.draft)).toEqual({ status: 'unconfirmed' })
+    expect(server.requests).toHaveLength(1)
+    const separate = prepareReport(rebuilt(), { ...edited, body: edited.body + ' for a different report' })
+    expect(separate.details).toBe(withoutDiagnostics.details)
+    expect(separate.draft.writtenFingerprint).not.toBe(withoutDiagnostics.draft.writtenFingerprint)
+    expect(await reports.file(separate.draft)).toEqual({ status: 'unconfirmed' })
+    expect(server.requests).toHaveLength(2)
   })
 
   it('does not mistake a prior filing of the same error for the result of a later unconfirmed attempt', async () => {
@@ -303,7 +342,7 @@ describe('filing a report through Mousse', () => {
     expect(server.requests).toHaveLength(1)
     storage.list.read = read
     failAfterSend = true
-    expect(await reports.file(written('Third problem', 'Sample text'))).toMatchObject({ status: 'filed', listingUnconfirmed: true })
+    expect(await reports.file(written('Third problem', 'Sample text'))).toMatchObject({ status: 'filed', listingPending: expect.any(String) })
     expect(storage.listText()).toBe(previous)
     expect([...storage.saved]).toEqual(expect.arrayContaining(keys))
     expect(storage.saved.size).toBe(keys.length + 1)
@@ -324,22 +363,74 @@ describe('filing a report through Mousse', () => {
     expect(storage.saved.has(entry.id)).toBe(false)
   })
 
-  it('keeps a withdrawal key when neither the write acknowledgment nor its immediate read-back can be trusted', async () => {
-    const { reports, storage, server } = setup()
+  it.each(['saved', 'absent'] as const)('recovers a confirmed filing with its original key when the failed write left the entry %s', async (result) => {
+    const server = createFakeReportsServer()
+    const storage = memoryStorage()
     const write = storage.list.write
     const read = storage.list.read
+    let plusUrl = 'https://reports.example.test'
+    const options: ReportsOptions = {
+      http: server.http, plusUrl: () => plusUrl, list: storage.list,
+      tokens: storage.tokens, attempts: storage.attempts, appVersion: '0.5.0', platform: 'android',
+    }
+    const earlier = new Reports(options)
+    await earlier.file(written('Another synthetic report', 'Keep this entry'))
+    const [other] = await earlier.list()
+    const otherKey = storage.saved.get(other.id)
     storage.list.write = async (text) => {
-      await write(text)
+      if (result === 'saved') await write(text)
       storage.list.read = async () => { throw new Error('Preferences unavailable') }
       throw new Error('Preferences write acknowledgment failed')
     }
-    const report = written('Synthetic problem', 'Sample details')
-    expect(await reports.file(report)).toMatchObject({ status: 'filed', listingUnconfirmed: true })
+    const report = () => written('Synthetic problem', 'Sample details')
+    const confirmed = { status: 'filed', number: 413, url: 'https://github.com/mousse-agent/mousse-client/issues/413' }
+    expect(await earlier.file(report())).toEqual({ ...confirmed, listingPending: expect.any(String) })
+    const [id, receipt] = [...storage.saved].find(([id]) => id !== other.id)!
+    const originalToken = server.filings[1].revokeToken
+    expect(JSON.parse(receipt)).toMatchObject({ origin: plusUrl, token: originalToken, confirmation: { entry: { id, number: 413 } } })
+    plusUrl = 'https://changed-preference.example.test'
+    const reopened = new Reports(options)
+    expect(await reopened.file(report(), { retryUnconfirmed: true })).toEqual({ ...confirmed, listingPending: id })
+    expect(storage.saved.get(id)).toBe(receipt)
+    expect(server.requests).toHaveLength(2)
     storage.list.read = read
     storage.list.write = write
+    if (result === 'absent') {
+      expect(await reopened.file(report(), { retryUnconfirmed: true })).toEqual(confirmed)
+    }
+    // Visiting Your reports also reconciles the result, with no need to recreate the draft.
+    const saved = await reopened.list()
+    expect(saved.map(({ id }) => id)).toEqual([id, other.id])
+    expect(server.requests).toHaveLength(2)
+    expect(storage.saved.get(id)).toBe(receipt)
+    expect(storage.saved.get(other.id)).toBe(otherKey)
+    expect(await reopened.revoke(id)).toEqual({ status: 'revoked' })
+    expect(server.requests.at(-1)).toMatchObject({
+      url: 'https://reports.example.test/v1/reports', body: { action: 'revoke', number: 413, revokeToken: originalToken },
+    })
+    expect(storage.saved.get(other.id)).toBe(otherKey)
+    expect((await reopened.list()).map(({ id }) => id)).toEqual([other.id])
+  })
+
+  it('does not restore a removed entry when both protected cleanup calls fail', async () => {
+    const server = createFakeReportsServer()
+    const storage = memoryStorage()
+    const options: ReportsOptions = {
+      http: server.http, plusUrl: () => 'https://reports.example.test', list: storage.list,
+      tokens: storage.tokens, attempts: storage.attempts, appVersion: '0.5.0', platform: 'android',
+    }
+    storage.attempts.remove = async () => { throw new Error('Attempt deletion unavailable') }
+    storage.tokens.remove = async () => { throw new Error('Key deletion unavailable') }
+    const reports = new Reports(options)
+    await reports.file(written('Synthetic problem', 'Sample details'))
     const [entry] = await reports.list()
-    expect(JSON.parse(storage.saved.get(entry.id)!)).toMatchObject({ token: server.filings[0].revokeToken })
-    expect(await reports.revoke(entry.id)).toEqual({ status: 'revoked' })
+    await reports.remove(entry.id)
+    expect(storage.pending.size).toBe(1)
+    expect(JSON.parse(storage.saved.get(entry.id)!)).toEqual({
+      origin: 'https://reports.example.test', token: server.filings[0].revokeToken,
+    })
+    expect(await new Reports(options).list()).toEqual([])
+    expect(server.requests).toHaveLength(1)
   })
 })
 

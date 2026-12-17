@@ -31,9 +31,7 @@ export const NOTICE_TEXT: Record<NoticeKind, string> = {
   without: 'Your computers’ details are left out, and so are the diagnostics. Names and addresses this phone couldn’t read may still be in the text, so check it, then press File on GitHub.',
 }
 
-/** A report that went but couldn't be added to Your reports on this phone. */
-const UNLISTED_TEXT = 'It couldn’t be added to Your reports on this phone, so it can’t be revoked from here.'
-const LISTING_UNCONFIRMED_TEXT = 'This phone couldn’t confirm that the report was added to Your reports. Check the list to see if you can revoke it.'
+const LISTING_PENDING_TEXT = 'The report was confirmed. Save it to Your reports so you can revoke it from this phone.'
 
 type DisplayedOutcome = Exclude<FileOutcome, { status: 'review_required' }>
 
@@ -79,10 +77,13 @@ function ReportSheet({ open }: { open: OpenReport }) {
   const known = useRef<CleanContext>({})
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
+  const [detailsReviewed, setDetailsReviewed] = useState(false)
   const [include, setInclude] = useState(false)
   // The person chose to send without their computers' details: no diagnostics, and no waiting for them.
   const [without, setWithout] = useState(false)
   const [retryUnconfirmed, setRetryUnconfirmed] = useState(false)
+  const [savingToList, setSavingToList] = useState(false)
+  const [listSaveFailed, setListSaveFailed] = useState(false)
   const [notice, setNotice] = useState<NoticeKind>()
   const [failure, setFailure] = useState<string>()
   const [shown, setShown] = useState(true)
@@ -170,6 +171,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
   }, [shown])
 
   const preview = draft && prepareReport(draft, { title, body }, include && !without ? context?.diagnostics : undefined)
+  const shownDetails = detailsReviewed && preview ? preview.details : body
 
   const send = async () => {
     if (phase.at !== 'editing' || filing.current || closing.current || !draft || !preview || !title.trim()) return
@@ -193,10 +195,11 @@ function ReportSheet({ open }: { open: OpenReport }) {
         body: cleanReportText(body, known.current),
       }, include && !without ? newest.current?.context.diagnostics : undefined)
       const review = (next: ReturnType<typeof prepareReport>): boolean => {
-        const sameText = next.draft.title === title && next.details === body
+        const sameText = next.draft.title === title && next.details === shownDetails
         if (sameText && next.diagnostics === preview.diagnostics && next.diagnosticsOmitted === preview.diagnosticsOmitted) return false
         setTitle(next.draft.title)
-        setBody(next.details)
+        setBody(next.fullDetails)
+        setDetailsReviewed(true)
         setNotice(sameText ? 'changed' : next.shortened ? 'shortened' : 'cleaned')
         return true
       }
@@ -206,13 +209,13 @@ function ReportSheet({ open }: { open: OpenReport }) {
       const approvedCleaning = known.current
       setPhase({ at: 'sending' })
       const outcome = await reports.file(next.draft, {
-        details: next.details,
         retryUnconfirmed,
         approved: () => {
           if (!without && !contextIsCurrent()) return false
           if (newest.current === approvedContext && known.current === approvedCleaning) return true
           const latest = prepare()
           return latest.draft.title === next.draft.title && latest.draft.body === next.draft.body
+            && latest.draft.writtenFingerprint === next.draft.writtenFingerprint
         },
       })
       if (outcome.status === 'review_required') {
@@ -242,6 +245,23 @@ function ReportSheet({ open }: { open: OpenReport }) {
   if (phase.at === 'done') {
     const { outcome } = phase
     const back = () => setPhase({ at: 'editing' })
+    const saveToList = async () => {
+      if (savingToList || (outcome.status !== 'filed' && outcome.status !== 'existing') || !outcome.listingPending) return
+      setSavingToList(true)
+      setListSaveFailed(false)
+      try {
+        const list = await reports.list()
+        if (list.some(({ id }) => id === outcome.listingPending)) {
+          setPhase({ at: 'done', outcome: { ...outcome, listingPending: undefined } })
+        } else {
+          setListSaveFailed(true)
+        }
+      } catch {
+        setListSaveFailed(true)
+      } finally {
+        setSavingToList(false)
+      }
+    }
     return (
       <Sheet
         open={shown}
@@ -253,6 +273,9 @@ function ReportSheet({ open }: { open: OpenReport }) {
             {outcome.status === 'unconfirmed' && (
               <Button variant="ghost" onClick={() => { setRetryUnconfirmed(true); back() }}>Review another attempt</Button>
             )}
+            {(outcome.status === 'filed' || outcome.status === 'existing') && outcome.listingPending && (
+              <Button variant="ghost" busy={savingToList} onClick={() => void saveToList()}>Save to Your reports</Button>
+            )}
             {outcome.status === 'browser'
               ? <Button variant="primary" icon={<ExternalLink size={16} />} onClick={() => void openLink(outcome.url)}>Open on GitHub</Button>
               : <Button variant="primary" onClick={close}>Done</Button>}
@@ -260,6 +283,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
         }
       >
         <ReportOutcome outcome={outcome} />
+        {listSaveFailed && <Notice tone="info">Your reports is still unavailable. Try saving again in a moment.</Notice>}
       </Sheet>
     )
   }
@@ -324,11 +348,11 @@ function ReportSheet({ open }: { open: OpenReport }) {
             <textarea
               id={bodyId}
               className="m-input m-report__body"
-              value={body}
+              value={shownDetails}
               rows={person ? 6 : 9}
               disabled={busy}
               placeholder={person ? 'What you did, what you expected, and what happened instead.' : undefined}
-              onChange={(event) => { setBody(event.target.value); setNotice(undefined); setRetryUnconfirmed(false) }}
+              onChange={(event) => { setBody(event.target.value); setDetailsReviewed(false); setNotice(undefined); setRetryUnconfirmed(false) }}
             />
           </label>
           <label className="m-report__check">
@@ -409,6 +433,5 @@ function IssueLink({ number, url }: { number: number; url: string }) {
 }
 
 function listingText(outcome: Extract<FileOutcome, { status: 'filed' | 'existing' }>, listed: string): string {
-  if (outcome.listingUnconfirmed) return LISTING_UNCONFIRMED_TEXT
-  return outcome.unlisted ? UNLISTED_TEXT : listed
+  return outcome.listingPending ? LISTING_PENDING_TEXT : listed
 }

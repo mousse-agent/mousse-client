@@ -23,8 +23,8 @@ export interface FiledReport {
 
 /** What sending a report did. */
 export type FileOutcome =
-  /** `unlisted`: it went, but this phone couldn't add it to Your reports, so it can't be revoked from here. */
-  | { status: 'filed' | 'existing'; number: number; url: string; unlisted?: true; listingUnconfirmed?: true }
+  /** Delivery is confirmed even while Your reports still needs to reconcile the local entry. */
+  | { status: 'filed' | 'existing'; number: number; url: string; listingPending?: string }
   /** Too many reports for now; nothing was sent. `retryAt`: when one may go again (ms), when Plus said. */
   | { status: 'limited'; message: string; retryAt?: number }
   /** The phone was offline before attempting a request. The full draft fits in GitHub's prefilled page. */
@@ -51,6 +51,10 @@ export interface ReportTokenStorage {
   remove(id: string): Promise<void>
 }
 
+export interface ReportAttemptStorage extends ReportTokenStorage {
+  keys(): Promise<string[]>
+}
+
 export interface ReportsOptions {
   http: ReportsHttp
   /** The Plus this phone uses now. */
@@ -58,7 +62,7 @@ export interface ReportsOptions {
   list: ReportListStorage
   tokens: ReportTokenStorage
   /** Pending wire signatures by fingerprint, in secure storage apart from withdrawal keys. */
-  attempts: ReportTokenStorage
+  attempts: ReportAttemptStorage
   appVersion: string
   /** `android`, `ios` or `web`. */
   platform: string
@@ -77,7 +81,6 @@ export const UNREACHABLE_TEXT = 'Couldn’t reach Mousse. Check your internet co
 const OFFLINE_TEXT = 'The phone is offline. Try again when it is connected.'
 
 interface FileOptions {
-  details?: string
   retryUnconfirmed?: boolean
   approved?(): boolean
 }
@@ -85,11 +88,22 @@ interface FileOptions {
 interface WithdrawalKey {
   origin: string
   token: string
+  confirmation?: { fingerprint: string; entry: FiledReport }
+}
+
+interface ConfirmedFiling extends WithdrawalKey {
+  confirmation: { fingerprint: string; entry: FiledReport }
 }
 
 interface FilingAttempt {
   id: string
   signature: string
+}
+
+interface PreviousAttempt {
+  attempt: FilingAttempt
+  confirmed?: ConfirmedFiling
+  hasKey: boolean
 }
 
 function readAttempt(saved: string): FilingAttempt {
@@ -103,9 +117,14 @@ function readAttempt(saved: string): FilingAttempt {
 
 function readWithdrawalKey(saved: string): WithdrawalKey | undefined {
   try {
-    const key = JSON.parse(saved) as Partial<WithdrawalKey> | null
+    const key = JSON.parse(saved) as Partial<ConfirmedFiling> | null
     if (typeof key?.origin === 'string' && reportOrigin(key.origin) === key.origin && typeof key.token === 'string' && key.token) {
-      return { origin: key.origin, token: key.token }
+      const withdrawal = { origin: key.origin, token: key.token }
+      const confirmation = key.confirmation
+      if (typeof confirmation?.fingerprint === 'string' && /^[A-Za-z0-9_-]{43}$/.test(confirmation.fingerprint) && validFiled(confirmation.entry)) {
+        return { ...withdrawal, confirmation }
+      }
+      return withdrawal
     }
   } catch { /* An older record has no verified origin. Leave it as stored. */ }
   return undefined
@@ -129,7 +148,9 @@ export class Reports {
   private readonly now: () => number
   /** Refusals (403) of each filing's key this session: one refused again may be taken off the list. */
   private readonly refused = new Map<string, number>()
-  private readonly filing = new Map<string, Promise<FileOutcome>>()
+  private readonly filing = new Map<string, Promise<FileOutcome | undefined>>()
+  /** Keep the confirmed result if even writing its protected receipt needs to be retried. */
+  private readonly confirmations = new Map<string, ConfirmedFiling>()
   /** The storage call to clear a known outcome failed. This process still knows that the attempt ended. */
   private readonly settledAttempts = new Set<string>()
 
@@ -139,16 +160,29 @@ export class Reports {
 
   /** The reports filed from here, newest first. */
   async list(): Promise<FiledReport[]> {
+    const keys = new Set([...(await this.options.attempts.keys().catch((): string[] => [])), ...this.confirmations.keys()])
+    for (const key of keys) {
+      if (this.filing.has(key)) continue
+      await this.track(key, async () => {
+        const previous = await this.previousAttempt(key)
+        if (previous?.confirmed) return this.reconcile(previous.confirmed)
+        return undefined
+      }).catch(() => undefined)
+    }
     return [...(await this.read())].reverse()
   }
 
   /** Coalesce equivalent submissions and require a deliberate retry when the previous delivery is unknown. */
-  file(draft: ReportDraft, { details, ...options }: FileOptions = {}): Promise<FileOutcome> {
-    const content = isSignature(draft.signature) ? draft.signature : [draft.title, details ?? withoutSignature(draft)]
-    const key = fingerprint(utf8(JSON.stringify(content)))
+  file(draft: ReportDraft, options: FileOptions = {}): Promise<FileOutcome> {
+    const content = isSignature(draft.signature) ? draft.signature : [draft.title, withoutSignature(draft)]
+    const key = draft.writtenFingerprint ?? fingerprint(utf8(JSON.stringify(content)))
     const pending = this.filing.get(key)
-    if (pending) return pending
-    const filing = this.fileOnce(draft, key, options).finally(() => this.filing.delete(key))
+    if (pending) return pending.then((outcome) => outcome ?? this.file(draft, options))
+    return this.track(key, () => this.fileOnce(draft, key, options))
+  }
+
+  private track<T extends FileOutcome | undefined>(key: string, run: () => Promise<T>): Promise<T> {
+    const filing = run().finally(() => this.filing.delete(key))
     this.filing.set(key, filing)
     return filing
   }
@@ -162,7 +196,53 @@ export class Reports {
     }
   }
 
+  private async previousAttempt(key: string): Promise<PreviousAttempt | undefined> {
+    const local = this.confirmations.get(key)
+    if (local) return { attempt: local.confirmation.entry, confirmed: local, hasKey: true }
+    const saved = this.settledAttempts.has(key) ? null : await this.options.attempts.get(key)
+    if (saved === null) return
+    const attempt = readAttempt(saved)
+    const stored = await this.options.tokens.get(attempt.id)
+    const withdrawal = stored ? readWithdrawalKey(stored) : undefined
+    if (withdrawal?.confirmation) {
+      const { fingerprint, entry } = withdrawal.confirmation
+      if (fingerprint === key && entry.id === attempt.id && entry.signature === attempt.signature) {
+        return { attempt, confirmed: { ...withdrawal, confirmation: withdrawal.confirmation }, hasKey: true }
+      }
+    }
+    return { attempt, hasKey: stored !== null }
+  }
+
+  private async reconcile(receipt: ConfirmedFiling): Promise<FileOutcome> {
+    const { fingerprint: key, entry } = receipt.confirmation
+    const outcome = { status: entry.existing ? 'existing' as const : 'filed' as const, number: entry.number, url: reportIssueUrl(entry.number) }
+    try {
+      if (this.confirmations.has(key)) {
+        const saved = JSON.stringify(receipt)
+        await this.options.tokens.set(entry.id, saved)
+        if (await this.options.tokens.get(entry.id) !== saved) throw new Error('Couldn’t verify the report receipt')
+        this.confirmations.delete(key)
+      }
+      await this.update(async (list) => {
+        if (list.some((item) => item.id === entry.id)) return list
+        const saved = await this.options.attempts.get(key)
+        // A removal may have detached this receipt while waiting for the list lock.
+        if (!saved || readAttempt(saved).id !== entry.id) return list
+        const raw = await this.options.tokens.get(entry.id)
+        if (raw === null) throw new Error('Couldn’t read the report receipt')
+        const withdrawal = readWithdrawalKey(raw)
+        return withdrawal?.confirmation ? [...list, entry] : list
+      })
+    } catch {
+      return { ...outcome, listingPending: entry.id }
+    }
+    await this.clearAttempt(key)
+    return outcome
+  }
+
   private async fileOnce(draft: ReportDraft, key: string, { retryUnconfirmed, approved }: FileOptions): Promise<FileOutcome> {
+    const previous = await this.previousAttempt(key)
+    if (previous?.confirmed) return this.reconcile(previous.confirmed)
     // A read failure before dispatch means we cannot safely deduplicate or save the filing.
     const list = await this.read()
     // An error's signature finds the same problem: it goes once a day from here. A report the person wrote has a
@@ -172,14 +252,16 @@ export class Reports {
       const same = list.reverse().find((entry) => entry.signature === draft.signature && now - Date.parse(entry.filedAt) < SAME_PROBLEM_MS)
       if (same) return { status: same.existing ? 'existing' : 'filed', number: same.number, url: reportIssueUrl(same.number) }
     }
-    const saved = this.settledAttempts.has(key) ? null : await this.options.attempts.get(key)
-    const unresolved = saved === null ? undefined : readAttempt(saved)
+    const unresolved = previous?.attempt
     if (unresolved) {
       const recorded = list.find((entry) => entry.id === unresolved.id)
       if (recorded) {
         await this.clearAttempt(key)
         return { status: recorded.existing ? 'existing' : 'filed', number: recorded.number, url: reportIssueUrl(recorded.number) }
       }
+    }
+    if (previous?.hasKey) {
+      return { status: 'not_sent', message: 'This phone already has a withdrawal key for this report. It can’t recover the earlier result here.' }
     }
     if (unresolved && !retryUnconfirmed) return { status: 'unconfirmed' }
     if (approved && !approved()) return { status: 'review_required' }
@@ -225,25 +307,9 @@ export class Reports {
           filedAt: new Date(this.now()).toISOString(),
           ...(answer.status === 'existing' ? { existing: true } : {}),
         }
-        const outcome = { status: answer.status, number: answer.number, url: reportIssueUrl(answer.number) }
-        // Save the origin beside the credential before making the filing visible in the list.
-        try {
-          const withdrawal: WithdrawalKey = { origin, token: answer.revokeToken }
-          await this.options.tokens.set(entry.id, JSON.stringify(withdrawal))
-          await this.update((list) => [...list, entry])
-        } catch {
-          // A write can commit before rejecting. Keep the key unless the list proves the entry is absent.
-          const stored = await this.read().catch(() => undefined)
-          if (!stored) {
-            return { ...outcome, listingUnconfirmed: true }
-          }
-          await this.clearAttempt(key)
-          if (stored.some((item) => item.id === entry.id)) return outcome
-          await this.options.tokens.remove(entry.id).catch(() => undefined)
-          return { ...outcome, unlisted: true }
-        }
-        await this.clearAttempt(key)
-        return outcome
+        const receipt: ConfirmedFiling = { origin, token: answer.revokeToken, confirmation: { fingerprint: key, entry } }
+        this.confirmations.set(key, receipt)
+        return this.reconcile(receipt)
       }
       case 'limited':
         if (!unresolved) await this.clearAttempt(key)
@@ -320,11 +386,22 @@ export class Reports {
     return parsed
   }
 
-  private update(change: (list: FiledReport[]) => FiledReport[]): Promise<void> {
+  private update(change: (list: FiledReport[]) => FiledReport[] | Promise<FiledReport[]>): Promise<void> {
     const next = this.chain.then(async () => {
       const before = await this.read()
-      const list = change(before).slice(-KEEP)
+      const list = (await change(before)).slice(-KEEP)
       const text = JSON.stringify(list)
+      if (text === JSON.stringify(before)) return
+      const kept = new Set(list.map(({ id }) => id))
+      const removed = before.filter(({ id }) => !kept.has(id))
+      for (const { id } of removed) {
+        const raw = await this.options.tokens.get(id)
+        const withdrawal = raw ? readWithdrawalKey(raw) : undefined
+        if (!withdrawal?.confirmation) continue
+        // Keep the credential through the list write while preventing a leftover journal entry from restoring it.
+        const { origin, token } = withdrawal
+        await this.options.tokens.set(id, JSON.stringify({ origin, token }))
+      }
       let stored: FiledReport[] | undefined
       try {
         await this.options.list.write(text)
@@ -332,8 +409,6 @@ export class Reports {
         stored = await this.read().catch(() => undefined)
         if (!stored || JSON.stringify(stored) !== text) throw error
       }
-      const kept = new Set(list.map(({ id }) => id))
-      const removed = before.filter(({ id }) => !kept.has(id))
       if (!removed.length) return
       stored ??= await this.read().catch(() => undefined)
       if (!stored) return

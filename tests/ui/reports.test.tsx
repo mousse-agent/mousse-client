@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Reports, type ReportListStorage, type ReportTokenStorage } from '../../src/reports/filedReports'
+import { Reports, type ReportAttemptStorage, type ReportListStorage, type ReportTokenStorage } from '../../src/reports/filedReports'
 import { createFakeReportsServer, type FakeReportsOptions } from '../../src/ui/dev/fakePlus'
 import { reportError, resetReports } from '../../src/ui/reports/reportStore'
 import { ReportHost, ReportOutcome, retryText, STILL_READING_TEXT } from '../../src/ui/reports/ReportSheet'
@@ -29,16 +29,17 @@ function setup(options: FakeReportsOptions = {}, online = () => true, beforeAtte
     remove: async (id) => { tokens.delete(id) },
   }
   const pending = new Map<string, string>()
-  const attempts: ReportTokenStorage = {
+  const attempts: ReportAttemptStorage = {
     get: async (id) => pending.get(id) ?? null,
     set: async (id, signature) => {
       pending.set(id, signature)
       await beforeAttemptCompletes?.()
     },
     remove: async (id) => { pending.delete(id) },
+    keys: async () => [...pending.keys()],
   }
   const reports = new Reports({ http: server.http, plusUrl: () => 'https://api.mousse.work', list, tokens: tokenStorage, attempts, appVersion: '0.5.0', platform: 'android', online })
-  return { server, reports, tokens }
+  return { server, reports, tokens, list }
 }
 
 const logged: unknown[][] = []
@@ -182,21 +183,28 @@ describe('reporting a problem', () => {
     expect(server.requests).toHaveLength(1)
   })
 
-  it('requires a deliberate second attempt after closing and recreating an unconfirmed written report', async () => {
+  it('requires a deliberate second attempt when a recreated written report uses another diagnostics budget', async () => {
     const { reports, server } = setup({ file: 'unavailable' })
     renderApp({ signedIn: true, routes: SETTINGS, reports })
-    const fillAndFile = async () => {
+    const text = 'x'.repeat(REPORT_BODY_MAX) + 'The sample computer went offline.'
+    const fillAndFile = async (includeDiagnostics: boolean) => {
       const sheet = await openReportAProblem()
       fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Synthetic issue' } })
-      fireEvent.change(within(sheet).getByLabelText('Details'), { target: { value: 'The sample computer went offline.' } })
+      fireEvent.change(within(sheet).getByLabelText('Details'), { target: { value: text } })
+      if (includeDiagnostics) {
+        fireEvent.click(within(sheet).getByRole('checkbox', { name: /Include diagnostics/ }))
+        await waitFor(() => expect(within(sheet).getByLabelText('Diagnostics that will be added')).toHaveTextContent('Connection:'))
+      }
+      fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+      await within(sheet).findByText(/Details were shortened/)
       fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
       await within(sheet).findByText('Delivery unconfirmed')
       return sheet
     }
-    const first = await fillAndFile()
+    const first = await fillAndFile(true)
     fireEvent.click(within(first).getByRole('button', { name: 'Done' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Report a problem' })).toBeNull())
-    const reopened = await fillAndFile()
+    const reopened = await fillAndFile(false)
     expect(server.requests).toHaveLength(1)
     fireEvent.click(within(reopened).getByRole('button', { name: 'Review another attempt' }))
     expect(await within(reopened).findByText(/The earlier attempt may already be on GitHub/)).toBeInTheDocument()
@@ -647,9 +655,26 @@ describe('your reports', () => {
   }
 
   it('says so when a report went but couldn’t be added to Your reports', () => {
-    render(<ReportOutcome outcome={{ status: 'filed', number: 412, url: 'https://github.com/mousse-agent/mousse-client/issues/412', unlisted: true }} />)
+    render(<ReportOutcome outcome={{ status: 'filed', number: 412, url: 'https://github.com/mousse-agent/mousse-client/issues/412', listingPending: 'synthetic-filing' }} />)
     expect(screen.getByRole('status')).toHaveTextContent('Reported · #412')
-    expect(screen.getByRole('status')).toHaveTextContent('It couldn’t be added to Your reports on this phone, so it can’t be revoked from here.')
+    expect(screen.getByRole('status')).toHaveTextContent('The report was confirmed. Save it to Your reports so you can revoke it from this phone.')
+  })
+
+  it('lets the person finish saving a confirmed report without sending it again', async () => {
+    const { reports, server, list } = setup()
+    const write = list.write
+    list.write = async () => { throw new Error('Synthetic preferences failure') }
+    renderApp({ signedIn: true, routes: SETTINGS, reports })
+    const sheet = await openReportAProblem()
+    fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Synthetic problem' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    const save = await within(sheet).findByRole('button', { name: 'Save to Your reports' })
+    expect(within(sheet).getByRole('status')).toHaveTextContent('Reported · #412')
+    list.write = write
+    fireEvent.click(save)
+    expect(await within(sheet).findByText(/You can find or revoke it in Settings/)).toBeInTheDocument()
+    expect(server.requests).toHaveLength(1)
+    expect(await reports.list()).toMatchObject([{ number: 412 }])
   })
 
   it('says what Revoke does to the issue, and that it stays open while this phone’s own +1 is there', () => {

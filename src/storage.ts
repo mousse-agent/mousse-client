@@ -78,7 +78,8 @@ async function secureRemove(key: string): Promise<void> {
  */
 const FILED_REPORTS = 'mousse.reports.filed.v1'
 const reportTokenKey = (id: string) => `mousse.reports.token.${id}`
-const reportAttemptKey = (id: string) => `mousse.reports.attempt.${id}`
+const REPORT_ATTEMPTS = 'mousse.reports.attempt.'
+const reportAttemptKey = (id: string) => REPORT_ATTEMPTS + id
 
 export const filedReportStorage = {
   async read(): Promise<string | null> {
@@ -102,4 +103,11 @@ export const reportAttemptStorage = {
   get: (id: string): Promise<string | null> => secureGet(reportAttemptKey(id)),
   set: (id: string, attempt: string): Promise<void> => secureSet(reportAttemptKey(id), attempt),
   remove: (id: string): Promise<void> => secureRemove(reportAttemptKey(id)),
+  async keys(): Promise<string[]> {
+    const keys = await SecureStorage.keys().catch(async (error: unknown) => {
+      if (Capacitor.isNativePlatform()) throw error
+      return (await Preferences.keys()).keys
+    })
+    return keys.filter((key) => key.startsWith(REPORT_ATTEMPTS)).map((key) => key.slice(REPORT_ATTEMPTS.length))
+  },
 }
