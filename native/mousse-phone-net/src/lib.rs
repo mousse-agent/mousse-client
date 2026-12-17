@@ -956,7 +956,10 @@ impl PhoneNetEngine {
         let dialler = client.clone();
         let access: session::AccountAccess = Arc::new(move |computer| {
             let client = dialler.clone();
-            Box::pin(async move { account_access(&client, computer).await })
+            Box::pin(async move {
+                let access = account_access(&client, computer).await?;
+                Ok(Arc::new(access) as Arc<dyn session::AccountReach>)
+            })
         });
         sessions.add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
         // A sign-out or another Plus URL while this ran cleared the account

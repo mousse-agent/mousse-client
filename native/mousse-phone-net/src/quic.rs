@@ -693,7 +693,7 @@ mod tests {
 /// "relayed" connection (accepted as a relay leg) to a paired computer, and the
 /// host's own puncher. Loopback stands in for the LAN on both sides.
 #[cfg(all(test, feature = "quic"))]
-mod loopback_tests {
+pub(crate) mod loopback_tests {
     use super::*;
     use mousse_net_core::{
         grants::OwnerRef,
@@ -718,7 +718,7 @@ mod loopback_tests {
 
     const WAIT: Duration = Duration::from_secs(8);
 
-    async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
+    pub(crate) async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
         tokio::time::timeout(WAIT, fut)
             .await
             .unwrap_or_else(|_| panic!("timed out: {what}"))
@@ -728,7 +728,7 @@ mod loopback_tests {
         Arc::new(SoftwareKey::generate(&mut os_rng()))
     }
 
-    fn loopback_view() -> ViewFn {
+    pub(crate) fn loopback_view() -> ViewFn {
         Arc::new(|ports: mousse_net_io::punch::Ports| {
             (
                 ports
@@ -788,22 +788,22 @@ mod loopback_tests {
         });
     }
 
-    struct Computer {
-        host: Host,
-        puncher: Arc<Puncher>,
-        relay: SocketAddr,
-        caller: Arc<Caller>,
-        relayed: Connection,
+    pub(crate) struct Computer {
+        pub(crate) host: Host,
+        pub(crate) puncher: Arc<Puncher>,
+        pub(crate) relay: SocketAddr,
+        pub(crate) caller: Arc<Caller>,
+        pub(crate) relayed: Connection,
     }
 
     impl Computer {
-        fn pin(&self) -> PublicKey {
+        pub(crate) fn pin(&self) -> PublicKey {
             self.host.identity()
         }
     }
 
     /// A paired computer with direct QUIC on, and a live relayed connection to it.
-    async fn computer() -> Computer {
+    pub(crate) async fn computer() -> Computer {
         let clock = Arc::new(ManualClock::new());
         let config = HostConfig {
             name: "studio".into(),

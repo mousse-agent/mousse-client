@@ -4,7 +4,8 @@ use mousse_net_core::{
     mux::PriorityClass,
     pairing::Ticket,
     relay::{
-        msg::{Class, RELAY_MESSAGE_MAX},
+        close,
+        msg::{Class, RefuseReason, RELAY_MESSAGE_MAX},
         proof::{invitation_tag, RelayClientKey},
     },
     relay_endpoint::{
@@ -20,6 +21,7 @@ use mousse_net_io::{
     store::{hex, write_atomic},
     Caller, Connection, NetError, StreamReader,
 };
+use mousse_plus_client::account_client::{ComputerAccess, DialError};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -338,6 +340,95 @@ impl RelayState {
             }
             writer.reset(ErrorCode::ProtocolError);
         }
+    }
+}
+
+/// Dial an account computer through the relay routes its account gives, with the
+/// per-pair caller key, as `ComputerAccess::dial` does, one route at a time
+/// starting at route `attempt`. With `observe` (direct QUIC on) each call leg offers
+/// relay version 2, and the connection comes with the leg's observe token, so the
+/// session can move to a punched path as a paired computer's does. Nothing is
+/// dialled once the access no longer holds, and a connection made as it stopped
+/// holding is closed.
+pub(crate) async fn dial_account(
+    access: &ComputerAccess,
+    caller: &Caller,
+    within: Duration,
+    observe: bool,
+    attempt: usize,
+) -> Result<(Connection, Option<ObserveToken>), DialError> {
+    access.usable()?;
+    let pin = access.pin();
+    let key = access.caller_key();
+    let tries = access.routes().into_iter().map(|route| async move {
+        access.usable()?;
+        let mut pipe = dial_relay(
+            caller.addr_policy(),
+            &route,
+            Some(key),
+            None,
+            observe,
+            attempt,
+        )
+        .await
+        .map_err(|error| account_dial_error(&error))?;
+        let token = pipe.take_observe_token();
+        // No timeout of its own: the computer's join-proof wait (up to 10 s) comes
+        // before a "waiting for Allow".
+        let connection = caller
+            .dial(pipe, pin)
+            .await
+            .map_err(|error| DialError::from_net(&error))?;
+        Ok((connection, token))
+    });
+    let (connection, token) = match tokio::time::timeout(
+        within,
+        in_turn(tries.collect(), attempt, computer_answer),
+    )
+    .await
+    {
+        Ok(Some(dialed)) => dialed?,
+        Ok(None) => return Err(DialError::Unreachable("no relay route".into())),
+        Err(_) => return Err(DialError::Timeout),
+    };
+    if let Err(error) = access.usable() {
+        connection.close(ErrorCode::GrantRevoked);
+        return Err(error);
+    }
+    Ok((connection, token))
+}
+
+/// The computer's own answer, the same on every route: no other route is tried.
+fn computer_answer(error: &DialError) -> bool {
+    matches!(
+        error,
+        DialError::AwaitingApproval
+            | DialError::NotAuthorized
+            | DialError::Cancelled
+            | DialError::Refused(_)
+            | DialError::UpdateNeeded
+    )
+}
+
+/// What a failed relay dial of an account computer says, as `ComputerAccess::dial`
+/// words it.
+pub(crate) fn account_dial_error(error: &NetError) -> DialError {
+    let NetError::Relay(relay) = error else {
+        return DialError::from_net(error);
+    };
+    match relay {
+        RelayError::Unreachable => DialError::RelayRefused,
+        RelayError::Refused(RefuseReason::Limit) => DialError::RelayLimit,
+        RelayError::Refused(_) => DialError::RelayRefused,
+        RelayError::Closed(Some(close::REMOVED)) => DialError::RelayRemoved,
+        RelayError::Closed(Some(close::LIMIT)) => DialError::RelayLimit,
+        RelayError::Closed(_) | RelayError::Io(_) | RelayError::Timeout => {
+            DialError::Unreachable(relay.word().into())
+        }
+        RelayError::WrongRelay
+        | RelayError::Tls(_)
+        | RelayError::Upgrade(_)
+        | RelayError::Protocol(_) => DialError::Failed(relay.word().into()),
     }
 }
 
@@ -780,5 +871,47 @@ mod in_turn_tests {
         }
         // One dial per attempt: a hanging dial is never doubled up.
         assert_eq!(dials.load(Ordering::SeqCst), 3);
+    }
+}
+
+#[cfg(test)]
+mod account_dial_tests {
+    use super::*;
+
+    /// A relay dial of an account computer that failed reads as the account
+    /// client's own dial words it, so waiting, refusal and offline stay as they were.
+    #[test]
+    fn a_failed_account_relay_dial_reads_as_the_account_client_says() {
+        let relay = |error| account_dial_error(&NetError::Relay(error));
+        assert_eq!(relay(RelayError::Unreachable), DialError::RelayRefused);
+        assert_eq!(
+            relay(RelayError::Refused(RefuseReason::Limit)),
+            DialError::RelayLimit
+        );
+        assert_eq!(
+            relay(RelayError::Closed(Some(close::REMOVED))),
+            DialError::RelayRemoved
+        );
+        assert_eq!(
+            relay(RelayError::Closed(Some(close::LIMIT))),
+            DialError::RelayLimit
+        );
+        assert!(matches!(
+            relay(RelayError::Timeout),
+            DialError::Unreachable(_)
+        ));
+        assert!(matches!(
+            relay(RelayError::WrongRelay),
+            DialError::Failed(_)
+        ));
+        assert_eq!(
+            account_dial_error(&NetError::Timeout("peer TLS")),
+            DialError::Timeout
+        );
+        // Only the computer's own answer stops trying the other relays.
+        assert!(computer_answer(&DialError::AwaitingApproval));
+        assert!(computer_answer(&DialError::NotAuthorized));
+        assert!(!computer_answer(&DialError::RelayRefused));
+        assert!(!computer_answer(&DialError::Timeout));
     }
 }
