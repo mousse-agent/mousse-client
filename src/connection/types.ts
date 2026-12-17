@@ -297,6 +297,12 @@ export interface TurnEnd {
   tools?: string[]
 }
 
+/**
+ * A step of a turn's setup that can take a while, before the agent starts (the desktop's TurnSetupStep): checking the
+ * thread's worktree, making it, making it again from its snapshot, or recording its files before the turn.
+ */
+export type TurnSetupStep = 'check' | 'worktree' | 'restore' | 'snapshot'
+
 /** The desktop's turn phase (shared/types.ts TurnPhase). */
 export type TurnPhase =
   | 'idle'
@@ -390,6 +396,11 @@ export interface ThreadDisplayState {
   turnError?: string
   /** The running turn's run, as the computer names it (`turn.state`'s `turnId`), while one runs. */
   runId?: string
+  /**
+   * What the computer does before the turn's agent starts, once that has taken a moment (`turn.state`'s step
+   * `preparing`, with phase `queued`), such as making a new thread's worktree.
+   */
+  setup?: TurnSetupStep
   questions: PendingQuestions[]
   /** The computer could not reach its model provider. */
   connectionFailed?: string
@@ -620,7 +631,8 @@ export interface ComputerSession {
   projectIcon?(projectId: string): Promise<string | null>
   listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]>
   /** `baseBranch`: the branch a new worktree starts from; none means the project folder's own branch. */
-  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary>
+  /** `clientRequestId`: the call's idempotency key, the same on every attempt, so a call tried again makes one thread. */
+  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary>
   /**
    * A Git project's local branches and the one its folder is on (`git.branches`), as the desktop's new-thread branch
    * picker lists them: remote and Mousse's own `mousse/` branches left out. Null when the project has no Git, or

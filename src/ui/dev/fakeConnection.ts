@@ -10,6 +10,7 @@ import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } fro
 import type {
   ChatItem,
   ComposerOptions,
+  TurnSetupStep,
   Computer,
   ComputerLists,
   ComputerSession,
@@ -76,6 +77,11 @@ export interface FakeConnectionOptions {
    * 30 seconds, as from a computer too busy to answer.
    */
   lostBotAnswers?: boolean
+  /**
+   * How long the computer takes to set up a new thread's first turn (making its worktree) before the message shows
+   * and the reply starts, in ms (default 0), as a real computer does on a large project.
+   */
+  startMs?: number
   /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
   /** The Plus account's computers (`fakeAccounts.ts`). */
@@ -86,6 +92,9 @@ export interface FakeConnectionOptions {
 let BASE_TIME = Date.now()
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/** As the computer: a setup step shows once it has taken this long (OrchestratorService `SETUP_STEP_SHOWN_MS`). */
+const SETUP_STEP_SHOWN_MS = 1_000
 
 function initialComputers(): Computer[] {
   return [
@@ -422,7 +431,7 @@ export class FakeSession implements ComputerSession {
     return this.branches
   }
 
-  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary> {
+  async createThread({ clientRequestId: _key, ...input }: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary> {
     await sleep(this.opts.latencyMs)
     this.created.push({ ...input })
     const thread: ThreadSummary = {
@@ -433,6 +442,7 @@ export class FakeSession implements ComputerSession {
     }
     this.threads.unshift(thread)
     this.items.set(thread.id, [])
+    if (this.opts.startMs > 0) this.unset.add(thread.id)
     if (!input.title?.trim() || /^new (thread|chat)$/i.test(input.title.trim())) this.unstarted.add(thread.id)
     this.emitLists()
     return { ...thread }
@@ -480,12 +490,37 @@ export class FakeSession implements ComputerSession {
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
+    const runId = `run-${this.nextId++}`
+    // Like the computer, a new thread's first turn is set up first (its worktree made): the message is taken at once,
+    // and shows, with the reply, only once that is done. Its step shows after a moment.
+    if (this.unset.delete(threadId)) {
+      const entry: { runId: string; setup?: TurnSetupStep } = { runId }
+      this.settingUp.set(threadId, entry)
+      options?.accepted?.({ runId })
+      this.emit(threadId)
+      this.emitLists()
+      setTimeout(() => {
+        if (this.settingUp.get(threadId) !== entry) return
+        entry.setup = 'worktree'
+        this.emit(threadId)
+      }, Math.min(SETUP_STEP_SHOWN_MS, this.opts.startMs))
+      setTimeout(() => {
+        if (this.settingUp.get(threadId) !== entry) return
+        this.settingUp.delete(threadId)
+        this.beginTurn(threadId, text, options, runId)
+      }, this.opts.startMs)
+      return
+    }
+    this.beginTurn(threadId, text, options, runId)
+  }
+
+  /** The computer's turn for a message it took: the message shows, then the reply streams. */
+  private beginTurn(threadId: string, text: string, options: SendOptions | undefined, runId: string): void {
     const now = Date.now()
     const list = this.itemsFor(threadId)
     // As the computer keeps it: pictures beside the text, and other files named in the attached-files line.
     const files = (options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))
     const images = (options?.images ?? []).map(({ name, mimeType, data }) => ({ name, mimeType, data }))
-    const runId = `run-${this.nextId++}`
     list.push({ id: `u${this.nextId++}`, role: 'user', text, turnId: runId, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), createdAt: now, status: 'done' })
     list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })
     const assistantId = `a${this.nextId++}`
@@ -702,6 +737,8 @@ export class FakeSession implements ComputerSession {
   }
 
   private displayFor(threadId: string): ThreadDisplayState {
+    const setting = this.settingUp.get(threadId)
+    if (setting) return { questions: [], phase: 'queued', runId: setting.runId, ...(setting.setup ? { setup: setting.setup } : {}) }
     const older = threadId === LONG_THREAD_ID ? this.longThreadOlder : 0
     const runId = this.isActive(threadId) ? this.runIds.get(threadId) : undefined
     const run = runId ? { runId } : {}
@@ -728,6 +765,10 @@ export class FakeSession implements ComputerSession {
 
   /** The run of each thread's running reply, as the computer names it. */
   private readonly runIds = new Map<string, string>()
+  /** Threads made here whose first turn the computer still has to set up (`startMs`). */
+  private readonly unset = new Set<string>()
+  /** Threads whose turn the computer is setting up now, with the step it shows once that takes a moment. */
+  private readonly settingUp = new Map<string, { runId: string; setup?: TurnSetupStep }>()
 
   /** For tests: the running reply ends and another starts at once (a queued message, say), without the phone's part. */
   switchRun(threadId: string): void {
@@ -750,7 +791,7 @@ export class FakeSession implements ComputerSession {
   }
 
   private isActive(threadId: string): boolean {
-    if (this.streams.has(threadId)) return true
+    if (this.streams.has(threadId) || this.settingUp.has(threadId)) return true
     const list = this.items.get(threadId)
     if (list) return list.some((item) => item.status === 'streaming')
     return this.threads.find((thread) => thread.id === threadId)?.active === true
@@ -855,6 +896,7 @@ export class FakeMousseConnection implements MousseConnection {
       latencyMs: options.latencyMs ?? 250,
       sendMs: options.sendMs ?? options.latencyMs ?? 250,
       uploadMs: options.uploadMs ?? 0,
+      startMs: options.startMs ?? 0,
       usageDemo: options.usageDemo ?? false,
       lostBotAnswers: options.lostBotAnswers ?? false
     }

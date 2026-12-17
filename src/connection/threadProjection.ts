@@ -5,11 +5,18 @@
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
 import type { StreamRecord } from '../net/session'
-import type { ChatItem, PendingQuestions, RunPause, ThreadDisplayState, TurnPhase } from './types'
+import type { ChatItem, PendingQuestions, RunPause, ThreadDisplayState, TurnPhase, TurnSetupStep } from './types'
 import { foldItems, pendingQuestionsOf, toChatItem } from './timelineItems'
 
 const KNOWN_PHASES = new Set<TurnPhase>(['idle', 'queued', 'thinking', 'streaming', 'tool_running', 'awaiting_input', 'finalizing', 'completed', 'stopped', 'failed', 'paused'])
 const ACTIVE_PHASES = new Set<TurnPhase>(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
+const SETUP_STEPS = new Set<TurnSetupStep>(['check', 'worktree', 'restore', 'snapshot'])
+
+/** The setup step a turn state shows: step `preparing`, only while the turn is `queued` (not started yet). */
+function setupStepOf(turn: Record<string, unknown>): TurnSetupStep | undefined {
+  const what = turn.phase === 'queued' && isObject(turn.step) && turn.step.kind === 'preparing' ? turn.step.what : undefined
+  return typeof what === 'string' && SETUP_STEPS.has(what as TurnSetupStep) ? (what as TurnSetupStep) : undefined
+}
 const CHUNK_BYTES = 32 * 1024
 const SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024
 
@@ -124,6 +131,8 @@ export class ThreadProjection {
   turnError?: string
   /** The running turn's run (`turn.state`'s `turnId`), while one runs. */
   runId?: string
+  /** The turn's setup step shown now (`turn.state`'s step `preparing`): only from the live stream, never saved. */
+  setup?: TurnSetupStep
   /**
    * The computer names the run in a snapshot's `activeTurn.runId`, so its device link's Stop takes that run (`runId`):
    * a Stop then ends the run the phone saw, never one started since. An older computer never says so.
@@ -263,6 +272,7 @@ export class ThreadProjection {
       ...(this.turnStartedAt !== undefined ? { turnStartedAt: this.turnStartedAt } : {}),
       ...(this.turnError ? { turnError: this.turnError } : {}),
       ...(this.runId ? { runId: this.runId } : {}),
+      ...(this.setup ? { setup: this.setup } : {}),
       questions: this.questions,
       ...(this.connectionFailed ? { connectionFailed: this.connectionFailed } : {}),
       ...(this.pause ? { pause: this.pause } : {}),
@@ -403,6 +413,7 @@ export class ThreadProjection {
     if (named) this.stopNamesRun = true
     const turnId = isObject(value.turnState) ? value.turnState.turnId : undefined
     this.runId = this.active ? named ?? (typeof turnId === 'string' && turnId ? turnId : undefined) : undefined
+    this.setup = isObject(value.turnState) ? setupStepOf(value.turnState) : undefined
     return true
   }
 
@@ -438,12 +449,14 @@ export class ThreadProjection {
       }
       case 'turn.started':
         this.active = true
+        this.setup = undefined
         this.pause = undefined
         this.connectionFailed = undefined
         this.turnError = undefined
         return true
       case 'turn.completed':
         this.active = false
+        this.setup = undefined
         this.pause = undefined
         this.phase = 'completed'
         this.runId = undefined
@@ -451,6 +464,7 @@ export class ThreadProjection {
       case 'turn.interrupted':
       case 'turn.aborted':
         this.active = false
+        this.setup = undefined
         this.pause = undefined
         this.phase = 'stopped'
         this.runId = undefined
@@ -466,6 +480,8 @@ export class ThreadProjection {
         this.pause = phase === 'paused' ? runPauseOf(data.pause) : undefined
         // The run a Steer may join: the computer names the running turn by its run.
         this.runId = this.active && typeof data.turnId === 'string' && data.turnId ? data.turnId : undefined
+        // A turn still being set up says what it does once that takes a moment; any later state ends it.
+        this.setup = setupStepOf(data)
         return true
       }
       case 'connection.failed': {

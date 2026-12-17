@@ -284,6 +284,24 @@ describe('timeline items', () => {
 })
 
 describe('thread display state', () => {
+  it('says what a turn not started yet is set up with, as the computer reports it, until the turn starts', () => {
+    const projection = new ThreadProjection('t1')
+    projection.apply(snapshot('t1', { messages: [], activeTurn: { active: true }, turnState: { phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'check' } } }))
+    expect(projection.state().setup).toBe('check')
+    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'queued', turnId: 'run-1', opensTurn: true })])
+    expect(projection.state().setup).toBeUndefined()
+    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'worktree' } })])
+    expect(projection.state()).toMatchObject({ phase: 'queued', setup: 'worktree', runId: 'run-1' })
+    // An unknown step, or one on a turn that started, shows nothing of its own.
+    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'teleport' } })])
+    expect(projection.state().setup).toBeUndefined()
+    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'snapshot' } })])
+    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'thinking', turnId: 'run-1', step: { kind: 'starting' } })])
+    expect(projection.state().setup).toBeUndefined()
+    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'thinking', turnId: 'run-1', step: { kind: 'preparing', what: 'worktree' } })])
+    expect(projection.state().setup).toBeUndefined()
+  })
+
   it('reads pending questions, turn phases and provider failures', () => {
     const projection = new ThreadProjection('t1')
     const pending = [{ requestId: 'q1', threadId: 't1', questions: [{ id: 'approval', prompt: 'Run it?', options: [{ id: 'approve', label: 'Approve' }] }] }]

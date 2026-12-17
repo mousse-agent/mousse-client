@@ -25,6 +25,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The Browser screen keeps the page still while you tap and type, types each letter once, and shows icons, not words.
 - After signing in to create a Group, check its status from Home if the reply was interrupted.
 - On supported phones, open Groups from the welcome screen and use your own server without signing in.
+- A new thread opens at once with your message, and says Starting… or Creating worktree… while it gets ready.
 - On supported phones, create a Group from the Bots tab even without a paired computer.
 - On phones with Groups support, expand a Group in Chats to see channels and choose who can read them.
 - Restart on a full-screen applet runs it again instead of stopping it with an error.

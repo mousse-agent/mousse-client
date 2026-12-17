@@ -14,6 +14,8 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &lostBotAnswers  (the computer keeps each message to a bot, but the answer to its send never comes back)
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
+ *   &startMs=8000  (a new thread's first turn takes that long to set up on the computer, as making a worktree does)
+ *   &latencyMs=600  (each call to the computer takes that long; 250 by default)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
  *   ?plus  (the first screen signs in with a fake Mousse Plus; see fakePlus.ts for its other switches)
  *   ?signedIn&plusLinked&screen=settings  (Settings with the Mousse Plus account card)

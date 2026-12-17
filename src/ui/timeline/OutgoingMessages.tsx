@@ -1,5 +1,5 @@
-// A thread's messages with pictures, videos or files that this phone is sending (`outgoingMessages.ts`), among the
-// thread's rows where their copies will be, so the reply starts under them: the person's bubble with the real
+// A thread's messages with pictures, videos or files that this phone is sending, and a new thread's first message
+// (`outgoingMessages.ts`), among the thread's rows where their copies will be, so the reply starts under them: the person's bubble with the real
 // thumbnails in the tiles the sent message has (SentFiles.tsx), so nothing moves when the computer's copy takes its
 // place, and the upload's mark on each tile. One that was not sent stays with why, Retry and Delete, and never goes back
 // into the composer over what the person is writing.
@@ -11,6 +11,7 @@ import type { ChatItem } from '../../connection/types'
 import { removeOutgoing, unshownOutgoing, useOutgoingMessages, type OutgoingMessage } from '../lib/outgoingMessages'
 import type { RowOnTheWay } from '../lib/sendsOnTheWay'
 import { formatTimestamp } from './format'
+import { PersonMarkdown } from './PersonText'
 import './sentFiles.css'
 
 /** The words an image-only message carries for the agent: never shown as the person's. */
@@ -24,22 +25,35 @@ function phaseOf(message: OutgoingMessage): UploadPhase {
   return { kind: 'sending', ...(message.percent !== undefined ? { percent: message.percent } : {}) }
 }
 
-function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage }) {
+const personTail = (text: string) => <PersonMarkdown text={text} />
+
+export function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage }) {
   const text = message.text.trim() === IMAGE_ONLY ? '' : message.text.trim()
   const phase = phaseOf(message)
   const failed = message.state === 'failed'
+  const attached = message.tiles.length > 0
   return (
     <div className="m-tl-user m-tl-outgoing" data-testid="outgoing-message" data-state={message.state} aria-busy={!failed || undefined}>
-      <div className="m-tl-user__bubble m-tl-user__bubble--attached">
-        <div className="m-tile-row m-tl-user__tiles" role="region" aria-label={message.tiles.length === 1 ? 'Attachment' : 'Attachments'}>
-          {message.tiles.map((tile, index) => (
-            <span key={index} className="m-tl-tile-slot">
-              <AttachmentTile kind={tile.kind} name={tile.name} src={tile.src} durationMs={tile.durationMs} size={tile.size} />
-              <UploadMark phase={phase} name={tile.name} />
-            </span>
-          ))}
-        </div>
-        {text && <div className="m-tl-user__text"><FoldedText text={text} shape={PERSON_FOLD} renderTail={plainTail}>{text}</FoldedText></div>}
+      <div className={`m-tl-user__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}>
+        {attached && (
+          <div className="m-tile-row m-tl-user__tiles" role="region" aria-label={message.tiles.length === 1 ? 'Attachment' : 'Attachments'}>
+            {message.tiles.map((tile, index) => (
+              <span key={index} className="m-tl-tile-slot">
+                <AttachmentTile kind={tile.kind} name={tile.name} src={tile.src} durationMs={tile.durationMs} size={tile.size} />
+                <UploadMark phase={phase} name={tile.name} />
+              </span>
+            ))}
+          </div>
+        )}
+        {/* Words alone (a new thread's first message) are drawn as the computer's copy will be, so nothing changes when
+            it takes their place. */}
+        {text && (
+          <div className="m-tl-user__text">
+            {attached
+              ? <FoldedText text={text} shape={PERSON_FOLD} renderTail={plainTail}>{text}</FoldedText>
+              : <FoldedText text={text} shape={PERSON_FOLD} renderTail={personTail}><PersonMarkdown text={text} /></FoldedText>}
+          </div>
+        )}
       </div>
       <div className="m-tl-toolbar m-tl-toolbar--user m-tl-outgoing__status" role={failed ? 'status' : undefined}>
         {failed ? (
@@ -49,7 +63,8 @@ function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage 
             <button type="button" onClick={() => removeOutgoing(scope, message.id)}>Delete</button>
           </>
         ) : (
-          // The ring on the tiles is the only sign it is sending: the row shows the time, as the sent message's does.
+          // The ring on the tiles (or the live line under a new thread's first message) is the only sign it is sending:
+          // the row shows the time, as the sent message's does.
           <time className="m-tl-toolbar__time" dateTime={new Date(message.createdAt).toISOString()}>{formatTimestamp(message.createdAt)}</time>
         )}
       </div>
