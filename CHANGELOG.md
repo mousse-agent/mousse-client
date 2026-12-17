@@ -27,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On supported phones, open Groups from the welcome screen and use your own server without signing in.
 - On supported phones, create a Group from the Bots tab even without a paired computer.
 - On phones with Groups support, expand a Group in Chats to see channels and choose who can read them.
+- Restart on a full-screen applet runs it again instead of stopping it with an error.
 - Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
 - Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.
 - Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.

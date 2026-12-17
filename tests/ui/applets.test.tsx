@@ -102,6 +102,20 @@ describe('in-response applets', () => {
     expect(card.querySelector('iframe')!.getAttribute('srcdoc')).toContain('"income":"7000"')
   })
 
+  it('runs again on Restart, without taking its first page load for the applet leaving its page', () => {
+    render(<Timeline items={[reply('a9')]} display={idle} active={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Budget' }))
+    const view = screen.getByRole('dialog', { name: 'Budget' })
+    fireEvent.load(view.querySelector('iframe')!)
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    fireEvent.load(view.querySelector('iframe')!)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(view.querySelector('iframe')).not.toBeNull()
+    // A second load of the same page is still the applet leaving it.
+    fireEvent.load(view.querySelector('iframe')!)
+    expect(screen.getByRole('alert')).toHaveTextContent('tried to open another page')
+  })
+
   it('sits inline without a card and opens large from its name, running it', () => {
     render(<Timeline items={[reply('a5')]} display={idle} active={false} />)
     const card = screen.getByRole('region', { name: 'Applet: Budget' })
