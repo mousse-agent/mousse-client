@@ -18,7 +18,7 @@ import { Timeline } from '../../src/ui/timeline/Timeline'
 import type { ChatItem, Computer, MousseConnection } from '../../src/connection/types'
 import { installMatchMedia, renderApp } from './helpers'
 
-function setup(options: FakeReportsOptions = {}, online = () => true) {
+function setup(options: FakeReportsOptions = {}, online = () => true, beforeAttemptCompletes?: () => Promise<void>) {
   const server = createFakeReportsServer(options)
   let text: string | null = null
   const tokens = new Map<string, string>()
@@ -28,7 +28,16 @@ function setup(options: FakeReportsOptions = {}, online = () => true) {
     set: async (id, token) => { tokens.set(id, token) },
     remove: async (id) => { tokens.delete(id) },
   }
-  const reports = new Reports({ http: server.http, plusUrl: () => 'https://api.mousse.work', list, tokens: tokenStorage, appVersion: '0.5.0', platform: 'android', online })
+  const pending = new Map<string, string>()
+  const attempts: ReportTokenStorage = {
+    get: async (id) => pending.get(id) ?? null,
+    set: async (id, signature) => {
+      pending.set(id, signature)
+      await beforeAttemptCompletes?.()
+    },
+    remove: async (id) => { pending.delete(id) },
+  }
+  const reports = new Reports({ http: server.http, plusUrl: () => 'https://api.mousse.work', list, tokens: tokenStorage, attempts, appVersion: '0.5.0', platform: 'android', online })
   return { server, reports, tokens }
 }
 
@@ -171,6 +180,31 @@ describe('reporting a problem', () => {
     expect(await screen.findByText('Delivery unconfirmed')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Open on GitHub' })).toBeNull()
     expect(server.requests).toHaveLength(1)
+  })
+
+  it('requires a deliberate second attempt after closing and recreating an unconfirmed written report', async () => {
+    const { reports, server } = setup({ file: 'unavailable' })
+    renderApp({ signedIn: true, routes: SETTINGS, reports })
+    const fillAndFile = async () => {
+      const sheet = await openReportAProblem()
+      fireEvent.change(await within(sheet).findByLabelText('Title'), { target: { value: 'Synthetic issue' } })
+      fireEvent.change(within(sheet).getByLabelText('Details'), { target: { value: 'The sample computer went offline.' } })
+      fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+      await within(sheet).findByText('Delivery unconfirmed')
+      return sheet
+    }
+    const first = await fillAndFile()
+    fireEvent.click(within(first).getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Report a problem' })).toBeNull())
+    const reopened = await fillAndFile()
+    expect(server.requests).toHaveLength(1)
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Review another attempt' }))
+    expect(await within(reopened).findByText(/The earlier attempt may already be on GitHub/)).toBeInTheDocument()
+    expect(server.requests).toHaveLength(1)
+    server.set({ file: 'filed' })
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Send another attempt' }))
+    await within(reopened).findByText(/Reported ·/)
+    expect(server.requests).toHaveLength(2)
   })
 })
 
@@ -337,7 +371,7 @@ describe('when File waits for the context', () => {
   beforeEach(() => { Object.assign(REPORT_TIMING, { contextMs: 40, fileWaitMs: 300 }) })
   afterEach(() => { Object.assign(REPORT_TIMING, timing) })
 
-  type Speed = { reaches: () => Promise<unknown>; connectionInfo: (id: string) => Promise<unknown> }
+  type Speed = { reaches: (id: string) => Promise<unknown>; connectionInfo: (id: string) => Promise<unknown> }
   const speed = (connection: unknown) => (connection as { speedDemo: Speed }).speedDemo
 
   /** The fake connection's computers answer their saved ways in only when `land` is called. */
@@ -419,16 +453,19 @@ describe('when File waits for the context', () => {
     expect(server.requests[0].body.body).not.toContain('Diagnostics')
   })
 
-  it('redacts an edited preview of a path-like title when the matching thread arrives late', async () => {
+  it('redacts an edited preview of a path-like title with mixed address redactions when the thread arrives late', async () => {
     const { server, reports } = setup()
     const connection = createFakeConnection({ signedIn: true })
-    const privateTitle = 'Build /Users/demo/quartz-lab on 192.0.2.71'
+    const privateTitle = 'Build /Users/demo/quartz-lab on studio.example.test and 192.0.2.71:7443'
+    const earlyTitle = 'Build ~/quartz-lab on [address] and [ip]:7443'
+    const first: Computer = { nodeId: 'first-node', name: 'Synthetic first computer', kind: 'computer', online: false, enrolled: true }
+    const second: Computer = { nodeId: 'second-node', name: 'Synthetic second computer', kind: 'computer', online: false, enrolled: true }
     let load: (computers: Computer[]) => void = () => undefined
     const pending = new Promise<Computer[]>((resolve) => { load = resolve })
-    connection.listComputers = () => pending
-    speed(connection).reaches = async () => [{ kind: 'network', host: '192.0.2.71', last: true }]
+    connection.listComputers = async () => [first]
+    speed(connection).reaches = async (nodeId) => [{ kind: 'network', host: nodeId === first.nodeId ? 'studio.example.test' : '192.0.2.71:7443', last: true }]
     renderReportHost(connection, reports, {
-      read: () => ({ projects: [], chats: [], bots: [], status: {}, receivedAt: 0,
+      read: (_account, nodeId) => nodeId === first.nodeId ? undefined : ({ projects: [], chats: [], bots: [], status: {}, receivedAt: 0,
         threads: [{ id: 'synthetic-thread', title: privateTitle, createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: true, started: true }],
       }),
       write: () => undefined, remove: () => undefined, clearAccount: () => undefined,
@@ -437,11 +474,13 @@ describe('when File waits for the context', () => {
     const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
     const title = await within(sheet).findByLabelText('Title')
     const details = within(sheet).getByLabelText('Details')
-    expect(title).toHaveValue('Build ~/quartz-lab on [ip]')
-    fireEvent.change(details, { target: { value: 'Seen in Build ~/quartz-lab on [ip]' } })
+    await waitFor(() => expect(title).toHaveValue(earlyTitle))
+    fireEvent.change(details, { target: { value: `Seen in ${earlyTitle}` } })
+    connection.listComputers = () => pending
+    fireEvent.click(screen.getByRole('button', { name: 'Reload computers (1)', hidden: true }))
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
     await within(sheet).findByRole('button', { name: 'Checking…' })
-    await act(() => load([{ nodeId: 'synthetic-node', name: 'Synthetic computer', kind: 'computer', online: false, enrolled: true }]))
+    await act(() => load([first, second]))
     await within(sheet).findByText(/Some details were taken out/)
     expect(title).toHaveValue('[thread]')
     expect(details).toHaveValue('Seen in [thread]')
@@ -449,7 +488,53 @@ describe('when File waits for the context', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
     await screen.findByText(/Reported ·/)
     expect(server.requests[0].body).toMatchObject({ title: '[thread]', body: expect.stringMatching(/^Seen in \[thread\]\n\n<!--/) })
-    expect(JSON.stringify(server.requests[0].body)).not.toMatch(/quartz-lab|192\.0\.2\.71/)
+    expect(JSON.stringify(server.requests[0].body)).not.toMatch(/quartz-lab|studio\.example\.test|192\.0\.2\.71/)
+  })
+
+  it.each(['before fallback', 'after fallback', 'during request preparation'] as const)('uses an address read %s while another computer never answers', async (when) => {
+    let markSaving: () => void = () => undefined
+    let finishSaving: () => void = () => undefined
+    const saving = new Promise<void>((resolve) => { markSaving = resolve })
+    const saved = new Promise<void>((resolve) => { finishSaving = resolve })
+    const { server, reports } = setup({}, undefined, async () => {
+      if (when !== 'during request preparation') return
+      markSaving()
+      await saved
+    })
+    const connection = createFakeConnection({ signedIn: true })
+    const first: Computer = { nodeId: 'first-node', name: 'Synthetic first computer', kind: 'computer', online: false, enrolled: true }
+    const second = { ...first, nodeId: 'second-node', name: 'Synthetic second computer' }
+    connection.listComputers = async () => [first, second]
+    let deliver: (value: unknown) => void = () => undefined
+    const partial = when === 'before fallback'
+      ? Promise.resolve([{ host: 'studio.example.test:7443', kind: 'network', last: true }])
+      : new Promise((resolve) => { deliver = resolve })
+    speed(connection).reaches = (id) => id === first.nodeId ? partial : new Promise(() => undefined)
+    renderReportHost(connection, reports)
+    act(() => reportError({ title: 'Connection failed', message: 'Sample error', surface: 'thread' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })
+    const details = await within(sheet).findByLabelText('Details')
+    fireEvent.change(details, { target: { value: 'Synthetic error at studio.example.test:7443.' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await within(sheet).findByText(STILL_READING_TEXT)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Send without computer details' }))
+    if (when === 'during request preparation') {
+      fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+      await saving
+      await act(() => deliver([{ host: 'studio.example.test:7443', kind: 'network', last: true }]))
+      await act(() => finishSaving())
+      await within(sheet).findByText(/Some details were taken out/)
+    }
+    if (when === 'after fallback') {
+      await act(() => deliver([{ host: 'studio.example.test:7443', kind: 'network', last: true }]))
+      fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+      await within(sheet).findByText(/Some details were taken out/)
+    }
+    expect(details).toHaveValue('Synthetic error at [address].')
+    expect(server.requests).toHaveLength(0)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'File on GitHub' }))
+    await within(sheet).findByText(/Reported ·/)
+    expect(server.requests[0].body.body).toMatch(/^Synthetic error at \[address\]\.\n\n<!--/)
   })
 
   it('takes late addresses out of a draft nobody has touched when they land', async () => {

@@ -78,6 +78,7 @@ async function secureRemove(key: string): Promise<void> {
  */
 const FILED_REPORTS = 'mousse.reports.filed.v1'
 const reportTokenKey = (id: string) => `mousse.reports.token.${id}`
+const reportAttemptKey = (id: string) => `mousse.reports.attempt.${id}`
 
 export const filedReportStorage = {
   async read(): Promise<string | null> {
@@ -94,4 +95,11 @@ export const reportTokenStorage = {
   get: (id: string): Promise<string | null> => secureGet(reportTokenKey(id)),
   set: (id: string, token: string): Promise<void> => secureSet(reportTokenKey(id), token),
   remove: (id: string): Promise<void> => secureRemove(reportTokenKey(id)),
+}
+
+/** A report fingerprint, local filing id and wire signature. The draft itself stays out of duplicate protection. */
+export const reportAttemptStorage = {
+  get: (id: string): Promise<string | null> => secureGet(reportAttemptKey(id)),
+  set: (id: string, attempt: string): Promise<void> => secureSet(reportAttemptKey(id), attempt),
+  remove: (id: string): Promise<void> => secureRemove(reportAttemptKey(id)),
 }

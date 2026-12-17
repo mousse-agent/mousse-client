@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core'
 import { Reports, type FiledReport } from '../../reports/filedReports'
 import { nativeReportsHttp, type ReportsHttp } from '../../reports/reportsApi'
 import { plusUrl } from '../../plus/plusAddress'
-import { filedReportStorage, reportTokenStorage } from '../../storage'
+import { filedReportStorage, reportAttemptStorage, reportTokenStorage } from '../../storage'
 
 /** This phone's reports, over `http` (the native client unless a fake is given). */
 export function createAppReports(http: ReportsHttp = nativeReportsHttp): Reports {
@@ -14,6 +14,7 @@ export function createAppReports(http: ReportsHttp = nativeReportsHttp): Reports
     plusUrl,
     list: filedReportStorage,
     tokens: reportTokenStorage,
+    attempts: reportAttemptStorage,
     appVersion: __APP_VERSION__,
     platform: Capacitor.getPlatform(),
   })

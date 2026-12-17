@@ -86,9 +86,19 @@ function wellFormed(text: string): string {
   return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD')
 }
 
-/** A whole name: not inside a longer word, nor a placeholder already put in (`[computer]`), so cleaning twice changes nothing. */
-function wholeName(text: string): RegExp {
-  return new RegExp(`(?<![\\p{L}\\p{N}_\\[])${escapeRegExp(text)}(?![\\p{L}\\p{N}_\\]])`, 'giu')
+/** Generic IP cleaning can keep brackets or a port that cleaning a saved address removes. */
+const REDACTED_ADDRESS = /\[address\]|(?:\[\[ip\]\]|\[ip\])(?::\d{1,5})?/g
+
+/** A whole name, optionally in the form left by earlier passes with fewer known addresses. */
+function wholeName(text: string, variant = false): RegExp {
+  let pattern = ''
+  let offset = 0
+  for (const match of variant ? text.matchAll(REDACTED_ADDRESS) : []) {
+    pattern += escapeRegExp(text.slice(offset, match.index)) + `(?:${REDACTED_ADDRESS.source})`
+    offset = match.index + match[0].length
+  }
+  pattern += escapeRegExp(text.slice(offset))
+  return new RegExp(`(?<![\\p{L}\\p{N}_\\[])${pattern}(?![\\p{L}\\p{N}_\\]])`, 'giu')
 }
 
 /** `host`, `host:port` or `[v6]:port` without its port and brackets. */
@@ -145,24 +155,25 @@ export function cleanReportText(text: string, context: CleanContext = {}): strin
   const withoutSecretsAndPaths = (value: string) => withoutPaths(withoutSecrets(value))
   const out = withoutAddresses(withoutSecretsAndPaths(text))
   // Earlier previews can contain generic redactions in places that a later read knows as addresses or names.
-  const given = (context.names ?? []).map((name) => ({ text: name.text.trim(), as: name.as }))
+  const given = (context.names ?? []).map((name) => ({ text: name.text.trim(), as: name.as, variant: false }))
   const variants = given.flatMap((name) => {
     const partial = withoutSecretsAndPaths(name.text)
     const withAddresses = withoutAddresses(partial)
     return [...new Set([partial, withAddresses, withoutIdentifiers(partial), withoutIdentifiers(withAddresses)])]
       .filter((text) => text !== name.text && hasOwnText(text))
-      .map((text) => ({ text, as: name.as }))
+      .map((text) => ({ text, as: name.as, variant: true }))
   })
   const names = [...given, ...variants].filter((name) => name.text.length >= 3 && !APP_WORDS.has(name.text.toLowerCase()))
     .sort((a, b) => b.text.length - a.text.length)
-  const withoutNames = (text: string) => names.reduce((next, name) => next.replace(wholeName(name.text), name.as), text)
+    .map(({ text, as, variant }) => ({ pattern: wholeName(text, variant), as }))
+  const withoutNames = (text: string) => names.reduce((next, name) => next.replace(name.pattern, name.as), text)
   // Names again, so cleaning once is final and a draft sent as shown is never changed on the way out.
   return withoutNames(withoutIdentifiers(withoutNames(out)))
 }
 
 /** Whether a cleaned name has three letters or digits of its own. */
 function hasOwnText(text: string): boolean {
-  return text.replace(/\[(?:secret|file|address|email|ip|id)\]/g, '').replace(/[^\p{L}\p{N}]/gu, '').length >= 3
+  return text.replace(REDACTED_ADDRESS, '').replace(/\[(?:secret|file|email|id)\]/g, '').replace(/[^\p{L}\p{N}]/gu, '').length >= 3
 }
 
 /**

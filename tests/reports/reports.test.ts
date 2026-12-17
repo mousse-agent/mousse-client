@@ -8,6 +8,7 @@ function memoryStorage() {
   let text: string | null = null
   let failWrites = false
   const tokens = new Map<string, string>()
+  const pending = new Map<string, string>()
   const list: ReportListStorage = {
     read: async () => text,
     write: async (next) => {
@@ -20,7 +21,12 @@ function memoryStorage() {
     set: async (id, token) => { tokens.set(id, token) },
     remove: async (id) => { tokens.delete(id) },
   }
-  return { list, tokens: tokenStorage, saved: tokens, listText: () => text, failWrites: (fail: boolean) => { failWrites = fail } }
+  const attempts: ReportTokenStorage = {
+    get: async (key) => pending.get(key) ?? null,
+    set: async (key, signature) => { pending.set(key, signature) },
+    remove: async (key) => { pending.delete(key) },
+  }
+  return { list, tokens: tokenStorage, saved: tokens, attempts, pending, listText: () => text, failWrites: (fail: boolean) => { failWrites = fail } }
 }
 
 function setup(options: FakeReportsOptions = {}, now: () => number = () => Date.UTC(2026, 11, 17, 10), overrides: Partial<ReportsOptions> = {}) {
@@ -31,6 +37,7 @@ function setup(options: FakeReportsOptions = {}, now: () => number = () => Date.
     plusUrl: () => 'https://api.mousse.work/',
     list: storage.list,
     tokens: storage.tokens,
+    attempts: storage.attempts,
     appVersion: '0.5.0',
     platform: 'android',
     now,
@@ -224,6 +231,56 @@ describe('filing a report through Mousse', () => {
     expect(server.requests).toHaveLength(1)
   })
 
+  it('guards a recreated written report in a new instance until the person deliberately retries', async () => {
+    const server = createFakeReportsServer({ file: 'unavailable' })
+    const storage = memoryStorage()
+    const options: ReportsOptions = {
+      http: server.http, plusUrl: () => 'https://reports.example.test', list: storage.list,
+      tokens: storage.tokens, attempts: storage.attempts, appVersion: '0.5.0', platform: 'android',
+    }
+    const first = written('Synthetic quartz project', 'A made-up account stopped responding.')
+    expect(await new Reports(options).file(first)).toEqual({ status: 'unconfirmed' })
+    const second = written(first.title, withoutSignature(first))
+    expect(second.signature).not.toBe(first.signature)
+    const reopened = new Reports(options)
+    expect(await reopened.file(second)).toEqual({ status: 'unconfirmed' })
+    expect(server.requests).toHaveLength(1)
+    const [[key, pending]] = [...storage.pending]
+    expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(JSON.parse(pending)).toEqual({ id: expect.stringMatching(/^[a-f0-9]{24}$/), signature: first.signature })
+    server.set({ file: 'filed' })
+    expect(await reopened.file(second, { retryUnconfirmed: true })).toMatchObject({ status: 'filed', number: 412 })
+    expect(server.requests.map((request) => request.body.signature)).toEqual([first.signature, first.signature])
+    expect(storage.pending.size).toBe(0)
+  })
+
+  it('does not mistake a prior filing of the same error for the result of a later unconfirmed attempt', async () => {
+    let now = Date.UTC(2026, 11, 17, 10)
+    const { reports, server } = setup({}, () => now)
+    expect(await reports.file(draft())).toMatchObject({ status: 'filed', number: 412 })
+    now += 25 * 3_600_000
+    server.set({ file: 'unavailable' })
+    expect(await reports.file(draft())).toEqual({ status: 'unconfirmed' })
+    expect(await reports.file(draft())).toEqual({ status: 'unconfirmed' })
+    expect(server.requests).toHaveLength(2)
+  })
+
+  it('leaves a definite pre-send failure retryable, even if saving the attempt had already written', async () => {
+    const { reports, storage, server } = setup()
+    const save = storage.attempts.set
+    storage.attempts.set = async (key, signature) => {
+      await save(key, signature)
+      throw new Error('Attempt storage acknowledgment failed')
+    }
+    const report = written('Sample problem', 'Sample details')
+    await expect(reports.file(report)).rejects.toThrow('Attempt storage acknowledgment failed')
+    expect(server.requests).toHaveLength(0)
+    expect(storage.pending.size).toBe(0)
+    storage.attempts.set = save
+    expect(await reports.file(report)).toMatchObject({ status: 'filed' })
+    expect(server.requests).toHaveLength(1)
+  })
+
   it('leaves existing entries and keys intact if preferences fail before dispatch or during append', async () => {
     const server = createFakeReportsServer()
     const storage = memoryStorage()
@@ -236,7 +293,7 @@ describe('filing a report through Mousse', () => {
         return answer
       },
       plusUrl: () => 'https://reports.example.test',
-      list: storage.list, tokens: storage.tokens, appVersion: '0.5.0', platform: 'android',
+      list: storage.list, tokens: storage.tokens, attempts: storage.attempts, appVersion: '0.5.0', platform: 'android',
     })
     await reports.file(written('First problem', 'Sample text'))
     const previous = storage.listText()
@@ -246,9 +303,43 @@ describe('filing a report through Mousse', () => {
     expect(server.requests).toHaveLength(1)
     storage.list.read = read
     failAfterSend = true
-    expect(await reports.file(written('Third problem', 'Sample text'))).toMatchObject({ status: 'filed', unlisted: true })
+    expect(await reports.file(written('Third problem', 'Sample text'))).toMatchObject({ status: 'filed', listingUnconfirmed: true })
     expect(storage.listText()).toBe(previous)
-    expect([...storage.saved]).toEqual(keys)
+    expect([...storage.saved]).toEqual(expect.arrayContaining(keys))
+    expect(storage.saved.size).toBe(keys.length + 1)
+  })
+
+  it('keeps a key when an acknowledged filing was saved even though Preferences rejected the write', async () => {
+    const { reports, storage, server } = setup()
+    const write = storage.list.write
+    storage.list.write = async (text) => {
+      await write(text)
+      throw new Error('Preferences write acknowledgment failed')
+    }
+    expect(await reports.file(written('Synthetic problem', 'Sample details')))
+      .toEqual({ status: 'filed', number: 412, url: 'https://github.com/mousse-agent/mousse-client/issues/412' })
+    const [entry] = await reports.list()
+    expect(JSON.parse(storage.saved.get(entry.id)!)).toMatchObject({ token: server.filings[0].revokeToken })
+    expect(await reports.revoke(entry.id)).toEqual({ status: 'revoked' })
+    expect(storage.saved.has(entry.id)).toBe(false)
+  })
+
+  it('keeps a withdrawal key when neither the write acknowledgment nor its immediate read-back can be trusted', async () => {
+    const { reports, storage, server } = setup()
+    const write = storage.list.write
+    const read = storage.list.read
+    storage.list.write = async (text) => {
+      await write(text)
+      storage.list.read = async () => { throw new Error('Preferences unavailable') }
+      throw new Error('Preferences write acknowledgment failed')
+    }
+    const report = written('Synthetic problem', 'Sample details')
+    expect(await reports.file(report)).toMatchObject({ status: 'filed', listingUnconfirmed: true })
+    storage.list.read = read
+    storage.list.write = write
+    const [entry] = await reports.list()
+    expect(JSON.parse(storage.saved.get(entry.id)!)).toMatchObject({ token: server.filings[0].revokeToken })
+    expect(await reports.revoke(entry.id)).toEqual({ status: 'revoked' })
   })
 })
 
@@ -419,7 +510,7 @@ describe('revoking a report', () => {
         return response
       },
       plusUrl: () => 'https://reports.example.test',
-      list: storage.list, tokens: storage.tokens, appVersion: '0.5.0', platform: 'android',
+      list: storage.list, tokens: storage.tokens, attempts: storage.attempts, appVersion: '0.5.0', platform: 'android',
     })
     await reports.file(written('First problem', 'Sample text'))
     await reports.file(written('Second problem', 'Sample text'))

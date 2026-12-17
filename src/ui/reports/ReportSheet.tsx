@@ -3,7 +3,7 @@
 // they press File on GitHub. It goes anonymously through Mousse (Plus files it as its bot).
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { Capacitor } from '@capacitor/core'
-import { buildReportDraft, cleanReportText, prepareReport, withoutSignature, type ReportDraft } from '../../reports/draft'
+import { buildReportDraft, cleanReportText, prepareReport, withoutSignature, type CleanContext, type ReportDraft } from '../../reports/draft'
 import type { FileOutcome } from '../../reports/filedReports'
 import { useConnectionContext } from '../hooks/connection'
 import { Sheet } from '../components/Sheet'
@@ -12,7 +12,7 @@ import { ExternalLink } from '../components/icons'
 import { openLink } from '../timeline/actions'
 import { closeReport, markReported, useOpenReport, type OpenReport } from './reportStore'
 import { useReports } from './reportsContext'
-import { readReportContext, REPORT_TIMING, within, type ReportContext } from './reportContext'
+import { mergeReportCleaning, readReportContext, REPORT_TIMING, within, type ReportContext } from './reportContext'
 import './reports.css'
 
 /** The line under every draft: how it goes and that nothing goes before the person has seen it. */
@@ -33,11 +33,14 @@ export const NOTICE_TEXT: Record<NoticeKind, string> = {
 
 /** A report that went but couldn't be added to Your reports on this phone. */
 const UNLISTED_TEXT = 'It couldn’t be added to Your reports on this phone, so it can’t be revoked from here.'
+const LISTING_UNCONFIRMED_TEXT = 'This phone couldn’t confirm that the report was added to Your reports. Check the list to see if you can revoke it.'
+
+type DisplayedOutcome = Exclude<FileOutcome, { status: 'review_required' }>
 
 /** `checking`: File waits for the context before anything goes (Cancel still works). `sending`: it is on its way. */
 type Phase =
   | { at: 'loading' | 'editing' | 'checking' | 'sending' }
-  | { at: 'done'; outcome: FileOutcome }
+  | { at: 'done'; outcome: DisplayedOutcome }
 
 /** The platform sent with a report, as people say it. */
 function platformName(): string {
@@ -73,11 +76,13 @@ function ReportSheet({ open }: { open: OpenReport }) {
   // The context the sheet shows (the diagnostics preview), and the newest one, which File uses.
   const [context, setContext] = useState<ReportContext>()
   const newest = useRef<{ context: ReportContext; view: typeof computerView }>()
+  const known = useRef<CleanContext>({})
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [include, setInclude] = useState(false)
   // The person chose to send without their computers' details: no diagnostics, and no waiting for them.
   const [without, setWithout] = useState(false)
+  const [retryUnconfirmed, setRetryUnconfirmed] = useState(false)
   const [notice, setNotice] = useState<NoticeKind>()
   const [failure, setFailure] = useState<string>()
   const [shown, setShown] = useState(true)
@@ -112,7 +117,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
       setContext(next)
       const untouched = !built.current || (typed.current.title === built.current.title && typed.current.body === built.current.body)
       if (untouched && !filing.current) {
-        const rebuilt = buildReportDraft(open.source, next.clean)
+        const rebuilt = buildReportDraft(open.source, known.current)
         built.current = { title: rebuilt.title, body: withoutSignature(rebuilt) }
         setDraft((previous) => previous ?? rebuilt)
         setTitle(built.current.title)
@@ -126,7 +131,8 @@ function ReportSheet({ open }: { open: OpenReport }) {
       computers: computerView.data,
       listCurrent: !computerView.loading && computerView.error === undefined,
       store: computer,
-      known: newest.current?.context.clean,
+      known: known.current,
+      onClean: (found) => { known.current = mergeReportCleaning(known.current, found) },
     }).then((read) => {
       take(read)
       void read.later?.then(take)
@@ -182,19 +188,38 @@ function ReportSheet({ open }: { open: OpenReport }) {
         setNotice('held')
         return
       }
-      const next = prepareReport(draft, {
-        title: cleanReportText(title, ready.clean),
-        body: cleanReportText(body, ready.clean),
-      }, include && !without ? ready.diagnostics : undefined)
-      const sameText = next.draft.title === title && next.details === body
-      if (!sameText || next.diagnostics !== preview.diagnostics || next.diagnosticsOmitted !== preview.diagnosticsOmitted) {
+      const prepare = () => prepareReport(draft, {
+        title: cleanReportText(title, known.current),
+        body: cleanReportText(body, known.current),
+      }, include && !without ? newest.current?.context.diagnostics : undefined)
+      const review = (next: ReturnType<typeof prepareReport>): boolean => {
+        const sameText = next.draft.title === title && next.details === body
+        if (sameText && next.diagnostics === preview.diagnostics && next.diagnosticsOmitted === preview.diagnosticsOmitted) return false
         setTitle(next.draft.title)
         setBody(next.details)
         setNotice(sameText ? 'changed' : next.shortened ? 'shortened' : 'cleaned')
+        return true
+      }
+      const next = prepare()
+      if (review(next)) return
+      const approvedContext = newest.current
+      const approvedCleaning = known.current
+      setPhase({ at: 'sending' })
+      const outcome = await reports.file(next.draft, {
+        details: next.details,
+        retryUnconfirmed,
+        approved: () => {
+          if (!without && !contextIsCurrent()) return false
+          if (newest.current === approvedContext && known.current === approvedCleaning) return true
+          const latest = prepare()
+          return latest.draft.title === next.draft.title && latest.draft.body === next.draft.body
+        },
+      })
+      if (outcome.status === 'review_required') {
+        if ((!without && !contextIsCurrent()) || !review(prepare())) setNotice('held')
         return
       }
-      setPhase({ at: 'sending' })
-      const outcome = await reports.file(next.draft)
+      setRetryUnconfirmed(false)
       if (open.key && (outcome.status === 'filed' || outcome.status === 'existing')) markReported(open.key, outcome)
       setPhase({ at: 'done', outcome })
     } catch {
@@ -207,11 +232,10 @@ function ReportSheet({ open }: { open: OpenReport }) {
 
   // The way out of a hold: the computers' details are left out, the text is cleaned with what is known, and shown.
   const sendWithout = () => {
-    const clean = newest.current?.context.clean ?? {}
     setWithout(true)
     setInclude(false)
-    setTitle(cleanReportText(title, clean))
-    setBody(cleanReportText(body, clean))
+    setTitle(cleanReportText(title, known.current))
+    setBody(cleanReportText(body, known.current))
     setNotice('without')
   }
 
@@ -225,11 +249,12 @@ function ReportSheet({ open }: { open: OpenReport }) {
         onClose={close}
         footer={
           <div className="m-report__buttons">
+            {(outcome.status === 'browser' || outcome.status === 'not_sent') && <Button variant="ghost" onClick={back}>Back</Button>}
+            {outcome.status === 'unconfirmed' && (
+              <Button variant="ghost" onClick={() => { setRetryUnconfirmed(true); back() }}>Review another attempt</Button>
+            )}
             {outcome.status === 'browser'
-              ? <>
-                  <Button variant="ghost" onClick={back}>Back</Button>
-                  <Button variant="primary" icon={<ExternalLink size={16} />} onClick={() => void openLink(outcome.url)}>Open on GitHub</Button>
-                </>
+              ? <Button variant="primary" icon={<ExternalLink size={16} />} onClick={() => void openLink(outcome.url)}>Open on GitHub</Button>
               : <Button variant="primary" onClick={close}>Done</Button>}
           </div>
         }
@@ -255,7 +280,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
             {/* Cancel works while File waits for the context; only the send itself can't be called back. */}
             <Button variant="ghost" disabled={sending} onClick={close}>Cancel</Button>
             <Button variant="primary" busy={busy} disabled={!editing || busy || !title.trim()} onClick={() => void send()}>
-              {phase.at === 'checking' ? 'Checking…' : sending ? 'Sending…' : 'File on GitHub'}
+              {phase.at === 'checking' ? 'Checking…' : sending ? 'Sending…' : retryUnconfirmed ? 'Send another attempt' : 'File on GitHub'}
             </Button>
           </div>
         </div>
@@ -281,6 +306,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
             </Notice>
           )}
           {failure && <Notice>{failure}</Notice>}
+          {retryUnconfirmed && <Notice tone="info">The earlier attempt may already be on GitHub. Sending again can add to that report or create a second issue.</Notice>}
           <label className="m-field__control" htmlFor={titleId}>
             <span className="m-field__label">Title</span>
             <input
@@ -290,7 +316,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
               maxLength={200}
               disabled={busy}
               placeholder={person ? 'What went wrong?' : undefined}
-              onChange={(event) => { setTitle(event.target.value); setNotice(undefined) }}
+              onChange={(event) => { setTitle(event.target.value); setNotice(undefined); setRetryUnconfirmed(false) }}
             />
           </label>
           <label className="m-field__control" htmlFor={bodyId}>
@@ -302,7 +328,7 @@ function ReportSheet({ open }: { open: OpenReport }) {
               rows={person ? 6 : 9}
               disabled={busy}
               placeholder={person ? 'What you did, what you expected, and what happened instead.' : undefined}
-              onChange={(event) => { setBody(event.target.value); setNotice(undefined) }}
+              onChange={(event) => { setBody(event.target.value); setNotice(undefined); setRetryUnconfirmed(false) }}
             />
           </label>
           <label className="m-report__check">
@@ -325,13 +351,13 @@ function ReportSheet({ open }: { open: OpenReport }) {
 }
 
 /** What sending came to. */
-export function ReportOutcome({ outcome, now }: { outcome: FileOutcome; now?: number }) {
+export function ReportOutcome({ outcome, now }: { outcome: DisplayedOutcome; now?: number }) {
   switch (outcome.status) {
     case 'filed':
       return (
         <div className="m-report__outcome" role="status">
           <strong>Reported · <IssueLink number={outcome.number} url={outcome.url} /></strong>
-          <p className="m-report__muted">{outcome.unlisted ? `Thanks. ${UNLISTED_TEXT}` : 'Thanks. You can find or revoke it in Settings › Your reports.'}</p>
+          <p className="m-report__muted">{`Thanks. ${listingText(outcome, 'You can find or revoke it in Settings › Your reports.')}`}</p>
         </div>
       )
     case 'existing':
@@ -340,7 +366,7 @@ export function ReportOutcome({ outcome, now }: { outcome: FileOutcome; now?: nu
           <strong>Added to <IssueLink number={outcome.number} url={outcome.url} /></strong>
           <p className="m-report__muted">
             This problem was already reported, so it got a +1 instead of a new issue.{' '}
-            {outcome.unlisted ? UNLISTED_TEXT : 'You can revoke it in Settings › Your reports.'}
+            {listingText(outcome, 'You can revoke it in Settings › Your reports.')}
           </p>
         </div>
       )
@@ -380,4 +406,9 @@ function IssueLink({ number, url }: { number: number; url: string }) {
   return (
     <a href={url} onClick={(event) => { event.preventDefault(); void openLink(url) }}>#{number}</a>
   )
+}
+
+function listingText(outcome: Extract<FileOutcome, { status: 'filed' | 'existing' }>, listed: string): string {
+  if (outcome.listingUnconfirmed) return LISTING_UNCONFIRMED_TEXT
+  return outcome.unlisted ? UNLISTED_TEXT : listed
 }

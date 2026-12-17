@@ -4,7 +4,9 @@
 // under a local id: two filings that land on the same issue (one opened it, a later one added a +1) each keep their own
 // token, and Revoke on either takes back only what that filing did.
 import { fileReport, reportOrigin, revokeReport, type ReportsHttp } from './reportsApi'
-import { isSignature, prefilledIssueUrl, reportIssueUrl, type ReportDraft } from './draft'
+import { isSignature, prefilledIssueUrl, reportIssueUrl, withoutSignature, type ReportDraft } from './draft'
+import { utf8 } from '../net/bytes'
+import { fingerprint } from '../net/crypto'
 
 /** A report filed from this phone. */
 export interface FiledReport {
@@ -22,12 +24,13 @@ export interface FiledReport {
 /** What sending a report did. */
 export type FileOutcome =
   /** `unlisted`: it went, but this phone couldn't add it to Your reports, so it can't be revoked from here. */
-  | { status: 'filed' | 'existing'; number: number; url: string; unlisted?: true }
+  | { status: 'filed' | 'existing'; number: number; url: string; unlisted?: true; listingUnconfirmed?: true }
   /** Too many reports for now; nothing was sent. `retryAt`: when one may go again (ms), when Plus said. */
   | { status: 'limited'; message: string; retryAt?: number }
   /** The phone was offline before attempting a request. The full draft fits in GitHub's prefilled page. */
   | { status: 'browser'; url: string }
   | { status: 'not_sent'; message: string }
+  | { status: 'review_required' }
   | { status: 'unconfirmed' }
 
 /**
@@ -54,6 +57,8 @@ export interface ReportsOptions {
   plusUrl(): string
   list: ReportListStorage
   tokens: ReportTokenStorage
+  /** Pending wire signatures by fingerprint, in secure storage apart from withdrawal keys. */
+  attempts: ReportTokenStorage
   appVersion: string
   /** `android`, `ios` or `web`. */
   platform: string
@@ -71,9 +76,29 @@ export const REVOKE_LIMITED_TEXT = 'Too many revokes from this phone for now.'
 export const UNREACHABLE_TEXT = 'Couldn’t reach Mousse. Check your internet connection and try again.'
 const OFFLINE_TEXT = 'The phone is offline. Try again when it is connected.'
 
+interface FileOptions {
+  details?: string
+  retryUnconfirmed?: boolean
+  approved?(): boolean
+}
+
 interface WithdrawalKey {
   origin: string
   token: string
+}
+
+interface FilingAttempt {
+  id: string
+  signature: string
+}
+
+function readAttempt(saved: string): FilingAttempt {
+  const attempt = JSON.parse(saved) as Partial<FilingAttempt> | null
+  if (typeof attempt?.id !== 'string' || !/^[0-9a-f]{24}$/.test(attempt.id)
+    || typeof attempt.signature !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(attempt.signature)) {
+    throw new Error('Couldn’t read the previous report attempt')
+  }
+  return { id: attempt.id, signature: attempt.signature }
 }
 
 function readWithdrawalKey(saved: string): WithdrawalKey | undefined {
@@ -105,7 +130,8 @@ export class Reports {
   /** Refusals (403) of each filing's key this session: one refused again may be taken off the list. */
   private readonly refused = new Map<string, number>()
   private readonly filing = new Map<string, Promise<FileOutcome>>()
-  private readonly unconfirmed = new Set<string>()
+  /** The storage call to clear a known outcome failed. This process still knows that the attempt ended. */
+  private readonly settledAttempts = new Set<string>()
 
   constructor(private readonly options: ReportsOptions) {
     this.now = options.now ?? Date.now
@@ -116,18 +142,27 @@ export class Reports {
     return [...(await this.read())].reverse()
   }
 
-  /** One request per draft while it is in flight. An unconfirmed draft stays unconfirmed for this session. */
-  file(draft: ReportDraft): Promise<FileOutcome> {
-    const key = draft.signature
+  /** Coalesce equivalent submissions and require a deliberate retry when the previous delivery is unknown. */
+  file(draft: ReportDraft, { details, ...options }: FileOptions = {}): Promise<FileOutcome> {
+    const content = isSignature(draft.signature) ? draft.signature : [draft.title, details ?? withoutSignature(draft)]
+    const key = fingerprint(utf8(JSON.stringify(content)))
     const pending = this.filing.get(key)
     if (pending) return pending
-    if (this.unconfirmed.has(key)) return Promise.resolve({ status: 'unconfirmed' })
-    const filing = this.fileOnce(draft).finally(() => this.filing.delete(key))
+    const filing = this.fileOnce(draft, key, options).finally(() => this.filing.delete(key))
     this.filing.set(key, filing)
     return filing
   }
 
-  private async fileOnce(draft: ReportDraft): Promise<FileOutcome> {
+  private async clearAttempt(key: string): Promise<void> {
+    try {
+      await this.options.attempts.remove(key)
+      this.settledAttempts.delete(key)
+    } catch {
+      this.settledAttempts.add(key)
+    }
+  }
+
+  private async fileOnce(draft: ReportDraft, key: string, { retryUnconfirmed, approved }: FileOptions): Promise<FileOutcome> {
     // A read failure before dispatch means we cannot safely deduplicate or save the filing.
     const list = await this.read()
     // An error's signature finds the same problem: it goes once a day from here. A report the person wrote has a
@@ -137,18 +172,53 @@ export class Reports {
       const same = list.reverse().find((entry) => entry.signature === draft.signature && now - Date.parse(entry.filedAt) < SAME_PROBLEM_MS)
       if (same) return { status: same.existing ? 'existing' : 'filed', number: same.number, url: reportIssueUrl(same.number) }
     }
+    const saved = this.settledAttempts.has(key) ? null : await this.options.attempts.get(key)
+    const unresolved = saved === null ? undefined : readAttempt(saved)
+    if (unresolved) {
+      const recorded = list.find((entry) => entry.id === unresolved.id)
+      if (recorded) {
+        await this.clearAttempt(key)
+        return { status: recorded.existing ? 'existing' : 'filed', number: recorded.number, url: reportIssueUrl(recorded.number) }
+      }
+    }
+    if (unresolved && !retryUnconfirmed) return { status: 'unconfirmed' }
+    if (approved && !approved()) return { status: 'review_required' }
     if (!(this.options.online?.() ?? globalThis.navigator?.onLine ?? true)) {
-      const url = prefilledIssueUrl(draft)
-      return url ? { status: 'browser', url } : { status: 'not_sent', message: OFFLINE_TEXT }
+      const url = unresolved ? undefined : prefilledIssueUrl(draft)
+      const message = unresolved ? `The earlier attempt is still unconfirmed. ${OFFLINE_TEXT}` : OFFLINE_TEXT
+      return url ? { status: 'browser', url } : { status: 'not_sent', message }
     }
     const origin = reportOrigin(this.options.plusUrl())
     if (!origin) return { status: 'not_sent', message: 'Check the Mousse Plus address in Settings and try again.' }
+    const attempt = unresolved ?? { id: filingId(), signature: draft.signature }
+    if (unresolved) {
+      // Reuse the wire signature. Plus can recognize the issue by signature even if it cannot recover the first key.
+      const marker = `<!-- ${draft.signature} -->`
+      const body = draft.body.endsWith(marker) ? `${draft.body.slice(0, -marker.length)}<!-- ${attempt.signature} -->` : draft.body
+      draft = { ...draft, signature: attempt.signature, body }
+    } else {
+      try {
+        // Save before crossing the network boundary, so closing the app can't discard an uncertain delivery.
+        await this.options.attempts.set(key, JSON.stringify(attempt))
+        this.settledAttempts.delete(key)
+      } catch (error) {
+        await this.clearAttempt(key)
+        throw error
+      }
+    }
+    let readyToSend = false
+    try {
+      readyToSend = approved?.() ?? true
+    } finally {
+      if (!readyToSend && !unresolved) await this.clearAttempt(key)
+    }
+    if (!readyToSend) return { status: 'review_required' }
     const answer = await fileReport(this.options.http, origin, draft, { appVersion: this.options.appVersion, platform: this.options.platform })
     switch (answer.status) {
       case 'filed':
       case 'existing': {
         const entry: FiledReport = {
-          id: filingId(),
+          id: attempt.id,
           number: answer.number,
           title: draft.title,
           signature: draft.signature,
@@ -158,24 +228,31 @@ export class Reports {
         const outcome = { status: answer.status, number: answer.number, url: reportIssueUrl(answer.number) }
         // Save the origin beside the credential before making the filing visible in the list.
         try {
-          const key: WithdrawalKey = { origin, token: answer.revokeToken }
-          await this.options.tokens.set(entry.id, JSON.stringify(key))
+          const withdrawal: WithdrawalKey = { origin, token: answer.revokeToken }
+          await this.options.tokens.set(entry.id, JSON.stringify(withdrawal))
           await this.update((list) => [...list, entry])
         } catch {
-          // It went all the same. A token no entry points at is never read again, so it goes too.
+          // A write can commit before rejecting. Keep the key unless the list proves the entry is absent.
+          const stored = await this.read().catch(() => undefined)
+          if (!stored) {
+            return { ...outcome, listingUnconfirmed: true }
+          }
+          await this.clearAttempt(key)
+          if (stored.some((item) => item.id === entry.id)) return outcome
           await this.options.tokens.remove(entry.id).catch(() => undefined)
           return { ...outcome, unlisted: true }
         }
+        await this.clearAttempt(key)
         return outcome
       }
       case 'limited':
+        if (!unresolved) await this.clearAttempt(key)
         return {
           status: 'limited',
           message: answer.message ?? LIMITED_TEXT,
           ...(answer.retryAfter !== undefined ? { retryAt: this.now() + answer.retryAfter * 1000 } : {}),
         }
       case 'unconfirmed':
-        this.unconfirmed.add(draft.signature)
         return { status: 'unconfirmed' }
     }
   }
@@ -228,7 +305,6 @@ export class Reports {
   /** Takes the filing `id` off this phone's list, with its token. Nothing is sent: the issue stays as it is. */
   async remove(id: string): Promise<void> {
     await this.update((list) => list.filter((entry) => entry.id !== id))
-    await this.options.tokens.remove(id).catch(() => undefined)
     this.refused.delete(id)
   }
 
@@ -246,11 +322,25 @@ export class Reports {
 
   private update(change: (list: FiledReport[]) => FiledReport[]): Promise<void> {
     const next = this.chain.then(async () => {
-      const changed = change(await this.read())
-      const list = changed.slice(-KEEP)
-      await this.options.list.write(JSON.stringify(list))
-      // The oldest that no longer fit take their tokens with them: nothing would ever read those again.
-      for (const dropped of changed.slice(0, changed.length - list.length)) await this.options.tokens.remove(dropped.id).catch(() => undefined)
+      const before = await this.read()
+      const list = change(before).slice(-KEEP)
+      const text = JSON.stringify(list)
+      let stored: FiledReport[] | undefined
+      try {
+        await this.options.list.write(text)
+      } catch (error) {
+        stored = await this.read().catch(() => undefined)
+        if (!stored || JSON.stringify(stored) !== text) throw error
+      }
+      const kept = new Set(list.map(({ id }) => id))
+      const removed = before.filter(({ id }) => !kept.has(id))
+      if (!removed.length) return
+      stored ??= await this.read().catch(() => undefined)
+      if (!stored) return
+      const present = new Set(stored.map(({ id }) => id))
+      for (const { id } of removed) {
+        if (!present.has(id)) await this.options.tokens.remove(id).catch(() => undefined)
+      }
     })
     this.chain = next.catch(() => undefined)
     void next.then(() => { for (const listener of [...this.listeners]) listener() }).catch(() => undefined)

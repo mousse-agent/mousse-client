@@ -46,6 +46,8 @@ export interface ReportContextInput {
   store?(nodeId: string): ComputerStore
   /** What an earlier read knew. It is kept, so a quick re-read never has fewer names or addresses than the last one. */
   known?: CleanContext
+  /** Names and addresses are reported as they arrive, even if a different read never finishes. */
+  onClean?(found: CleanContext): void
   userAgent?: string
   lastCrash?(): Promise<string | null>
 }
@@ -82,7 +84,7 @@ export function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise
 }
 
 /** Both lists of names and addresses in one, each once. */
-function joined(a: CleanContext | undefined, b: CleanContext): CleanContext {
+export function mergeReportCleaning(a: CleanContext | undefined, b: CleanContext): CleanContext {
   const names = new Map([...(a?.names ?? []), ...(b.names ?? [])].map((name) => [`${name.as}\u0000${name.text}`, name]))
   return { names: [...names.values()], addresses: [...new Set([...(a?.addresses ?? []), ...(b.addresses ?? [])])] }
 }
@@ -95,20 +97,29 @@ function joined(a: CleanContext | undefined, b: CleanContext): CleanContext {
 export async function readReportContext(input: ReportContextInput, timeoutMs = REPORT_TIMING.contextMs): Promise<ReportContext> {
   const userAgent = input.userAgent ?? globalThis.navigator?.userAgent ?? ''
   const base = baseDiagnostics(userAgent)
+  let clean = input.known ?? {}
+  const remember = (found: CleanContext) => {
+    clean = mergeReportCleaning(clean, found)
+    input.onClean?.(found)
+  }
+  const fallback = (): ReportContext => ({ clean, diagnostics: base, complete: false })
   try {
-    const listed = namesToClean(input.computers ?? [], input.store)
-    const fallback = (): ReportContext => ({ clean: joined(input.known, { names: listed.names, addresses: [] }), diagnostics: base, complete: false })
+    let listed = namesToClean(input.computers ?? [], input.store)
+    remember({ names: listed.names })
     if (input.listCurrent === false) return fallback()
     const full = (async () => {
-      if (!isEngineConnection(input.connection)) return readAll(input, listed, userAgent, timeoutMs)
-      const computers = await input.connection.listComputers({ fresh: true })
-      const known = fallback().clean
-      return readAll({ ...input, computers, known }, namesToClean(computers, input.store), userAgent, timeoutMs)
+      let computers = input.computers
+      if (isEngineConnection(input.connection)) {
+        computers = await input.connection.listComputers({ fresh: true })
+        listed = namesToClean(computers, input.store)
+        remember({ names: listed.names })
+      }
+      return readAll(input, computers, listed.ok, remember, () => clean, userAgent, timeoutMs)
     })().catch(fallback)
     const early = await within<ReportContext | undefined>(full, timeoutMs, undefined)
     return early ?? { ...fallback(), later: full }
   } catch {
-    return { clean: joined(input.known, { names: [], addresses: [] }), diagnostics: base, complete: false }
+    return fallback()
   }
 }
 
@@ -154,21 +165,32 @@ async function readReaches(engine: Pick<SpeedEngine, 'reaches'>, nodeId: string)
  * Everything: each computer's saved ways in (their addresses are taken out of the report, so this waits for them
  * however long they take), its connection lines and the last crash (those two only as long as `partMs` allows).
  */
-async function readAll(input: ReportContextInput, listed: { names: CleanName[]; ok: boolean }, userAgent: string, timeoutMs: number): Promise<ReportContext> {
+async function readAll(
+  input: ReportContextInput,
+  computers: readonly Computer[] | undefined,
+  namesRead: boolean,
+  remember: (found: CleanContext) => void,
+  known: () => CleanContext,
+  userAgent: string,
+  timeoutMs: number,
+): Promise<ReportContext> {
   const engine = speedEngine(input.connection)
-  const desktops = (input.computers ?? []).filter((computer) => computer.kind === 'computer')
+  const desktops = (computers ?? []).filter((computer) => computer.kind === 'computer')
   const partMs = Math.max(1, Math.round(timeoutMs * 0.6))
   const reached = await Promise.all(desktops.map(async (computer) => {
     if (!engine) return { computer, info: undefined, reaches: [] as EngineReach[], ok: true }
     const [info, read] = await Promise.all([
       // Called inside a promise, so a call that throws at once is caught like one that fails later.
       within(Promise.resolve().then(() => engine.connectionInfo(computer.nodeId)).catch(() => undefined), partMs, undefined),
-      readReaches(engine, computer.nodeId),
+      readReaches(engine, computer.nodeId).then((result) => {
+        remember({ addresses: result.reaches.map((reach) => reach.host) })
+        return result
+      }),
     ])
     return { computer, info, ...read }
   }))
-  const clean = joined(input.known, { names: listed.names, addresses: reached.flatMap((entry) => entry.reaches.map((reach) => reach.host)) })
-  const complete = input.computers !== undefined && listed.ok && reached.every((entry) => entry.ok)
+  const clean = known()
+  const complete = computers !== undefined && namesRead && reached.every((entry) => entry.ok)
   try {
     const crash = await within((input.lastCrash ?? readLastCrash)().catch(() => null), partMs, null)
     const diagnostics: ReportDiagnostics = {
