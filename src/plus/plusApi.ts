@@ -130,14 +130,16 @@ async function base64Of(blob: Blob): Promise<string> {
 }
 
 /**
- * `api`'s profile, or null where this build has no profile calls (or Plus has none). Other failures reject.
+ * `api`'s profile, or null where this build has no profile calls, or Plus has none yet (`profile_unavailable`).
+ * Other failures reject.
  */
 export async function profileOf(api: PlusApi): Promise<PlusProfile | null> {
   if (!api.profile) return null
   try {
     return await api.profile()
   } catch (cause) {
-    if (!implemented(cause)) return null
+    // A Plus with no profiles yet (it answers 404) is the same as an engine without the calls.
+    if (!implemented(cause) || plusErrorCode(cause) === 'profile_unavailable') return null
     throw cause
   }
 }

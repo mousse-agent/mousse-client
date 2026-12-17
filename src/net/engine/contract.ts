@@ -235,7 +235,22 @@ export interface AvatarDefault {
 }
 
 /** Why a profile change was refused (`set_profile`). */
-export type ProfileErrorCode = 'taken' | 'invalid' | 'reserved' | 'rate_limited'
+/**
+ * Why a profile call failed: Plus's refusals (`taken`, `invalid`, `reserved`, `rate_limited`), the engine's own checks
+ * before sending (`username_invalid`, `avatar_type`, `avatar_too_large`), a write meant for another Plus URL
+ * (`plus_switched`), and a Plus with no profiles yet, which answers 404 (`profile_unavailable`; the app then shows no
+ * profile, as without these calls).
+ */
+export type ProfileErrorCode =
+  | 'taken'
+  | 'invalid'
+  | 'reserved'
+  | 'rate_limited'
+  | 'username_invalid'
+  | 'avatar_type'
+  | 'avatar_too_large'
+  | 'plus_switched'
+  | 'profile_unavailable'
 
 /** Why a username can't be had (mousse-net `check_username`: `Unavailable(reason, suggestion?)`). */
 export type UsernameRefusal = 'taken' | 'invalid' | 'reserved'

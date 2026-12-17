@@ -7,6 +7,7 @@
 //   &plusRefused               unlinked in the dashboard: the app signs out here at start
 //   &plusNewId                 no Mousse ID chosen yet: a sign-in asks for one (Choose your Mousse ID)
 //   &plusNoProfiles            an engine with no profile calls yet: no profile anywhere
+//   &plusNoServerProfiles      the calls, but Plus answers 404 (no profiles on the server yet): no profile either
 import type { AvatarDefault, PlusChangedEvent, PlusLinkStart, PlusProfile, PlusReturnEvent, PlusStatus, UsernameCheck } from '../../net/engine/contract'
 // The approved default pictures (mousse-agent/mousse `assets/avatars`), for the demo only: the app shows the list
 // Plus serves (`avatar_defaults()`), never bundled copies.
@@ -41,6 +42,8 @@ export interface FakePlusOptions {
   username?: string | null
   /** No profile calls (an engine from before profiles). */
   noProfiles?: boolean
+  /** The calls are there but Plus has no profiles yet: it answers 404 (`profile_unavailable`). */
+  profilesUnavailable?: boolean
   /** How long the availability check and saves take (ms, default 250). */
   profileMs?: number
 }
@@ -227,6 +230,11 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       return availability(name)
     },
   }
+  if (options.profilesUnavailable) {
+    for (const key of ['profile', 'setProfile', 'uploadAvatar', 'avatarDefaults', 'checkUsername'] as const) {
+      fake[key] = (async () => { throw failure('profile_unavailable', 'Plus answered 404') }) as never
+    }
+  }
   if (options.noProfiles) {
     for (const key of ['profile', 'setProfile', 'uploadAvatar', 'avatarDefaults', 'checkUsername'] as const) {
       fake[key] = (async () => { throw failure('UNIMPLEMENTED', 'not in this version') }) as never
@@ -248,6 +256,7 @@ export function fakePlusFromQuery(search: string): FakePlus | undefined {
     refused: query.has('plusRefused'),
     ...(query.has('plusNewId') ? { username: null } : {}),
     noProfiles: query.has('plusNoProfiles'),
+    profilesUnavailable: query.has('plusNoServerProfiles'),
     ...(Number.isFinite(approve) && approve > 0 ? { approveAfterMs: approve } : {}),
   })
 }
