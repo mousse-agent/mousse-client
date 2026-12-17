@@ -4,6 +4,7 @@ import { NO_ENGINE_MESSAGE } from '../connection/noEngine'
 import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useConnection } from './hooks/connection'
 import { PlusProvider, usePlus } from './hooks/plus'
+import type { PlusProfile } from '../net/engine/contract'
 import type { PlusApi } from '../plus/plusApi'
 import { plusUrl } from '../plus/plusAddress'
 import { AppearanceProvider } from './hooks/useAppearance'
@@ -144,16 +145,18 @@ function ProfileRoute({ choose }: { choose: boolean }) {
   const plus = usePlus()
   const router = useRouter()
   if (!plus.api || !plus.profile) return <SettingsScreen />
+  const link = plus.link
   return (
     <MousseIdProfileScreen
-      // A switch to another Mousse ID address starts the editor afresh for that account.
-      key={plus.status?.url ?? ''}
+      // Another link (Mousse ID address or account) starts the editor afresh, and a save the old one finishes then is
+      // kept for the link it was made for, which is no longer shown.
+      key={link ?? ''}
       api={plus.api}
       profile={plus.profile}
       mode={choose ? 'choose' : 'edit'}
       suggestion={suggestUsername(plus.status?.linkedAccount)}
       {...(plus.status?.url ? { url: plus.status.url } : {})}
-      onSaved={plus.acceptProfile}
+      onSaved={(saved) => plus.acceptProfile(saved, link)}
       onDone={router.pop}
       onLeave={router.pop}
     />
@@ -243,15 +246,17 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     return <RouterProvider><GroupsScreen directory={directory} onBack={back} /></RouterProvider>
   }
   if (choosing && linked && plus.api && plus.profile) {
+    // The editor is keyed by its link, so a save it finishes is kept only for that link.
+    const chooseLink = plus.link
     return (
       <MousseIdProfileScreen
-        key={plus.status?.url ?? ''}
+        key={chooseLink ?? ''}
         api={plus.api}
         profile={plus.profile}
         mode="choose"
         suggestion={suggestUsername(plus.status?.linkedAccount)}
         {...(plus.status?.url ? { url: plus.status.url } : {})}
-        onSaved={plus.acceptProfile}
+        onSaved={(saved) => plus.acceptProfile(saved, chooseLink)}
         onDone={() => setChoosing(false)}
         onLeave={() => setChoosing(false)}
       />
@@ -277,17 +282,21 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
           // Once: a second Continue while the profile is read queues nothing more.
           if (continuing.current) return
           continuing.current = true
-          const enter = () => {
+          let link: string | undefined
+          const enter = (profile?: PlusProfile | null) => {
             continuing.current = false
+            // Signed out (or another link) while the profile was read: this sign-in no longer lets the app in.
+            if (!link || plus.currentLink() !== link) return
+            if (profile && !profile.username) setChoosing(true)
             setSigningIn(false)
             setEntered(true)
           }
           // The shared status first (Settings shows the account even if no event came), then the profile for that
           // new link. No Mousse ID yet: choose one first (Not now goes on into the app; Settings offers it later).
-          plus.refresh().then(() => plus.refreshProfile()).then((profile) => {
-            if (profile && !profile.username) setChoosing(true)
-            enter()
-          }, enter)
+          plus.refresh().then(() => {
+            link = plus.currentLink()
+            return plus.refreshProfile()
+          }).then(enter, () => enter())
         }}
       />
     )

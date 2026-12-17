@@ -40,11 +40,23 @@ export interface PlusState {
    * changed or a newer read started meanwhile (that answer isn't this link's).
    */
   refreshProfile(): Promise<PlusProfile | null | undefined>
-  /** A profile Plus answered to a save: shown at once for the current link, with no read needed. */
-  acceptProfile(profile: PlusProfile): void
+  /**
+   * A profile Plus answered to a save made for `link`: shown at once, with no read needed, if that is still the link
+   * held (a save that lands after a switch to another link shows nothing).
+   */
+  acceptProfile(profile: PlusProfile, link: string | undefined): void
+  /** The link (Plus URL and account) the shown status is for; undefined when signed out. */
+  link?: string
+  /** The link of the status read last, ahead of the render that shows it. */
+  currentLink(): string | undefined
 }
 
-const PlusContext = createContext<PlusState>({ refresh: async () => undefined, refreshProfile: async () => undefined, acceptProfile: () => undefined })
+const PlusContext = createContext<PlusState>({
+  refresh: async () => undefined,
+  refreshProfile: async () => undefined,
+  acceptProfile: () => undefined,
+  currentLink: () => undefined,
+})
 
 /** The link a profile belongs to: the Plus URL and the account on it. The same email on two Plus URLs is two links. */
 function linkOf(status: PlusStatus | null | undefined): string | undefined {
@@ -141,20 +153,24 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
       if (mine === profileRead.current) profileFailed.current = true
       return undefined
     }
-    // A newer read, or another link meanwhile: this answer is not the current link's.
-    if (mine !== profileRead.current || reading !== statusLink.current) return undefined
-    profileFailed.current = false
-    setProfile({ link: reading, value: next })
+    // Another link meanwhile: this answer is not the current link's.
+    if (reading !== statusLink.current) return undefined
+    // A newer read of the same link sets what shows; this answer still goes to its caller (Continue after a sign-in).
+    if (mine === profileRead.current) {
+      profileFailed.current = false
+      setProfile({ link: reading, value: next })
+    }
     return next
   }, [api])
-  const acceptProfile = useCallback((saved: PlusProfile) => {
-    const current = statusLink.current
-    if (!current) return
+  const acceptProfile = useCallback((saved: PlusProfile, savedFor: string | undefined) => {
+    // Saved for another link than the one held now: the current link's profile (or its read) stays.
+    if (!savedFor || savedFor !== statusLink.current) return
     // A read started before the save can't bring the old profile back.
     profileRead.current++
     profileFailed.current = false
-    setProfile({ link: current, value: saved })
+    setProfile({ link: savedFor, value: saved })
   }, [])
+  const currentLink = useCallback(() => statusLink.current, [])
   useEffect(() => {
     if (!link) {
       if (profile) setProfile(undefined)
@@ -165,8 +181,8 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
 
   const shownProfile = link && profile?.link === link ? profile.value : undefined
   const value = useMemo<PlusState>(
-    () => ({ ...(api ? { api } : {}), status, refresh, profile: shownProfile, refreshProfile, acceptProfile }),
-    [api, status, refresh, shownProfile, refreshProfile, acceptProfile],
+    () => ({ ...(api ? { api } : {}), status, refresh, profile: shownProfile, refreshProfile, acceptProfile, ...(link ? { link } : {}), currentLink }),
+    [api, status, refresh, shownProfile, refreshProfile, acceptProfile, link, currentLink],
   )
   return <PlusContext.Provider value={value}>{children}</PlusContext.Provider>
 }

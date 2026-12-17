@@ -46,7 +46,12 @@ export function profileErrorText(cause: unknown): string {
     case 'invalid': return 'That Mousse ID isn’t allowed. Use 3–24 lowercase letters, numbers, _ . or -, starting with a letter.'
     case 'reserved': return 'That Mousse ID is reserved. Try another.'
     case 'rate_limited': return 'Too many changes for now. Try again in a little while.'
-    case 'too_large': return 'That picture is too large. Choose one under 5 MB.'
+    case 'too_large':
+    case 'avatar_too_large': return 'That picture is too large. Choose one under 5 MB.'
+    case 'avatar_type': return 'Choose a PNG, JPEG or WebP picture.'
+    case 'username_invalid': return 'That Mousse ID isn’t allowed. Use 3–24 lowercase letters, numbers, _ . or -, starting with a letter.'
+    case 'plus_switched': return 'Mousse ID switched to another address meanwhile. Try again.'
+    case 'profile_unavailable': return 'Mousse ID profiles aren’t available yet. Try again later.'
     case 'unreachable': return 'Couldn’t reach Mousse ID. Check your internet connection.'
   }
   const message = cause instanceof Error ? cause.message : ''

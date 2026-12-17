@@ -5,6 +5,7 @@ import { PlusProvider, usePlus } from '../../src/ui/hooks/plus'
 import type { PlusProfile } from '../../src/net/engine/contract'
 import { createFakeAccounts } from '../../src/ui/dev/fakeAccounts'
 import { MousseIdProfileScreen } from '../../src/ui/screens/MousseIdProfileScreen'
+import { profileErrorText } from '../../src/plus/profile'
 import { installMatchMedia, renderApp } from './helpers'
 
 const browser = vi.hoisted(() => ({ open: vi.fn(async (_options: { url: string }) => undefined), close: vi.fn(async () => undefined) }))
@@ -93,6 +94,19 @@ describe('Choose your Mousse ID after sign-in', () => {
     expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
     const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
     expect(within(account).getByText('Mousse ID')).toBeInTheDocument()
+    expect(screen.queryByTestId('plus-profile')).not.toBeInTheDocument()
+  })
+})
+
+describe('a Plus with no profiles yet', () => {
+  it('answers 404 to the profile calls, and the app shows no profile and asks for none', async () => {
+    const plus = createFakePlus({ username: null, profilesUnavailable: true })
+    renderApp({ plus })
+    await signIn(plus)
+    expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Choose your Mousse ID' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
     expect(screen.queryByTestId('plus-profile')).not.toBeInTheDocument()
   })
 })
@@ -215,6 +229,48 @@ describe('saving a profile', () => {
   })
 })
 
+describe('saving a profile, more', () => {
+  const alex: PlusProfile = { username: 'alex', avatarUrl: null, revision: 1 }
+  const png = () => new File([new Uint8Array([137, 80, 78, 71])], 'me.png', { type: 'image/png' })
+
+  it('keeps an upload that took when reading the profile after it fails', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    const upload = vi.fn(async () => 'https://avatars.example/me.png')
+    const read = vi.fn(async () => { throw Object.assign(new Error('offline'), { code: 'unreachable' }) })
+    const onSaved = vi.fn()
+    const onDone = vi.fn()
+    render(<MousseIdProfileScreen api={{ ...plus, uploadAvatar: upload, profile: read }} profile={alex} mode="edit" onSaved={onSaved} onDone={onDone} onLeave={vi.fn()} />)
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [png()] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ avatarUrl: 'https://avatars.example/me.png' })))
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ username: 'alex', avatarUrl: 'https://avatars.example/me.png' }))
+    expect(upload).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('left after the name is saved, sends no picture', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 30 })
+    const upload = vi.fn(plus.uploadAvatar!)
+    const view = render(<MousseIdProfileScreen api={{ ...plus, uploadAvatar: upload }} profile={alex} mode="edit" onDone={vi.fn()} onLeave={vi.fn()} />)
+    fireEvent.change(field(), { target: { value: 'alexandra' } })
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [png()] } })
+    await screen.findByText('Available')
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    view.unmount()
+    await waitFor(async () => expect((await plus.profile!()).username).toBe('alexandra'))
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(upload).not.toHaveBeenCalled()
+  })
+
+  it('says the engine’s own refusals plainly', () => {
+    const code = (c: string) => Object.assign(new Error(c), { code: c })
+    expect(profileErrorText(code('username_invalid'))).toMatch(/isn’t allowed/)
+    expect(profileErrorText(code('avatar_type'))).toBe('Choose a PNG, JPEG or WebP picture.')
+    expect(profileErrorText(code('avatar_too_large'))).toMatch(/under 5 MB/)
+    expect(profileErrorText(code('plus_switched'))).toMatch(/switched to another address/)
+  })
+})
+
 describe('the profile in the app', () => {
   function Probe() {
     const { profile, refresh } = usePlus()
@@ -225,6 +281,55 @@ describe('the profile in the app', () => {
       </>
     )
   }
+
+  it('a read overtaken by a newer one of the same link still answers its caller', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    const pending: Array<() => void> = []
+    let held = false
+    const api = {
+      ...plus,
+      profile: async () => {
+        if (held) await new Promise<void>((resolve) => pending.push(resolve))
+        return plus.profile!()
+      },
+    }
+    let state!: ReturnType<typeof usePlus>
+    function Grab() {
+      state = usePlus()
+      return <Probe />
+    }
+    render(<PlusProvider api={api}><Grab /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+    held = true
+    let first: Promise<PlusProfile | null | undefined>
+    act(() => { first = state.refreshProfile() })
+    act(() => { void state.refreshProfile() })
+    await waitFor(() => expect(pending).toHaveLength(2))
+    // The newer read lands first; the older one still answers its caller.
+    await act(async () => pending[1]())
+    await act(async () => pending[0]())
+    expect((await first!)?.username).toBe('alex')
+  })
+
+  it('keeps a save only for the link it was made for', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    let state!: ReturnType<typeof usePlus>
+    function Grab() {
+      state = usePlus()
+      return <Probe />
+    }
+    render(<PlusProvider api={plus}><Grab /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+    const before = state.link
+    await plus.open('https://plus.example.test')
+    fireEvent.click(screen.getByRole('button', { name: 'refresh' }))
+    await waitFor(() => expect(state.link).not.toBe(before))
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+    act(() => state.acceptProfile({ username: 'stale', avatarUrl: null, revision: 9 }, before))
+    expect(screen.getByTestId('name')).toHaveTextContent('alex')
+    act(() => state.acceptProfile({ username: 'fresh', avatarUrl: null, revision: 9 }, state.link))
+    expect(screen.getByTestId('name')).toHaveTextContent('fresh')
+  })
 
   it('reads the profile again on the next status read after a read that failed', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 1 })
@@ -259,6 +364,32 @@ describe('the profile in the app', () => {
     await waitFor(() => expect(release).toBeDefined())
     act(() => release!())
     await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('other'))
+  })
+})
+
+describe('Continue on the first screen', () => {
+  it('lets nobody in when the phone was signed out while the profile was read', async () => {
+    const plus = createFakePlus({ username: null, profileMs: 5 })
+    let release: (() => void) | undefined
+    const slow = {
+      ...plus,
+      profile: async () => {
+        await new Promise<void>((resolve) => { release = resolve })
+        return plus.profile!()
+      },
+    }
+    renderApp({ plus: slow })
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse ID' }))
+    await screen.findByRole('heading', { name: 'Finish in your browser' })
+    act(() => plus.finish('approved'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(release).toBeDefined())
+    // Signed out meanwhile.
+    await act(async () => { await plus.unlink() })
+    await act(async () => release!())
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Choose your Mousse ID' })).not.toBeInTheDocument()
   })
 })
 

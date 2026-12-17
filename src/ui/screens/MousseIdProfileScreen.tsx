@@ -146,8 +146,20 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
         onSaved?.(next)
       }
       if (picture.kind === 'upload' && api.uploadAvatar) {
+        // Left meanwhile (Back, a sign-out): the rest of the save is dropped, so no picture lands on an account this
+        // screen no longer shows.
+        if (!mounted.current) return
         const avatarUrl = await api.uploadAvatar(picture.file, url)
-        next = api.profile ? await api.profile() : next && { ...next, avatarUrl }
+        const base = next ?? profile
+        if (base) next = { ...base, avatarUrl }
+        // The upload took: a read after it only brings the profile up to date, and its failure is not the upload's.
+        if (api.profile) {
+          try {
+            next = await api.profile()
+          } catch {
+            /* The uploaded picture's URL stands. */
+          }
+        }
         if (next) onSaved?.(next)
       } else if (!Object.keys(change).length && api.profile) {
         next = await api.profile()

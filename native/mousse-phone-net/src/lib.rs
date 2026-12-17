@@ -38,7 +38,10 @@ pub use pairing::{
     PairingStatus, PairingStep,
 };
 pub use perf::*;
-pub use plus::{PlusEvent, PlusEvents, PlusLinkStart, PlusPendingLink, PlusStatus};
+pub use plus::{
+    PlusAvatarDefault, PlusEvent, PlusEvents, PlusLinkStart, PlusPendingLink, PlusProfile,
+    PlusStatus, PlusUsernameCheck,
+};
 pub use session::{
     MobileConnectionInfo, MobileConnectionPath, MobilePathChange, MobileReach, MobileSessions,
     SessionStatuses,
@@ -408,7 +411,8 @@ fn ended(step: &PairingStep) -> bool {
 /// An identity as the peer store and the workers name it: lowercase hex of a
 /// valid key, so a paired computer and the same account computer meet.
 fn canonical_identity(identity: &str) -> Result<String, EngineError> {
-    let key = mousse_net_io::store::identity_from_hex(identity.trim()).map_err(|_| EngineError::NotFound)?;
+    let key = mousse_net_io::store::identity_from_hex(identity.trim())
+        .map_err(|_| EngineError::NotFound)?;
     Ok(mousse_net_io::store::hex(key.as_bytes()))
 }
 
@@ -941,6 +945,51 @@ impl PhoneNetEngine {
         Ok(unlinked?)
     }
 
+    /// The Mousse ID profile of the linked account, read from Plus. A Plus
+    /// with no profiles yet (it answers 404) fails as `profile_unavailable`.
+    pub fn plus_profile(&self) -> Result<plus::PlusProfile, EngineError> {
+        Ok(self.plus.profile()?)
+    }
+
+    /// Set the username, the picture to one of the defaults, or both, in one
+    /// write. Refused by Plus as `taken`, `invalid`, `reserved` or
+    /// `rate_limited`; a username outside the rule is `username_invalid`
+    /// before anything is sent. `url` as on [`Self::plus_unlink`].
+    pub fn plus_set_profile(
+        &self,
+        username: Option<String>,
+        default_id: Option<String>,
+        url: Option<String>,
+    ) -> Result<plus::PlusProfile, EngineError> {
+        Ok(self
+            .plus
+            .set_profile(username.as_deref(), default_id.as_deref(), url.as_deref())?)
+    }
+
+    /// A picture of the person's own (PNG, JPEG or WebP, at most 5 MB;
+    /// otherwise `avatar_type` or `avatar_too_large`) as the account's
+    /// picture. Answers its URL. `url` as on [`Self::plus_unlink`].
+    pub fn plus_upload_avatar(
+        &self,
+        image: Vec<u8>,
+        url: Option<String>,
+    ) -> Result<String, EngineError> {
+        Ok(self.plus.upload_avatar(&image, url.as_deref())?)
+    }
+
+    /// The default pictures a profile may pick.
+    pub fn plus_avatar_defaults(&self) -> Result<Vec<plus::PlusAvatarDefault>, EngineError> {
+        Ok(self.plus.avatar_defaults()?)
+    }
+
+    /// Whether `username` is free now, for the live check while it is typed.
+    pub fn plus_check_username(
+        &self,
+        username: String,
+    ) -> Result<plus::PlusUsernameCheck, EngineError> {
+        Ok(self.plus.check_username(&username)?)
+    }
+
     /// Reach a computer of this phone's Plus account with no pairing. Its
     /// status comes in `computersChanged` like a paired computer's: while
     /// its owner has not chosen Allow yet it stays `offline` with reason
@@ -958,13 +1007,16 @@ impl PhoneNetEngine {
             let client = dialler.clone();
             Box::pin(async move { account_access(&client, computer).await })
         });
-        sessions.add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
+        sessions
+            .add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
         // A sign-out or another Plus URL while this ran cleared the account
         // computers before this one went in: it goes too.
         let current = self.plus.account_client().ok();
         if !current.is_some_and(|(now, _)| Arc::ptr_eq(&now, &client)) {
             sessions.remove_account_computer(&identity)?;
-            return Err(plus::PlusFailure::new("not_linked", "this phone signed out meanwhile").into());
+            return Err(
+                plus::PlusFailure::new("not_linked", "this phone signed out meanwhile").into(),
+            );
         }
         Ok(())
     }

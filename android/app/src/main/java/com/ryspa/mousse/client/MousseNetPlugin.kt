@@ -179,6 +179,12 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun plusLinkCode(call: PluginCall) { if (needs(call, "code")) run(call, "plusLinkCode") }
     @PluginMethod fun plusLinkCancel(call: PluginCall) = run(call, "plusLinkCancel")
     @PluginMethod fun plusUnlink(call: PluginCall) = run(call, "plusUnlink")
+    // The Mousse ID profile (mousse-plus-client profile calls).
+    @PluginMethod fun plusProfile(call: PluginCall) = run(call, "plusProfile")
+    @PluginMethod fun plusSetProfile(call: PluginCall) = run(call, "plusSetProfile")
+    @PluginMethod fun plusUploadAvatar(call: PluginCall) { if (needs(call, "data")) run(call, "plusUploadAvatar") }
+    @PluginMethod fun plusAvatarDefaults(call: PluginCall) = run(call, "plusAvatarDefaults")
+    @PluginMethod fun plusCheckUsername(call: PluginCall) { if (needs(call, "username")) run(call, "plusCheckUsername") }
     @PluginMethod fun accountStatus(call: PluginCall) = run(call, "accountStatus")
     @PluginMethod fun accountDevices(call: PluginCall) = run(call, "accountDevices")
     @PluginMethod fun accountRefresh(call: PluginCall) = run(call, "accountRefresh")
