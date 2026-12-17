@@ -16,6 +16,8 @@ export interface FakeAccountsOptions {
   /** The computer can't be reached. */
   offline?: boolean
   shortId?: string
+  /** The names computers said when they last connected here, by identity. */
+  names?: Record<string, string>
 }
 
 export interface FakeAccounts extends AccountComputersApi {
@@ -54,6 +56,7 @@ export function createFakeAccounts(options: FakeAccountsOptions = {}): FakeAccou
     async shortId() {
       return options.shortId ?? '3f9a0c7e12b45d68'
     },
+    name: (identity) => options.names?.[identity],
     async connect(identity, name) {
       calls.push(`connect ${identity}`)
       kept.set(identity, name)
