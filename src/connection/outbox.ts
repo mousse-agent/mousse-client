@@ -36,9 +36,9 @@ export interface OutboxOptions {
   /** How long one item keeps trying after it was queued before its failure shows. */
   giveUpAfterMs?: number
   /**
-   * An attempt that ran this long before it failed was getting through: the give-up window starts again. Only when the
-   * link dropped under it, or bytes of its files reached the computer meanwhile: a call that ran to its deadline with no
-   * answer got nowhere, so the window goes on.
+   * An attempt that ran this long before it failed, while bytes of its files reached the computer, was getting through:
+   * the give-up window starts again. Waiting alone is no progress (a call that ran to its deadline, or whose link
+   * dropped while it waited for an answer), so the window goes on.
    */
   longAttemptMs?: number
   /** How long one item keeps trying, from when it was queued, however far its attempts got. */
@@ -49,9 +49,6 @@ export const OUTBOX_RETRY_DELAYS_MS = [500, 1_000, 2_000, 4_000]
 export const OUTBOX_GIVE_UP_MS = 60_000
 export const OUTBOX_LONG_ATTEMPT_MS = 5_000
 export const OUTBOX_MAX_TRYING_MS = 30 * 60_000
-/** Failures that say a call went unanswered while the link stayed up: its length is its deadline, not progress. */
-const UNANSWERED = new Set(['deadline_exceeded', 'rate_limited'])
-const unanswered = (error: unknown): boolean => typeof (error as { code?: unknown } | null)?.code === 'string' && UNANSWERED.has((error as { code: string }).code)
 /** How many answers of items that went are kept for `answer`. */
 const OUTBOX_ANSWERS_KEPT = 64
 
@@ -257,11 +254,11 @@ export class Outbox {
       } catch (error) {
         const held = seen()
         if (held) return held.value
-        // An attempt that went on for a while was getting through (a message with files going up, or the app held in
-        // the background until the link dropped): its drop is a new one, so the quiet window starts again from it, and
-        // the next attempt goes on from what the computer holds. A call that only waited for its answer until its
-        // deadline got nowhere: tried again, it stays inside the window, so it fails in time.
-        if (Date.now() - started >= (this.options.longAttemptMs ?? OUTBOX_LONG_ATTEMPT_MS) && (moved || !unanswered(error))) {
+        // An attempt that went on for a while with its files' bytes going up was getting through: its drop is a new
+        // one, so the quiet window starts again from it, and the next attempt goes on from what the computer holds. A
+        // call that only waited (for an answer until its deadline, or until its link dropped) got nowhere: tried again,
+        // it stays inside the window, so it fails in time.
+        if (moved && Date.now() - started >= (this.options.longAttemptMs ?? OUTBOX_LONG_ATTEMPT_MS)) {
           until = Math.min(Date.now() + window, last)
           tries = 0
         }

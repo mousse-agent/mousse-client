@@ -51,9 +51,13 @@ describe('outbox', () => {
     const keys: string[] = []
     const sent = outbox.enqueue('bot.send', 'k1', { files: [{}] }, async (key) => {
       keys.push(key)
-      // The first attempt uploads for two minutes, then the link drops.
+      // The first attempt uploads for two minutes, its bytes going up, then the link drops.
       if (keys.length === 1) {
-        await new Promise((resolve) => setTimeout(resolve, 120_000))
+        reportUpload(key, 0, 10_000)
+        for (let minute = 1; minute <= 2; minute++) {
+          await new Promise((resolve) => setTimeout(resolve, 60_000))
+          reportUpload(key, minute * 1_000, 10_000)
+        }
         throw unreachable(new Error('dropped'))
       }
       return 'ok'
@@ -104,6 +108,21 @@ describe('outbox', () => {
     expect(stuck).toMatchObject({ settled: true, error: expect.objectContaining({ code: 'deadline_exceeded' }) })
     expect(next).toMatchObject({ settled: true, value: 'b' })
     expect(outbox.items().map((item) => [item.key, item.state])).toEqual([['a', 'failed']])
+  })
+
+  it('fails a send whose link keeps dropping while it waits, with nothing going up, within its window', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, longAttemptMs: 5_000 })
+    // Words alone: each attempt waits 20 seconds for an answer, then the link under it drops. Waiting is not progress.
+    const run = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20_000))
+      throw new NetError('peer_offline')
+    })
+    const stuck = watch(outbox.enqueue('bot.send', 'a', {}, run))
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(stuck).toMatchObject({ settled: true, error: expect.objectContaining({ code: 'peer_offline' }) })
+    expect(run.mock.calls.length).toBeLessThanOrEqual(4)
   })
 
   it('stops trying in the end, even while each attempt gets a little further', async () => {
