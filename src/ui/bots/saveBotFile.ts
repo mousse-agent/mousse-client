@@ -179,7 +179,7 @@ const sentScope = (nodeId: string, botId: string, clientRequestId: string) => `$
 /** Keeps the files of a message this phone sends to a bot, so a tap on them later opens this copy. */
 export function keepSentBotFiles(nodeId: string, botId: string, clientRequestId: string, files: readonly File[]): void {
   const scope = sentScope(nodeId, botId, clientRequestId)
-  const writes = files.map((file, index) =>
+  const writes: Array<Promise<unknown>> = files.map((file, index) =>
     keepMedia(botSentMediaKey(nodeId, botId, clientRequestId, index), savedName(file.name || 'file'), file, file.type || undefined)
       .then((kept) => { if (kept?.url) URL.revokeObjectURL(kept.url) }, () => undefined))
   sentWrites.set(scope, [...(sentWrites.get(scope) ?? []), ...writes])
