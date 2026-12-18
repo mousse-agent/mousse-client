@@ -21,7 +21,7 @@ The app reaches the user's computers through the embedded mousse-net engine (`na
 - **Mousse ID sign-in:** the sign-in page opens in the system browser and comes back to the app link `com.ryspa.mousse:/plus/return`; the engine keeps the Plus key and link state in its own sandbox. It links the phone to the account; opening the account's computers without pairing comes later.
 - App traffic rides a loopback socket to the engine; the engine does the encryption and the relay or direct path.
 
-Builds without the engine (iOS for now) can't reach a computer and say so at start.
+On macOS with Xcode and Rust installed, run `bash scripts/build-rust-ios.sh` before building the iOS app. It creates the required XCFramework and Swift bindings for ARM64 devices and simulators.
 
 ## Feature parity
 
