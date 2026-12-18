@@ -6,7 +6,7 @@ import { atlas, design } from './atlas'
 
 afterEach(cleanup)
 
-function open(group = atlas(), channel?: ChannelInfo, chat = false) {
+function open(group = atlas(), channel?: ChannelInfo, chat = false, manage = false) {
   if (channel && !channel.isGeneral) group.channels.push(channel)
   const request = vi.fn().mockResolvedValueOnce(group)
   if (channel) request.mockResolvedValueOnce(channel)
@@ -14,7 +14,7 @@ function open(group = atlas(), channel?: ChannelInfo, chat = false) {
   const canWrite = vi.fn(() => true)
   render(<GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }}
     create={vi.fn()} directory={{ sessionVersion: 1, version: 1, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite,
-      session: { profileId: 'p', sessionId: 's', writable: true, chat, request: request as Request } }}
+      session: { profileId: 'p', sessionId: 's', writable: true, chat, manage, request: request as Request } }}
     show={vi.fn()} reload={reload} />)
   return { request, reload, canWrite }
 }
@@ -90,4 +90,14 @@ it('shows channel messages only when the profile reports chat', async () => {
   open(atlas(), design(atlas()))
   expect(await screen.findByText('Mute notifications')).toBeInTheDocument()
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+})
+
+it('shows join requests on Group info only when the profile can manage', async () => {
+  const { request } = open(atlas(), undefined, false, true)
+  request.mockResolvedValueOnce({ groupId: 'atlas', requests: [] })
+  expect(await screen.findByText('No one is waiting to join.')).toBeInTheDocument()
+  cleanup()
+  open()
+  expect(await screen.findByRole('switch', { name: 'Members can invite people' })).toBeInTheDocument()
+  expect(screen.queryByText('Join requests')).toBeNull()
 })

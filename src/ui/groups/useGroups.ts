@@ -3,6 +3,8 @@ import type { Availability, GroupSummary, GroupsSource, Session } from './contra
 import { bounded, type CreationSession } from './creation'
 import { nativeGroups } from './native'
 
+const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status'])
+
 export type Directory = {
   session: Session
   sessionVersion: number
@@ -157,7 +159,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           ...sourceSession,
           writable: ready && canWrite(),
           request(method, input) {
-            if ('opId' in input && (!ready || !canWrite())) return Promise.reject({ code: 'offline' })
+            // Join requests, leave, delete and their status run through manageV1, not the edit flag.
+            const managed = sourceSession.manage === true && MANAGED.has(method)
+            if ('opId' in input && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })
             return sourceSession.request(method, input)
           },
         }

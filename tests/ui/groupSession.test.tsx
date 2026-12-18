@@ -82,3 +82,18 @@ it('hides Groups without a compatible session', async () => {
   await waitFor(() => expect(source.session).toHaveBeenCalledOnce())
   expect(result.current).toBeUndefined()
 })
+
+it('lets manage commands through without the edit flag, but not other edits', async () => {
+  const request = vi.fn().mockResolvedValueOnce({ groups: [group] }).mockResolvedValue({ revision: '1' })
+  const source: GroupsSource = {
+    session: async () => ({ profileId: 'p', sessionId: 's', writable: false, manage: true, request: request as Request }),
+    listen: async () => () => {},
+  }
+  const { result } = renderHook(() => useGroups(true, source))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const { session } = result.current!
+  await expect(session.request('groups.leave', { groupId: 'a', opId: 'o', expectedRevision: '1' })).resolves.toEqual({ revision: '1' })
+  await expect(session.request('groups.permissions', {
+    groupId: 'a', opId: 'o', expectedRevision: '1', membersCanAddChannels: true, membersCanInvite: true,
+  })).rejects.toEqual({ code: 'offline' })
+})
