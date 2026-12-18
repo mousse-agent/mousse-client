@@ -913,7 +913,7 @@ mod paired_addresses_tests {
         ];
         assert_eq!(
             paired_addresses(Vec::new(), &ticket, &tunnel),
-            [tunnel.clone()]
+            std::slice::from_ref(&tunnel)
         );
         assert_eq!(paired_addresses(Vec::new(), &ticket, &tail), [tail]);
         assert!(
