@@ -22,9 +22,10 @@ export type Command = {
 }
 
 // A denied or expired lookup leaves the outcome unknown, like a lost reply.
-const settled = new Set(['invalid_request', 'conflict', 'stale_revision', 'unsupported'])
+// These answers come before the command is journaled, so nothing ran.
+const settled = new Set(['invalid_request', 'conflict', 'stale_revision', 'unsupported', 'not_found'])
 
-export function useCommand(slot: string, request: Request, done: (result: unknown, command: Frozen) => void): Command {
+export function useCommand(slot: string, request: Request, done: (result: unknown, command: Frozen) => void, changed: () => void = () => {}): Command {
   const [pending, setPending] = useState(() => frozen.get(slot))
   const [busy, setBusy] = useState(false)
   const [uncertain, setUncertain] = useState(() => frozen.has(slot))
@@ -60,6 +61,7 @@ export function useCommand(slot: string, request: Request, done: (result: unknow
         freeze(undefined)
         setUncertain(false)
         setError('The Group changed. Check it and try again.')
+        changed()
       } else {
         setUncertain(true)
         setError('No confirmation yet. Try again to finish it.')

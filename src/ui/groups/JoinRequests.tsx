@@ -29,6 +29,10 @@ export function JoinRequests({ group, request }: { group: GroupInfo; request: Re
     const next = (result as { revision?: unknown })?.revision
     if (typeof next === 'string') setRevision(next)
     void load()
+  }, () => {
+    // The Group changed underneath: read its revision again with the queue.
+    void request('groups.info', { groupId }).then(info => { if (live.current) setRevision(info.revision) }, () => {})
+    void load()
   })
 
   if (!admin) return null

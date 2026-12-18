@@ -50,3 +50,18 @@ it('is not shown to members', () => {
   expect(request).not.toHaveBeenCalled()
   expect(screen.queryByText('Join requests')).toBeNull()
 })
+
+it('unlocks the queue when another admin already decided the request', async () => {
+  const request = vi.fn().mockResolvedValueOnce(list([sam, { ...sam, requestId: 'r2', displayName: 'Lee' }]))
+    .mockRejectedValueOnce({ code: 'not_found' })
+    .mockResolvedValueOnce({ ...atlas(), revision: '9007199254740995' })
+    .mockResolvedValueOnce(list([{ ...sam, requestId: 'r2', displayName: 'Lee' }]))
+  open(request)
+  fireEvent.click(await screen.findByRole('button', { name: 'Approve Sam' }))
+  expect(await screen.findByRole('button', { name: 'Approve Lee' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  expect(screen.queryByText('Sam')).toBeNull()
+  request.mockResolvedValueOnce({ revision: '9007199254740996' }).mockResolvedValueOnce(list([]))
+  fireEvent.click(screen.getByRole('button', { name: 'Approve Lee' }))
+  await waitFor(() => expect(request).toHaveBeenCalledWith('groups.pending.decide', expect.objectContaining({ requestId: 'r2', expectedRevision: '9007199254740995' })))
+})
