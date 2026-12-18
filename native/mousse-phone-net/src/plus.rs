@@ -749,10 +749,10 @@ impl PhonePlus {
         Ok(())
     }
 
-    /// The account client and the Plus client for the open URL: what dialing
+    /// The account client of the open Plus URL, and that URL: what dialing
     /// the account's computers takes. It syncs the account itself when a dial
     /// needs it.
-    pub(crate) fn account_client(&self) -> Result<(Arc<AccountClient>, Arc<Plus>), PlusFailure> {
+    pub(crate) fn account_client(&self) -> Result<(Arc<AccountClient>, String), PlusFailure> {
         self.current()?;
         let opened = self.opened.lock().unwrap();
         let opened = opened
@@ -763,7 +763,7 @@ impl PhonePlus {
         }
         let mut client = opened.client.lock().unwrap();
         if let Some(client) = client.as_ref() {
-            return Ok((client.clone(), opened.plus.clone()));
+            return Ok((client.clone(), opened.url.clone()));
         }
         let agreement = opened.account.agreement_key()?;
         let made = AccountClient::open(
@@ -775,7 +775,7 @@ impl PhonePlus {
             mousse_net_io::Limits::DEFAULT,
         );
         *client = Some(made.clone());
-        Ok((made, opened.plus.clone()))
+        Ok((made, opened.url.clone()))
     }
 
     /// The account of the open client, for reads: None when Plus is off or

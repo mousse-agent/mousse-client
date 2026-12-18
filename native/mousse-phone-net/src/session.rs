@@ -23,7 +23,7 @@ use mousse_net_io::{
     upgrade::round_trip,
     CloseReason, Connection, Limits, MuxStream, NetError, Reached, RouteClass, SystemClock,
 };
-use mousse_plus_client::account_client::DialError;
+use mousse_plus_client::account_client::{ComputerAccess, DialError};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -627,9 +627,9 @@ struct State {
 pub(crate) type AccountAccess = Arc<
     dyn Fn(
             PublicKey,
-        ) -> std::pin::Pin<
-            Box<dyn Future<Output = Result<routes::AccountRelayAccess, DialError>> + Send>,
-        > + Send
+        )
+            -> std::pin::Pin<Box<dyn Future<Output = Result<ComputerAccess, DialError>> + Send>>
+        + Send
         + Sync,
 >;
 
@@ -1566,9 +1566,9 @@ impl Peer {
         &self,
         pin: PublicKey,
         attempt: usize,
-        access: &mut Option<Arc<routes::AccountRelayAccess>>,
+        access: &mut Option<Arc<ComputerAccess>>,
     ) -> Result<Opened, NetError> {
-        let try_routes = |account: Option<&Arc<routes::AccountRelayAccess>>| {
+        let try_routes = |account: Option<&Arc<ComputerAccess>>| {
             self.identity.relay().dial_routes(
                 &pin,
                 self.record
@@ -1618,7 +1618,7 @@ impl Peer {
         ))?;
         if access
             .as_ref()
-            .is_none_or(|access| access.access.usable().is_err())
+            .is_none_or(|access| access.usable().is_err())
         {
             *access = Some(Arc::new(
                 read(pin)
@@ -1724,7 +1724,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         return;
     };
     let mut retry = Duration::from_secs(1);
-    let mut access: Option<Arc<routes::AccountRelayAccess>> = None;
+    let mut access: Option<Arc<ComputerAccess>> = None;
     // The path that worked last, until the network changes.
     let mut last_path = None;
     let mut trying_since = time::Instant::now();
@@ -2533,7 +2533,7 @@ async fn race(
     timer: &crate::perf::Timer,
     // Which relay this attempt starts at.
     attempt: usize,
-    access: &mut Option<Arc<routes::AccountRelayAccess>>,
+    access: &mut Option<Arc<ComputerAccess>>,
 ) -> Result<(Opened, MobileConnectionPath, bool), CallFailureKind> {
     let caller = &peer.caller;
     if search.held {
@@ -2675,7 +2675,7 @@ async fn open(
     timer: &crate::perf::Timer,
     // Which relay this attempt starts at.
     attempt: usize,
-    access: &mut Option<Arc<routes::AccountRelayAccess>>,
+    access: &mut Option<Arc<ComputerAccess>>,
 ) -> Result<OpenedPath, CallFailureKind> {
     let ((connection, direct, token, relay), path, direct_failed) =
         race(peer, pin, search, timer, attempt, access).await?;

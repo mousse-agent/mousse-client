@@ -958,21 +958,11 @@ impl PhoneNetEngine {
     pub fn account_connect(&self, identity: String, name: String) -> Result<(), EngineError> {
         let identity = canonical_identity(&identity)?;
         let sessions = self.sessions()?;
-        let (client, plus) = self.plus.account_client()?;
+        let (client, _url) = self.plus.account_client()?;
         let dialler = client.clone();
         let access: session::AccountAccess = Arc::new(move |computer| {
             let client = dialler.clone();
-            let plus = plus.clone();
-            Box::pin(async move {
-                use mousse_plus_client::account_client::DialError;
-                let access = account_access(&client, computer).await?;
-                let fleet = plus
-                    .relays()
-                    .await
-                    .map_err(|error| DialError::Unreachable(format!("Plus relay list: {error}")))?;
-                let routes = routes::managed_routes(access.routes(), fleet);
-                Ok(routes::AccountRelayAccess { access, routes })
-            })
+            Box::pin(async move { account_access(&client, computer).await })
         });
         sessions
             .add_account_computer(identity.clone(), session::AccountComputer { name, access })?;

@@ -5,7 +5,7 @@ use mousse_net_core::{
     pairing::Ticket,
     relay::{
         msg::{Class, RELAY_MESSAGE_MAX},
-        proof::{invitation_tag, RelayClientKey, RelayId},
+        proof::{invitation_tag, RelayClientKey},
     },
     relay_endpoint::{
         decode_keys_answer, derive_key, encode_keys_request, EndpointHost, RelayRoute,
@@ -223,22 +223,36 @@ impl RelayState {
             .unwrap_or_default()
     }
 
+    /// Match account routes against the desktop's cached signed manifest.
+    /// Until the first manifest arrives, the verified account slot supplies the routes.
+    fn account_routes(&self, pin: &PublicKey, mut routes: Vec<RelayRoute>) -> Vec<RelayRoute> {
+        if let Some(manifest) = self.manifest(pin) {
+            routes.retain(|route| {
+                manifest.routes.iter().any(|entry| {
+                    entry.relay() == route.relay && entry.endpoints.contains(&route.endpoint)
+                })
+            });
+        }
+        routes
+    }
+
     /// Reconnect using saved routes or the account's managed relay routes.
-    /// A manifest from the computer provides no permission to dial a relay.
     pub(crate) fn dial_routes(
         &self,
         pin: &PublicKey,
         hints: impl Iterator<Item = RelayRoute>,
-        account: Option<&Arc<AccountRelayAccess>>,
+        account: Option<&Arc<ComputerAccess>>,
         blocked: &BTreeSet<String>,
     ) -> Result<Vec<RelayDial>, NetError> {
         let (routes, auth) = match account {
             Some(access) => {
                 access
-                    .access
                     .usable()
                     .map_err(|e| NetError::Refused(e.to_string()))?;
-                (access.routes.clone(), RelayAuth::Account(access.clone()))
+                (
+                    self.account_routes(pin, access.routes()),
+                    RelayAuth::Account(access.clone()),
+                )
             }
             None => {
                 let mut routes = Vec::new();
@@ -325,46 +339,10 @@ impl RelayState {
     }
 }
 
-/// The account slot can also name self-hosted relays. Only use endpoints
-/// that Plus lists for the same relay identity.
-pub(crate) fn managed_routes(
-    routes: Vec<RelayRoute>,
-    fleet: Vec<(Vec<u8>, String, Vec<String>)>,
-) -> Vec<RelayRoute> {
-    use mousse_net_core::{identity::IdentityPublicKey, relay_endpoint::RelayEndpoint};
-    let managed = fleet
-        .into_iter()
-        .filter_map(|(key, _, endpoints)| {
-            Some((
-                RelayId::of(&IdentityPublicKey::from_sec1(&key).ok()?),
-                endpoints,
-            ))
-        })
-        .flat_map(|(relay, endpoints)| {
-            endpoints
-                .into_iter()
-                .filter_map(move |endpoint| Some((relay, RelayEndpoint::parse(&endpoint)?)))
-        })
-        .collect::<Vec<_>>();
-    routes
-        .into_iter()
-        .filter(|route| {
-            managed
-                .iter()
-                .any(|(relay, endpoint)| *relay == route.relay && endpoint == &route.endpoint)
-        })
-        .collect()
-}
-
-pub(crate) struct AccountRelayAccess {
-    pub access: ComputerAccess,
-    pub routes: Vec<RelayRoute>,
-}
-
 #[derive(Clone)]
 enum RelayAuth {
     Paired(RelayClientKey, Option<[u8; 32]>),
-    Account(Arc<AccountRelayAccess>),
+    Account(Arc<ComputerAccess>),
 }
 
 pub(crate) struct RelayDial {
@@ -388,7 +366,6 @@ impl RelayDial {
         let usable = || {
             if let RelayAuth::Account(access) = &self.auth {
                 access
-                    .access
                     .usable()
                     .map_err(|e| NetError::Refused(e.to_string()))?;
             }
@@ -397,7 +374,7 @@ impl RelayDial {
         usable()?;
         let (key, tag) = match &self.auth {
             RelayAuth::Paired(key, tag) => (key, *tag),
-            RelayAuth::Account(access) => (access.access.caller_key(), None),
+            RelayAuth::Account(access) => (access.caller_key(), None),
         };
         let mut pipe = dial_relay(
             caller.addr_policy(),
@@ -608,33 +585,79 @@ mod tests {
         relay_endpoint::RelayEndpoint,
     };
 
-    #[test]
-    fn account_routes_require_a_matching_relay_key_and_endpoint_from_plus() {
-        let listed = SoftwareKey::from_secret_bytes(&[1; 32])
-            .unwrap()
-            .public_key();
-        let unlisted = SoftwareKey::from_secret_bytes(&[2; 32])
-            .unwrap()
-            .public_key();
-        let route = |key, endpoint| RelayRoute {
-            relay: RelayId::of(&key),
-            endpoint: RelayEndpoint::parse(endpoint).unwrap(),
+    #[tokio::test]
+    async fn a_cached_account_manifest_supplies_the_relay_when_plus_is_down() {
+        use mousse_plus_client::standin::PlusStandIn;
+
+        let plus = PlusStandIn::start();
+        let plus_addr = plus.url().strip_prefix("http://").unwrap().to_owned();
+        let relay_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "mousse-mobile-relay-{}",
+            hex(&random_bytes::<16>())
+        ));
+        let host = SoftwareKey::from_secret_bytes(&[1; 32]).unwrap();
+        let pin = host.public_key();
+        let relay_key = SoftwareKey::from_secret_bytes(&[2; 32]).unwrap();
+        let advertised = ManifestRoute {
+            relay_key: relay_key.public_key(),
+            endpoints: vec![RelayEndpoint::parse(
+                &relay_listener.local_addr().unwrap().to_string(),
+            )
+            .unwrap()],
             handle: [3; 32],
+            region: "eu".into(),
         };
-        let hosted = route(listed, "plus.example:443");
-        let routes = managed_routes(
-            vec![
-                route(listed, "other.example:443"),
-                hosted.clone(),
-                route(unlisted, "plus.example:443"),
-            ],
-            vec![(
-                listed.as_bytes().to_vec(),
-                String::new(),
-                vec!["plus.example:443".into()],
-            )],
+        // Model the routes from a still-usable account slot. Its handle can
+        // rotate while the cached manifest still names the same endpoint.
+        let mut managed = advertised.routes().remove(0);
+        managed.handle = [4; 32];
+        let mut other = managed.clone();
+        other.endpoint = RelayEndpoint::parse("other.example:443").unwrap();
+        let account_routes = vec![other, managed.clone()];
+        let state = RelayState::new(&root);
+        assert_eq!(
+            state.account_routes(&pin, account_routes.clone()),
+            account_routes
         );
-        assert_eq!(routes, [hosted]);
+
+        let record = IdentityRecord::manifest(&Manifest {
+            host: pin,
+            sequence: 1,
+            issued_at: 10,
+            expires_at: 20,
+            routes: vec![advertised],
+        })
+        .unwrap();
+        state.keep_manifest(
+            &pin,
+            &Manifest::seal(&record, host.sign(&record).unwrap()).encode(),
+        );
+        drop(plus);
+        assert!(tokio::net::TcpStream::connect(plus_addr).await.is_err());
+
+        let reopened = RelayState::new(&root);
+        let routes = reopened.account_routes(&pin, account_routes);
+        assert_eq!(routes, [managed]);
+        let policy = AddrPolicy::debug().with_class_map("*=public").unwrap();
+        let sent = dial_relay(
+            &policy,
+            &routes[0],
+            None,
+            Some([5; 32]),
+            false,
+            0,
+            Class::Interactive,
+        );
+        let observed = async {
+            let (socket, _) = tokio::time::timeout(WITHIN, relay_listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            drop(socket);
+        };
+        let (_, ()) = tokio::join!(sent, observed);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
