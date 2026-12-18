@@ -49,6 +49,10 @@ export class ForegroundGate {
 
 export interface CreateEngineConnectionOptions {
   plugin: MousseNetPluginInterface
+  /**
+   * The name this phone gives a computer, in pairing and in each hello. By default the engine's name for this device
+   * (`Build.MODEL` on Android, the device's name on iOS), or `Phone` when the engine says none.
+   */
   deviceName?: string
   webSocketFactory?: PipeSocketFactory
   connectWaitMs?: number
@@ -142,7 +146,9 @@ export function withoutPairing(proof: HelloProofPort): HelloProofPort {
 export async function createNativeEngineConnection(
   options: CreateEngineConnectionOptions,
 ): Promise<EngineMousseConnection> {
-  const { plugin, deviceName = 'Phone', webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
+  const { plugin, deviceName, webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
+  // Set once the engine says this device's name; a computer shows the hello's name for a phone on the account.
+  let helloName = deviceName ?? 'Phone'
   const about = options.about ?? { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
   let pipe: LoopbackPipeClient | undefined
   let pipeConnecting: Promise<LoopbackPipeClient> | undefined
@@ -172,18 +178,23 @@ export async function createNativeEngineConnection(
     const activePipe = await ensurePipe()
     const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
     const client = new EngineClient(conn)
-    const answer = await client.hello(deviceName, undefined, about, connection.isAccountComputer(identity) ? withoutPairing(proof) : proof)
+    const account = connection.isAccountComputer(identity)
+    const answer = await client.hello(helloName, undefined, about, account ? withoutPairing(proof) : proof)
+    // Plus names an account computer only by its platform: the name it says here is its own.
+    if (account) connection.accountComputerSaid(identity, answer.name)
     return new RoutedSessionLink(client, { held, ...(answer.computer ? { computer: answer.computer } : {}) })
   }
 
   const connection = new EngineMousseConnection({
     plugin,
     openSessionLink,
+    // None by default: pairing then gives the computer the engine's own name for this device, as the hello does.
     deviceName,
     forgotten: (identity) => appComputerPins().forget(identity),
   })
   const started = await plugin.start()
   endpoint = started.bytePath
+  if (deviceName === undefined && started.deviceName?.trim()) helloName = started.deviceName.trim()
   if (!options.proof) {
     // Links that name a computer by its id read the pins before any hello; the computer key loads (or is made, when
     // nothing is paired) before any pairing can be saved.

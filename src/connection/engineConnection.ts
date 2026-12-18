@@ -17,12 +17,14 @@ import { HeldThreads } from '../net/engine/heldThreads'
 import { plusErrorCode, pluginPlusApi, type PlusApi } from '../plus/plusApi'
 import {
   accountComputerName,
+  cleanComputerName,
   loadAccountComputers,
   loadAccountUrl,
   loadStoppedAccountComputers,
   saveAccountComputers,
   saveAccountUrl,
   saveStoppedAccountComputers,
+  savedComputerName,
   type AccountComputer,
   type AccountComputerStorage,
   type AccountComputersApi,
@@ -193,7 +195,7 @@ export class EngineMousseConnection implements MousseConnection {
   private applyComputers(revision: number, computers: EngineComputerStatus[], force = false) {
     if (!force && revision <= this.revision) return
     this.revision = Math.max(this.revision, revision)
-    this.computers = new Map(computers.filter((c) => c.kind !== 'removed').map((c) => [c.identity, c]))
+    this.computers = new Map(computers.filter((c) => c.kind !== 'removed').map((c) => [c.identity, this.withSaidName(c)]))
     for (const c of computers) {
       if (c.kind === 'removed') {
         this.dropSession(c.identity)
@@ -206,14 +208,25 @@ export class EngineMousseConnection implements MousseConnection {
       const kept = new Set([...this.computers.keys(), ...this.accountComputers.map((c) => c.identity)])
       void this.threads.retainComputers(ENGINE_CACHE_ACCOUNT, kept)
     }
+    this.computersChanged()
+    this.announceAccounts()
+    this.announcePaired()
+  }
+
+  /** The boot cache and the screens follow the computer list as it is now. */
+  private computersChanged(): void {
     updateBootCache((cache) => {
       const threads: typeof cache.threads = {}
       for (const id of this.computers.keys()) if (cache.threads[id]) threads[id] = cache.threads[id]
       return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected' })), threads }
     }, this.storage)
     for (const listener of this.computerListeners) listener()
-    this.announceAccounts()
-    this.announcePaired()
+  }
+
+  /** `status` under the name its account computer said itself, when it has: the engine has only the platform's. */
+  private withSaidName(status: EngineComputerStatus): EngineComputerStatus {
+    const said = this.accountComputers.find((c) => c.identity === status.identity)?.said
+    return said && said !== status.name ? { ...status, name: said } : status
   }
 
   // --- Account computers ---
@@ -351,7 +364,9 @@ export class EngineMousseConnection implements MousseConnection {
       const epoch = this.accountEpoch
       const url = await this.plusUrlNow()
       if (auto && url !== auto.url) return
-      await call({ identity, name })
+      // Connected here before: the name it said itself then stays (Plus's list names only its platform).
+      const said = this.accountComputers.find((c) => c.identity === identity)?.said
+      await call({ identity, name: said ?? name })
       // Read again after the engine took it: a Plus URL switched meanwhile leaves no saved computer to compare with,
       // so the epoch alone would keep the old account's computer as joined.
       const now = url === undefined ? undefined : await this.plusUrlNow()
@@ -370,7 +385,8 @@ export class EngineMousseConnection implements MousseConnection {
         if (saved !== undefined) this.saveAccounts([])
         saveAccountUrl(url, this.accountStorage)
       }
-      this.saveAccounts([...this.accountComputers.filter((c) => c.identity !== identity), { identity, name }])
+      const still = this.accountComputers.find((c) => c.identity === identity)?.said
+      this.saveAccounts([...this.accountComputers.filter((c) => c.identity !== identity), { identity, name, ...(still ? { said: still } : {}) }])
       if (!auto) this.setStopped(() => this.stoppedAccounts.delete(identity))
       this.announceAccounts()
     })
@@ -382,7 +398,7 @@ export class EngineMousseConnection implements MousseConnection {
     await this.checkAccountUrl()
     for (const computer of [...this.accountComputers]) {
       try {
-        await this.plugin.accountConnect({ identity: computer.identity, name: computer.name })
+        await this.plugin.accountConnect({ identity: computer.identity, name: savedComputerName(computer) })
       } catch (cause) {
         const code = plusErrorCode(cause)
         if (code && SIGNED_OUT_CODES.has(code)) this.saveAccounts(this.accountComputers.filter((c) => c.identity !== computer.identity))
@@ -412,6 +428,7 @@ export class EngineMousseConnection implements MousseConnection {
       devices: async () => (await need('accountDevices')()).devices.filter((d) => d.kind === 'computer'),
       refresh: async () => { await need('accountRefresh')() },
       shortId: async () => (await need('accountShortId')()).shortId,
+      name: (identity) => this.accountComputers.find((c) => c.identity === identity)?.said,
       connect: (identity, name) => this.connectAccount(identity, name),
       disconnect: (identity) => this.inOrder(identity, () => this.disconnectAccountNow(identity)),
       status: (identity) => this.computers.get(identity),
@@ -429,6 +446,23 @@ export class EngineMousseConnection implements MousseConnection {
    */
   isAccountComputer(identity: string): boolean {
     return this.accounts.has(identity)
+  }
+
+  /**
+   * An account computer said its name in its hello answer: it is kept, and shown from now on in place of the one made
+   * from its platform. Anything else (a paired computer, an empty name) changes nothing.
+   */
+  accountComputerSaid(identity: string, said: string): void {
+    const name = cleanComputerName(said)
+    const saved = this.accountComputers.find((c) => c.identity === identity)
+    if (!name || !saved || saved.said === name) return
+    this.saveAccounts(this.accountComputers.map((c) => (c.identity === identity ? { ...c, said: name } : c)))
+    const status = this.computers.get(identity)
+    if (status) {
+      this.computers.set(identity, this.withSaidName(status))
+      this.computersChanged()
+    }
+    this.announceAccounts()
   }
 
   private dropSession(identity: string) {

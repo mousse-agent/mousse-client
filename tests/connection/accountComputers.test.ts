@@ -3,6 +3,7 @@ import {
   ACCOUNT_COMPUTERS_KEY,
   accountComputerName,
   accountConnectState,
+  accountDeviceName,
   groupedShortId,
   loadAccountComputers,
   saveAccountComputers,
@@ -54,6 +55,21 @@ describe('account computers', () => {
     expect(loadAccountComputers(storage)).toEqual([])
     saveAccountComputers([], storage)
     expect(storage.data.has(ACCOUNT_COMPUTERS_KEY)).toBe(false)
+  })
+
+  it('keeps the name a computer said itself, and drops one that is not text', () => {
+    const storage = memoryStorage()
+    saveAccountComputers([{ identity: DESK, name: 'Linux computer', said: 'Studio' }], storage)
+    expect(loadAccountComputers(storage)).toEqual([{ identity: DESK, name: 'Linux computer', said: 'Studio' }])
+    storage.setItem(ACCOUNT_COMPUTERS_KEY, JSON.stringify([{ identity: DESK, name: 'Mac', said: 7 }, { identity: '04ff', name: 'Mac', said: ' \u0007 ' }]))
+    expect(loadAccountComputers(storage)).toEqual([{ identity: DESK, name: 'Mac' }, { identity: '04ff', name: 'Mac' }])
+  })
+
+  it('lists a computer under the name it said when connected here, else one from its platform', () => {
+    const device = { identity: DESK, platform: 'Windows x86_64' }
+    expect(accountDeviceName({ name: () => 'Studio' }, device)).toBe('Studio')
+    expect(accountDeviceName({ name: () => undefined }, device)).toBe('Windows PC')
+    expect(accountDeviceName(undefined, device)).toBe('Windows PC')
   })
 })
 
@@ -214,6 +230,61 @@ describe('EngineMousseConnection account computers', () => {
     await again.start()
     expect(second.order).toEqual(['list'])
     expect(again.accounts.has(DESK)).toBe(false)
+  })
+})
+
+describe('the name an account computer says', () => {
+  it('is kept and shown in place of the platform’s, and given to the engine from then on', async () => {
+    const storage = memoryStorage()
+    saveAccountComputers([{ identity: DESK, name: 'Linux computer' }], storage)
+    const first = plugin({ devices: [] })
+    const conn = connection(first.plugin, storage)
+    await conn.start()
+    expect((await conn.listComputers()).map((c) => c.name)).toEqual(['Linux computer'])
+    expect(conn.accounts.name(DESK)).toBeUndefined()
+    const listed = vi.fn()
+    const announced = vi.fn()
+    conn.onComputersChange(listed)
+    conn.accounts.onChange(announced)
+
+    conn.accountComputerSaid(DESK, ' Studio\n')
+    expect((await conn.listComputers()).map((c) => c.name)).toEqual(['Studio'])
+    expect(conn.accounts.name(DESK)).toBe('Studio')
+    expect(conn.accounts.status(DESK)?.name).toBe('Studio')
+    expect(listed).toHaveBeenCalled()
+    expect(announced).toHaveBeenCalled()
+    expect(loadAccountComputers(storage)).toEqual([{ identity: DESK, name: 'Linux computer', said: 'Studio' }])
+
+    const second = plugin({ devices: [] })
+    const again = connection(second.plugin, storage)
+    await again.start()
+    expect(second.plugin.accountConnect).toHaveBeenCalledWith({ identity: DESK, name: 'Studio' })
+    expect((await again.listComputers()).map((c) => c.name)).toEqual(['Studio'])
+  })
+
+  it('stays through a Connect by hand, which offers only the platform’s name', async () => {
+    const storage = memoryStorage()
+    saveAccountComputers([{ identity: DESK, name: 'Linux computer', said: 'Studio' }], storage)
+    const { plugin: p } = plugin({ devices: [] })
+    const conn = connection(p, storage)
+    await conn.start()
+    await conn.accounts.connect(DESK, 'Linux computer')
+    expect(p.accountConnect).toHaveBeenLastCalledWith({ identity: DESK, name: 'Studio' })
+    expect(conn.accounts.name(DESK)).toBe('Studio')
+    expect(loadAccountComputers(storage)).toEqual([{ identity: DESK, name: 'Linux computer', said: 'Studio' }])
+  })
+
+  it('changes nothing for a paired computer or an empty name', async () => {
+    const storage = memoryStorage()
+    saveAccountComputers([{ identity: DESK, name: 'Mac' }], storage)
+    const { plugin: p, paired } = plugin({ devices: [] })
+    paired('04ee', 'Desk')
+    const conn = connection(p, storage)
+    await conn.start()
+    conn.accountComputerSaid('04ee', 'Other')
+    conn.accountComputerSaid(DESK, ' ')
+    expect((await conn.listComputers()).map((c) => c.name).sort()).toEqual(['Desk', 'Mac'])
+    expect(loadAccountComputers(storage)).toEqual([{ identity: DESK, name: 'Mac' }])
   })
 })
 
