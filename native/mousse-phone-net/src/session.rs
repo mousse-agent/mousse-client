@@ -172,14 +172,67 @@ fn counts_as_flap(foreground_for: Option<Duration>) -> bool {
     foreground_for.is_some_and(|back| back >= RETURN_SETTLE)
 }
 
-/// The speed log's note for a QUIC path that ended: the full close reason, then
-/// any hold it earned.
-fn quic_end_note(lasted: Duration, state: &str, why: &str, hold: Option<Duration>) -> String {
-    let mut note = format!("after {} s, {state}: {why}", lasted.as_secs());
-    if let Some(hold) = hold {
-        note.push_str(&format!("; no punch for {} s", hold.as_secs()));
+/// Why a QUIC path ended, for the speed log. One row per close, never per
+/// packet. `conn_id` and `idle` are optional: `conn_id` is the transport's
+/// shared connection id (so the phone row lines up with the desktop's close log)
+/// and `idle` is how long since the path last carried traffic.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct QuicEnd<'a> {
+    /// The path kind that ended, e.g. `direct-quic`.
+    path: &'a str,
+    lasted: Duration,
+    /// `foreground`, `background` or `off`.
+    state: &'a str,
+    why: &'a str,
+    hold: Option<Duration>,
+    idle: Option<Duration>,
+    conn_id: Option<&'a str>,
+}
+
+impl QuicEnd<'_> {
+    /// The note: the readable sentence first (the close reason, then any hold),
+    /// then `key=value` fields for tools. The whole note fits the speed log's
+    /// [`crate::perf::RECORD_NOTE`]: a long reason is cut, never the fields.
+    fn note(&self) -> String {
+        let mut fields = format!(
+            " | path={} lasted_ms={}",
+            self.path,
+            self.lasted.as_millis()
+        );
+        if let Some(idle) = self.idle {
+            fields.push_str(&format!(" idle_ms={}", idle.as_millis()));
+        }
+        if let Some(id) = self.conn_id {
+            fields.push_str(&format!(" conn_id={id}"));
+        }
+        let hold = self
+            .hold
+            .map(|hold| format!("; no punch for {} s", hold.as_secs()))
+            .unwrap_or_default();
+        let head = format!("after {} s, {}: ", self.lasted.as_secs(), self.state);
+        let room = crate::perf::RECORD_NOTE.saturating_sub(head.len() + hold.len() + fields.len());
+        format!("{head}{}{hold}{fields}", crate::perf::cut(self.why, room))
     }
-    note
+}
+
+/// Save the speed log's row for a punched QUIC path the session closed itself
+/// (a wake, or a handover to another path), which no `Ended::Closed` notes.
+fn record_quic_closed(identity: &str, lasted: Duration, state: &str, why: &str) {
+    record_quic_end(identity, &quic_end_note(lasted, state, why, None));
+}
+
+/// The speed log's note for a punched QUIC path that ended, with no conn id or
+/// idle age known yet.
+fn quic_end_note(lasted: Duration, state: &str, why: &str, hold: Option<Duration>) -> String {
+    QuicEnd {
+        path: "direct-quic",
+        lasted,
+        state,
+        why,
+        hold,
+        ..QuicEnd::default()
+    }
+    .note()
 }
 
 /// A fast return to QUIC: armed for one punch (no ping race, [`FAST_QUIC`] to
@@ -1440,6 +1493,22 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 trying_since = time::Instant::now();
                 match ended {
                     Ended::Wake(stopped) => {
+                        if live.path == MobileConnectionPath::Direct && live.quic {
+                            record_quic_closed(
+                                &peer.record.identity,
+                                live.since.elapsed(),
+                                if peer.foreground() {
+                                    "foreground"
+                                } else {
+                                    "background"
+                                },
+                                if stopped {
+                                    "closed: session stopped"
+                                } else {
+                                    "closed: network changed"
+                                },
+                            );
+                        }
                         if stopped {
                             return;
                         }
@@ -1764,6 +1833,9 @@ async fn online(
         let (connection, hello, via) = moved;
         let app = Arc::new(AppConnection::new(connection, hello));
         let old = std::mem::replace(&mut live.app, app.clone());
+        // A QUIC path being replaced is noted by `hand_over` once it really ends.
+        let old_quic = (live.path == MobileConnectionPath::Direct && live.quic)
+            .then(|| (peer.record.identity.clone(), live.since));
         live.path = MobileConnectionPath::Direct;
         live.since = time::Instant::now();
         let direct_kind = match &via {
@@ -1794,7 +1866,13 @@ async fn online(
             link.direct_problem = None;
             true
         });
-        tokio::spawn(hand_over(peer.caller.clone(), old, app, peer.book.clone()));
+        tokio::spawn(hand_over(
+            peer.caller.clone(),
+            old,
+            app,
+            peer.book.clone(),
+            old_quic,
+        ));
     }
 }
 
@@ -1813,6 +1891,9 @@ async fn hand_over(
     old: Arc<AppConnection>,
     new: Arc<AppConnection>,
     book: Arc<Book>,
+    // When `old` is a punched QUIC path: its computer and when it started, to note
+    // how it really ended.
+    old_quic: Option<(String, time::Instant)>,
 ) {
     let new_ended = tokio::select! {
         _ = async {
@@ -1821,15 +1902,21 @@ async fn hand_over(
         } => false,
         _ = new.transport.closed() => true,
     };
-    if new_ended || new.transport.is_closing() {
+    let why = if new_ended || new.transport.is_closing() {
         // The direct path ended during the move (it dropped, the network changed or
         // the worker stopped): the worker connects again, and the relayed path,
         // which no link holds any more, ends now rather than linger.
         old.transport.close(ErrorCode::Cancelled);
+        "closed: cancelled, the new direct path ended during the move"
     } else if caller.is_reopening(&new.transport) {
         let _ = caller.reopened(&new.transport);
+        "closed: replaced by a direct path on the same network, streams reopened"
     } else {
         old.transport.close(ErrorCode::PathReplaced);
+        "closed: replaced by a direct path on the same network"
+    };
+    if let Some((identity, since)) = old_quic {
+        record_quic_closed(&identity, since.elapsed(), "foreground", why);
     }
     book.nudge();
 }
@@ -2464,7 +2551,7 @@ mod fast_return_tests {
             .find(|span| span.action == "quic end" && span.key == crate::perf::short(&identity))
             .expect("a quic end row");
         assert_eq!(span.note.as_deref(), Some(note.as_str()));
-        assert!(note.ends_with("; no punch for 60 s"));
+        assert!(note.contains("; no punch for 60 s | path=direct-quic"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -2502,7 +2589,10 @@ mod fast_return_tests {
         assert!(counts_as_flap(Some(RETURN_SETTLE)));
         let why = "connection closed: the peer stopped answering";
         let note = quic_end_note(Duration::from_secs(84), "background", why, None);
-        assert_eq!(note, format!("after 84 s, background: {why}"));
+        assert_eq!(
+            note,
+            format!("after 84 s, background: {why} | path=direct-quic lasted_ms=84000")
+        );
         // A real flap appends its hold; the reason stays whole.
         let note = quic_end_note(
             Duration::from_secs(12),
@@ -2512,7 +2602,53 @@ mod fast_return_tests {
         );
         assert_eq!(
             note,
-            format!("after 12 s, foreground: {why}; no punch for 60 s")
+            format!(
+                "after 12 s, foreground: {why}; no punch for 60 s | path=direct-quic lasted_ms=12000"
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_before_the_fields() {
+        let why = "y".repeat(1_000);
+        let end = QuicEnd {
+            path: "direct-quic",
+            lasted: Duration::from_secs(3),
+            state: "foreground",
+            why: &why,
+            hold: Some(Duration::from_secs(60)),
+            idle: Some(Duration::from_millis(9_000)),
+            conn_id: Some("c0ffee12"),
+        };
+        let note = end.note();
+        assert_eq!(note.len(), crate::perf::RECORD_NOTE);
+        assert!(note.ends_with(
+            "; no punch for 60 s | path=direct-quic lasted_ms=3000 idle_ms=9000 conn_id=c0ffee12"
+        ));
+        let identity = "04feedfacecafe02".to_string();
+        record_quic_end(&identity, &note);
+        let span = crate::perf::perf_spans()
+            .into_iter()
+            .rev()
+            .find(|span| span.action == "quic end" && span.key == crate::perf::short(&identity))
+            .expect("a quic end row");
+        assert_eq!(span.note.as_deref(), Some(note.as_str()));
+    }
+
+    #[test]
+    fn a_quic_end_note_carries_conn_id_and_idle_age_when_known() {
+        let end = QuicEnd {
+            path: "direct-quic",
+            lasted: Duration::from_millis(12_345),
+            state: "foreground",
+            why: "idle timeout",
+            hold: None,
+            idle: Some(Duration::from_millis(9_000)),
+            conn_id: Some("c0ffee12"),
+        };
+        assert_eq!(
+            end.note(),
+            "after 12 s, foreground: idle timeout | path=direct-quic lasted_ms=12345 idle_ms=9000 conn_id=c0ffee12"
         );
     }
 
