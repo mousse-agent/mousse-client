@@ -171,7 +171,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           )}
         </div>
         {channel && directory.session.chat && (
-          <ChannelChat group={group} channel={channel} request={request} writable={writable} />
+          <ChannelChat group={group} channel={channel} request={request} writable={directory.status === 'ready'} />
         )}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
           <>

@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { ChannelChat } from '../../src/ui/groups/ChannelChat'
+import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Request } from '../../src/ui/groups/contract'
 import { atlas, design } from './atlas'
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); forgetUnconfirmedSends() })
 
 const page = (messages: { messageId: string; sequence: string; memberId: string; text: string }[], head = '2') =>
   ({ groupId: 'atlas', channelId: 'd', head, messages })
@@ -62,4 +62,30 @@ it('keeps the draft for a retry when the receipt names another message', async (
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Hi' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+})
+
+it('keeps the client message ID across a remount and clears the text on Discard', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' })
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Once' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await screen.findByRole('button', { name: 'Try again' })
+  const first = request.mock.calls[1][1]
+  cleanup()
+  request.mockResolvedValueOnce(page([])).mockRejectedValueOnce({ code: 'timeout' })
+  open(request)
+  fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(request.mock.calls[3][1]).toEqual(first))
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+})
+
+it('treats a receipt without messageId or sequence as unconfirmed', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([]))
+    .mockImplementationOnce(async (_: string, input: { clientMessageId: string }) => ({ groupId: 'atlas', channelId: 'd', clientMessageId: input.clientMessageId }))
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Hi' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
 })

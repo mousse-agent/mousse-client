@@ -82,7 +82,7 @@ class MousseGroupsPlugin : Plugin() {
             put("profileId", holder.profileId)
             put("channelsV1", holder.backend != null)
             put("chatV1", holder.backend != null)
-            // Changes to Groups come in later slices; this one reads them.
+            // Group edits are not mapped yet; chatV1 gates sending on its own.
             put("writable", false)
         })
     }

@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
 
+// Unconfirmed sends by Group and channel. Module scope keeps the client
+// message ID across sheet remounts, so a retry can never post twice.
+const unconfirmed = new Map<string, Send>()
+/** Forget every unconfirmed send, on sign-out and between tests. */
+export function forgetUnconfirmedSends() { unconfirmed.clear() }
+
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
 export function ChannelChat({ group, channel, request, writable }: {
@@ -11,7 +17,16 @@ export function ChannelChat({ group, channel, request, writable }: {
   const [messages, setMessages] = useState<Message[]>()
   const [loadFailed, setLoadFailed] = useState(false)
   const [text, setText] = useState('')
-  const [pending, setPending] = useState<{ input: Send; busy: boolean }>()
+  const slot = groupId + '/' + channelId
+  const [pending, setPendingState] = useState<{ input: Send; busy: boolean } | undefined>(() => {
+    const input = unconfirmed.get(slot)
+    return input && { input, busy: false }
+  })
+  function setPending(next?: { input: Send; busy: boolean }) {
+    if (next) unconfirmed.set(slot, next.input)
+    else unconfirmed.delete(slot)
+    setPendingState(next)
+  }
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
 
@@ -33,7 +48,9 @@ export function ChannelChat({ group, channel, request, writable }: {
     try {
       const receipt = await request('groups.send', input)
       if (!live.current) return
-      if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId) throw new Error()
+      if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
+        || typeof receipt.messageId !== 'string' || !receipt.messageId
+        || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
       setPending(undefined)
       setText('')
       void load()
@@ -68,7 +85,7 @@ export function ChannelChat({ group, channel, request, writable }: {
             <>
               <Notice>Not sent yet.</Notice>
               <Button type="button" disabled={!writable} onClick={() => void send(pending.input)}>Try again</Button>
-              <Button type="button" variant="ghost" onClick={() => setPending(undefined)}>Discard</Button>
+              <Button type="button" variant="ghost" onClick={() => { setPending(undefined); setText('') }}>Discard</Button>
             </>
           ) : (
             <Button type="submit" disabled={!writable || !!pending || !messageText(text)}>Send</Button>
