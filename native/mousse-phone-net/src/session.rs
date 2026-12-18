@@ -8,7 +8,7 @@ use crate::{
         after_miss, punch_schedule, punches_for, DirectQuic, PunchMiss, PunchSchedule, PUNCH_WITHIN,
     },
     routes::{self, RelayDial},
-    session_routes::{self, AlternateRoute, RouteEdit},
+    session_routes::{self, AlternateRoute, ConfiguredRoutes, RouteEdit},
     CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
 };
 use mousse_net_core::mux::PriorityClass;
@@ -23,9 +23,9 @@ use mousse_net_io::{
     upgrade::round_trip,
     CloseReason, Connection, Limits, MuxStream, NetError, Reached, RouteClass, SystemClock,
 };
-use mousse_plus_client::account_client::{ComputerAccess, DialError};
+use mousse_plus_client::account_client::DialError;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     sync::{Arc, Mutex},
     time::Duration,
@@ -598,7 +598,7 @@ fn unix_ms() -> u64 {
 
 struct Worker {
     record: PeerRecord,
-    routes: Vec<AlternateRoute>,
+    routes: ConfiguredRoutes,
     /// An account computer (reached through the Plus account), not a paired one.
     account: bool,
     account_access: Option<AccountAccess>,
@@ -627,9 +627,9 @@ struct State {
 pub(crate) type AccountAccess = Arc<
     dyn Fn(
             PublicKey,
-        )
-            -> std::pin::Pin<Box<dyn Future<Output = Result<ComputerAccess, DialError>> + Send>>
-        + Send
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = Result<routes::AccountRelayAccess, DialError>> + Send>,
+        > + Send
         + Sync,
 >;
 
@@ -692,7 +692,7 @@ impl Book {
                         (_, Some(MobileDirectKind::Quic)) => Some("quic"),
                         _ => None,
                     },
-                    routes: worker.routes.clone(),
+                    routes: worker.routes.listed.clone(),
                     app_ready: conn.is_some_and(|app| *app.app_ready.borrow()),
                     deadline: conn.map(|app| app.transport.deadline().0).or(link.deadline),
                     candidate: link
@@ -987,13 +987,16 @@ impl MobileSessions {
         let Ok(peers) = self.identity.peers().load() else {
             return Vec::new();
         };
-        let Some(peer) = peers.iter().find(|peer| peer.identity == computer) else {
+        let Some(mut peer) = peers.into_iter().find(|peer| peer.identity == computer) else {
             return Vec::new();
         };
         let hosted = mousse_net_io::store::identity_from_hex(&computer)
             .map(|pin| self.identity.relay().manifest_hosts(&pin))
             .unwrap_or_default();
-        reaches_of(peer, &hosted)
+        if session_routes::configured(&self.identity, &mut peer).is_err() {
+            return Vec::new();
+        }
+        reaches_of(&peer, &hosted)
     }
 
     pub(crate) fn edit_route(
@@ -1423,7 +1426,7 @@ fn reconcile(
                     offered: Vec::new(),
                     paired_at: 0,
                 },
-                Vec::new(),
+                ConfiguredRoutes::default(),
                 Some(computer.access.clone()),
                 true,
             )
@@ -1449,6 +1452,7 @@ fn reconcile(
                     quic: quic.clone(),
                     name: name.to_owned(),
                     record: record.clone(),
+                    blocked_routes: routes.blocked.clone(),
                     access: access.clone(),
                     paired: !account,
                     link: link.clone(),
@@ -1490,19 +1494,25 @@ pub(crate) fn same_record(a: &PeerRecord, b: &PeerRecord) -> bool {
 /// The computer's saved direct candidates, in order: the direct route that worked
 /// last in this session, the last route saved, the owner's addresses, the ticket's.
 fn candidates(record: &PeerRecord, learned: Option<&LocalRoute>) -> Vec<LocalRoute> {
-    let mut routes: Vec<LocalRoute> = learned.into_iter().cloned().collect();
-    for hint in record
-        .last_route
+    let saved = record
+        .addresses
         .iter()
-        .chain(&record.addresses)
         .chain(&record.routes)
+        .filter_map(|hint| LocalRoute::from_route(Route::parse(hint).ok()?))
+        .collect::<Vec<_>>();
+    let last = record
+        .last_route
+        .as_deref()
+        .and_then(|hint| LocalRoute::from_route(Route::parse(hint).ok()?));
+    let mut routes = Vec::new();
+    for route in learned
+        .into_iter()
+        .chain(last.as_ref())
+        .filter(|route| saved.contains(route))
+        .chain(&saved)
     {
-        if let Ok(route) = Route::parse(hint) {
-            if let Some(route) = LocalRoute::from_route(route) {
-                if !routes.contains(&route) {
-                    routes.push(route);
-                }
-            }
+        if !routes.contains(route) {
+            routes.push(route.clone());
         }
     }
     routes
@@ -1544,6 +1554,7 @@ struct Peer {
     quic: Arc<DirectQuic>,
     name: String,
     record: PeerRecord,
+    blocked_routes: Arc<BTreeSet<String>>,
     access: Option<AccountAccess>,
     paired: bool,
     link: watch::Sender<Link>,
@@ -1555,14 +1566,20 @@ impl Peer {
         &self,
         pin: PublicKey,
         attempt: usize,
-        access: &mut Option<Arc<ComputerAccess>>,
+        access: &mut Option<Arc<routes::AccountRelayAccess>>,
     ) -> Result<Opened, NetError> {
-        let try_routes = |account: Option<&Arc<ComputerAccess>>| {
+        let try_routes = |account: Option<&Arc<routes::AccountRelayAccess>>| {
             self.identity.relay().dial_routes(
                 &pin,
-                &self.record.routes,
-                self.caller.now().0,
+                self.record
+                    .routes
+                    .iter()
+                    .chain(&self.record.addresses)
+                    .filter_map(|hint| {
+                        mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint)
+                    }),
                 account,
+                &self.blocked_routes,
             )
         };
         let dial = |routes: Vec<RelayDial>| async move {
@@ -1601,7 +1618,7 @@ impl Peer {
         ))?;
         if access
             .as_ref()
-            .is_none_or(|access| access.usable().is_err())
+            .is_none_or(|access| access.access.usable().is_err())
         {
             *access = Some(Arc::new(
                 read(pin)
@@ -1707,7 +1724,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         return;
     };
     let mut retry = Duration::from_secs(1);
-    let mut access: Option<Arc<ComputerAccess>> = None;
+    let mut access: Option<Arc<routes::AccountRelayAccess>> = None;
     // The path that worked last, until the network changes.
     let mut last_path = None;
     let mut trying_since = time::Instant::now();
@@ -2320,7 +2337,12 @@ async fn probe(
         return Err(Miss::Busy);
     };
     let policy = caller.addr_policy();
-    let (mut search, seen) = direct_search(candidates(&peer.record, learned), policy, &peer.finder);
+    let (mut search, seen) = direct_search(
+        candidates(&peer.record, learned),
+        policy,
+        &peer.finder,
+        peer.blocked_routes.clone(),
+    );
     if lan_only {
         search
             .candidates
@@ -2511,7 +2533,7 @@ async fn race(
     timer: &crate::perf::Timer,
     // Which relay this attempt starts at.
     attempt: usize,
-    access: &mut Option<Arc<ComputerAccess>>,
+    access: &mut Option<Arc<routes::AccountRelayAccess>>,
 ) -> Result<(Opened, MobileConnectionPath, bool), CallFailureKind> {
     let caller = &peer.caller;
     if search.held {
@@ -2540,6 +2562,7 @@ async fn race(
         candidates(&peer.record, search.learned),
         caller.addr_policy(),
         &peer.finder,
+        peer.blocked_routes.clone(),
     );
     first_path(
         async {
@@ -2652,7 +2675,7 @@ async fn open(
     timer: &crate::perf::Timer,
     // Which relay this attempt starts at.
     attempt: usize,
-    access: &mut Option<Arc<ComputerAccess>>,
+    access: &mut Option<Arc<routes::AccountRelayAccess>>,
 ) -> Result<OpenedPath, CallFailureKind> {
     let ((connection, direct, token, relay), path, direct_failed) =
         race(peer, pin, search, timer, attempt, access).await?;
@@ -3164,6 +3187,15 @@ mod same_record_tests {
             "routes": ["tcp://10.0.0.2:1"], "last_route": null, "paired_at": paired_at
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn cached_direct_routes_do_not_authorize_dials() {
+        let mut peer = record(1);
+        peer.last_route = Some("wss://removed.example/mousse-net/1".into());
+        let learned = LocalRoute::parse("wss://learned.example/mousse-net/1").unwrap();
+        let allowed = LocalRoute::parse(&peer.routes[0]).unwrap();
+        assert_eq!(candidates(&peer, Some(&learned)), [allowed]);
     }
 
     #[test]

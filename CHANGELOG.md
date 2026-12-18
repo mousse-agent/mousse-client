@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Settings show each computer’s current connection and let you manage alternate routes for that computer.
+- Settings show each computer’s current connection and let you manage alternate routes for that computer. Removed routes stay removed, and disabled routes stay visible without being used.
 
 - iPhones with an enrolled profile can now open Groups.
 - A message on its way shows a small clock by its time instead of Sending…, and a failed one says Not sent with Retry.

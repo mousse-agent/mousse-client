@@ -23,6 +23,7 @@ use mousse_net_io::{
 use mousse_plus_client::account_client::ComputerAccess;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -194,7 +195,7 @@ impl RelayState {
         open_manifest(pin, &bytes)
     }
 
-    fn keep_manifest(&self, pin: &PublicKey, bytes: &[u8]) {
+    pub(crate) fn keep_manifest(&self, pin: &PublicKey, bytes: &[u8]) {
         let Some(manifest) = open_manifest(pin, bytes) else {
             return;
         };
@@ -207,8 +208,8 @@ impl RelayState {
         }
     }
 
-    /// The hosts (lower case, no port) of every relay in the manifest kept for `pin`, fresh or stale: the hosted
-    /// relays Plus gave that computer. None when no manifest is kept.
+    /// Hosts (lower case, without ports) from the computer's last signed manifest.
+    /// Used for diagnostics.
     pub(crate) fn manifest_hosts(&self, pin: &PublicKey) -> Vec<String> {
         self.manifest(pin)
             .map(|manifest| {
@@ -222,57 +223,30 @@ impl RelayState {
             .unwrap_or_default()
     }
 
-    pub(crate) fn managed_relays(&self, pin: &PublicKey) -> Vec<RelayId> {
-        self.manifest(pin)
-            .into_iter()
-            .flat_map(|manifest| manifest.routes.into_iter().map(|route| route.relay()))
-            .collect()
-    }
-
-    fn routes(&self, pin: &PublicKey, hints: &[String], now: u64) -> Vec<RelayRoute> {
-        let manifest = self.manifest(pin);
-        let (mut fresh, stale) = match manifest {
-            Some(manifest) => {
-                let is_stale = manifest.is_stale(now);
-                let routes: Vec<_> = manifest
-                    .routes
-                    .iter()
-                    .flat_map(|route| route.routes())
-                    .collect();
-                if is_stale {
-                    (Vec::new(), routes)
-                } else {
-                    (routes, Vec::new())
-                }
-            }
-            None => (Vec::new(), Vec::new()),
-        };
-        for route in Self::ticket_routes(hints).chain(stale) {
-            if !fresh.contains(&route) {
-                fresh.push(route);
-            }
-        }
-        fresh
-    }
-
-    /// A saved pairing and an account directory slot differ only in the
-    /// credentials they supply to the relay.
+    /// Reconnect using saved routes or the account's managed relay routes.
+    /// A manifest from the computer provides no permission to dial a relay.
     pub(crate) fn dial_routes(
         &self,
         pin: &PublicKey,
-        hints: &[String],
-        now: u64,
-        account: Option<&Arc<ComputerAccess>>,
+        hints: impl Iterator<Item = RelayRoute>,
+        account: Option<&Arc<AccountRelayAccess>>,
+        blocked: &BTreeSet<String>,
     ) -> Result<Vec<RelayDial>, NetError> {
         let (routes, auth) = match account {
             Some(access) => {
                 access
+                    .access
                     .usable()
                     .map_err(|e| NetError::Refused(e.to_string()))?;
-                (access.routes(), RelayAuth::Account(access.clone()))
+                (access.routes.clone(), RelayAuth::Account(access.clone()))
             }
             None => {
-                let routes = self.routes(pin, hints, now);
+                let mut routes = Vec::new();
+                for route in hints {
+                    if !routes.contains(&route) {
+                        routes.push(route);
+                    }
+                }
                 if routes.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -286,6 +260,7 @@ impl RelayState {
         };
         Ok(routes
             .into_iter()
+            .filter(|route| !crate::session_routes::blocked(&route.to_hint(), blocked))
             .map(|route| RelayDial {
                 route,
                 auth: auth.clone(),
@@ -350,10 +325,46 @@ impl RelayState {
     }
 }
 
+/// The account slot can also name self-hosted relays. Only use endpoints
+/// that Plus lists for the same relay identity.
+pub(crate) fn managed_routes(
+    routes: Vec<RelayRoute>,
+    fleet: Vec<(Vec<u8>, String, Vec<String>)>,
+) -> Vec<RelayRoute> {
+    use mousse_net_core::{identity::IdentityPublicKey, relay_endpoint::RelayEndpoint};
+    let managed = fleet
+        .into_iter()
+        .filter_map(|(key, _, endpoints)| {
+            Some((
+                RelayId::of(&IdentityPublicKey::from_sec1(&key).ok()?),
+                endpoints,
+            ))
+        })
+        .flat_map(|(relay, endpoints)| {
+            endpoints
+                .into_iter()
+                .filter_map(move |endpoint| Some((relay, RelayEndpoint::parse(&endpoint)?)))
+        })
+        .collect::<Vec<_>>();
+    routes
+        .into_iter()
+        .filter(|route| {
+            managed
+                .iter()
+                .any(|(relay, endpoint)| *relay == route.relay && endpoint == &route.endpoint)
+        })
+        .collect()
+}
+
+pub(crate) struct AccountRelayAccess {
+    pub access: ComputerAccess,
+    pub routes: Vec<RelayRoute>,
+}
+
 #[derive(Clone)]
 enum RelayAuth {
     Paired(RelayClientKey, Option<[u8; 32]>),
-    Account(Arc<ComputerAccess>),
+    Account(Arc<AccountRelayAccess>),
 }
 
 pub(crate) struct RelayDial {
@@ -377,6 +388,7 @@ impl RelayDial {
         let usable = || {
             if let RelayAuth::Account(access) = &self.auth {
                 access
+                    .access
                     .usable()
                     .map_err(|e| NetError::Refused(e.to_string()))?;
             }
@@ -385,7 +397,7 @@ impl RelayDial {
         usable()?;
         let (key, tag) = match &self.auth {
             RelayAuth::Paired(key, tag) => (key, *tag),
-            RelayAuth::Account(access) => (access.caller_key(), None),
+            RelayAuth::Account(access) => (access.access.caller_key(), None),
         };
         let mut pipe = dial_relay(
             caller.addr_policy(),
@@ -597,7 +609,36 @@ mod tests {
     };
 
     #[test]
-    fn reconnect_uses_only_newer_manifests_signed_by_the_paired_host() {
+    fn account_routes_require_a_matching_relay_key_and_endpoint_from_plus() {
+        let listed = SoftwareKey::from_secret_bytes(&[1; 32])
+            .unwrap()
+            .public_key();
+        let unlisted = SoftwareKey::from_secret_bytes(&[2; 32])
+            .unwrap()
+            .public_key();
+        let route = |key, endpoint| RelayRoute {
+            relay: RelayId::of(&key),
+            endpoint: RelayEndpoint::parse(endpoint).unwrap(),
+            handle: [3; 32],
+        };
+        let hosted = route(listed, "plus.example:443");
+        let routes = managed_routes(
+            vec![
+                route(listed, "other.example:443"),
+                hosted.clone(),
+                route(unlisted, "plus.example:443"),
+            ],
+            vec![(
+                listed.as_bytes().to_vec(),
+                String::new(),
+                vec!["plus.example:443".into()],
+            )],
+        );
+        assert_eq!(routes, [hosted]);
+    }
+
+    #[test]
+    fn only_newer_manifests_signed_by_the_paired_host_are_kept() {
         let root = std::env::temp_dir().join(format!(
             "mousse-mobile-relay-{}",
             hex(&random_bytes::<16>())
@@ -638,14 +679,6 @@ mod tests {
         // Only the kept manifest's hosts, without ports; none for a computer with no manifest.
         assert_eq!(state.manifest_hosts(&pin), ["second.example"]);
         assert!(state.manifest_hosts(&other.public_key()).is_empty());
-        let ticket = route("ticket.example:443").routes().remove(0);
-        let hints = [ticket.to_hint()];
-        let fresh = state.routes(&pin, &hints, 20);
-        assert_eq!(fresh[0].endpoint.host_text(), "second.example");
-        assert_eq!(fresh[1], ticket);
-        let stale = state.routes(&pin, &hints, 21);
-        assert_eq!(stale[0], ticket);
-        assert_eq!(stale[1], fresh[0]);
         fs::remove_dir_all(root).unwrap();
     }
 }

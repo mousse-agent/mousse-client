@@ -277,11 +277,6 @@ mod enabled {
             self.on.load(Ordering::SeqCst)
         }
 
-        /// Whether direct QUIC is built in.
-        pub fn built() -> bool {
-            true
-        }
-
         /// Turn direct QUIC on or off. The first "on" makes the puncher (its socket
         /// binds on first use, in the foreground only); "off" cancels attempts,
         /// closes QUIC paths and drops the socket.
@@ -559,9 +554,6 @@ mod disabled {
 
     impl DirectQuic {
         pub fn on(&self) -> bool {
-            false
-        }
-        pub fn built() -> bool {
             false
         }
         pub fn set_on(&self, _on: bool) {}

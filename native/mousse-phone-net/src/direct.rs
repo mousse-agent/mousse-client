@@ -33,6 +33,7 @@ use mousse_net_io::{
     upgrade, LaterCandidates, RouteClass, Search,
 };
 use std::{
+    collections::BTreeSet,
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
@@ -322,6 +323,7 @@ pub(crate) fn direct_search(
     saved: Vec<LocalRoute>,
     policy: &AddrPolicy,
     finder: &Arc<LanFinder>,
+    blocked: Arc<BTreeSet<String>>,
 ) -> (Search, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
     let off_lan = finder.last_outcome() == Some(LocalNetworkOutcome::NoLocalNetwork);
@@ -329,8 +331,13 @@ pub(crate) fn direct_search(
         .into_iter()
         .filter(|route| !(off_lan && mousse_net_io::is_lan_route(policy, route)))
         .collect();
+    let discovered = move |policy: &AddrPolicy, found: &Found| {
+        let mut routes = lan_routes(policy, &found.addresses);
+        routes.retain(|route| !crate::session_routes::blocked(&route.uri(), &blocked));
+        routes
+    };
     if let Some(found) = finder.cached() {
-        let routes = lan_routes(policy, &found.addresses);
+        let routes = discovered(policy, &found);
         seen.note(&found, !routes.is_empty());
         for route in routes {
             if !candidates.contains(&route) {
@@ -343,7 +350,7 @@ pub(crate) fn direct_search(
     let later: LaterCandidates = Box::pin(async move {
         match finder.find().await {
             Some(found) => {
-                let routes = lan_routes(&policy, &found.addresses);
+                let routes = discovered(&policy, &found);
                 noted.note(&found, !routes.is_empty());
                 routes
             }
@@ -806,6 +813,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_blocked_lan_route_cannot_return_through_discovery() {
+        let finder = Arc::new(LanFinder::default());
+        let blocked_lan = LocalRoute::tcp("192.168.1.20:47100".parse().unwrap());
+        let allowed_lan = LocalRoute::tcp("192.168.1.21:47100".parse().unwrap());
+        finder.set_browser(Some(Arc::new(Answering(
+            vec!["192.168.1.20:47100".into(), "192.168.1.21:47100".into()],
+            Some(LocalNetworkOutcome::Done),
+            Default::default(),
+        ))));
+        let policy = AddrPolicy::release();
+        let blocked = Arc::new(BTreeSet::from([crate::session_routes::route_id(
+            &blocked_lan.uri(),
+        )]));
+        let (fresh, _) = direct_search(Vec::new(), &policy, &finder, blocked.clone());
+        assert!(fresh.candidates.is_empty());
+        assert_eq!(fresh.later.unwrap().await, [allowed_lan.clone()]);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        let (cached, _) = direct_search(Vec::new(), &policy, &finder, blocked);
+        assert_eq!(cached.candidates, [allowed_lan]);
+        assert!(cached.later.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn off_wifi_saved_lan_addresses_are_not_dialled() {
         let finder = Arc::new(LanFinder::default());
         finder.set_browser(Some(Arc::new(Answering(
@@ -820,7 +851,8 @@ mod tests {
         let policy = AddrPolicy::release();
         let lan = LocalRoute::tcp("192.168.1.20:47100".parse().unwrap());
         let tailnet = LocalRoute::tcp("100.101.102.103:47100".parse().unwrap());
-        let (search, _) = direct_search(vec![lan, tailnet.clone()], &policy, &finder);
+        let (search, _) =
+            direct_search(vec![lan, tailnet.clone()], &policy, &finder, Arc::default());
         assert_eq!(search.candidates, vec![tailnet]);
     }
 }

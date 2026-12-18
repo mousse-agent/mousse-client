@@ -593,7 +593,9 @@ impl MobilePairing {
                         Some(candidate.hint()),
                         existing
                             .as_ref()
-                            .map_or_else(Vec::new, |peer| peer.addresses.clone()),
+                            .map(|peer| crate::session_routes::kept_addresses(&self.identity, peer))
+                            .transpose()?
+                            .unwrap_or_default(),
                         self.caller.now().0,
                     );
                     if candidate.is_relay() {
