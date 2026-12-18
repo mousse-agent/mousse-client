@@ -381,6 +381,7 @@ export class EngineClient {
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
+    this.connection.markAppReady?.()
     return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(computer ? { computer } : {}) }
   }
 

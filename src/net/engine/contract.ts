@@ -15,6 +15,11 @@ export const PIPE_OP = {
   CONN_STATE: 0x06,
   PING: 0x07,
   PONG: 0x08,
+  PEER_SNAPSHOT: 0x09,
+  CONTROL: 0x0a,
+  CONTROL_RESULT: 0x0b,
+  OPEN_STREAM_AT: 0x0c,
+  WATCH_PEERS: 0x0d,
 } as const
 
 export type PipeOp = (typeof PIPE_OP)[keyof typeof PIPE_OP]
@@ -79,6 +84,34 @@ export interface EngineComputerStatus {
   name: string
   kind: EngineComputerStatusKind
   reason?: EngineComputerReason
+}
+
+export interface AlternateRoute {
+  readonly id: string
+  readonly kind: 'network' | 'tunnel' | 'relay'
+  readonly host: string
+  readonly enabled: boolean
+}
+
+export type RouteEdit = 'enable' | 'disable' | 'remove'
+
+export interface PeerConnectionState {
+  readonly identity: string
+  readonly name: string
+  readonly generation: string | null
+  readonly state: EngineComputerStatusKind
+  readonly reason: EngineComputerReason | null
+  readonly path: EngineDirectKind | 'relay' | null
+  readonly routes: readonly AlternateRoute[]
+  readonly appReady: boolean
+  readonly deadline: number | null
+  readonly candidate: string | null
+  readonly companion: string | null
+}
+
+export interface PeerSnapshot {
+  readonly revision: number
+  readonly computers: readonly PeerConnectionState[]
 }
 
 export type EngineConnectionPath = 'direct' | 'relay'
@@ -278,6 +311,9 @@ export interface AccountStatus {
 
 /** Another device on the account, as the last verified device list named it. */
 export interface AccountDevice {
+  declaredName?: string | null
+  nameSource?: 'label' | 'platform'
+
   /** Identity key (hex, SEC1). */
   identity: string
   /** Plus endpoint id (hex). */
@@ -410,4 +446,5 @@ export interface EngineConnection {
   onClose(listener: (reason: string) => void): void
   close(reason: string): void
   isOpen(): boolean
+  markAppReady?(): void
 }

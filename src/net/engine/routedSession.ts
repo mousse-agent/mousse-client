@@ -319,6 +319,10 @@ export class RoutedSessionLink implements SessionLink {
     client.onClosed((error) => this.fail(error ?? new NetError('peer_offline')))
   }
 
+  get generation(): string {
+    return this.client.connection.id
+  }
+
   get state(): LeafSessionState {
     return this.stateValue
   }

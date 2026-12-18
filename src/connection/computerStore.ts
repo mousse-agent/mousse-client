@@ -1,3 +1,5 @@
+import type { PeerConnectionState } from '../net/engine/contract'
+import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net/engine/peerState'
 // One computer as the phone's screens see it: the shared session, its connection state, and the
 // lists (projects, threads, chats, run status). Lists come from memory first, then from what the
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
@@ -267,6 +269,10 @@ export class ComputerStore {
   /** Listeners that follow the view without connecting, such as a list of computers that are offline. */
   private readonly watchers = new Set<() => void>()
   private attached?: { session: ComputerSession; stop: () => void }
+  private supervised = false
+  private peer?: PeerConnectionState
+  private triedGeneration?: string
+  private readonly offPeer: () => void
   private retryTimer?: ReturnType<typeof setTimeout>
   /** Runs once an open link has stayed up for `STABLE_OPEN_MS`; until then a drop keeps backing off. */
   private stableTimer?: ReturnType<typeof setTimeout>
@@ -350,6 +356,45 @@ export class ComputerStore {
     })
     const saved = options.cache.read(options.accountId, options.nodeId)
     this.current = { nodeId: options.nodeId, link: 'idle', listsState: saved ? 'saved' : 'none', ...(saved ? { lists: saved } : {}) }
+    this.offPeer = followPeerState(options.nodeId, (peer, supervised) => this.nativeState(peer, supervised))
+  }
+
+  private nativeState(peer: PeerConnectionState | undefined, supervised: boolean): void {
+    const before = this.peer
+    if (!supervised && !this.supervised) return
+    this.supervised = supervised
+    this.peer = peer
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    if (before?.generation !== peer?.generation || peer?.state !== 'connected') {
+      this.opening++
+      this.inFlight = false
+      this.triedGeneration = undefined
+      this.detach()
+    }
+    if (!supervised) {
+      this.set({ link: 'idle', session: undefined })
+      if (this.listeners.size) this.connect()
+      return
+    }
+    if (peer?.state === 'connected') {
+      if (this.current.link !== 'open' || before?.generation !== peer.generation) {
+        this.set({ link: 'connecting', session: undefined, error: undefined })
+        if (this.listeners.size || this.waiters.length || this.lastSession) this.connect()
+      }
+      return
+    }
+    if (this.current.link === 'removed') return
+    // A disappearing native row may be a foreground restart or a user edit.
+    // The existing removal signal owns cache/outbox disposal.
+    this.set({
+      link: peer?.state === 'connecting' ? 'connecting' : 'closed',
+      session: undefined,
+      error: peer?.reason === 'update_needed' ? 'Update Mousse on this computer to connect.'
+        : peer?.reason === 'access_denied' ? 'This computer denied access.'
+        : undefined,
+      listsState: this.current.lists ? 'saved' : 'none',
+    })
   }
 
   /** The same object until something changes, for useSyncExternalStore. */
@@ -396,6 +441,11 @@ export class ComputerStore {
   /** Connects unless connected, already opening, or removed from the computer. */
   connect(): void {
     if (this.disposed || this.inFlight || ['open', 'removed'].includes(this.current.link)) return
+    if (this.supervised) {
+      const generation = this.peer?.generation
+      if (this.peer?.state !== 'connected' || !generation || generation === this.triedGeneration) return
+      this.triedGeneration = generation
+    }
     // The relay refused a connection for the account's budget: no automatic attempt starts before the
     // wait is over, also when the refusal came while no screen showed the computer.
     const held = this.notBefore - Date.now()
@@ -413,7 +463,9 @@ export class ComputerStore {
     const attempt = ++this.opening
     this.inFlight = true
     this.set({ link: 'connecting', error: undefined })
-    this.options.open().then(
+    const nativeOpen = this.supervised ? openSupervisedPeer(this.options.nodeId) : undefined
+    const opening = nativeOpen ?? this.options.open()
+    void opening.then(
       (session) => {
         if (this.disposed || attempt !== this.opening) return
         this.inFlight = false
@@ -422,6 +474,10 @@ export class ComputerStore {
       (error: unknown) => {
         if (this.disposed || attempt !== this.opening) return
         this.inFlight = false
+        if (this.supervised) {
+          this.set({ link: 'closed', error: error instanceof Error ? error.message : undefined })
+          return
+        }
         // A computer out of reach is tried again quietly first, also on the first attempt (a return from the
         // background often finds the path still waking up). The window starts once, and is not renewed here.
         if (isUnreachable(error)) {
@@ -441,6 +497,15 @@ export class ComputerStore {
   /** Starts over now, with a new session. */
   retry(): void {
     if (this.disposed) return
+    if (this.supervised) {
+      this.triedGeneration = undefined
+      if (this.peer?.state === 'connected') this.connect()
+      else {
+        if (this.peer && !this.peer.reason) this.set({ link: 'connecting', error: undefined })
+        retrySupervisedPeer(this.options.nodeId)
+      }
+      return
+    }
     this.quietUntil = undefined
     this.quietRenewed = false
     this.notBefore = 0
@@ -454,6 +519,7 @@ export class ComputerStore {
 
   /** Called when the app returns to the foreground or the network changes: reconnect at once if the link dropped. */
   resume(): void {
+    if (this.supervised) return
     // A refusal for the account's budget is not healed by a network change; each early dial would use more of it.
     if (Date.now() < this.notBefore) return
     const waiting = this.current.link === 'connecting' && !this.inFlight && this.retryTimer !== undefined
@@ -513,6 +579,7 @@ export class ComputerStore {
   dispose(): void {
     this.disposed = true
     this.offNetwork?.()
+    this.offPeer()
     this.offOutbox()
     for (const release of this.uploadHolds.values()) release()
     this.uploadHolds.clear()
@@ -544,7 +611,10 @@ export class ComputerStore {
     // A disposed store no longer follows its session, so a view that still says open may hold a closed one.
     if (this.disposed) return Promise.reject(this.downError())
     if (this.current.link === 'idle') this.connect()
-    else if (retry && (this.current.link === 'error' || this.current.link === 'closed')) this.resume()
+    else if (retry && (this.current.link === 'error' || this.current.link === 'closed')) {
+      if (this.supervised) this.retry()
+      else this.resume()
+    }
     const now = this.current
     if (now.link === 'open' && now.session) return Promise.resolve(now.session)
     if (now.link !== 'connecting') return Promise.reject(this.downError())
@@ -703,7 +773,7 @@ export class ComputerStore {
     this.lastSession = session
     // The waits and the quiet window start over only once the link has proven it stays up: one that
     // drops right after opening (a relay or computer closing it again) would otherwise loop every second.
-    this.stableTimer = setTimeout(() => {
+    if (!this.supervised) this.stableTimer = setTimeout(() => {
       this.stableTimer = undefined
       this.attempts = 0
       this.quietUntil = undefined
@@ -741,6 +811,10 @@ export class ComputerStore {
       return
     }
     const listsState = this.current.lists ? 'saved' : 'none'
+    if (this.supervised) {
+      this.set({ link: 'closed', session: undefined, error: message, listsState })
+      return
+    }
     // A link that was up and only lost its path reconnects without a banner: the lists stay on
     // screen and the computer reads "Connectingâ€¦" until it is back.
     // A link that keeps dropping right after it opens stays inside the window its first drop started,
