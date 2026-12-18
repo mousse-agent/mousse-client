@@ -166,7 +166,8 @@ impl PhoneSpacesProfile {
         signer: Box<dyn PlatformSpacesSigner>,
     ) -> Result<Arc<Self>, SpacesError> {
         let invalid = || failure("invalid_request");
-        if !(1..=16).contains(&config.enrollments.len()) {
+        // A fresh phone has no Group yet and joins its first one.
+        if config.enrollments.len() > 16 {
             return Err(invalid());
         }
         let endpoint = Endpoint::pinned(

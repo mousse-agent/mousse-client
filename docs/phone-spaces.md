@@ -73,7 +73,7 @@ floating-point numbers. Use the profile-scoped `groupId` from the list.
 Omit absent fields. The client limits each input and output to less than
 256 KiB and applies a 30-second request timeout. Keep the signing callback
 bounded, since a blocking platform call cannot be interrupted by Tokio.
-Joins and Group commands are journaled by their operation ID: after `uncertain`, ask `groups.join.status` or `groups.commands.status`, and repeat a join with the same ID and input only when its state is `retry`. On an uncertain send, retry explicitly with the original client message ID
+Joins and Group commands are journaled by their operation ID: after any outcome that is not a definite answer (`uncertain`, `unavailable`, a timeout, or a denied or expired lookup), ask `groups.join.status` or `groups.commands.status`, and repeat a join with the same ID and input only when its state is `retry`. On an uncertain send, retry explicitly with the original client message ID
 and unchanged content. Surface the returned failure code without logging
 message data.
 

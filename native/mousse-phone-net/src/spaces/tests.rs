@@ -197,7 +197,11 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         Delete,
         CommandStatus,
     ] {
-        check(operation, serde_json::json!({"unexpected": true}), "invalid_request");
+        check(
+            operation,
+            serde_json::json!({"unexpected": true}),
+            "invalid_request",
+        );
     }
     check(
         JoinStatus,
@@ -241,4 +245,21 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
         Err(failure("closed"))
     );
     root.open().unwrap().shutdown().unwrap();
+}
+
+#[test]
+fn a_fresh_phone_opens_without_any_group_to_join_its_first() {
+    let root = Root::new();
+    let key = Key::new();
+    let mut config = root.config(&key);
+    config.enrollments.clear();
+    let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
+    assert_eq!(
+        profile.request(
+            SpacesOperation::JoinStatus,
+            r#"{"operationId":"never-started"}"#.into()
+        ),
+        Err(failure("unknown_operation"))
+    );
+    profile.shutdown().unwrap();
 }
