@@ -1590,9 +1590,7 @@ impl Peer {
                 Err(error) => Err(error),
             };
             if result.is_ok()
-                || result
-                    .as_ref()
-                    .is_err_and(|error| routes::peer_refused(error))
+                || result.as_ref().is_err_and(routes::peer_refused)
                 || self.access.is_none()
             {
                 return result;
@@ -1791,7 +1789,8 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             result = async {
                 let opening = async {
                     attempts += 1;
-                    Box::pin(open(&peer, pin, last_path, held, learned.as_ref(), &timer, attempts - 1, &mut access)).await
+                    let search = RouteSearch { last: last_path, held, learned: learned.as_ref() };
+                    Box::pin(open(&peer, pin, search, &timer, attempts - 1, &mut access)).await
                 };
                 if peer.access.is_some() {
                     time::timeout(ACCOUNT_DIAL_WITHIN, opening).await.unwrap_or(Err(CallFailureKind::Offline))
@@ -2494,6 +2493,12 @@ async fn punch_once(peer: &Peer, pin: PublicKey, relayed: &Connection) -> Result
     Ok((connection, hello, Via::Quic))
 }
 
+struct RouteSearch<'a> {
+    last: Option<MobileConnectionPath>,
+    held: bool,
+    learned: Option<&'a LocalRoute>,
+}
+
 /// Search the computer's direct routes and, after a short head start, its relay
 /// at the same time; the first to connect is used. A direct route on the same
 /// network wins its head start; on mobile data, where saved LAN addresses never
@@ -2502,16 +2507,14 @@ async fn punch_once(peer: &Peer, pin: PublicKey, relayed: &Connection) -> Result
 async fn race(
     peer: &Peer,
     pin: PublicKey,
-    last: Option<MobileConnectionPath>,
-    held: bool,
-    learned: Option<&LocalRoute>,
+    search: RouteSearch<'_>,
     timer: &crate::perf::Timer,
     // Which relay this attempt starts at.
     attempt: usize,
     access: &mut Option<Arc<ComputerAccess>>,
 ) -> Result<(Opened, MobileConnectionPath, bool), CallFailureKind> {
     let caller = &peer.caller;
-    if held {
+    if search.held {
         let tried = time::timeout(
             HELD_RELAY_WITHIN,
             Box::pin(peer.dial_relay(pin, attempt, access)),
@@ -2528,13 +2531,13 @@ async fn race(
             _ => {}
         }
     }
-    let head_start = if last == Some(MobileConnectionPath::Relay) {
+    let head_start = if search.last == Some(MobileConnectionPath::Relay) {
         Duration::ZERO
     } else {
         DIRECT_HEAD_START
     };
     let (search, _) = direct_search(
-        candidates(&peer.record, learned),
+        candidates(&peer.record, search.learned),
         caller.addr_policy(),
         &peer.finder,
     );
@@ -2645,16 +2648,14 @@ struct OpenedPath {
 async fn open(
     peer: &Peer,
     pin: PublicKey,
-    last: Option<MobileConnectionPath>,
-    held: bool,
-    learned: Option<&LocalRoute>,
+    search: RouteSearch<'_>,
     timer: &crate::perf::Timer,
     // Which relay this attempt starts at.
     attempt: usize,
     access: &mut Option<Arc<ComputerAccess>>,
 ) -> Result<OpenedPath, CallFailureKind> {
     let ((connection, direct, token, relay), path, direct_failed) =
-        race(peer, pin, last, held, learned, timer, attempt, access).await?;
+        race(peer, pin, search, timer, attempt, access).await?;
     timer.mark("secure");
     let app_hello =
         hello::exchange(&connection, &peer.name)

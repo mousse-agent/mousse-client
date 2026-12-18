@@ -300,7 +300,7 @@ mod tests {
         let mut available = phone.peers().load().unwrap().remove(0);
         let routes = configured(&phone, &mut available).unwrap();
         assert!(routes.iter().any(|route| route.id == id && !route.enabled));
-        assert_eq!(available.routes, [custom.clone()]);
+        assert_eq!(available.routes.as_slice(), std::slice::from_ref(&custom));
         assert_eq!(available.last_route, None);
         edit(&phone, &peer.identity, id.clone(), RouteEdit::Enable).unwrap();
         let mut available = phone.peers().load().unwrap().remove(0);
