@@ -236,7 +236,7 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
     let profile = root.open().unwrap();
     assert!(root.open().is_err());
     {
-        let _held = profile.acquire().unwrap();
+        let _held = super::acquire(&profile.profile).unwrap();
         assert_eq!(
             profile.request("groups.list".into(), "{}".into()),
             Err(failure("busy"))

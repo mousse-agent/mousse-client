@@ -113,13 +113,11 @@ pub struct PhoneSpacesProfile {
     profile: Mutex<Option<Profile>>,
 }
 
-impl PhoneSpacesProfile {
-    fn acquire(&self) -> Result<MutexGuard<'_, Option<Profile>>, SpacesError> {
-        self.profile.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => failure("busy"),
-            TryLockError::Poisoned(_) => failure("unavailable"),
-        })
-    }
+fn acquire<T>(slot: &Mutex<T>) -> Result<MutexGuard<'_, T>, SpacesError> {
+    slot.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => failure("busy"),
+        TryLockError::Poisoned(_) => failure("unavailable"),
+    })
 }
 
 #[uniffi::export]
@@ -172,7 +170,7 @@ impl PhoneSpacesProfile {
     /// Call from a native worker. A concurrent or reentrant call fails fast.
     /// Only the embedded library parses the original JSON object.
     pub fn request(&self, operation: String, input_json: String) -> Result<String, SpacesError> {
-        let mut guard = self.acquire()?;
+        let mut guard = acquire(&self.profile)?;
         let profile = guard.as_mut().ok_or_else(|| failure("closed"))?;
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
@@ -209,7 +207,7 @@ impl PhoneSpacesProfile {
 
     /// Release the exclusive database and callback. Retry after any active call.
     pub fn shutdown(&self) -> Result<(), SpacesError> {
-        let profile = self.acquire()?.take();
+        let profile = acquire(&self.profile)?.take();
         drop(profile);
         Ok(())
     }
@@ -230,7 +228,7 @@ impl PhoneNetEngine {
     /// The linked endpoint owns this database. No bearer, pass, server
     /// address, device key or filesystem path is supplied by the WebView.
     pub fn hosted_session(&self) -> Result<String, SpacesError> {
-        let mut slot = self.hosted.lock().map_err(|_| failure("closed"))?;
+        let mut slot = acquire(&self.hosted)?;
         let Some((link, endpoint, root)) = self.plus.group_link() else {
             *slot = None;
             return Err(failure("closed"));
@@ -270,7 +268,10 @@ impl PhoneNetEngine {
         if input_json.len() >= mousse_spaces_client::LIMIT {
             return Err(failure("invalid_request"));
         }
-        let mut slot = self.hosted.lock().map_err(|_| failure("closed"))?;
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(failure("busy"));
+        }
+        let mut slot = acquire(&self.hosted)?;
         let h = slot
             .as_mut()
             .filter(|h| h.session == session_id)
@@ -281,6 +282,7 @@ impl PhoneNetEngine {
                 .is_some_and(|(link, id, _)| id == h.endpoint && Arc::ptr_eq(&link, &h.link))
         };
         if !current() {
+            *slot = None;
             return Err(failure("closed"));
         }
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
@@ -294,10 +296,11 @@ impl PhoneNetEngine {
                 }
                 link.post_bearer_raw(path, &body, 2).await.ok()
             },
-        ))?;
+        ));
         if !current() {
+            *slot = None;
             return Err(failure("closed"));
         }
-        Ok(result.to_string())
+        Ok(result?.to_string())
     }
 }

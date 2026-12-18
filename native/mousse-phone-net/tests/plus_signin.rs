@@ -243,6 +243,15 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     let groups: serde_json::Value =
         serde_json::from_str(&engine.hosted_session().unwrap()).unwrap();
     let session = groups["sessionId"].as_str().unwrap().to_string();
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _inside = rt.enter();
+        assert!(engine
+            .hosted_request(session.clone(), "groups.list".into(), "{}".into())
+            .is_err());
+    }
     let list = engine
         .hosted_request(session.clone(), "groups.list".into(), "{}".into())
         .unwrap();

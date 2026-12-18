@@ -63,7 +63,10 @@ export function CreateGroupSheet({ directory, session, close, select }: {
       session.pending = undefined
       if (result.errorCode === 'cancelled') return close()
       setStep(start)
-      setError(result.errorCode === 'group_limit' ? 'Group limit reached' : 'Could not create this Group. Try again.')
+      setError(result.errorCode === 'group_limit' ? 'Group limit reached'
+        : result.errorCode === 'expired' ? 'Group creation expired. Try again.'
+        : result.errorCode === 'not_plus' ? 'Your plan does not include hosted Groups.'
+        : 'Could not create this Group. Try again.')
     } else if (result.state === 'created') {
       const view = await verifyCreated(directory, result, () => live.current)
       if (!view?.current()) throw new Error()
