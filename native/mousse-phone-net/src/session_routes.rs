@@ -296,20 +296,19 @@ pub(crate) fn add(
             return Err(invalid())
         }
         AddRouteKind::Relay if way != Way::Relay => return Err(invalid()),
-        AddRouteKind::Quic
-            if !plus
-                && !peer
-                    .routes
-                    .iter()
-                    .chain(&peer.addresses)
-                    .any(|hint| RelayRoute::parse_hint(hint).is_some()) =>
-        {
-            return Err(NEEDS_RELAY.into());
-        }
         _ => {}
     }
     if plus && way == Way::Quic {
         return Err("Direct QUIC is already automatic for this computer.".into());
+    }
+    if way == Way::Quic
+        && !configured(identity, &mut peer.clone())
+            .map_err(|e| e.to_string())?
+            .listed
+            .iter()
+            .any(|route| route.kind == Way::Relay.name() && route.enabled)
+    {
+        return Err(NEEDS_RELAY.into());
     }
     let mut preferences = preferences(identity, peer).map_err(|e| e.to_string())?;
     let id = route_id(&hint);

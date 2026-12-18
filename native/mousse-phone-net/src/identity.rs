@@ -370,6 +370,63 @@ mod tests {
     }
 
     #[test]
+    fn add_quic_requires_an_enabled_relay() {
+        use crate::session_routes::{add, edit, route_id, AddRouteKind, RouteEdit};
+        use mousse_net_core::{manifest::ManifestRoute, relay_endpoint::RelayEndpoint};
+
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let phone = sandbox.open(key.public_key(), key);
+        let pin = SoftwareKey::generate(&mut os_rng()).public_key();
+        let relay = ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![RelayEndpoint::parse("relay.example:443").unwrap()],
+            handle: [3; 32],
+            region: String::new(),
+        }
+        .routes()[0]
+            .to_hint();
+        let mut peer = PeerRecord {
+            name: "Studio".into(),
+            identity: hex(pin.as_bytes()),
+            role: "owner".into(),
+            routes: vec![relay.clone()],
+            last_route: None,
+            addresses: Vec::new(),
+            offered: Vec::new(),
+            paired_at: 1,
+        };
+        phone.peers().upsert(peer.clone()).unwrap();
+        let id = route_id(&relay);
+        let add_quic = |peer: &PeerRecord| add(&phone, peer, false, AddRouteKind::Quic, "");
+        let needs_relay =
+            "Direct QUIC needs a relay route to find public addresses; add a relay route too";
+
+        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
+        edit(&phone, &peer.identity, id.clone(), RouteEdit::Enable).unwrap();
+        add_quic(&peer).unwrap();
+
+        edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
+        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
+        add(&phone, &peer, false, AddRouteKind::Relay, &relay).unwrap();
+        add_quic(&peer).unwrap();
+
+        edit(&phone, &peer.identity, id, RouteEdit::Remove).unwrap();
+        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
+
+        let typed = ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![RelayEndpoint::parse("typed.example:443").unwrap()],
+            handle: [4; 32],
+            region: String::new(),
+        }
+        .routes()[0]
+            .to_hint();
+        peer.addresses.push(typed);
+        add_quic(&peer).unwrap();
+    }
+
+    #[test]
     fn removed_relay_stays_out_of_reconnect_after_a_new_host_manifest() {
         use crate::{
             routes::RelayState,
