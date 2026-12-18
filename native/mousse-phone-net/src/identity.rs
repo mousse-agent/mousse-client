@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn alternate_route_preferences_survive_reopen_and_leave_other_routes_available() {
+    fn disabled_route_is_listed_and_excluded_after_restart() {
         use crate::session_routes::{configured, edit, RouteEdit};
 
         let sandbox = Sandbox::new();
@@ -281,39 +281,152 @@ mod tests {
             let phone = sandbox.open(key.public_key(), key.clone());
             phone.peers().upsert(peer.clone()).unwrap();
             let routes = configured(&phone, &mut peer.clone()).unwrap();
-            let tunnel_id = routes
+            let id = routes
+                .listed
                 .iter()
                 .find(|route| route.kind == "tunnel")
                 .unwrap()
                 .id
                 .clone();
-            edit(
-                &phone,
-                &peer.identity,
-                tunnel_id.clone(),
-                RouteEdit::Disable,
-            )
-            .unwrap();
-            tunnel_id
+            edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
+            id
         };
+
         let phone = sandbox.open(key.public_key(), key);
         let mut available = phone.peers().load().unwrap().remove(0);
         let routes = configured(&phone, &mut available).unwrap();
-        assert!(routes.iter().any(|route| route.id == id && !route.enabled));
-        assert_eq!(available.routes.as_slice(), std::slice::from_ref(&custom));
+        assert!(routes
+            .listed
+            .iter()
+            .any(|route| route.id == id && !route.enabled));
+        // A ticket's routes beyond the LAN wait for the person to add them.
+        assert!(available.routes.is_empty());
         assert_eq!(available.last_route, None);
         edit(&phone, &peer.identity, id.clone(), RouteEdit::Enable).unwrap();
         let mut available = phone.peers().load().unwrap().remove(0);
-        assert!(configured(&phone, &mut available)
-            .unwrap()
+        let listed = configured(&phone, &mut available).unwrap().listed;
+        assert!(listed.iter().any(|route| route.id == id && route.enabled));
+        assert!(listed
             .iter()
-            .all(|route| route.enabled));
-        assert_eq!(available.routes, [tunnel, custom.clone()]);
+            .any(|route| route.kind == "network" && !route.enabled));
+        assert_eq!(available.routes, [tunnel]);
+        let _ = custom;
+    }
+
+    #[test]
+    fn removed_relay_stays_out_of_reconnect_after_a_new_host_manifest() {
+        use crate::{
+            routes::RelayState,
+            session_routes::{configured, edit, RouteEdit},
+        };
+        use mousse_net_core::{
+            identity::{IdentityRecord, IdentitySigner},
+            manifest::{Manifest, ManifestRoute},
+            relay_endpoint::RelayEndpoint,
+        };
+
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let phone = sandbox.open(key.public_key(), key.clone());
+        let host = SoftwareKey::generate(&mut os_rng());
+        let pin = host.public_key();
+        let relay = ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![RelayEndpoint::parse("relay.example:443").unwrap()],
+            handle: [3; 32],
+            region: String::new(),
+        };
+        let relay_hint = relay.routes()[0].to_hint();
+        let tunnel = "wss://studio.example.test:443/phone/mousse-net/1".to_owned();
+        let mut peer = PeerRecord {
+            name: "Studio".into(),
+            identity: hex(pin.as_bytes()),
+            role: "owner".into(),
+            routes: vec![relay_hint.clone(), tunnel.clone()],
+            last_route: Some(relay_hint.clone()),
+            addresses: vec![relay_hint],
+            offered: Vec::new(),
+            paired_at: 1,
+        };
+        phone.peers().upsert(peer.clone()).unwrap();
+        let keep_manifest = |sequence, route: ManifestRoute| {
+            let record = IdentityRecord::manifest(&Manifest {
+                host: pin,
+                sequence,
+                issued_at: 10,
+                expires_at: 20,
+                routes: vec![route],
+            })
+            .unwrap();
+            let envelope = Manifest::seal(&record, host.sign(&record).unwrap());
+            phone.relay().keep_manifest(&pin, &envelope.encode());
+        };
+
+        // The first advertisement must leave the explicitly saved relay editable.
+        keep_manifest(1, relay.clone());
+        let id = configured(&phone, &mut peer.clone())
+            .unwrap()
+            .listed
+            .into_iter()
+            .find(|route| route.kind == "relay")
+            .unwrap()
+            .id;
+        edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
+        let reopened = sandbox.open(key.public_key(), key.clone());
+        let mut available = reopened.peers().load().unwrap().remove(0);
+        let disabled = configured(&reopened, &mut available).unwrap();
+        assert!(disabled
+            .listed
+            .iter()
+            .any(|route| route.id == id && !route.enabled));
+        assert!(reopened
+            .relay()
+            .dial_routes(
+                &pin,
+                RelayState::ticket_routes(&available.routes),
+                None,
+                &disabled.blocked,
+            )
+            .unwrap()
+            .is_empty());
+
         edit(&phone, &peer.identity, id, RouteEdit::Remove).unwrap();
-        let saved = phone.peers().load().unwrap().remove(0);
-        assert_eq!(saved.routes, [custom]);
-        assert_eq!(saved.last_route, None);
-        assert_eq!(saved.pin().unwrap(), pin);
+
+        // A fresh signature and a rotated handle still cannot authorize a dial.
+        let mut rotated = relay;
+        rotated.handle = [4; 32];
+        keep_manifest(2, rotated);
+        let phone = sandbox.open(key.public_key(), key);
+        let mut available = phone.peers().load().unwrap().remove(0);
+        let configured = configured(&phone, &mut available).unwrap();
+        assert_eq!(configured.listed.len(), 1);
+        assert_eq!(configured.listed[0].kind, "tunnel");
+        // Listed, but a ticket's tunnel waits for the person to add it.
+        assert!(available.routes.is_empty());
+        let _ = tunnel;
+        assert!(available.addresses.is_empty());
+        assert!(crate::session_routes::kept_addresses(&phone, &peer)
+            .unwrap()
+            .is_empty());
+        assert_eq!(available.last_route, None);
+        let dials = phone
+            .relay()
+            .dial_routes(
+                &pin,
+                RelayState::ticket_routes(&available.routes),
+                None,
+                &configured.blocked,
+            )
+            .unwrap();
+        assert!(dials.is_empty());
+
+        // A new pairing of the same computer, offering the relay again, still
+        // cannot bring it back: removed stays removed.
+        peer.paired_at += 1;
+        phone.peers().upsert(peer.clone()).unwrap();
+        let again = crate::session_routes::configured(&phone, &mut peer).unwrap();
+        assert!(again.listed.iter().all(|route| route.kind != "relay"));
+        assert!(peer.routes.iter().all(|hint| !hint.starts_with("relay")));
     }
 
     #[test]

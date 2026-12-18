@@ -5,7 +5,7 @@ use mousse_net_core::{
     pairing::Ticket,
     relay::{
         msg::{Class, RELAY_MESSAGE_MAX},
-        proof::{invitation_tag, RelayClientKey, RelayId},
+        proof::{invitation_tag, RelayClientKey},
     },
     relay_endpoint::{
         decode_keys_answer, derive_key, encode_keys_request, EndpointHost, RelayRoute,
@@ -23,6 +23,7 @@ use mousse_net_io::{
 use mousse_plus_client::account_client::ComputerAccess;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -194,7 +195,7 @@ impl RelayState {
         open_manifest(pin, &bytes)
     }
 
-    fn keep_manifest(&self, pin: &PublicKey, bytes: &[u8]) {
+    pub(crate) fn keep_manifest(&self, pin: &PublicKey, bytes: &[u8]) {
         let Some(manifest) = open_manifest(pin, bytes) else {
             return;
         };
@@ -207,8 +208,8 @@ impl RelayState {
         }
     }
 
-    /// The hosts (lower case, no port) of every relay in the manifest kept for `pin`, fresh or stale: the hosted
-    /// relays Plus gave that computer. None when no manifest is kept.
+    /// Hosts (lower case, without ports) from the computer's last signed manifest.
+    /// Used for diagnostics.
     pub(crate) fn manifest_hosts(&self, pin: &PublicKey) -> Vec<String> {
         self.manifest(pin)
             .map(|manifest| {
@@ -222,57 +223,44 @@ impl RelayState {
             .unwrap_or_default()
     }
 
-    pub(crate) fn managed_relays(&self, pin: &PublicKey) -> Vec<RelayId> {
-        self.manifest(pin)
-            .into_iter()
-            .flat_map(|manifest| manifest.routes.into_iter().map(|route| route.relay()))
-            .collect()
-    }
-
-    fn routes(&self, pin: &PublicKey, hints: &[String], now: u64) -> Vec<RelayRoute> {
-        let manifest = self.manifest(pin);
-        let (mut fresh, stale) = match manifest {
-            Some(manifest) => {
-                let is_stale = manifest.is_stale(now);
-                let routes: Vec<_> = manifest
-                    .routes
-                    .iter()
-                    .flat_map(|route| route.routes())
-                    .collect();
-                if is_stale {
-                    (Vec::new(), routes)
-                } else {
-                    (routes, Vec::new())
-                }
-            }
-            None => (Vec::new(), Vec::new()),
-        };
-        for route in Self::ticket_routes(hints).chain(stale) {
-            if !fresh.contains(&route) {
-                fresh.push(route);
-            }
+    /// Match account routes against the desktop's cached signed manifest.
+    /// Until the first manifest arrives, the verified account slot supplies the routes.
+    fn account_routes(&self, pin: &PublicKey, mut routes: Vec<RelayRoute>) -> Vec<RelayRoute> {
+        if let Some(manifest) = self.manifest(pin) {
+            routes.retain(|route| {
+                manifest.routes.iter().any(|entry| {
+                    entry.relay() == route.relay && entry.endpoints.contains(&route.endpoint)
+                })
+            });
         }
-        fresh
+        routes
     }
 
-    /// A saved pairing and an account directory slot differ only in the
-    /// credentials they supply to the relay.
+    /// Reconnect using saved routes or the account's managed relay routes.
     pub(crate) fn dial_routes(
         &self,
         pin: &PublicKey,
-        hints: &[String],
-        now: u64,
+        hints: impl Iterator<Item = RelayRoute>,
         account: Option<&Arc<ComputerAccess>>,
+        blocked: &BTreeSet<String>,
     ) -> Result<Vec<RelayDial>, NetError> {
         let (routes, auth) = match account {
             Some(access) => {
                 access
                     .usable()
                     .map_err(|e| NetError::Refused(e.to_string()))?;
-                (access.routes(), RelayAuth::Account(access.clone()))
+                (
+                    self.account_routes(pin, access.routes()),
+                    RelayAuth::Account(access.clone()),
+                )
             }
             None => {
-                let routes = self.routes(pin, hints, now);
+                let mut routes = Vec::new();
+                for route in hints {
+                    if !routes.contains(&route) {
+                        routes.push(route);
+                    }
+                }
                 if routes.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -286,6 +274,7 @@ impl RelayState {
         };
         Ok(routes
             .into_iter()
+            .filter(|route| !crate::session_routes::blocked(&route.to_hint(), blocked))
             .map(|route| RelayDial {
                 route,
                 auth: auth.clone(),
@@ -362,10 +351,6 @@ pub(crate) struct RelayDial {
 }
 
 impl RelayDial {
-    pub(crate) fn is_account(&self) -> bool {
-        matches!(self.auth, RelayAuth::Account(_))
-    }
-
     pub(crate) async fn connect(
         &self,
         caller: &Caller,
@@ -596,8 +581,83 @@ mod tests {
         relay_endpoint::RelayEndpoint,
     };
 
+    #[tokio::test]
+    async fn a_cached_account_manifest_supplies_the_relay_when_plus_is_down() {
+        use mousse_plus_client::standin::PlusStandIn;
+
+        let plus = PlusStandIn::start();
+        let plus_addr = plus.url().strip_prefix("http://").unwrap().to_owned();
+        let relay_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "mousse-mobile-relay-{}",
+            hex(&random_bytes::<16>())
+        ));
+        let host = SoftwareKey::from_secret_bytes(&[1; 32]).unwrap();
+        let pin = host.public_key();
+        let relay_key = SoftwareKey::from_secret_bytes(&[2; 32]).unwrap();
+        let advertised = ManifestRoute {
+            relay_key: relay_key.public_key(),
+            endpoints: vec![RelayEndpoint::parse(
+                &relay_listener.local_addr().unwrap().to_string(),
+            )
+            .unwrap()],
+            handle: [3; 32],
+            region: "eu".into(),
+        };
+        // Model the routes from a still-usable account slot. Its handle can
+        // rotate while the cached manifest still names the same endpoint.
+        let mut managed = advertised.routes().remove(0);
+        managed.handle = [4; 32];
+        let mut other = managed.clone();
+        other.endpoint = RelayEndpoint::parse("other.example:443").unwrap();
+        let account_routes = vec![other, managed.clone()];
+        let state = RelayState::new(&root);
+        assert_eq!(
+            state.account_routes(&pin, account_routes.clone()),
+            account_routes
+        );
+
+        let record = IdentityRecord::manifest(&Manifest {
+            host: pin,
+            sequence: 1,
+            issued_at: 10,
+            expires_at: 20,
+            routes: vec![advertised],
+        })
+        .unwrap();
+        state.keep_manifest(
+            &pin,
+            &Manifest::seal(&record, host.sign(&record).unwrap()).encode(),
+        );
+        drop(plus);
+        assert!(tokio::net::TcpStream::connect(plus_addr).await.is_err());
+
+        let reopened = RelayState::new(&root);
+        let routes = reopened.account_routes(&pin, account_routes);
+        assert_eq!(routes, [managed]);
+        let policy = AddrPolicy::debug().with_class_map("*=public").unwrap();
+        let sent = dial_relay(
+            &policy,
+            &routes[0],
+            None,
+            Some([5; 32]),
+            false,
+            0,
+            Class::Interactive,
+        );
+        let observed = async {
+            let (socket, _) = tokio::time::timeout(WITHIN, relay_listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            drop(socket);
+        };
+        let (_, ()) = tokio::join!(sent, observed);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
-    fn reconnect_uses_only_newer_manifests_signed_by_the_paired_host() {
+    fn only_newer_manifests_signed_by_the_paired_host_are_kept() {
         let root = std::env::temp_dir().join(format!(
             "mousse-mobile-relay-{}",
             hex(&random_bytes::<16>())
@@ -638,14 +698,6 @@ mod tests {
         // Only the kept manifest's hosts, without ports; none for a computer with no manifest.
         assert_eq!(state.manifest_hosts(&pin), ["second.example"]);
         assert!(state.manifest_hosts(&other.public_key()).is_empty());
-        let ticket = route("ticket.example:443").routes().remove(0);
-        let hints = [ticket.to_hint()];
-        let fresh = state.routes(&pin, &hints, 20);
-        assert_eq!(fresh[0].endpoint.host_text(), "second.example");
-        assert_eq!(fresh[1], ticket);
-        let stale = state.routes(&pin, &hints, 21);
-        assert_eq!(stale[0], ticket);
-        assert_eq!(stale[1], fresh[0]);
         fs::remove_dir_all(root).unwrap();
     }
 }
