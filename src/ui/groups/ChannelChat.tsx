@@ -1,0 +1,80 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button, Notice } from '../components/primitives'
+import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
+
+// Channel history and composer. A send keeps its client message ID until it
+// succeeds or is discarded, so a retry after a timeout cannot post twice.
+export function ChannelChat({ group, channel, request, writable }: {
+  group: GroupInfo; channel: ChannelInfo; request: Request; writable: boolean
+}) {
+  const { groupId } = group, { channelId } = channel
+  const [messages, setMessages] = useState<Message[]>()
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [text, setText] = useState('')
+  const [pending, setPending] = useState<{ input: Send; busy: boolean }>()
+  const live = useRef(true)
+  useEffect(() => () => { live.current = false }, [])
+
+  const load = useCallback(async () => {
+    setLoadFailed(false)
+    try {
+      const page = await request('groups.open', { groupId, channelId })
+      if (!live.current) return
+      if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
+      setMessages(page.messages)
+    } catch {
+      if (live.current) setLoadFailed(true)
+    }
+  }, [request, groupId, channelId])
+  useEffect(() => { void load() }, [load])
+
+  async function send(input: Send) {
+    setPending({ input, busy: true })
+    try {
+      const receipt = await request('groups.send', input)
+      if (!live.current) return
+      if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId) throw new Error()
+      setPending(undefined)
+      setText('')
+      void load()
+    } catch {
+      if (live.current) setPending({ input, busy: false })
+    }
+  }
+
+  const names = new Map(group.members.map(m => [m.memberId, m.name]))
+  const canPost = !channel.adminsOnly || group.role !== 'member'
+  const draft = pending?.input.text ?? text
+  return (
+    <div className="mg-stack">
+      {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void load()}>Reload messages</Button></>}
+      {!messages && !loadFailed && <p role="status">Loading messages…</p>}
+      {messages && (
+        <ol className="mg-card mg-messages" aria-label="Messages">
+          {messages.length === 0 && <li>No messages yet.</li>}
+          {messages.map(m => (
+            <li key={m.messageId}><strong>{names.get(m.memberId) ?? 'Someone'}</strong><p>{m.text}</p></li>
+          ))}
+        </ol>
+      )}
+      {!canPost ? <p>Only admins can post in this channel.</p> : (
+        <form className="mg-stack" onSubmit={event => {
+          event.preventDefault()
+          if (!writable || pending || !messageText(text)) return
+          void send({ groupId, channelId, clientMessageId: operationId(), text, mentions: [] })
+        }}>
+          <textarea aria-label="Message" value={draft} readOnly={!!pending} onChange={e => setText(e.target.value)} />
+          {pending && !pending.busy ? (
+            <>
+              <Notice>Not sent yet.</Notice>
+              <Button type="button" disabled={!writable} onClick={() => void send(pending.input)}>Try again</Button>
+              <Button type="button" variant="ghost" onClick={() => setPending(undefined)}>Discard</Button>
+            </>
+          ) : (
+            <Button type="submit" disabled={!writable || !!pending || !messageText(text)}>Send</Button>
+          )}
+        </form>
+      )}
+    </div>
+  )
+}

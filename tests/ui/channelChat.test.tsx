@@ -1,0 +1,65 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { ChannelChat } from '../../src/ui/groups/ChannelChat'
+import type { Request } from '../../src/ui/groups/contract'
+import { atlas, design } from './atlas'
+
+afterEach(cleanup)
+
+const page = (messages: { messageId: string; sequence: string; memberId: string; text: string }[], head = '2') =>
+  ({ groupId: 'atlas', channelId: 'd', head, messages })
+
+function open(request: ReturnType<typeof vi.fn>, writable = true, adminsOnly = false, role: 'owner' | 'member' = 'owner') {
+  const group = { ...atlas(), role }
+  render(<ChannelChat group={group} channel={{ ...design(group), adminsOnly }} request={request as unknown as Request} writable={writable} />)
+}
+
+it('shows the history with member names', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([
+    { messageId: 'm1', sequence: '1', memberId: 'jo', text: 'Hi' },
+    { messageId: 'm2', sequence: '2', memberId: 'mina', text: 'Hello' },
+  ]))
+  open(request)
+  expect(await screen.findByText('Hi')).toBeInTheDocument()
+  expect(screen.getByText('Jo')).toBeInTheDocument()
+  expect(request).toHaveBeenCalledWith('groups.open', { groupId: 'atlas', channelId: 'd' })
+})
+
+it('retries a failed send with the same client message ID and text', async () => {
+  const request = vi.fn()
+    .mockResolvedValueOnce(page([]))
+    .mockRejectedValueOnce({ code: 'timeout' })
+    .mockImplementationOnce(async (_: string, input: { clientMessageId: string }) => ({ groupId: 'atlas', channelId: 'd', clientMessageId: input.clientMessageId, messageId: 'm3', sequence: '3' }))
+    .mockResolvedValueOnce(page([{ messageId: 'm3', sequence: '3', memberId: 'mina', text: 'Ship it' }], '3'))
+  open(request)
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'Ship it' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  const retry = await screen.findByRole('button', { name: 'Try again' })
+  const first = request.mock.calls[1]
+  expect(first[0]).toBe('groups.send')
+  expect(first[1]).toEqual({ groupId: 'atlas', channelId: 'd', clientMessageId: expect.stringMatching(/^[0-9a-f]{32}$/), text: 'Ship it', mentions: [] })
+  fireEvent.click(retry)
+  await waitFor(() => expect(request.mock.calls[2]).toEqual(first))
+  expect(await screen.findByText('Ship it', { selector: 'p' })).toBeInTheDocument()
+  expect(request).toHaveBeenLastCalledWith('groups.open', { groupId: 'atlas', channelId: 'd' })
+})
+
+it('does not let members post in an admins-only channel or anyone post while offline', async () => {
+  const request = vi.fn().mockResolvedValue(page([]))
+  open(request, true, true, 'member')
+  expect(await screen.findByText('Only admins can post in this channel.')).toBeInTheDocument()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  cleanup()
+  open(request, false)
+  expect(await screen.findByRole('button', { name: 'Send' })).toBeDisabled()
+})
+
+it('keeps the draft for a retry when the receipt names another message', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([]))
+    .mockResolvedValueOnce({ groupId: 'atlas', channelId: 'd', clientMessageId: 'other', messageId: 'm3', sequence: '3' })
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'Hi' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+})
