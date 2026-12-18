@@ -9,7 +9,7 @@ import { Capacitor } from '@capacitor/core'
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import type { BotFile } from '../../connection/bots'
 import { openReplyFile, openTypeOf, savedName as safeName, shareReplyFile } from '../lib/replyFiles'
-import { cachedMedia, keepMedia, onMediaDropped, type CachedMedia } from '../lib/mediaCache'
+import { cachedMedia, dropMedia, keepMedia, onMediaDropped, type CachedMedia } from '../lib/mediaCache'
 
 /** A bot file on the phone: in the app's cache (`uri`) or, on the web, in memory (`url`). */
 export interface StoredBotFile {
@@ -172,16 +172,40 @@ export async function keepBotFile(key: string, name: string, file: BotFile): Pro
   return kept && storedOf(key, name, kept)
 }
 
+/** The copies of sent files still being written into the media cache, by message (`sentScope`). */
+const sentWrites = new Map<string, Array<Promise<unknown>>>()
+const sentScope = (nodeId: string, botId: string, clientRequestId: string) => `${nodeId}\n${botId}\n${clientRequestId}`
+
 /** Keeps the files of a message this phone sends to a bot, so a tap on them later opens this copy. */
 export function keepSentBotFiles(nodeId: string, botId: string, clientRequestId: string, files: readonly File[]): void {
-  files.forEach((file, index) => {
-    void keepMedia(botSentMediaKey(nodeId, botId, clientRequestId, index), savedName(file.name || 'file'), file, file.type || undefined)
-      .then((kept) => { if (kept?.url) URL.revokeObjectURL(kept.url) })
+  const scope = sentScope(nodeId, botId, clientRequestId)
+  const writes: Array<Promise<unknown>> = files.map((file, index) =>
+    keepMedia(botSentMediaKey(nodeId, botId, clientRequestId, index), savedName(file.name || 'file'), file, file.type || undefined)
+      .then((kept) => { if (kept?.url) URL.revokeObjectURL(kept.url) }, () => undefined))
+  sentWrites.set(scope, [...(sentWrites.get(scope) ?? []), ...writes])
+  void Promise.all(writes).then(() => {
+    const now = sentWrites.get(scope)?.filter((write) => !writes.includes(write))
+    if (now?.length) sentWrites.set(scope, now)
+    else sentWrites.delete(scope)
   })
+}
+
+/**
+ * Lets go of the copies kept of a message's `count` files when it is deleted before it was sent: after any copy still
+ * being written, so none is left behind.
+ */
+export async function forgetSentBotFiles(nodeId: string, botId: string, clientRequestId: string, count: number): Promise<void> {
+  const scope = sentScope(nodeId, botId, clientRequestId)
+  const writes = sentWrites.get(scope) ?? []
+  sentWrites.delete(scope)
+  await Promise.all(writes)
+  const total = Math.max(count, writes.length)
+  await dropMedia(Array.from({ length: total }, (_, index) => botSentMediaKey(nodeId, botId, clientRequestId, index)))
 }
 
 /** Forgets the kept file; tests start clean. */
 export function resetBotFiles(): void {
+  sentWrites.clear()
   if (kept?.url) URL.revokeObjectURL(kept.url)
   for (const url of cachedUrls.values()) URL.revokeObjectURL(url)
   cachedUrls.clear()

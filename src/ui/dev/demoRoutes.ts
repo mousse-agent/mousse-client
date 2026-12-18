@@ -11,6 +11,8 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=settings
  *   ?signedIn&screen=speed:node-studio  (Settings › a computer's Connection and speed, over made-up data)
  *   ?signedIn&screen=bot:node-studio:bot-inbox
+ *   &botSendMs=3000  (the computer takes that long to answer a message to a bot, to see it on its way)
+ *   &botSendDownMs=75000  (for that long after the first message to a bot the computer can't be reached, to see Not sent and Retry)
  *   &lostBotAnswers  (the computer keeps each message to a bot, but the answer to its send never comes back)
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)

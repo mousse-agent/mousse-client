@@ -146,6 +146,16 @@ describe('secret request row and sheet', () => {
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
+  it('leaving while a Decline waits never declines: nothing is sent', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { sends } = setup()
+    await openSheet()
+    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
+    cleanup()
+    await act(async () => { await vi.advanceTimersByTimeAsync(DECLINE_UNDO_MS + 100) })
+    expect(sends).toEqual([])
+  })
+
   it('collapses when the request was answered elsewhere or expired (no longer listed)', async () => {
     let open = true
     let changed: () => void = () => undefined

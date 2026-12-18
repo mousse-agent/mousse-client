@@ -47,13 +47,13 @@ describe('bot chat across a background-resume', () => {
     fireEvent.change(input, { target: { value: 'Sent while away' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect([...document.querySelectorAll('.bot-you-bubble')].map((bubble) => bubble.textContent)).toContain('Sent while away'))
-    expect(screen.getByText('Waiting to send…')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Waiting to send' })).toBeInTheDocument()
 
     // The link comes back on the next quiet attempt: the message goes, once, and the chat is the same one.
     away = false
     await waitFor(() => expect(opened.length).toBe(1), { timeout: 4_000 })
     await waitFor(() => expect(opened[0]!.bots.sent.map((entry) => entry.text)).toEqual(['Sent while away']), { timeout: 4_000 })
-    await waitFor(() => expect(screen.queryByText('Waiting to send…')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Waiting to send' })).not.toBeInTheDocument())
     expect(transcript.isConnected).toBe(true)
     expect([...document.querySelectorAll('.bot-you-bubble')].filter((bubble) => bubble.textContent === 'Sent while away')).toHaveLength(1)
     expect(screen.queryByText(/Lost the connection/)).not.toBeInTheDocument()

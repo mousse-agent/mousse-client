@@ -1,5 +1,8 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { EngineMousseConnection } from '../../src/connection/engineConnection'
+import type { MousseNetPluginInterface, PeerConnectionState } from '../../src/net/engine/contract'
+import { App } from '../../src/ui/App'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { interruptByVoice, setInterruptByVoice, setSpeechComputer, speechComputer } from '../../src/ui/lib/voicePrefs'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
@@ -29,6 +32,46 @@ describe('settings', () => {
     const accents = within(colors).getByRole('radiogroup', { name: 'Accent' })
     fireEvent.click(within(accents).getByRole('radio', { name: 'Teal' }))
     expect(within(accents).getByRole('radio', { name: 'Teal' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('updates the active path and saved routes in place', async () => {
+    const plugin = {
+      listComputers: vi.fn(),
+      addListener: vi.fn(async () => ({ remove: async () => undefined })),
+      engineProtocol: vi.fn(async () => ({ protocol: '1.5', minor: 5 })),
+    } as unknown as MousseNetPluginInterface
+    const connection = new EngineMousseConnection({ plugin, openSessionLink: vi.fn(), threadCache: null })
+    vi.spyOn(connection, 'hasPairedComputers').mockReturnValue(true)
+    vi.spyOn(connection, 'listComputers').mockResolvedValue([
+      { nodeId: 'studio', name: 'Studio', kind: 'computer', online: true, enrolled: true },
+    ])
+    let peer: PeerConnectionState = {
+      identity: 'studio', name: 'Studio', generation: '1', state: 'connected',
+      path: 'relay', reason: null, appReady: true, deadline: 500, candidate: null, companion: null,
+      routes: [{ id: 'tunnel', host: 'studio.example.test', kind: 'tunnel', enabled: true }],
+    }
+    let snapshot = new Map([[peer.identity, peer]])
+    const listeners = new Set<() => void>()
+    vi.spyOn(connection, 'peerSnapshot').mockImplementation(() => snapshot)
+    vi.spyOn(connection, 'onPeerStatesChange').mockImplementation((listener) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    })
+    const edit = vi.spyOn(connection, 'editRoute').mockImplementation(async (_identity, _id, action) => {
+      peer = { ...peer, path: 'quic', routes: action === 'remove' ? [] : peer.routes.map((route) => ({ ...route, enabled: action === 'enable' })) }
+      snapshot = new Map([[peer.identity, peer]])
+      for (const listener of listeners) listener()
+    })
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings' }]} />)
+
+    expect(await screen.findByText('Online · Relay')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Alternate routes'))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Disable studio.example.test' })))
+    expect(edit).toHaveBeenCalledWith('studio', 'tunnel', 'disable')
+    expect(screen.getByText('Online · Direct QUIC')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Enable studio.example.test' })).toBeInTheDocument()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove studio.example.test' })))
+    expect(screen.queryByText('Alternate routes')).not.toBeInTheDocument()
   })
 
   it('keeps Interrupt by voice under Voice, off by default, and remembers the choice', () => {

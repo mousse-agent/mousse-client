@@ -25,6 +25,7 @@ pub struct ComputerStatus {
 pub enum CallFailureKind {
     Connecting,
     Offline,
+    AwaitingApproval,
     Busy,
     DidNotAnswer,
     AccessDenied,
@@ -49,6 +50,8 @@ impl CallFailureKind {
 
     fn from_code(code: ErrorCode) -> Self {
         match code {
+            ErrorCode::Cancelled => Self::Connecting,
+            ErrorCode::AwaitingApproval => Self::AwaitingApproval,
             ErrorCode::NotAuthorized | ErrorCode::GrantRevoked => Self::AccessDenied,
             ErrorCode::UnsupportedVersion => Self::UpdateNeeded,
             ErrorCode::RefusedStream => Self::Busy,
@@ -60,6 +63,8 @@ impl CallFailureKind {
 
     pub(crate) fn status(self) -> ComputerStatusKind {
         match self {
+            Self::AwaitingApproval => ComputerStatusKind::AwaitingApproval,
+            Self::Connecting => ComputerStatusKind::Connecting,
             Self::AccessDenied => ComputerStatusKind::AccessDenied,
             Self::UpdateNeeded => ComputerStatusKind::UpdateNeeded,
             _ => ComputerStatusKind::Offline,

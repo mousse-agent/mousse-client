@@ -327,6 +327,30 @@ export async function mediaCacheBytes(): Promise<number> {
   return total
 }
 
+/**
+ * Lets go of the files kept as `keys` (a message deleted before it was sent). In line with every other write, so a copy
+ * still being kept when this is asked goes too, once it is written.
+ */
+export async function dropMedia(keys: readonly string[]): Promise<void> {
+  if (!keys.length || !(await available())) return
+  const dropped = await serial(async () => {
+    const entries = await index()
+    const gone: string[] = []
+    for (const key of keys) {
+      const entry = entries.get(key)
+      if (!entry) continue
+      entries.delete(key)
+      await removeBytes(key, entry)
+      gone.push(key)
+    }
+    if (gone.length) await saveIndex(entries)
+    return gone
+  })
+  if (!dropped.length) return
+  tellDropped(dropped)
+  tellChanged()
+}
+
 /** Lets go of every kept file. */
 export async function clearMediaCache(): Promise<void> {
   if (!(await available())) return

@@ -146,7 +146,9 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
-  stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>>
+  readonly generation?: string
+  onAccessChange?(listener: (mine: unknown) => void): () => void
+  stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void, signal?: AbortSignal): Promise<Record<string, string>>
   /**
    * `stageValues` with more values in the same send (`raw`), sent as they are and named by the call itself (a thread
    * message's files as raw bytes, in `sentFiles`): answers the ids of both. Absent on a link without the bulk lane.
@@ -157,6 +159,7 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
     raw: ReadonlyArray<StagedValue>,
     idem: string,
     onProgress?: (sent: number, total: number) => void,
+    signal?: AbortSignal,
   ): Promise<{ named: Record<string, string>; raw: string[] }>
   /**
    * Sends raw values (a bot's files) as one send that `open` opens, the bytes on the bulk lane, and answers each one's
@@ -167,6 +170,7 @@ export type SessionLink = Pick<LeafSession, 'state' | 'closeReason' | 'onStateCh
     open: (items: Array<{ size: number; blob: string }>) => Promise<unknown>,
     one: string,
     onProgress?: (sent: number, total: number) => void,
+    signal?: AbortSignal,
   ): Promise<string[]>
   /** The computer's `net.info`, read once for the link (an engine link); absent where each caller reads it. */
   netInfo?(): Promise<Record<string, unknown>>

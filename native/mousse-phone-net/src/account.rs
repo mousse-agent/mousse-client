@@ -113,11 +113,14 @@ struct Member {
     /// `computer` or `client`.
     kind: String,
     platform: String,
+    #[serde(default)]
+    declared_name: Option<String>,
 }
 
 /// An account member other than this phone, as the last verified list
 /// named it.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AccountDevice {
     /// Its identity key (hex, SEC1).
     pub identity: String,
@@ -127,6 +130,8 @@ pub struct AccountDevice {
     pub kind: String,
     /// Plus's platform text, display only (`macOS arm64`, `Android arm64`).
     pub platform: String,
+    pub declared_name: Option<String>,
+    pub name_source: String,
 }
 
 /// The phone's account trust state.
@@ -487,6 +492,13 @@ impl PhoneAccount {
                 endpoint: m.endpoint.clone(),
                 kind: m.kind.clone(),
                 platform: m.platform.clone(),
+                declared_name: m.declared_name.clone(),
+                name_source: if m.declared_name.is_some() {
+                    "label"
+                } else {
+                    "platform"
+                }
+                .into(),
             })
             .collect()
     }
@@ -741,7 +753,15 @@ impl PhoneAccount {
             }
             match checked {
                 Ok(list) => {
-                    self.accept(generation, &list, &me)?;
+                    // Older Plus servers may omit labels. Device identities
+                    // and kinds still come only from the verified list.
+                    let labels = self
+                        .plus
+                        .account_approvals_for(endpoint, &still)
+                        .await
+                        .ok()
+                        .map(|answer| answer.labels);
+                    self.accept(generation, &list, &me, labels.as_deref())?;
                     return Ok(());
                 }
                 Err(ListError::NotMember(checkpoint)) if attempt == 0 => {
@@ -778,22 +798,41 @@ impl PhoneAccount {
         Ok(())
     }
 
-    fn accept(&self, generation: u64, list: &VerifiedList, me: &Me) -> Result<(), Failure> {
+    fn accept(
+        &self,
+        generation: u64,
+        list: &VerifiedList,
+        me: &Me,
+        labels: Option<&[([u8; 16], String)]>,
+    ) -> Result<(), Failure> {
+        let before = self.snapshot();
         let members: Vec<Member> = list
             .members
             .iter()
             .filter(|m| m.member.statement().identity != me.identity)
             .map(|m| {
                 let s = m.member.statement();
+                let endpoint = hex(&s.endpoint.0);
+                let declared_name = match labels {
+                    Some(labels) => labels
+                        .iter()
+                        .find(|(id, _)| id == &s.endpoint.0)
+                        .map(|(_, label)| label.clone()),
+                    None => before
+                        .members
+                        .iter()
+                        .find(|old| old.endpoint == endpoint)
+                        .and_then(|old| old.declared_name.clone()),
+                };
                 Member {
                     identity: hex(s.identity.as_bytes()),
-                    endpoint: hex(&s.endpoint.0),
+                    endpoint,
                     kind: kind_word(s.kind).into(),
                     platform: m.platform.clone(),
+                    declared_name,
                 }
             })
             .collect();
-        let before = self.snapshot();
         let checkpoint = Checkpoint::of(&list.last());
         let not_after = list.not_after.0;
         let changed = {

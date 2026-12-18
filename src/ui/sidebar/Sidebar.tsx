@@ -440,7 +440,7 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
   onOptions?(): void
 }) {
   const hold = useLongPress(onOptions)
-  const line = botRowLine(bot)
+  const line = botRowLine(bot, !!computer?.offline)
   const preview = line.resting && bot.lastReply ? bot.lastReply : undefined
   const time = bot.last ? botRowTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread

@@ -6,6 +6,7 @@
 import { AttachmentTile } from '../components/AttachmentTile'
 import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { UploadMark, type UploadPhase } from '../components/UploadMark'
+import { SendingClock } from '../components/SendingClock'
 import { createContext, useContext, useMemo } from 'react'
 import type { ChatItem } from '../../connection/types'
 import { removeOutgoing, unshownOutgoing, useOutgoingMessages, type OutgoingMessage } from '../lib/outgoingMessages'
@@ -27,7 +28,7 @@ function phaseOf(message: OutgoingMessage): UploadPhase {
 
 const personTail = (text: string) => <PersonMarkdown text={text} />
 
-export function Outgoing({ scope, message }: { scope: string; message: OutgoingMessage }) {
+export function Outgoing({ scope, message, waiting, onDelete }: { scope: string; message: OutgoingMessage; waiting?: boolean; onDelete?(): void }) {
   const text = message.text.trim() === IMAGE_ONLY ? '' : message.text.trim()
   const phase = phaseOf(message)
   const failed = message.state === 'failed'
@@ -60,12 +61,14 @@ export function Outgoing({ scope, message }: { scope: string; message: OutgoingM
           <>
             <span>Not sent{message.error ? `: ${message.error.replace(/\.$/, '')}` : ''}.</span>
             {message.retry && <button type="button" onClick={message.retry}>Retry</button>}
-            <button type="button" onClick={() => removeOutgoing(scope, message.id)}>Delete</button>
+            <button type="button" onClick={onDelete ?? (() => removeOutgoing(scope, message.id))}>Delete</button>
           </>
+        ) : waiting ? (
+          <span role="status">Waiting to send</span>
         ) : (
           // The ring on the tiles (or the live line under a new thread's first message) is the only sign it is sending:
           // the row shows the time, as the sent message's does.
-          <time className="m-tl-toolbar__time" dateTime={new Date(message.createdAt).toISOString()}>{formatTimestamp(message.createdAt)}</time>
+          <time className="m-tl-toolbar__time" dateTime={new Date(message.createdAt).toISOString()}>{formatTimestamp(message.createdAt)}{message.state === 'sending' && <SendingClock />}</time>
         )}
       </div>
     </div>

@@ -1358,7 +1358,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-core"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621#85b9e040f6021f976a81499d856b073d9cf74621"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=ba025f10b825e6354d851f3049637eca9a0231f5#ba025f10b825e6354d851f3049637eca9a0231f5"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -1374,7 +1374,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-io"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621#85b9e040f6021f976a81499d856b073d9cf74621"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=ba025f10b825e6354d851f3049637eca9a0231f5#ba025f10b825e6354d851f3049637eca9a0231f5"
 dependencies = [
  "core-foundation",
  "dbus-secret-service",
@@ -1388,7 +1388,7 @@ dependencies = [
  "keyring",
  "libc",
  "mdns-sd",
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=ba025f10b825e6354d851f3049637eca9a0231f5)",
  "quinn",
  "rand_core 0.10.1",
  "rustls",
@@ -1413,7 +1413,7 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
  "jni",
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=ba025f10b825e6354d851f3049637eca9a0231f5)",
  "mousse-net-io",
  "mousse-plus-client",
  "mousse-spaces-client",
@@ -1432,9 +1432,9 @@ dependencies = [
 [[package]]
 name = "mousse-plus-client"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621#85b9e040f6021f976a81499d856b073d9cf74621"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=ba025f10b825e6354d851f3049637eca9a0231f5#ba025f10b825e6354d851f3049637eca9a0231f5"
 dependencies = [
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=ba025f10b825e6354d851f3049637eca9a0231f5)",
  "mousse-net-io",
  "rustls",
  "rustls-platform-verifier",

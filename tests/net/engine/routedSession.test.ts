@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { b64url } from '../../../src/net/bytes'
 import { sha256 } from '../../../src/net/crypto'
-import { EngineClient } from '../../../src/net/engine/client'
+import { ACCESS_CHANGES_FEATURE, EngineClient } from '../../../src/net/engine/client'
 import { PAGE_CONCURRENCY, PAGES_IN_FLIGHT, routedCall, RoutedSessionLink, WARM_LEASE_MS } from '../../../src/net/engine/routedSession'
+import { RealComputerSession } from '../../../src/connection/computerSession'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { FakeConnection, flush, record, type Handler, type ServerStream } from './harness'
 
@@ -34,6 +35,49 @@ describe('routedCall', () => {
 })
 
 describe('RoutedSessionLink', () => {
+  it.each([true, false])('follows negotiated access changes (advertised: %s)', async (advertised) => {
+    let watch: ServerStream | undefined
+    let bots = 'off'
+    const readAccess = vi.fn()
+    const connection = new FakeConnection((stream, { header }) => {
+      if (header.t === 'hello') stream.send({ t: 'hello', name: 'Desktop', features: advertised ? ['access-changes'] : [] })
+      if (header.t === 'access.watch') {
+        watch = stream
+        stream.send({ t: 'access.changed' })
+      }
+      if (header.method === 'bridge.access.mine') {
+        readAccess()
+        stream.send({ t: 'result', result: { bots, work: bots === 'full' } })
+      }
+      if (header.method === 'net.info') stream.send({ t: 'result', result: { bots: { 'bots.create': 1 } } })
+    })
+    const client = new EngineClient(connection)
+    const hello = await client.hello('Phone')
+    const link = new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE) })
+    const session = new RealComputerSession({ nodeId: 'desktop', leaf: link })
+    try {
+      await flush()
+      expect(readAccess).toHaveBeenCalledTimes(advertised ? 1 : 0)
+      expect(watch?.received.map(({ header }) => header)).toEqual(advertised ? [{ t: 'access.watch' }] : undefined)
+      expect(await session.bots.newBotHost!()).toBe('off')
+      expect(readAccess).toHaveBeenCalledTimes(1)
+      if (!watch) return
+      expect(watch.ended).toBe(false)
+      expect(await session.panels.browserAccess()).toBe('view')
+
+      bots = 'full'
+      watch.send({ t: 'access.changed' })
+      await flush()
+      expect(readAccess).toHaveBeenCalledTimes(2)
+      expect(await session.bots.newBotHost!()).toBe('ready')
+      expect(await session.panels.browserAccess()).toBe('use')
+      expect(readAccess).toHaveBeenCalledTimes(2)
+    } finally {
+      session.close()
+    }
+    expect(watch?.ended).toBe(true)
+  })
+
   it('unwraps ok replies and passes bot replies through', async () => {
     const { connection, link } = make((stream, message) => {
       const method = message.header.method as string

@@ -17,6 +17,8 @@ export interface SendOnTheWay {
   after?: string
   /** The person's messages the thread showed then: none of them is its copy. */
   known: readonly string[]
+  /** The computer took it: its row stays until the copy takes its place, without the clock. */
+  sent?: boolean
 }
 
 /** A row drawn for a message on its way. `pending:` rows are not selectable (Timeline.tsx `selectableItem`). */
@@ -94,7 +96,7 @@ export function sendRows(sends: readonly SendOnTheWay[], items: readonly ChatIte
   if (!sends.length) return []
   const landed = landedSends(sends, items)
   return sends.filter((send) => !landed.has(send.key)).map((send) => ({
-    item: { id: `${SEND_ROW_PREFIX}${send.key}`, role: 'user', kind: 'message', text: send.text, createdAt: send.at, status: 'done' },
+    item: { id: `${SEND_ROW_PREFIX}${send.key}`, role: 'user', kind: 'message', text: send.text, createdAt: send.at, status: 'done', ...(send.sent ? {} : { sending: true }) },
     ...(send.after !== undefined ? { after: send.after } : {}),
   }))
 }

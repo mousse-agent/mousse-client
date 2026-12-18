@@ -16,6 +16,11 @@ export class NetError extends Error {
   }
 }
 
+/** Stop before sending more work, including on WebViews without AbortSignal.throwIfAborted. */
+export function checkCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new NetError('cancelled')
+}
+
 /** Mirrors `retryable: true` in the desktop NET_ERRORS table; the daemon schema enforces it. */
 const RETRYABLE = new Set([
   'snapshot_required',

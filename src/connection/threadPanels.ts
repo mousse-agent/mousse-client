@@ -677,13 +677,19 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   readonly answersClosePrompts = true
 
   private access?: Promise<BrowserAccess>
+  invalidateAccess(): void {
+    this.access = undefined
+  }
+
   browserAccess(): Promise<BrowserAccess> {
-    this.access ??= this.link.rpc('bridge.access.mine', {}).then(
+    if (this.access) return this.access
+    const read = this.link.rpc('bridge.access.mine', {}).then(
       (mine) => (isObject(mine) && typeof mine.work === 'boolean' ? (mine.work ? 'use' : 'view') : 'unknown'),
       // No answer is not a refusal: asked again next time.
-      () => { this.access = undefined; return 'unknown' as const },
+      () => { if (this.access === read) this.access = undefined; return 'unknown' as const },
     )
-    return this.access
+    this.access = read
+    return read
   }
 
   async browserResume(): Promise<boolean> {

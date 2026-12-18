@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { PIPE_CONN_STATE, PIPE_OP, PIPE_PATH_KIND, PIPE_PRIORITY } from '../../../src/net/engine/contract'
+import { PIPE_CONN_STATE, PIPE_OP, PIPE_PATH_KIND, PIPE_PRIORITY, type PeerConnectionState } from '../../../src/net/engine/contract'
 import { decodePipeFrame, encodePipeFrame, LoopbackPipeClient, type PipeFrame, type PipeSocket } from '../../../src/net/engine/pipe'
 import { encodeMessage, MessageReader } from '../../../src/net/engine/frame'
 
@@ -29,11 +29,11 @@ class FakeSocket implements PipeSocket {
   }
 }
 
-async function setup() {
+async function setup(supervise = false) {
   let socket!: FakeSocket
   const pipe = new LoopbackPipeClient(
     { url: 'ws://127.0.0.1:4000/bytes', token: 'ab'.repeat(32), port: 4000 },
-    { webSocketFactory: (url) => (socket = new FakeSocket(url)) },
+    { supervise, webSocketFactory: (url) => (socket = new FakeSocket(url)) },
   )
   const connecting = pipe.connect()
   socket.accept()
@@ -90,6 +90,35 @@ describe('engine message frames', () => {
 })
 
 describe('LoopbackPipeClient', () => {
+  it('keeps the old generation when a candidate is discarded and binds opens to the committed generation', async () => {
+    const { pipe, socket } = await setup(true)
+    expect(socket.sent[0]).toEqual({ op: PIPE_OP.WATCH_PEERS })
+    const peer: PeerConnectionState = {
+      identity: 'peer-a', name: 'Studio', generation: '1', state: 'connected',
+      reason: null, path: 'relay', routes: [], appReady: true, deadline: 200,
+      candidate: null, companion: null,
+    }
+    const snapshot = (revision: number, state: PeerConnectionState) =>
+      socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision, computers: [state] } })
+    snapshot(1, peer)
+    const old = pipe.connectionAt(peer.identity, '1')
+    snapshot(2, { ...peer, candidate: '2' })
+    const candidate = pipe.candidate(peer.identity, '2')
+    candidate.open('mousse.hello')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM_AT, generation: '2', label: 'mousse.hello' })
+    snapshot(3, peer)
+    expect(old.isOpen()).toBe(true)
+    expect(pipe.connectionAt(peer.identity, '1')).toBe(old)
+    old.open('mousse.rpc')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM_AT, generation: '1' })
+    snapshot(4, { ...peer, generation: '3', path: 'quic' })
+    expect(old.isOpen()).toBe(false)
+    expect(() => pipe.connectionAt(peer.identity, '1')).toThrow()
+    pipe.connectionAt(peer.identity, '3').open('mousse.rpc')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM_AT, generation: '3' })
+    pipe.close()
+  })
+
   it('appends the token and uses arraybuffer', async () => {
     const { socket } = await setup()
     expect(socket.url).toBe(`ws://127.0.0.1:4000/bytes?t=${'ab'.repeat(32)}`)

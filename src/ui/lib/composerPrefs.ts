@@ -29,6 +29,58 @@ export function saveDraft(key: string, text: string): void {
   write(`mousse.composer.draft.${key}`, text ? text : null)
 }
 
+const UNSENT = 'mousse.composer.unsent.'
+/** This app process: words held by an earlier one were cut off by a force-kill or a cold restart. */
+const PROCESS = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`
+
+interface HeldWords {
+  key: string
+  text: string
+  process: string
+}
+
+function readHeld(draftKey: string): HeldWords[] {
+  try {
+    const value: unknown = JSON.parse(read(UNSENT + draftKey) ?? '[]')
+    return Array.isArray(value)
+      ? value.filter((entry): entry is HeldWords => !!entry && typeof entry.key === 'string' && typeof entry.text === 'string' && typeof entry.process === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
+function writeHeld(draftKey: string, entries: HeldWords[]): void {
+  write(UNSENT + draftKey, entries.length ? JSON.stringify(entries) : null)
+}
+
+/** Keeps a message's words on the phone while its send is on its way, so a force-kill never loses them. */
+export function holdUnsent(draftKey: string, key: string, text: string): void {
+  if (text) writeHeld(draftKey, [...readHeld(draftKey), { key, text, process: PROCESS }])
+}
+
+/** The send was taken, or its words went back into the box: nothing is held any more. */
+export function releaseUnsent(draftKey: string, key: string): void {
+  writeHeld(draftKey, readHeld(draftKey).filter((entry) => entry.key !== key))
+}
+
+/**
+ * The words an earlier app process was still sending when it ended, put back in front of the saved draft so newer
+ * typing stays. They are never sent again by themselves: the person sends them. Sends of this process are left alone,
+ * since its own quiet reconnect still recovers them.
+ */
+export function recoverUnsent(draftKey: string): string {
+  const entries = readHeld(draftKey)
+  const lost = entries.filter((entry) => entry.process !== PROCESS)
+  const draft = loadDraft(draftKey)
+  if (!lost.length) return draft
+  const words = lost.map((entry) => entry.text).filter((text) => !draft.includes(text))
+  const merged = [...words, ...(draft ? [draft] : [])].join('\n\n')
+  saveDraft(draftKey, merged)
+  writeHeld(draftKey, entries.filter((entry) => entry.process === PROCESS))
+  return merged
+}
+
 export function loadFavorites(nodeId: string): Set<string> {
   try {
     const parsed: unknown = JSON.parse(read(`mousse.composer.favorites.${nodeId}`) ?? '[]')

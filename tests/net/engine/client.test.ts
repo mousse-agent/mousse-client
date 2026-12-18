@@ -16,7 +16,7 @@ describe('EngineClient', () => {
     })
     expect(await client.hello('Phone')).toEqual({ name: 'Desk', features: ['one-way'], role: 'owner' })
     expect(connection.opened[0]!.label).toBe('mousse.hello')
-    expect(connection.opened[0]!.server.received[0]!.header).toEqual({ t: 'hello', proto: 1, name: 'Phone', deviceKind: 'phone', features: ['one-way'] })
+    expect(connection.opened[0]!.server.received[0]!.header).toEqual({ t: 'hello', proto: 1, name: 'Phone', deviceKind: 'phone', features: ['one-way', 'access-changes'] })
   })
 
   it('says the app version and platform in its hello, so the computer can show what the phone runs', async () => {

@@ -5,7 +5,7 @@ use mousse_net_core::{
     pairing::Ticket,
     relay::{
         msg::{Class, RELAY_MESSAGE_MAX},
-        proof::{invitation_tag, RelayClientKey},
+        proof::{invitation_tag, RelayClientKey, RelayId},
     },
     relay_endpoint::{
         decode_keys_answer, derive_key, encode_keys_request, EndpointHost, RelayRoute,
@@ -20,6 +20,7 @@ use mousse_net_io::{
     store::{hex, write_atomic},
     Caller, Connection, NetError, StreamReader,
 };
+use mousse_plus_client::account_client::ComputerAccess;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -85,8 +86,16 @@ impl InvitationRoute {
             Self::Direct(route) => caller.open_route(route).await.map(|(pipe, _)| pipe),
             Self::Relay(route) => {
                 let tag = invitation_tag(&ticket.invitation, &ticket.secret);
-                let pipe =
-                    dial_relay(caller.addr_policy(), route, None, Some(tag), false, 0).await?;
+                let pipe = dial_relay(
+                    caller.addr_policy(),
+                    route,
+                    None,
+                    Some(tag),
+                    false,
+                    0,
+                    Class::Interactive,
+                )
+                .await?;
                 Ok(Box::new(pipe))
             }
         }
@@ -213,6 +222,13 @@ impl RelayState {
             .unwrap_or_default()
     }
 
+    pub(crate) fn managed_relays(&self, pin: &PublicKey) -> Vec<RelayId> {
+        self.manifest(pin)
+            .into_iter()
+            .flat_map(|manifest| manifest.routes.into_iter().map(|route| route.relay()))
+            .collect()
+    }
+
     fn routes(&self, pin: &PublicKey, hints: &[String], now: u64) -> Vec<RelayRoute> {
         let manifest = self.manifest(pin);
         let (mut fresh, stale) = match manifest {
@@ -239,49 +255,42 @@ impl RelayState {
         fresh
     }
 
-    /// Dial `pin` through its relays. With `observe` (direct QUIC on) each call leg
-    /// offers relay version 2, and the connection comes with the leg's observe
-    /// token when the relay gave one.
-    pub(crate) async fn reconnect(
+    /// A saved pairing and an account directory slot differ only in the
+    /// credentials they supply to the relay.
+    pub(crate) fn dial_routes(
         &self,
-        caller: &Caller,
-        pin: PublicKey,
+        pin: &PublicKey,
         hints: &[String],
-        observe: bool,
-        attempt: usize,
-    ) -> Result<(Connection, Option<ObserveToken>), NetError> {
-        let routes = self.routes(&pin, hints, caller.now().0);
-        if routes.is_empty() {
-            return Err(NetError::Relay(RelayError::Unreachable));
-        }
-        let credentials = {
-            let _files = self.files.lock().unwrap();
-            self.credentials(&pin, false)?
-        };
-        let key = Self::key(&credentials)?;
-        // One dial at a time. Attempt n starts at relay n (mod their count), so a
-        // relay that hangs holds back the others for one attempt at most.
-        let tries = routes.into_iter().map(|route| {
-            let key = &key;
-            let credentials = &credentials;
-            async move {
-                let policy = caller.addr_policy();
-                let mut pipe =
-                    dial_relay(policy, &route, Some(key), credentials.tag, observe, attempt)
-                        .await?;
-                let token = pipe.take_observe_token();
-                match tokio::time::timeout(WITHIN, caller.dial(pipe, pin)).await {
-                    Ok(Ok(connection)) => Ok((connection, token)),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err(NetError::Timeout("peer TLS through relay")),
-                }
+        now: u64,
+        account: Option<&Arc<ComputerAccess>>,
+    ) -> Result<Vec<RelayDial>, NetError> {
+        let (routes, auth) = match account {
+            Some(access) => {
+                access
+                    .usable()
+                    .map_err(|e| NetError::Refused(e.to_string()))?;
+                (access.routes(), RelayAuth::Account(access.clone()))
             }
-        });
-        in_turn(tries.collect(), attempt, |error| {
-            matches!(error, NetError::Version { .. })
-        })
-        .await
-        .unwrap_or(Err(NetError::Relay(RelayError::Unreachable)))
+            None => {
+                let routes = self.routes(pin, hints, now);
+                if routes.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let _files = self.files.lock().unwrap();
+                let credentials = self.credentials(pin, false)?;
+                (
+                    routes,
+                    RelayAuth::Paired(Self::key(&credentials)?, credentials.tag),
+                )
+            }
+        };
+        Ok(routes
+            .into_iter()
+            .map(|route| RelayDial {
+                route,
+                auth: auth.clone(),
+            })
+            .collect())
     }
 
     pub(crate) async fn exchange_key(&self, connection: &Connection) {
@@ -341,6 +350,79 @@ impl RelayState {
     }
 }
 
+#[derive(Clone)]
+enum RelayAuth {
+    Paired(RelayClientKey, Option<[u8; 32]>),
+    Account(Arc<ComputerAccess>),
+}
+
+pub(crate) struct RelayDial {
+    route: RelayRoute,
+    auth: RelayAuth,
+}
+
+impl RelayDial {
+    pub(crate) fn is_account(&self) -> bool {
+        matches!(self.auth, RelayAuth::Account(_))
+    }
+
+    pub(crate) async fn connect(
+        &self,
+        caller: &Caller,
+        pin: PublicKey,
+        observe: bool,
+        attempt: usize,
+        class: Class,
+    ) -> Result<(Connection, Option<ObserveToken>), NetError> {
+        let usable = || {
+            if let RelayAuth::Account(access) = &self.auth {
+                access
+                    .usable()
+                    .map_err(|e| NetError::Refused(e.to_string()))?;
+            }
+            Ok(())
+        };
+        usable()?;
+        let (key, tag) = match &self.auth {
+            RelayAuth::Paired(key, tag) => (key, *tag),
+            RelayAuth::Account(access) => (access.caller_key(), None),
+        };
+        let mut pipe = dial_relay(
+            caller.addr_policy(),
+            &self.route,
+            Some(key),
+            tag,
+            observe,
+            attempt,
+            class,
+        )
+        .await?;
+        let token = pipe.take_observe_token();
+        let conn = tokio::time::timeout(Duration::from_secs(13), caller.dial(pipe, pin))
+            .await
+            .map_err(|_| NetError::Timeout("peer TLS through relay"))??;
+        if let Err(e) = usable() {
+            conn.close(ErrorCode::GrantRevoked);
+            return Err(e);
+        }
+        Ok((conn, token))
+    }
+}
+
+pub(crate) fn peer_refused(error: &NetError) -> bool {
+    matches!(
+        error,
+        NetError::Version { .. }
+            | NetError::Closed(mousse_net_io::CloseReason::Peer(
+                ErrorCode::AwaitingApproval
+                    | ErrorCode::NotAuthorized
+                    | ErrorCode::GrantRevoked
+                    | ErrorCode::UnsupportedVersion
+                    | ErrorCode::Cancelled
+            ))
+    )
+}
+
 fn open_manifest(pin: &PublicKey, bytes: &[u8]) -> Option<Manifest> {
     if bytes.len() > RELAY_MESSAGE_MAX {
         return None;
@@ -375,6 +457,7 @@ async fn dial_relay(
     tag: Option<[u8; 32]>,
     observe: bool,
     attempt: usize,
+    class: Class,
 ) -> Result<mousse_net_io::relay::WsPipe, NetError> {
     let deadline = tokio::time::Instant::now() + RELAY_DIAL_WITHIN;
     let endpoint = &route.endpoint;
@@ -406,7 +489,7 @@ async fn dial_relay(
             let addr = &addr;
             call_then_join(
                 budget,
-                tag,
+                tag.filter(|_| class == Class::Interactive),
                 |within| async move {
                     match key {
                         Some(key) => {
@@ -415,7 +498,7 @@ async fn dial_relay(
                                 route.relay,
                                 route.handle,
                                 key,
-                                Class::Interactive,
+                                class,
                                 within,
                                 observe,
                             )

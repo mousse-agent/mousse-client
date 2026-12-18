@@ -406,6 +406,16 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(presenceOf(stubBot({ state: 'idle' }), { typing: false, offline: false }).kind).toBe('free')
   })
 
+  it('never says the phone waits for internet when only the computer is out of reach', () => {
+    // Saved lists still carry the computer's last "waiting for internet".
+    const stale = stubBot({ state: 'working', waiting: 'internet' })
+    expect(botRowLine(stale, true).text).toBe('Computer offline')
+    expect(presenceOf(stale, { typing: false, offline: true, computerOffline: true })).toEqual({ kind: 'offline', text: 'computer offline' })
+    expect(botHeaderStatus(stale, { typing: false, offline: true }, 'lost')).toEqual({ kind: 'disconnected', label: 'Computer offline' })
+    // The computer reached and saying it waits for internet still shows.
+    expect(botRowLine(stale).text).toBe('Waiting for internet')
+  })
+
   it('gives the chat header a status icon and label for every state', () => {
     const quiet = { typing: false, offline: false }
     const running = [{ id: 'wk-1', title: 'Audit inbox', status: 'running' as const, startedAt: '2026-11-12T09:50:00.000Z' }]

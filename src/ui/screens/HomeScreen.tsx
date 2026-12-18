@@ -583,8 +583,14 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
   const connection = useConnection()
-  const connecting = !session && link !== 'removed' && link !== 'error' && link !== 'closed'
-  const saved = useSavedThread(connection, nodeId, threadId, connecting)
+  const liveThread = useRef<{ store: typeof store; threadId: string; session: ComputerSession; grant?: number }>()
+  if (session) liveThread.current = { store, threadId, session, grant: computer.grant }
+  else if (!computer.unreachable) liveThread.current = undefined
+  const held = liveThread.current
+  const threadSession = session ?? (held?.store === store && held.threadId === threadId && held.grant === computer.grant ? held.session : undefined)
+  const connecting = link === 'idle' || link === 'connecting'
+  const saved = useSavedThread(connection, nodeId, threadId, !threadSession && (connecting || !!computer.unreachable))
+  const connectionNotice = <ConnectionNotice name={name} view={computer} onRetry={() => store.retry()} />
   const unseen = lists?.status[threadId]?.state === 'completed'
   const runStatus = shownStatus(lists?.threads.find((thread) => thread.id === threadId), lists?.status[threadId])
   useEffect(() => {
@@ -716,32 +722,26 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
         <Button onClick={() => router.reset()}>Back to threads</Button>
       </div></div>
     )
-  } else if (session) {
+  } else if (threadSession) {
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = (
       <MarkdownWebLinkOpener.Provider value={openWebLink}>
-        <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+        <ThreadView key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: <>{botBanner}{connectionNotice}</>, ...(runStatus ? { status: runStatus } : {}) }} />
       </MarkdownWebLinkOpener.Provider>
     )
-  } else if (connecting && saved?.length) {
-    body = <SavedThreadPreview threadId={threadId} items={saved} computerName={name} />
+  } else if (saved?.length) {
+    body = <SavedThreadPreview threadId={threadId} items={saved} computerName={name} connecting={connecting} />
   } else {
-    const failed = link === 'error' || link === 'closed'
     body = (
       <div className="m-scroll"><div className="m-content">
-        {failed ? (
-          <>
-            <Notice>{lostMessage(name, computer)}</Notice>
-            <Button onClick={() => store.retry()}>Try again</Button>
-          </>
-        ) : <div className="m-loading"><Spinner label={`Connecting to ${name}`} /><span>Connecting to {name}…</span></div>}
+        {connecting && <div className="m-loading"><Spinner label={`Connecting to ${name}`} /><span>Connecting to {name}…</span></div>}
       </div></div>
     )
   }
 
-  const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}</>
+  const bar = threadSession && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}{connectionNotice}</>
   // While the page is open the thread under it is out of reach: no taps, focus or screen reader. A page that can't show
-  // (the computer's connection dropped) leaves the thread, and its Try again, in reach until it can.
+  // (the computer's connection dropped) leaves the thread and its connection notice in reach.
   const threadLayer = <div className="thread-screen__chat" {...(panel && page ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
   if (wide) return <div className="thread-screen" ref={screen as RefObject<HTMLDivElement>}>{threadLayer}{page}</div>
   return (

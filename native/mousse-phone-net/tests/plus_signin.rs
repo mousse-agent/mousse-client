@@ -267,7 +267,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     // once, by the name the app gave, and dialled; the stand-in computer
     // keeps no relay slot, so it never comes online.
     let short = engine.account_short_id();
-    assert_eq!(short.len(), 16, "{short}");
+    assert_eq!(short.len(), 6, "{short}");
     assert!(short.chars().all(|c| c.is_ascii_hexdigit()), "{short}");
     assert!(matches!(
         engine.account_connect("not hex".into(), "Desk".into()),
@@ -918,20 +918,26 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
     let code = standin.handoff_code(&link.user_code).unwrap();
     engine.plus_link_code(code, None).unwrap();
     wait_for("linked", || engine.plus_status().linked);
-    wait_for("account active", || engine.account_status().state == "active");
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
 
     standin.unlink_endpoint(endpoint);
     engine.account_refresh().unwrap();
     wait_for("the account refused", || {
         engine.account_status().state == "signed_out"
     });
-    assert!(engine.plus_status().linked, "Plus has not said so yet");
-    // Refused, not merely holding no link: the app signs out on this.
-    assert_eq!(engine.account_status().why.as_deref(), Some("refused"));
+    wait_for("the Plus link cleared locally", || {
+        !engine.plus_status().linked
+    });
 
+    // Sign out is idempotent after the Stage 1 link coordinator cleared the link.
     engine.plus_unlink(None).unwrap();
     assert!(!engine.plus_status().linked);
-    assert_eq!(engine.plus_status().url.as_deref(), Some(standin.url().as_str()));
+    assert_eq!(
+        engine.plus_status().url.as_deref(),
+        Some(standin.url().as_str())
+    );
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());
     // The event comes through the client's event pump.
