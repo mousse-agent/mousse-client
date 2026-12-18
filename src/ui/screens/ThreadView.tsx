@@ -492,7 +492,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         {back && <BackToSpot onClick={onGoBack} />}
         <ReadAloudBar />
         <SelectionActions source={scroller} />
-        {thread.display.catchingUp && <div className="m-loading" role="status"><Spinner label="Catching up" /><span>Catching up…</span></div>}
+        {thread.display.catchingUp && <div className="m-loading" role="status"><Spinner label="Catching up" /><span>Catching up…</span>{thread.display.retry && <button type="button" className="btn btn-sm btn-ghost" onClick={thread.display.retry}>Retry</button>}</div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
         <BackgroundRail needs={needs} jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
         <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} keepPasted={!!secretRequests.support?.keepPasted} />

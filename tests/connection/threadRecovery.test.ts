@@ -130,6 +130,32 @@ describe('recovering an open thread on its own stream', () => {
     session.close()
   })
 
+  it('retries a transient open failure quietly instead of failing, also on Retry and while the link is connecting', async () => {
+    vi.useFakeTimers()
+    for (const code of ['deadline_exceeded', 'peer_offline', 'route_unreachable']) {
+      const { computer, session, link } = setup()
+      // A link still connecting must not hold the bounded retry forever.
+      Object.defineProperty(link, 'state', { configurable: true, get: () => 'connecting' })
+      computer.opens.push({ code }, { code })
+      const seen: Seen = []
+      const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+      await settle()
+      expect(seen.at(-1)?.state?.catchingUp).toBe(true)
+      await vi.advanceTimersByTimeAsync(CATCH_UP_RETRY_MS[0]!)
+      await settle()
+      expect(computer.log).toEqual(['open', 'open'])
+      // Retry tries again at once, without waiting the next back-off.
+      seen.at(-1)!.state!.retry!()
+      await settle()
+      const release = await opening
+      expect(computer.log.filter((entry) => entry === 'open')).toHaveLength(3)
+      expect(lastText(seen)).toEqual(['Hi'])
+      expect(errorShown(seen)).toBe(false)
+      release()
+      session.close()
+    }
+  })
+
   it('stops retrying once the thread is left during the retries, and tells the link it left', async () => {
     vi.useFakeTimers()
     const { computer, session, left } = setup()

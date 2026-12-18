@@ -410,6 +410,8 @@ export interface ThreadDisplayState {
   earlier?: { count: number; loadable: boolean }
   /** The computer turned the open away for now (`rate_limited`): what shows stays, and the phone tries again quietly. */
   catchingUp?: boolean
+  /** While catching up: tries again now instead of waiting for the next quiet retry. */
+  retry?: () => void
 }
 
 /**

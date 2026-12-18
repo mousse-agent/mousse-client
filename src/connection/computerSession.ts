@@ -457,6 +457,11 @@ class ThreadWatch {
           await this.backOff()
           continue
         }
+        // The computer or its path is out of reach for now: keep what shows and try again quietly, also on Retry.
+        if (isTransient(error)) {
+          await this.backOff(false)
+          continue
+        }
         // The first snapshot of a stream the computer no longer serves this phone: open again, within the budget.
         if (read && this.fresh && isBareForbidden(error) && this.spendReopen()) {
           reopen = true
@@ -473,10 +478,12 @@ class ThreadWatch {
    * The computer has no room for this stream now: make room (it may still hold streams of threads this phone left),
    * show the thread as catching up, and wait {@link CATCH_UP_RETRY_MS} before the next try.
    */
-  private async backOff(): Promise<void> {
-    void Promise.resolve()
-      .then(() => (this.leaf as { releaseHeldThreads?(): unknown }).releaseHeldThreads?.())
-      .catch(() => undefined)
+  private async backOff(capacity = true): Promise<void> {
+    if (capacity) {
+      void Promise.resolve()
+        .then(() => (this.leaf as { releaseHeldThreads?(): unknown }).releaseHeldThreads?.())
+        .catch(() => undefined)
+    }
     this.setCatchingUp(true)
     const tries = this.capacityTries++
     await this.retryWait(CATCH_UP_RETRY_MS[Math.min(tries, CATCH_UP_RETRY_MS.length - 1)]!)
@@ -491,7 +498,12 @@ class ThreadWatch {
     return true
   }
 
-  /** Resolves after `ms`, at once when the link opens again, or when the thread is left. */
+  /** Ends the wait before the next quiet retry now (the person tapped Retry). */
+  retryNow(): void {
+    this.wake?.()
+  }
+
+  /** Resolves after `ms` (also while the link is still connecting), at once when it opens again, or when the thread is left. */
   private retryWait(ms: number): Promise<void> {
     return new Promise<void>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -505,11 +517,8 @@ class ThreadWatch {
         if (state === 'open') done()
       })
       this.wake = done
-      timer = setTimeout(() => {
-        timer = undefined
-        // A link not open yet is tried once it opens.
-        if (this.leaf.state !== 'connecting') done()
-      }, ms)
+      // Always bounded: a link that stays `connecting` must not hold the retry forever.
+      timer = setTimeout(done, ms)
     })
   }
 
@@ -564,7 +573,7 @@ class ThreadWatch {
 
   private displayState() {
     const state = this.projection.state()
-    return this.catchingUp ? { ...state, catchingUp: true } : state
+    return this.catchingUp ? { ...state, catchingUp: true, retry: () => this.retryNow() } : state
   }
 
   remove(listener: ItemsListener): void {
@@ -902,6 +911,11 @@ function isPolicyRefusal(error: unknown): boolean {
 /** A `forbidden` with no policy behind it: the computer no longer serves this stream to this phone. */
 function isBareForbidden(error: unknown): boolean {
   return error instanceof NetError && error.code === 'forbidden' && !isPolicyRefusal(error)
+}
+
+/** The computer or the path to it did not answer in time; worth a quiet retry. */
+function isTransient(error: unknown): boolean {
+  return error instanceof NetError && (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable')
 }
 
 /** The computer has no room for another stream now (`rate_limited`). */
