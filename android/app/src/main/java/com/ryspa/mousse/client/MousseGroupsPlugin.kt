@@ -81,6 +81,7 @@ class MousseGroupsPlugin : Plugin() {
             put("sessionId", holder.sessionId)
             put("profileId", holder.profileId)
             put("channelsV1", holder.backend != null)
+            put("manageV1", holder.backend != null)
             put("chatV1", holder.backend != null)
             // Group edits are not mapped yet; chatV1 gates sending on its own.
             put("writable", false)
@@ -111,6 +112,14 @@ class MousseGroupsPlugin : Plugin() {
             "groups.list" to "List",
             "groups.info" to "Info",
             "groups.channels.info" to "ChannelInfo",
+            "groups.join.preview" to "JoinPreview",
+            "groups.join" to "Join",
+            "groups.join.status" to "JoinStatus",
+            "groups.pending.list" to "PendingList",
+            "groups.pending.decide" to "PendingDecide",
+            "groups.leave" to "Leave",
+            "groups.delete" to "Delete",
+            "groups.commands.status" to "CommandStatus",
             "groups.open" to "Open",
             "groups.send" to "Send",
         )

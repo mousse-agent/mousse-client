@@ -64,7 +64,7 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
     }
 
     private companion object {
-        val OPERATION_NAMES = mapOf("List" to "LIST", "Info" to "INFO", "ChannelInfo" to "CHANNEL_INFO", "Open" to "OPEN", "Send" to "SEND")
+        val OPERATION_NAMES = mapOf("List" to "LIST", "Info" to "INFO", "ChannelInfo" to "CHANNEL_INFO", "JoinPreview" to "JOIN_PREVIEW", "Join" to "JOIN", "JoinStatus" to "JOIN_STATUS", "PendingList" to "PENDING_LIST", "PendingDecide" to "PENDING_DECIDE", "Leave" to "LEAVE", "Delete" to "DELETE", "CommandStatus" to "COMMAND_STATUS", "Open" to "OPEN", "Send" to "SEND")
         fun b64(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
         fun hex(text: String): ByteArray = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }

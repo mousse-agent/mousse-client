@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
+import { JoinGroupSheet } from './JoinGroupSheet'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
@@ -73,6 +74,7 @@ type Creation = {
 
 function SessionTree({ directory, needle = '' }: TreeProps) {
   const [creatingGroup, setCreatingGroup] = useState(false)
+  const [joining, setJoining] = useState(false)
   const [creation, setCreation] = useState<Creation>()
   const attempt = useRef<Creation>()
   const revalidation = useRef<{ opId: string; version: number }>()
@@ -181,6 +183,20 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   }, [directory, target, creation, lostAccess])
 
   // Keep the sheet mounted while a post-create read replaces the directory.
+  const joiner = session.manage && !target && (
+    <>
+      <button className="mg-link" disabled={directory.status !== 'ready'} onClick={() => setJoining(true)}>
+        <Plus size={16} />Join a Group
+      </button>
+      {joining && (
+        <JoinGroupSheet profileId={session.profileId} request={session.request} close={() => setJoining(false)}
+          joined={() => {
+            setJoining(false)
+            directory.refresh()
+          }} />
+      )}
+    </>
+  )
   const creator = session.creation && !target && (
     <>
       <button className="mg-link" disabled={!directory.canWrite()} onClick={() => setCreatingGroup(true)}>
@@ -196,12 +212,13 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
       )}
     </>
   )
-  if (status === 'loading') return <>{creator}<p className="m-sb-empty" role="status">Loading Groups…</p></>
-  if (status === 'failed') return <>{creator}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
+  if (status === 'loading') return <>{creator}{joiner}<p className="m-sb-empty" role="status">Loading Groups…</p></>
+  if (status === 'failed') return <>{creator}{joiner}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
 
   return (
     <>
       {creator}
+      {joiner}
       {message && <Notice>{message}</Notice>}
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {

@@ -21,6 +21,14 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     private static let operations = [
         "groups.list": "List", "groups.info": "Info", "groups.channels.info": "ChannelInfo",
         "groups.open": "Open", "groups.send": "Send",
+        "groups.join.preview": "JoinPreview",
+        "groups.join": "Join",
+        "groups.join.status": "JoinStatus",
+        "groups.pending.list": "PendingList",
+        "groups.pending.decide": "PendingDecide",
+        "groups.leave": "Leave",
+        "groups.delete": "Delete",
+        "groups.commands.status": "CommandStatus",
     ]
 
     override public func load() {
@@ -56,6 +64,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
                 "profileId": self.profileId,
                 "channelsV1": self.channelsV1,
                 "chatV1": self.channelsV1,
+                "manageV1": self.channelsV1,
                 // Group edits are not mapped yet; chatV1 gates sending on its own.
                 "writable": false,
             ])
@@ -186,6 +195,14 @@ final class MousseGroupsBackend {
         case "ChannelInfo": value = .channelInfo
         case "Open": value = .open
         case "Send": value = .send
+        case "JoinPreview": value = .joinPreview
+        case "Join": value = .join
+        case "JoinStatus": value = .joinStatus
+        case "PendingList": value = .pendingList
+        case "PendingDecide": value = .pendingDecide
+        case "Leave": value = .leave
+        case "Delete": value = .delete
+        case "CommandStatus": value = .commandStatus
         default: throw MousseGroupsFailure(code: "unsupported")
         }
         do {
