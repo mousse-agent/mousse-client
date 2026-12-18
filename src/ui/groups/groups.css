@@ -92,3 +92,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   border-top: 1px solid var(--ui-line);
   background: var(--floating-surface);
 }
+
+.mg-messages { list-style: none; margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
+.mg-messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mg-stack textarea { min-height: 72px; resize: vertical; font: inherit; }

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import { ChannelChat } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
@@ -169,6 +170,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             </>
           )}
         </div>
+        {channel && directory.session.chat && (
+          <ChannelChat group={group} channel={channel} request={request} writable={writable} />
+        )}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
           <>
             <div className="mg-card">
