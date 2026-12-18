@@ -51,9 +51,13 @@ describe('outbox', () => {
     const keys: string[] = []
     const sent = outbox.enqueue('bot.send', 'k1', { files: [{}] }, async (key) => {
       keys.push(key)
-      // The first attempt uploads for two minutes, then the link drops.
+      // The first attempt uploads for two minutes, its bytes going up, then the link drops.
       if (keys.length === 1) {
-        await new Promise((resolve) => setTimeout(resolve, 120_000))
+        reportUpload(key, 0, 10_000)
+        for (let minute = 1; minute <= 2; minute++) {
+          await new Promise((resolve) => setTimeout(resolve, 60_000))
+          reportUpload(key, minute * 1_000, 10_000)
+        }
         throw unreachable(new Error('dropped'))
       }
       return 'ok'
@@ -104,6 +108,128 @@ describe('outbox', () => {
     expect(stuck).toMatchObject({ settled: true, error: expect.objectContaining({ code: 'deadline_exceeded' }) })
     expect(next).toMatchObject({ settled: true, value: 'b' })
     expect(outbox.items().map((item) => [item.key, item.state])).toEqual([['a', 'failed']])
+  })
+
+  it('fails a send whose link keeps dropping while it waits, with nothing going up, within its window', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, longAttemptMs: 5_000 })
+    // Words alone: each attempt waits 20 seconds for an answer, then the link under it drops. Waiting is not progress.
+    const run = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20_000))
+      throw new NetError('peer_offline')
+    })
+    const stuck = watch(outbox.enqueue('bot.send', 'a', {}, run))
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(stuck).toMatchObject({ settled: true, error: expect.any(Error) })
+    expect(run.mock.calls.length).toBeLessThanOrEqual(4)
+  })
+
+  it('keeps waiting when the computer says an earlier attempt with the same key is still running there', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { retryDelaysMs: [1_000] })
+    const keys: string[] = []
+    const sent = watch(outbox.enqueue('bot.send', 'k', {}, async (key) => {
+      keys.push(key)
+      // Its outcome is not known yet: the first attempt is still being saved on the computer. Not a refusal.
+      if (keys.length === 1) throw new NetError('outcome_uncertain')
+      return 'saved'
+    }))
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(sent).toMatchObject({ settled: true, value: 'saved' })
+    expect(keys).toEqual(['k', 'k'])
+  })
+
+  it('never starts a message’s upload again while its attempt is still going up, however long it takes', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, maxTryingMs: 5 * 60_000 })
+    let out = 0
+    let most = 0
+    const run = vi.fn(async (key: string) => {
+      out += 1
+      most = Math.max(most, out)
+      // Ten minutes of bytes going up: past the window and the longest wait, then it goes through.
+      for (let minute = 1; minute <= 10; minute++) {
+        await new Promise((resolve) => setTimeout(resolve, 60_000))
+        reportUpload(key, minute * 1_000, 10_000)
+      }
+      out -= 1
+      return 'sent'
+    })
+    const sent = watch(outbox.enqueue('bot.send', 'k', { files: [{}] }, run))
+    await vi.advanceTimersByTimeAsync(11 * 60_000)
+    expect(sent).toMatchObject({ settled: true, value: 'sent' })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(most).toBe(1)
+  })
+
+  it('never starts an attempt past its window: a link back after it fails the item, and the one queued later goes', async () => {
+    const link = gate()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000 })
+    // The first message's call would take 30 seconds to answer, if it ever started.
+    const first = vi.fn(() => new Promise<string>((resolve) => setTimeout(() => resolve('a'), 30_000)))
+    const a = watch(outbox.enqueue('bot.send', 'a', {}, first))
+    await vi.advanceTimersByTimeAsync(30_000)
+    const b = watch(outbox.enqueue('bot.send', 'b', {}, async () => 'b'))
+    await vi.advanceTimersByTimeAsync(31_000)
+    // Its window ran out while it waited for the link: it fails then, never started.
+    expect(a).toMatchObject({ settled: true, error: expect.any(Error) })
+    expect(first).not.toHaveBeenCalled()
+    // The link comes back at 65 seconds: the later message, still inside its own window, goes at once.
+    await vi.advanceTimersByTimeAsync(4_000)
+    link.open()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(b).toMatchObject({ settled: true, value: 'b' })
+    expect(first).not.toHaveBeenCalled()
+  })
+
+  it('never lets a call without files run past what is left of its window, and the one behind it goes', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000 })
+    // The link stays up, but this call never answers and nothing goes up.
+    const stuck = watch(outbox.enqueue('bot.send', 'a', {}, () => new Promise<string>(() => undefined)))
+    const next = watch(outbox.enqueue('bot.send', 'b', {}, async () => 'b'))
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(stuck.settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(stuck).toMatchObject({ settled: true, error: expect.objectContaining({ code: 'deadline_exceeded' }) })
+    expect(next).toMatchObject({ settled: true, value: 'b' })
+    expect(outbox.items().map((item) => [item.key, item.state])).toEqual([['a', 'failed']])
+  })
+
+  it('lets a slow upload that keeps moving bytes run past the window, and fails one whose bytes stop', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link, { giveUpAfterMs: 60_000, uploadStallMs: 60_000 })
+    // Three minutes of bytes going up every ten seconds, then it goes through.
+    const healthy = watch(outbox.enqueue('bot.send', 'slow', { files: [{}] }, async (key) => {
+      for (let step = 0; step <= 18; step++) {
+        reportUpload(key, step * 1_000, 18_000)
+        await new Promise((resolve) => setTimeout(resolve, 10_000))
+      }
+      return 'sent'
+    }))
+    await vi.advanceTimersByTimeAsync(200_000)
+    expect(healthy).toMatchObject({ settled: true, value: 'sent' })
+    // Thirty seconds of bytes, then nothing more and no answer: the attempt ends a stall after its last bytes, past the
+    // window. It got somewhere, so it is tried once more from what the computer holds; that one moves nothing and fails.
+    const stalledRun = vi.fn(async (key: string) => {
+      for (let step = 0; step <= 3; step++) {
+        reportUpload(key, step * 1_000, 18_000)
+        await new Promise((resolve) => setTimeout(resolve, 10_000))
+      }
+      return new Promise<string>(() => undefined)
+    })
+    const stalled = watch(outbox.enqueue('bot.send', 'stalled', { files: [{}] }, stalledRun))
+    await vi.advanceTimersByTimeAsync(85_000)
+    expect(stalled.settled).toBe(false)
+    expect(stalledRun).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(80_000)
+    expect(stalled).toMatchObject({ settled: true, error: expect.objectContaining({ code: 'deadline_exceeded' }) })
+    expect(stalledRun).toHaveBeenCalledTimes(2)
   })
 
   it('stops trying in the end, even while each attempt gets a little further', async () => {

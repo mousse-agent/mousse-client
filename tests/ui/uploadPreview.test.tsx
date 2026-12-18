@@ -1,6 +1,6 @@
 // A message with pictures shows them at once while it goes up, in bot chats and threads: the real thumbnails in the
 // boxes the sent message has, with how far the upload has come, a clock while it waits, and Retry when it was not sent.
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia, renderApp } from './helpers'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
@@ -323,6 +323,27 @@ describe('a thread message with pictures on its way', () => {
     const live = await screen.findByTestId('turn-live')
     expect(outgoing.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(live.closest('.m-tl-turn')).toBe(outgoing.closest('.m-tl-turn'))
+    await act(async () => finish())
+    await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
+  })
+
+  it('shows a small clock by its time while it goes up, with no words, and none once the computer has it', async () => {
+    let finish: () => void = () => undefined
+    const real = FakeSession.prototype.send
+    vi.spyOn(FakeSession.prototype, 'send').mockImplementation(function (this: FakeSession, threadId, text, options) {
+      return new Promise<void>((resolve) => { finish = () => resolve(real.call(this, threadId, text, options)) })
+    })
+    await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'The view' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const outgoing = await screen.findByTestId('outgoing-message')
+    const status = outgoing.querySelector<HTMLElement>('.m-tl-outgoing__status')!
+    const clock = within(status).getByRole('img', { name: 'Sending' })
+    expect(clock).toHaveAttribute('width', '10')
+    expect(status.querySelector('time')).toBeTruthy()
+    expect(status).not.toHaveTextContent(/Sending/)
     await act(async () => finish())
     await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
   })

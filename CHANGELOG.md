@@ -7,7 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - iPhones with an enrolled profile can now open Groups.
-
+- A message on its way shows a small clock by its time instead of Sending…, and a failed one says Not sent with Retry.
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
 - Applets start by themselves just before you scroll to them, with no Run button to tap.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.

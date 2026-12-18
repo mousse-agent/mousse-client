@@ -77,6 +77,13 @@ export interface FakeConnectionOptions {
    * 30 seconds, as from a computer too busy to answer.
    */
   lostBotAnswers?: boolean
+  /** How long the computer takes to answer a message sent to a bot, in ms (default 0), so a slow send can be seen. */
+  botSendMs?: number
+  /**
+   * For this long after the first message sent to a bot, in ms, the computer can't be reached: each send fails on its
+   * way and nothing is kept, so a send that fails for real, and its Retry, can be seen.
+   */
+  botSendDownMs?: number
   /**
    * How long the computer takes to set up a new thread's first turn (making its worktree) before the message shows
    * and the reply starts, in ms (default 0), as a real computer does on a large project.
@@ -346,6 +353,8 @@ export class FakeSession implements ComputerSession {
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
     this.bots.uploadMs = opts.uploadMs
     this.bots.lostAnswers = opts.lostBotAnswers
+    this.bots.sendMs = opts.botSendMs
+    this.bots.downMs = opts.botSendDownMs
   }
 
   watchLists(handlers: ListsHandlers): () => void {
@@ -898,7 +907,9 @@ export class FakeMousseConnection implements MousseConnection {
       uploadMs: options.uploadMs ?? 0,
       startMs: options.startMs ?? 0,
       usageDemo: options.usageDemo ?? false,
-      lostBotAnswers: options.lostBotAnswers ?? false
+      lostBotAnswers: options.lostBotAnswers ?? false,
+      botSendMs: options.botSendMs ?? 0,
+      botSendDownMs: options.botSendDownMs ?? 0
     }
     if (this.opts.usageDemo) this.computers.push(...usageDemoComputers(BASE_TIME))
   }

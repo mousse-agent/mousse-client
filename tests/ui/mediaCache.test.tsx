@@ -10,7 +10,11 @@ import { keepSentAttachments, resetSentAttachments } from '../../src/ui/lib/sent
 import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
 import { MEDIA_CACHE_LIMIT, cachedMedia, clearMediaCache, hasCachedMedia, keepMedia, mediaCacheBytes, resetMediaCacheMemory } from '../../src/ui/lib/mediaCache'
 import { BotFilesComputer, BotImageFiles, BotOtherFiles } from '../../src/ui/bots/BotImages'
-import { keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
+import { forgetSentBotFiles, keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
+import { Outbox } from '../../src/connection/outbox'
+import { LinkDownError } from '../../src/connection/types'
+import type { ListBot } from '../../src/connection/bots'
+import { BotChat } from '../../src/ui/bots/BotChat'
 import { fakeIndexedDb } from './fakeIndexedDb'
 import { keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
 import { refreshBotFileInfo, resetBotFileInfo } from '../../src/ui/bots/botFiles'
@@ -286,5 +290,39 @@ describe('the media cache in a bot chat', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Open clip\.mp4/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Open clip\.mp4/ })).toHaveTextContent('Downloaded'))
     expect(file).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a message to a bot that is deleted after it was not sent', () => {
+  beforeEach(() => installMatchMedia())
+  const sentKey = (index: number) => `bot-sent\nnode-1\nbot-1\nk1\n${index}`
+
+  it('lets go of its files kept on this phone, also a copy still being written when it is deleted', async () => {
+    const files = [new File([new Uint8Array(4)], 'clip.mp4', { type: 'video/mp4' }), new File([new Uint8Array(2)], 'plan.pdf', { type: 'application/pdf' })]
+    keepSentBotFiles('node-1', 'bot-1', 'k1', files)
+    // Deleted at once, while both copies are still on their way into the cache.
+    await forgetSentBotFiles('node-1', 'bot-1', 'k1', files.length)
+    expect(await hasCachedMedia(sentKey(0))).toBe(false)
+    expect(await hasCachedMedia(sentKey(1))).toBe(false)
+    // Nothing a late write finishes later brings back.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(await hasCachedMedia(sentKey(0))).toBe(false)
+    expect(await mediaCacheBytes()).toBe(0)
+  })
+
+  it('takes its files out of the media cache when Delete is tapped', async () => {
+    const files = [new File([new Uint8Array(4)], 'clip.mp4', { type: 'video/mp4' })]
+    keepSentBotFiles('node-1', 'bot-1', 'k1', files)
+    await waitFor(async () => expect(await hasCachedMedia(sentKey(0))).toBe(true))
+    const outbox = new Outbox({ whenOpen: () => Promise.reject(new LinkDownError('Couldn’t reach Studio.')) })
+    await outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'The clip', files, attachments: [{ name: 'clip.mp4', mime: 'video/mp4' }] }, async () => undefined).catch(() => undefined)
+    const bot: ListBot = { id: 'bot-1', name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
+    const none = vi.fn(async () => { throw new Error('unused') })
+    const bots = { chat: vi.fn(async () => ({ messages: [] })), send: none, stop: none, markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} nodeId="node-1" />)
+    const line = await waitFor(() => document.querySelector<HTMLElement>('.bot-failed-send')!)
+    fireEvent.click(within(line).getByRole('button', { name: 'Delete' }))
+    await waitFor(async () => expect(await hasCachedMedia(sentKey(0))).toBe(false))
+    expect(outbox.items()).toEqual([])
   })
 })

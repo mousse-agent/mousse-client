@@ -37,7 +37,8 @@ import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
 import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
-import type { Outbox, OutboxItem } from '../../connection/outbox'
+import { SendingClock } from '../components/SendingClock'
+import { failedOnItsWay, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
   AlertTriangle,
@@ -88,7 +89,7 @@ import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { keepSentBotFiles } from './saveBotFile'
+import { forgetSentBotFiles, keepSentBotFiles } from './saveBotFile'
 import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
@@ -834,21 +835,29 @@ const Message = memo(function Message({
   )
 }, sameMessage)
 
-/** `media`: the message on its way shows pictures or videos, whose ring is its only sign of sending: its time shows. */
+/**
+ * The time under a group. A message on its way shows its time with a small clock beside it, gone once it is sent; one
+ * with pictures or videos (`media`) has the ring on them as its sign instead.
+ */
 function GroupTime({ message, pending, waiting, media }: { message: BotChatMessage; pending: boolean; waiting?: boolean; media?: boolean }) {
   return (
     <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
-      {pending && !media ? <span>{waiting ? 'Waiting to send…' : 'Sending…'}</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
+      <time dateTime={message.at}>{botGroupTime(message.at)}</time>
+      {pending && !media && <SendingClock label={waiting ? 'Waiting to send' : 'Sending'} />}
     </div>
   )
 }
 
-/** Under a message the outbox could not send: why, and Retry or Delete. Calm, like the connection notice. */
-function FailedSendLine({ error, onRetry, onDelete }: { error: string; onRetry(): void; onDelete(): void }) {
+/**
+ * Under a message the outbox could not send, after its quiet retries: "Not sent · Retry · Delete", calm like the
+ * connection notice. `error` is said only when it tells the owner something (a refusal); a computer out of reach is
+ * already said by the connection notice.
+ */
+function FailedSendLine({ error, onRetry, onDelete }: { error?: string; onRetry(): void; onDelete(): void }) {
   return (
     <p className="bot-group-time bot-failed-send" data-author="owner" role="status">
-      <span>Not sent: {error.replace(/\.$/, '')}.</span>{' '}
-      <button type="button" onClick={onRetry}>Retry</button>{' '}
+      <span>{error ? `Not sent: ${error.replace(/\.$/, '')}` : 'Not sent'}</span>{' · '}
+      <button type="button" onClick={onRetry}>Retry</button>{' · '}
       <button type="button" onClick={onDelete}>Delete</button>
     </p>
   )
@@ -1083,13 +1092,16 @@ export function BotChat({
    * (same key, files and reply) or deletes it. The composer and its draft are left alone.
    */
   const failedSends = useMemo(() => {
-    const failed = new Map<string, { key: string; error: string }>()
+    const failed = new Map<string, { key: string; error?: string }>()
     const confirmed = confirmedKeysOf(chat?.messages)
     for (const item of queued) {
       const meta = item.state === 'failed' ? sendMetaOf(item, bot.id) : undefined
       if (!meta || confirmed.has(item.key)) continue
       const unsupported = Boolean(meta.files?.length) && isBotsUnsupported(item.cause)
-      failed.set(`pending:${item.key}`, { key: item.key, error: unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : item.error ?? 'Not sent.' })
+      // Out of reach after the quiet retries: the connection notice says so, so the line says only "Not sent".
+      const reachable = !isLinkDown(item.cause) && !failedOnItsWay(item.cause)
+      const error = unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : reachable ? item.error : undefined
+      failed.set(`pending:${item.key}`, { key: item.key, ...(error ? { error } : {}) })
     }
     return failed
   }, [queued, bot.id, chat])
@@ -1614,6 +1626,14 @@ export function BotChat({
     [shown],
   )
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
+  // A message on its way shows its time with the clock under it whenever the next row is not also on its way (one not
+  // sent, say), so the group's last row never hides how it stands.
+  const onItsWayEnds = (index: number): boolean => {
+    const row = shown[index]
+    if (index < rows.length || row?.kind !== 'message' || failedSends.has(row.message.id)) return false
+    const next = shown[index + 1]
+    return !next || next.kind !== 'message' || failedSends.has(next.message.id)
+  }
 
   // Runs of messages from the owner's other bots, each folded behind one quiet line until the owner opens it
   // (`botExchanges`), as on the computer. A run is open while any of its messages was open: it stays open as it grows,
@@ -1839,6 +1859,18 @@ export function BotChat({
     // The sent message goes into the chat at once, as a first send's does; a failure marks it not sent again.
     if (again) again.then((sent) => { if (isView(bots, botId)) put([sent as BotChatMessage]) }, () => undefined)
   }, [outbox, bot.id, bots, put])
+
+  /**
+   * Gives a failed message up: it leaves the outbox, and its files leave this phone, the ones in memory and the copies in
+   * the media cache (after any copy still being written).
+   */
+  const deleteSend = useCallback((key: string) => {
+    const item = outbox?.items().find((entry) => entry.kind === 'bot.send' && entry.key === key)
+    const count = (item && sendMetaOf(item, bot.id)?.attachments?.length) ?? 0
+    outbox?.forget('bot.send', key)
+    forgetFiles(key)
+    if (nodeId) void forgetSentBotFiles(nodeId, bot.id, key, count)
+  }, [outbox, bot.id, forgetFiles, nodeId])
 
   const runCommand = useCallback(async (text: string): Promise<boolean> => {
     const command = parseBotCommand(text)
@@ -2309,8 +2341,8 @@ export function BotChat({
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
                     {failedSends.has(message.id)
-                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => { const key = failedSends.get(message.id)!.key; outbox?.forget('bot.send', key); forgetFiles(key) }} />
-                      : place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
+                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => deleteSend(failedSends.get(message.id)!.key)} />
+                      : (place.ends || onItsWayEnds(index)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
                   </Fragment>
                 )
               })}
