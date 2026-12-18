@@ -19,7 +19,7 @@ import type {
 } from '../net/engine/contract'
 import { Capacitor } from '@capacitor/core'
 import { RoutedSessionLink } from '../net/engine/routedSession'
-import { EngineClient } from '../net/engine/client'
+import { ACCESS_CHANGES_FEATURE, EngineClient } from '../net/engine/client'
 import { LoopbackPipeClient } from '../net/engine/pipe'
 import { publishPeerStates } from '../net/engine/peerState'
 import { appComputerIdentity, phoneProofPort } from './computerProofPort'
@@ -48,7 +48,7 @@ import type {
   ComputerSession,
   MousseConnection,
 } from './types'
-import { isUnreachable, unreachable } from './types'
+import { isComputerAccessLoss, isUnreachable, unreachable } from './types'
 import { NetError } from '../net/errors'
 
 export function accountComputerLabel(device: AccountDevice): string {
@@ -57,7 +57,7 @@ export function accountComputerLabel(device: AccountDevice): string {
     || device.platform.trim() || 'Computer'
 }
 
-const REMOVED_CODES = new Set(['revoked', 'not_member'])
+const accessRefused = (reason: unknown) => reason === 'access_denied' || reason === 'awaiting_approval'
 
 export interface EngineConnectionDeps {
   plugin: MousseNetPluginInterface
@@ -109,6 +109,8 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly computerListeners = new Set<() => void>()
   private readonly peerListeners = new Set<() => void>()
   private readonly pairingListeners = new Set<(event: PairingUpdateEvent) => void>()
+  private readonly accessListeners = new Set<(nodeId: string, state: 'ended' | 'available') => void>()
+  private readonly accessEnded = new Set<string>()
   private readonly pairedListeners = new Set<(nodeId: string) => void>()
   /** Computers paired again whose new pairing is not told yet: the engine does not list them yet. */
   private readonly newlyPaired = new Set<string>()
@@ -178,7 +180,7 @@ export class EngineMousseConnection implements MousseConnection {
         // A new pairing of a computer this phone knew (one that removed it, say) is a new grant: a session opened
         // under the old one is refused or stale, so the next open starts fresh.
         if (event.phase === 'paired' && event.identity) {
-          this.dropSession(event.identity)
+          this.endAccess(event.identity)
           this.newlyPaired.add(event.identity)
         }
         for (const listener of this.pairingListeners) listener(event)
@@ -245,9 +247,14 @@ export class EngineMousseConnection implements MousseConnection {
 
   private applyPeerStates(pipe: LoopbackPipeClient, snapshot: PeerSnapshot): void {
     if (this.control !== pipe) return
-    const first = !this.peerStates
+    const previous = this.peerStates
+    const first = !previous
     const peers = new Map(snapshot.computers.map((state) => [state.identity, state]))
     this.peerStates = peers
+    for (const [identity, state] of peers) {
+      if (state.state === 'removed' || accessRefused(state.reason)) this.endAccess(identity)
+      else if (state.state === 'connected' && previous?.get(identity)?.state !== 'connected') this.accessAvailable(identity)
+    }
     for (const [identity, session] of this.sessions) {
       const current = peers.get(identity)
       if (!current || (session.generation != null && current.generation !== session.generation)) {
@@ -296,7 +303,7 @@ export class EngineMousseConnection implements MousseConnection {
     try {
       const about = { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
       const hello = await client.hello(this.deviceName ?? 'Phone', undefined, about, this.proofFor(identity))
-      return new RoutedSessionLink(client, { held, ...(hello.computer ? { computer: hello.computer } : {}) })
+      return new RoutedSessionLink(client, { held, accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
     } catch (error) {
       client.close()
       throw error
@@ -318,13 +325,12 @@ export class EngineMousseConnection implements MousseConnection {
   private applyComputers(revision: number, computers: EngineComputerStatus[], force = false) {
     if (!force && revision <= this.revision) return
     this.revision = Math.max(this.revision, revision)
+    const previous = this.computers
     this.computers = new Map(computers.filter((c) => c.kind !== 'removed').map((c) => [c.identity, c]))
+    for (const identity of previous.keys()) if (!this.computers.has(identity)) this.endAccess(identity)
     for (const c of computers) {
-      if (c.kind === 'removed') {
-        this.dropSession(c.identity)
-        this.forgetHeld(c.identity)
-        void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, c.identity)
-      }
+      if (c.kind === 'removed' || accessRefused(c.reason)) this.endAccess(c.identity)
+      else if (!this.peerStates && c.kind === 'connected' && previous.get(c.identity)?.kind !== 'connected') this.accessAvailable(c.identity)
     }
     // The engine's own list is the truth: a computer no longer paired keeps nothing on the phone.
     if (force && this.threads) {
@@ -393,7 +399,7 @@ export class EngineMousseConnection implements MousseConnection {
     // first screen.
     let listed = false
     for (const computer of gone) {
-      this.dropSession(computer.identity)
+      this.endAccess(computer.identity)
       listed = this.computers.delete(computer.identity) || listed
     }
     if (listed) for (const listener of this.computerListeners) listener()
@@ -468,7 +474,7 @@ export class EngineMousseConnection implements MousseConnection {
     if (!disconnect) throw Object.assign(new Error('Your account’s computers aren’t in this version of the app.'), { code: 'UNIMPLEMENTED' })
     await disconnect({ identity })
     this.saveAccounts(this.accountComputers.filter((c) => c.identity !== identity))
-    this.dropSession(identity)
+    this.endAccess(identity)
     this.announceAccounts()
   }
 
@@ -572,6 +578,7 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   async openComputer(nodeId: string): Promise<ComputerSession> {
+    if (this.accessEnded.has(nodeId)) throw new NetError('revoked', 'This phone no longer has access to the computer.')
     if (!(this.peerStates ?? this.computers).has(nodeId)) throw new Error('This computer is not paired.')
     const generation = this.peerStates?.get(nodeId)?.generation
     const existing = this.sessions.get(nodeId)
@@ -597,25 +604,34 @@ export class EngineMousseConnection implements MousseConnection {
         throw unreachable(new NetError('peer_offline', 'The computer changed connection while opening.'))
       }
       entry.generation = leaf.generation ?? generation
-      return new RealComputerSession({
+      const session = new RealComputerSession({
         nodeId,
         leaf,
         privateThreadStreams: true,
         routedStop: true,
         endReason: (error) =>
-          error instanceof NetError && REMOVED_CODES.has(error.code) ? 'removed' : isUnreachable(error) ? 'lost' : 'ended',
-        onClose: forget,
+          error instanceof NetError && isComputerAccessLoss(error.code) ? 'removed' : isUnreachable(error) ? 'lost' : 'ended',
+        onClose: () => {
+          if (this.sessions.get(nodeId)?.opening !== opening) return
+          if (session.endReason() === 'removed') this.endAccess(nodeId)
+          else forget()
+        },
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
-      }) as ComputerSession
+      })
+      return session
     })
     this.sessions.set(nodeId, { generation, opening })
-    void opening.catch(forget)
+    void opening.catch((error: unknown) => {
+      if (this.sessions.get(nodeId)?.opening !== opening) return
+      if (error instanceof NetError && isComputerAccessLoss(error.code)) this.endAccess(nodeId)
+      else forget()
+    })
     return opening
   }
 
   /** The saved copy's items: from memory at once when held there, else read from the phone's storage. */
   savedThread(nodeId: string, threadId: string): ChatItem[] | Promise<ChatItem[] | undefined> | undefined {
-    if (!this.threads || !this.computers.has(nodeId)) return undefined
+    if (!this.threads || !this.computers.has(nodeId) || this.accessEnded.has(nodeId)) return undefined
     const scope = this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId)
     const toItems = (saved: CachedThread | undefined): ChatItem[] | undefined => {
       if (!saved) return undefined
@@ -649,6 +665,25 @@ export class EngineMousseConnection implements MousseConnection {
     return this.plugin.cancelPairing({ attemptId })
   }
 
+  onComputerAccessChange(listener: (nodeId: string, state: 'ended' | 'available') => void): () => void {
+    this.accessListeners.add(listener)
+    return () => this.accessListeners.delete(listener)
+  }
+
+  private endAccess(identity: string): void {
+    if (this.accessEnded.has(identity)) return
+    this.accessEnded.add(identity)
+    this.dropSession(identity)
+    this.forgetHeld(identity)
+    void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
+    for (const listener of this.accessListeners) listener(identity, 'ended')
+  }
+
+  private accessAvailable(identity: string): void {
+    if (this.accessEnded.delete(identity))
+      for (const listener of this.accessListeners) listener(identity, 'available')
+  }
+
   onComputerPaired(listener: (nodeId: string) => void): () => void {
     this.pairedListeners.add(listener)
     return () => this.pairedListeners.delete(listener)
@@ -659,6 +694,7 @@ export class EngineMousseConnection implements MousseConnection {
     for (const identity of [...this.newlyPaired]) {
       if (!this.computers.has(identity)) continue
       this.newlyPaired.delete(identity)
+      this.accessAvailable(identity)
       for (const listener of [...this.pairedListeners]) listener(identity)
     }
   }
@@ -703,9 +739,7 @@ export class EngineMousseConnection implements MousseConnection {
     } catch {
       /* The pin of a forgotten pairing is only a name; the next pairing has a new enrollment anyway. */
     }
-    this.dropSession(identity)
-    this.forgetHeld(identity)
-    await this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity)
+    this.endAccess(identity)
     if (this.computers.delete(identity)) {
       updateBootCache((cache) => {
         const threads = { ...cache.threads }

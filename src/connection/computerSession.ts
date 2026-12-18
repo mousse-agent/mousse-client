@@ -6,7 +6,7 @@ import { SessionThreadActions, type ThreadActions } from './threadActions'
 import { SessionSecretRequests } from './secretRequests'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
-import { SessionThreadPanels, type ThreadPanelsApi } from './threadPanels'
+import { SessionThreadPanels } from './threadPanels'
 import { SessionQuickActions, type QuickActionsApi } from './quickActions'
 import { SessionUsageLimits, type UsageLimitsApi } from './usageLimits'
 import { SessionBackground, STREAM_OPENED, type ThreadBackgroundApi, type ThreadNote } from './backgroundWork'
@@ -14,7 +14,7 @@ import { newId } from '../net/canonical'
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
 import { endUpload, reportUpload } from './uploadProgress'
-import { NetError } from '../net/errors'
+import { checkCancelled, NetError } from '../net/errors'
 import type { SessionLink, StreamHead, StreamRecord } from '../net/session'
 import { ListsWatch } from './lists'
 import { ThreadProjection } from './threadProjection'
@@ -406,6 +406,8 @@ class ThreadWatch {
   private shown = false
   /** The computer turned the open away for now; it is tried again quietly. */
   private catchingUp = false
+  private fromCache = false
+  private accessError?: string
   /** Ends the wait before the next quiet retry: a reconnect, or leaving the thread. */
   private wake?: () => void
   /** When the stream was opened again lately, after it ended under the thread. */
@@ -426,6 +428,7 @@ class ThreadWatch {
      * ends opens the thread again. A shared stream reads its snapshot again instead.
      */
     private readonly fresh = false,
+    private readonly onAccessEnd?: () => void,
   ) {
     this.projection = new ThreadProjection(threadId)
     this.ready = new Promise<void>((resolve) => (this.markReady = resolve))
@@ -442,6 +445,7 @@ class ThreadWatch {
     this.stream = entry.stream
     this.head = { ...entry.head }
     this.shown = true
+    this.fromCache = true
     return true
   }
 
@@ -548,7 +552,7 @@ class ThreadWatch {
       opened = await this.leaf.rpc('bridge.thread.open', { threadId: this.threadId })
       markThreadOpen(this.threadId, 'open')
     } catch (error) {
-      if (error instanceof NetError && GONE.has(error.code)) this.cache?.remove(this.threadId)
+      if (!this.closed && error instanceof NetError && GONE.has(error.code)) this.cache?.remove(this.threadId)
       throw error
     }
     if (this.closed) return
@@ -577,13 +581,17 @@ class ThreadWatch {
 
   /** Adds a listener; it is called at once when there is something to show (a saved copy, a snapshot, catching up). */
   add(listener: ItemsListener): void {
+    if (this.accessError) {
+      listener([], { questions: [], accessError: this.accessError })
+      return
+    }
     this.listeners.add(listener)
     if (this.shown || this.catchingUp) listener(this.projection.items(), this.displayState())
   }
 
   private displayState() {
     const state = this.projection.state()
-    return this.catchingUp ? { ...state, catchingUp: true, retry: () => this.retryNow() } : state
+    return { ...state, ...(this.catchingUp ? { catchingUp: true, retry: () => this.retryNow() } : {}), ...(this.fromCache ? { fromCache: true } : {}) }
   }
 
   remove(listener: ItemsListener): void {
@@ -606,6 +614,16 @@ class ThreadWatch {
     this.save()
     this.projection.stopRun()
     this.report(text)
+  }
+
+  withdraw(error: unknown): void {
+    if (this.closed) return
+    this.dirty = false
+    this.cache?.remove(this.threadId)
+    this.accessError = reason(error)
+    this.onAccessEnd?.()
+    for (const listener of [...this.listeners]) listener([], { questions: [], accessError: this.accessError })
+    this.close()
   }
 
   /** Shows a phone-only error line, for example when the thread could not be read. */
@@ -648,7 +666,9 @@ class ThreadWatch {
     this.changed()
     const first = !this.shown
     this.shown = true
-    if (changed || first) this.emit()
+    const restored = this.fromCache
+    this.fromCache = false
+    if (changed || first || restored) this.emit()
     // A listener may have left the thread in the emit (the Actions panel's first-message check does).
     if (this.closed) return
     this.markReady()
@@ -671,10 +691,13 @@ class ThreadWatch {
       caughtUp: () => {
         this.caught = true
         this.capacityTries = 0
-        this.setCatchingUp(false)
         markThreadOpen(this.threadId, 'caughtUp')
         // A gap the replay did not fill: records are missing, so the state cannot follow on.
         if (this.early.size) return this.resync()
+        const changed = this.fromCache || this.catchingUp
+        this.fromCache = false
+        this.catchingUp = false
+        if (changed) this.emit()
         if (resumed) this.markReady()
       },
       snapshotRequired: () => this.resync(),
@@ -687,9 +710,7 @@ class ThreadWatch {
         // A shared stream reads its snapshot again.
         if (!this.fresh) return this.resync()
         // A refusal by the computer's policy is final; any other end opens the thread again.
-        if (isPolicyRefusal(error)) {
-          return this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
-        }
+        if (isThreadAccessError(error) && !isBareForbidden(error)) return this.withdraw(error)
         this.reopen(error)
       },
     })
@@ -806,7 +827,8 @@ class ThreadWatch {
           next = () => this.reopen(error)
           return
         }
-        this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
+        if (isThreadAccessError(error)) this.withdraw(error)
+        else this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
       }),
       () => next?.(),
     )
@@ -827,14 +849,18 @@ class ThreadWatch {
     this.unsubscribe = undefined
     this.early.clear()
     const capacity = isCapacity(error)
-    if (!capacity && !this.spendReopen()) return this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
+    if (!capacity && !this.spendReopen()) {
+      if (isThreadAccessError(error) && !isBareForbidden(error)) return this.withdraw(error)
+      return this.giveUp(`This thread stopped updating: ${reason(error)}. Open it again to reload.`)
+    }
     this.recovering(
       (async () => {
         if (capacity) await this.backOff()
         await this.openQuietly(true)
       })().catch((failure: unknown) => {
         if (this.closed) return
-        this.giveUp(`This thread stopped updating: ${reason(failure)}. Open it again to reload.`)
+        if (isThreadAccessError(failure)) this.withdraw(failure)
+        else this.giveUp(`This thread stopped updating: ${reason(failure)}. Open it again to reload.`)
       }),
     )
   }
@@ -928,6 +954,13 @@ function isTransient(error: unknown): boolean {
   return error instanceof NetError && (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable')
 }
 
+const THREAD_ACCESS_ERRORS = new Set(['forbidden', 'revoked', 'not_member', 'not_enrolled', 'disabled', 'not_found', 'thread_not_found'])
+
+/** A refusal on the thread itself, after stream recovery has had its chance. */
+function isThreadAccessError(error: unknown): boolean {
+  return error instanceof NetError && THREAD_ACCESS_ERRORS.has(error.code)
+}
+
 /** The computer has no room for another stream now (`rate_limited`). */
 function isCapacity(error: unknown): boolean {
   return error instanceof NetError && error.code === 'rate_limited'
@@ -989,7 +1022,7 @@ export class RealComputerSession implements ComputerSession {
   readonly secretRequests: SessionSecretRequests
   readonly terminals: ThreadTerminals
   readonly files: ThreadFiles
-  readonly panels: ThreadPanelsApi
+  readonly panels: SessionThreadPanels
   readonly quickActions: QuickActionsApi
   readonly usageLimits: UsageLimitsApi
   readonly background: ThreadBackgroundApi
@@ -1008,6 +1041,7 @@ export class RealComputerSession implements ComputerSession {
   /** Who listens to each thread's stream notes (ThreadWatch `onNote`). */
   private readonly noteListeners = new Map<string, Set<(note: ThreadNote) => void>>()
   private readonly watches = new Map<string, WatchEntry>()
+  private readonly threadAccessListeners = new Set<(threadId: string) => void>()
   /** What a thread message here may carry besides pictures, read once from `net.info`. */
   private filesInfo?: Promise<ThreadFilesSupport>
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` and `orchestrator.steer` name. */
@@ -1020,6 +1054,7 @@ export class RealComputerSession implements ComputerSession {
   private endedWith?: string
   private endedCode?: string
   private lists?: ListsWatch
+  private botAccessOff = false
   private readonly cache?: ThreadCacheScope
   private warmed = false
   /** {@link RealSessionOptions.privateThreadStreams}. */
@@ -1070,6 +1105,11 @@ export class RealComputerSession implements ComputerSession {
       live: options.privateThreadStreams === true,
       notes: (threadId, listener) => this.followNotes(threadId, listener),
     })
+    const stopAccess = this.leaf.onAccessChange?.((mine) => {
+      this.panels.invalidateAccess()
+      this.botAccessOff = isObject(mine) && mine.bots === 'off'
+      this.lists?.refreshBotAccess(this.botAccessOff)
+    })
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
       this.endedWith ??= shortMessage(error)
@@ -1080,6 +1120,7 @@ export class RealComputerSession implements ComputerSession {
       if (state === 'closed') decide(this.leaf.closeReason)
     })
     this.leaf.onClose(() => {
+      stopAccess?.()
       this.lists?.close()
       clearTimeout(this.prefetchTimer)
       for (const entry of this.watches.values()) entry.watch.close()
@@ -1094,6 +1135,11 @@ export class RealComputerSession implements ComputerSession {
 
   onStateChange(listener: (state: SessionState) => void): () => void {
     return this.leaf.onStateChange(listener)
+  }
+
+  onThreadAccessEnd(listener: (threadId: string) => void): () => void {
+    this.threadAccessListeners.add(listener)
+    return () => { this.threadAccessListeners.delete(listener) }
   }
 
   endReason(): SessionEndReason | undefined {
@@ -1228,11 +1274,16 @@ export class RealComputerSession implements ComputerSession {
         for (const listener of [...(this.noteListeners.get(threadId) ?? [])]) listener(note)
       },
       this.privateStreams,
+      () => {
+        if (this.watches.get(threadId) === entry) this.watches.delete(threadId)
+        this.notifyThreadAccessEnd(threadId)
+      },
     )
     const entry: WatchEntry = { watch, restored: false, holders: 0 }
     this.watches.set(threadId, entry)
     const fail = (error: unknown) => {
       if (this.watches.get(threadId) === entry) this.watches.delete(threadId)
+      if (isThreadAccessError(error)) return watch.withdraw(error)
       // A saved copy stays on screen with a note; without one the open itself fails.
       if (entry.restored && watch.size) watch.giveUp(`Could not update this thread: ${reason(error)}. Open it again to retry.`)
       watch.close()
@@ -1256,6 +1307,22 @@ export class RealComputerSession implements ComputerSession {
     return entry
   }
 
+  private notifyThreadAccessEnd(threadId: string): void {
+    for (const listener of this.threadAccessListeners) listener(threadId)
+  }
+
+  private withdrawThreadOnSendRefusal(threadId: string, error: unknown): boolean {
+    // Admission can refuse sending while still allowing reads. Only an explicit missing thread ends this grant.
+    if (!(error instanceof NetError) || error.code !== 'thread_not_found' || this.leaf.state === 'closed') return false
+    const entry = this.watches.get(threadId)
+    if (entry) entry.watch.withdraw(error)
+    else {
+      this.cache?.remove(threadId)
+      this.notifyThreadAccessEnd(threadId)
+    }
+    return true
+  }
+
   /** The saved copy from the phone's storage, unless reading it takes longer than asking the computer would. */
   private savedCopy(threadId: string): Promise<CachedThread | undefined> {
     if (!this.cache) return Promise.resolve(undefined)
@@ -1271,26 +1338,30 @@ export class RealComputerSession implements ComputerSession {
   }
 
   async send(threadId: string, text: string, options: SendOptions = {}): Promise<void> {
+    const { signal } = options
+    checkCancelled(signal)
     const content = text.trim()
     // Files alone are a message: the computer adds the line naming them.
     if (!content && !options.files?.length) throw new Error('Write a message first.')
     const chat = this.chatOf(threadId)
-    if (chat) return this.sendChat(chat, content)
+    if (chat) return this.sendChat(chat, content, options.clientRequestId, signal)
     if (this.runs.has(threadId)) throw new Error('A reply is already running in this thread.')
-    const id = newId('rpc')
+    const id = options.waitForAcceptance && options.clientRequestId ? options.clientRequestId : newId('rpc')
     this.runs.set(threadId, id)
     const idem = options.clientRequestId ?? crypto.randomUUID()
     let extras: Record<string, unknown>
     try {
       extras = await this.chatExtras(options, 'orchestrator.send', idem)
+      checkCancelled(signal)
     } catch (error) {
       if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       throw error
     }
-    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS })
+    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
     let early = true
     const settled = call.then(
       (value) => {
+        checkCancelled(signal)
         // A turn the computer refused (for example, another turn holds the thread) answers with an error.
         if (!isObject(value) || typeof value.error !== 'string' || !value.error) {
           options.accepted?.(receiptOf(value))
@@ -1301,6 +1372,7 @@ export class RealComputerSession implements ComputerSession {
         this.reportLate(threadId, refused)
       },
       (error: unknown) => {
+        if (signal?.aborted || this.withdrawThreadOnSendRefusal(threadId, error)) throw error
         // A message with files gone after it went out: unless the computer refused it, it may have arrived.
         if (early) throw options.files?.length ? sendFailure(error) : error
         this.reportLate(threadId, error)
@@ -1311,11 +1383,9 @@ export class RealComputerSession implements ComputerSession {
       .finally(() => {
         if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       })
-    // A message with files waits for the computer's answer (an engine link's, which comes once the turn is admitted:
-    // the owner's `await: 'ack'`). That is when the computer has checked the files, so a refusal of one always reaches
-    // the composer, which keeps the draft. Other messages wait only for the call's first moments, since elsewhere it
-    // answers when the turn ends.
-    const untilAdmitted = typeof this.leaf.stageValues === 'function' && !!options.files?.length
+    // Routed sends answer at admission, so a lost answer reaches the outbox. Older links can take the whole turn to
+    // answer. Files on an engine link also wait for admission so a refusal reaches the composer.
+    const untilAdmitted = (this.routedStop && options.waitForAcceptance) || (typeof this.leaf.stageValues === 'function' && !!options.files?.length)
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       await (untilAdmitted ? settled : Promise.race([settled, new Promise<void>((resolve) => (timer = setTimeout(resolve, SEND_EARLY_WINDOW_MS)))]))
@@ -1440,7 +1510,8 @@ export class RealComputerSession implements ComputerSession {
   watchLists(handlers: ListsHandlers): () => void {
     if (!this.lists) {
       this.lists = new ListsWatch(this.leaf)
-      this.lists.start()
+      if (this.botAccessOff) this.lists.refreshBotAccess(true)
+      else this.lists.start()
       if (this.cache) this.lists.add({ lists: (lists) => this.prefetch(lists), state: () => undefined })
       const saved = this.bots.saved
       if (saved) {
@@ -1503,11 +1574,12 @@ export class RealComputerSession implements ComputerSession {
   }
 
   async enqueue(threadId: string, text: string, options: SendOptions = {}): Promise<string | void> {
+    checkCancelled(options.signal)
     const content = text.trim()
     if (!content && !options.files?.length) throw new Error('Write a message first.')
     // Agent chats run one reply at a time and have no queue.
     const chat = this.chatOf(threadId)
-    if (chat) return this.sendChat(chat, content)
+    if (chat) return this.sendChat(chat, content, options.clientRequestId, options.signal)
     return this.enqueueItem(threadId, content, options)
   }
 
@@ -1584,12 +1656,13 @@ export class RealComputerSession implements ComputerSession {
     return { item: { ...current, id: copy, content: text } }
   }
 
-  async steerQueued(threadId: string, itemId: string, expectedRunId?: string): Promise<void> {
+  async steerQueued(threadId: string, itemId: string, expectedRunId?: string, signal?: AbortSignal): Promise<void> {
     let answer: unknown
     try {
-      answer = await this.leaf.rpc('queue.promoteToSteer', { threadId, itemId, ...(expectedRunId ? { expectedRunId } : {}) }, { idem: crypto.randomUUID() })
+      answer = await this.leaf.rpc('queue.promoteToSteer', { threadId, itemId, ...(expectedRunId ? { expectedRunId } : {}) }, { idem: crypto.randomUUID(), signal })
       refusal(answer)
     } catch (error) {
+      if (signal?.aborted) return
       // The computer may have started the message on its own before the promote reached it (or it left the queue
       // otherwise): it was delivered, and sending it again would send it twice. Only a message still waiting there
       // was refused; when the queue cannot be read, the refusal stands.
@@ -1729,9 +1802,9 @@ export class RealComputerSession implements ComputerSession {
     return this.lists?.current?.chats.find((chat) => chat.threadId === threadId && !chat.network)
   }
 
-  private async sendChat(chat: ListChat, text: string): Promise<void> {
+  private async sendChat(chat: ListChat, text: string, idem: string = crypto.randomUUID(), signal?: AbortSignal): Promise<void> {
     if (chat.run?.state === 'running') throw new Error('Wait for this reply, or stop it first.')
-    await this.leaf.rpc('chats.send', { chatId: chat.id, text }, { idem: crypto.randomUUID() })
+    await this.leaf.rpc('chats.send', { chatId: chat.id, text }, { idem, signal })
   }
 
   private async stopChat(chat: ListChat): Promise<void> {
@@ -1740,14 +1813,18 @@ export class RealComputerSession implements ComputerSession {
   }
 
   private async enqueueItem(threadId: string, content: string, options: SendOptions): Promise<string | undefined> {
+    const { signal } = options
     const idem = options.clientRequestId ?? crypto.randomUUID()
     const extras = await this.chatExtras(options, 'queue.enqueue', idem)
+    checkCancelled(signal)
     let value: unknown
     try {
-      value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem })
+      value = await this.leaf.rpc('queue.enqueue', { threadId, content, ...extras }, { idem, signal })
     } catch (error) {
+      if (signal?.aborted || this.withdrawThreadOnSendRefusal(threadId, error)) throw error
       throw options.files?.length ? sendFailure(error) : error
     }
+    checkCancelled(signal)
     refusal(value)
     const item = isObject(value) && isObject(value.item) ? value.item : undefined
     if (item) options.accepted?.({ ...(typeof item.content === 'string' ? { content: item.content } : {}) })
@@ -1761,10 +1838,12 @@ export class RealComputerSession implements ComputerSession {
    * a computer too old for them, or for a video among them, is never sent one.
    */
   private async chatExtras(options: SendOptions, method: 'orchestrator.send' | 'queue.enqueue', idem: string): Promise<Record<string, unknown>> {
+    checkCancelled(options.signal)
     if (!options.files?.length && !options.images?.length) return this.chatExtrasOf(options, method, idem)
     // How far the bytes have gone up is kept by the send's key too, so leaving the app keeps the send going
     // (`uploadKeepAlive`) and its notification shows how far it has come.
     const onProgress = (sent: number, total: number) => {
+      if (options.signal?.aborted) return
       reportUpload(idem, sent, total)
       options.onProgress?.(sent, total)
     }
@@ -1780,11 +1859,14 @@ export class RealComputerSession implements ComputerSession {
   }
 
   private async chatExtrasOf(options: SendOptions, method: 'orchestrator.send' | 'queue.enqueue', idem: string): Promise<Record<string, unknown>> {
+    const { signal } = options
     const extras: Record<string, unknown> = {}
     if (options.mode !== undefined) extras.mode = options.mode
     if (options.spoken && (await this.takesSpoken(method))) extras.spoken = true
+    checkCancelled(signal)
     if (options.files?.length) {
       const support = await this.threadFiles()
+      checkCancelled(signal)
       checkThreadFiles(options.files, support)
       if (!this.leaf.stageValues) throw new NetError('upgrade_required', 'Update Mousse on this computer to send files from the phone.')
       const images = options.images?.length ? { images: this.stagedImages(options.images) } : {}
@@ -1793,18 +1875,18 @@ export class RealComputerSession implements ComputerSession {
       if (support.sentFiles && this.leaf.sendValues) {
         // Raw bytes, one value of the send per file, named in `sentFiles`.
         const values = []
-        for (const file of options.files) values.push(await stagedFileOf(file, { changed: () => changed(file) }))
-        const { named, raw } = await this.leaf.sendValues(method, images, values, idem, options.onProgress)
+        for (const file of options.files) values.push(await stagedFileOf(file, { changed: () => changed(file), signal }))
+        const { named, raw } = await this.leaf.sendValues(method, images, values, idem, options.onProgress, signal)
         if (Object.keys(named).length) extras.stagedValues = named
         extras[THREAD_SENT_FILES_KEY] = options.files.map((file, index) => ({ name: threadFileName(file), stage: raw[index]! }))
       } else {
         // An older computer: the `files` value, its JSON text (base64 within) made as it goes.
         const picked = options.files
-        const files = await stagedFilesJsonOf(picked.map((file) => ({ file, name: threadFileName(file) })), (index) => changed(picked[index]!))
-        extras.stagedValues = await this.leaf.stageValues(method, { ...images, files }, idem, options.onProgress)
+        const files = await stagedFilesJsonOf(picked.map((file) => ({ file, name: threadFileName(file) })), (index) => changed(picked[index]!), signal)
+        extras.stagedValues = await this.leaf.stageValues(method, { ...images, files }, idem, options.onProgress, signal)
       }
     } else if (options.images?.length && this.leaf.stageValues) {
-      extras.stagedValues = await this.leaf.stageValues(method, { images: this.stagedImages(options.images) }, idem, options.onProgress)
+      extras.stagedValues = await this.leaf.stageValues(method, { images: this.stagedImages(options.images) }, idem, options.onProgress, signal)
     } else if (options.images?.length) {
       const ids: string[] = []
       const total = options.images.reduce((sum, image) => sum + image.data.length, 0)
@@ -1812,7 +1894,7 @@ export class RealComputerSession implements ComputerSession {
       options.onProgress?.(0, total)
       for (const image of options.images) {
         const done = before
-        ids.push(await this.stageImage(image, (sent) => options.onProgress?.(done + sent, total)))
+        ids.push(await this.stageImage(image, (sent) => options.onProgress?.(done + sent, total), signal))
         before += image.data.length
       }
       extras.attachments = ids
@@ -1837,7 +1919,7 @@ export class RealComputerSession implements ComputerSession {
   }
 
   /** Uploads one image in chunks the computer reassembles; returns the id a send names. */
-  private async stageImage(image: ImageAttachment, onSent?: (sent: number) => void): Promise<string> {
+  private async stageImage(image: ImageAttachment, onSent?: (sent: number) => void, signal?: AbortSignal): Promise<string> {
     if (image.data.length > IMAGE_MAX_CHARS) throw new Error(`${image.name} is too large to send.`)
     const upload = uploadId()
     const total = Math.max(1, Math.ceil(image.data.length / IMAGE_CHUNK_CHARS))
@@ -1846,7 +1928,7 @@ export class RealComputerSession implements ComputerSession {
       const value = await this.leaf.rpc(
         'attachments.stage',
         { upload, index, total, name: image.name.slice(0, 512) || 'image', mimeType: image.mimeType, data },
-        { idem: crypto.randomUUID() },
+        { idem: crypto.randomUUID(), signal },
       )
       refusal(value)
       onSent?.(Math.min(image.data.length, (index + 1) * IMAGE_CHUNK_CHARS))

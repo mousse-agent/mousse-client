@@ -829,6 +829,21 @@ describe('computer session', () => {
     expect(message.endsWith('…')).toBe(true)
   })
 
+  it.each(['send', 'enqueue'] as const)('ends thread access when %s admission finds the thread missing', async (method) => {
+    const { session, remote } = await setup({ routedStop: true })
+    const ended = vi.fn()
+    session.onThreadAccessEnd(ended)
+    try {
+      const sending = session[method]('t1', 'Hi', { waitForAcceptance: true })
+      const request = await remote.next('rpc.request')
+      await remote.send({ t: 'rpc.result', id: request.id, error: { code: 'thread_not_found', message: 'The thread is gone.', retryable: false } })
+      await expect(sending).rejects.toMatchObject({ code: 'thread_not_found' })
+      expect(ended).toHaveBeenCalledExactlyOnceWith('t1')
+    } finally {
+      session.close()
+    }
+  })
+
   it('throws a send that fails at once', async () => {
     const { session, remote } = await setup()
     const sending = session.send('t1', 'Hi')

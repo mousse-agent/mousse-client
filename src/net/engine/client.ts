@@ -19,7 +19,8 @@ import type { Envelope, StreamHead, StreamRecord, StreamSnapshot, SubscriptionHa
 import { PIPE_PRIORITY, type EngineConnection, type EngineLabel, type EngineStream, type PipePriority } from './contract'
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
 
-export const ENGINE_FEATURES = ['one-way'] as const
+export const ACCESS_CHANGES_FEATURE = 'access-changes'
+export const ENGINE_FEATURES = ['one-way', ACCESS_CHANGES_FEATURE] as const
 
 /**
  * What this app says of itself in its hello: the phone app's version and the platform it runs on, so the computer
@@ -383,6 +384,31 @@ export class EngineClient {
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
     this.connection.markAppReady?.()
     return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(computer ? { computer } : {}) }
+  }
+
+  watchAccessChanges(changed: () => void, ended: () => void): () => void {
+    const channel = new Channel(this.connection.open('mousse.hello'))
+    let live = true
+    channel.onMessage(({ header }) => {
+      if (live && header.t === 'access.changed') changed()
+    })
+    channel.onEnd(() => {
+      if (!live) return
+      live = false
+      channel.end()
+      ended()
+    })
+    try {
+      channel.send({ t: 'access.watch' })
+    } catch (error) {
+      live = false
+      channel.reset('cancelled')
+      throw error
+    }
+    return () => {
+      live = false
+      channel.end()
+    }
   }
 
   /** `work`, or `deadline_exceeded` after `ms`, or the link's loss if the connection closes first. */

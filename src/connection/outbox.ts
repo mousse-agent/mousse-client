@@ -32,6 +32,8 @@ export interface OutboxItem<Meta = unknown> {
 }
 
 export interface OutboxGate {
+  /** A send on an open link can start immediately. */
+  openNow?(): boolean
   /**
    * Resolves when the link is open; rejects once the failure is real (the quiet window is over, or a refusal).
    * `retry`: a link already shown as failed may be tried once more, because a person just asked for this item.
@@ -154,15 +156,20 @@ export class Outbox {
   }
 
   /**
-   * Drops everything, waiting or failed: the computer removed this phone, so nothing here can reach it or be shown.
+   * Drops waiting and failed items when their grant ends, optionally for just one thread.
    * Waiting items fail with `error`.
    */
-  clear(error: Error): void {
-    const waiting = this.queue.splice(0)
-    this.failed = []
-    this.answered.clear()
+  clear(error: Error, matches?: (item: OutboxItem) => boolean): void {
+    const waiting = this.queue.filter((entry) => !matches || matches(entry.item))
+    for (const entry of waiting) this.queue.splice(this.queue.indexOf(entry), 1)
+    this.failed = matches ? this.failed.filter((entry) => !matches(entry.item)) : []
+    if (!matches) this.answered.clear()
     this.changed()
-    for (const entry of waiting) entry.reject(error)
+    for (const entry of waiting) {
+      entry.reject(error)
+      // A request whose answer never arrives must not hold the queue after its access ends.
+      entry.settle?.(undefined)
+    }
   }
 
   /** What an item that went answered, while it is among the last few that went; undefined otherwise. */
@@ -229,10 +236,8 @@ export class Outbox {
         // Settled through `entry` after the attempt: an enqueue of the same key meanwhile joined it.
         let outcome: { value: unknown } | { error: unknown }
         try {
-          const attempt = this.attempt(entry)
-          // Settled by `confirm` meanwhile: the attempt's own end no longer matters.
-          attempt.catch(() => undefined)
-          outcome = { value: await Promise.race([attempt, new Promise((resolve) => { entry.settle = resolve })]) }
+          const settled = new Promise((resolve) => { entry.settle = resolve })
+          outcome = { value: await Promise.race([this.attempt(entry), settled]) }
         } catch (error) {
           outcome = { error }
         }
@@ -286,15 +291,17 @@ export class Outbox {
     const seen = (): { value: unknown } | undefined => entry.confirmed
     const files = carriesFiles(entry.item.meta)
     const stall = this.options.uploadStallMs ?? OUTBOX_UPLOAD_STALL_MS
-    for (let tries = 0; ; tries++) {
+    for (let tries = 0; this.queue[0] === entry; tries++) {
       this.mark(entry, 'waiting')
       // Only an item's first wait may ask a failed link to try again; its own retries wait on the link as it is. The
       // wait counts against the window: once it is over, the item fails, never starts on a link that comes back later.
-      await by(this.gate.whenOpen(tries === 0), () => Math.min(until, linkUntil), notConnectedInTime)
+      if (!this.gate.openNow?.()) await by(this.gate.whenOpen(tries === 0), () => Math.min(until, linkUntil), notConnectedInTime)
       const held = seen()
       if (held) return held.value
+      if (this.queue[0] !== entry) return
       if (Date.now() >= until) throw notConnectedInTime()
       this.mark(entry, 'sending')
+      if (this.queue[0] !== entry) return
       const started = Date.now()
       let moved = false
       // When bytes of its files last reached the computer: an upload that keeps moving may run past the window.

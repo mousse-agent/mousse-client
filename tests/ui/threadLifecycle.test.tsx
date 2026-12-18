@@ -170,6 +170,26 @@ describe('threadQueuePoll', () => {
   afterEach(() => vi.useRealTimers())
 
   describe('the queue poll while a reply runs', () => {
+    it('discards an enqueue completion after switching the session or thread', async () => {
+      const oldQueue = vi.fn(async () => waiting())
+      const newQueue = vi.fn(async () => [{ ...waiting()[0]!, id: 'q2', content: 'Another thread' }])
+      const studio = { nodeId: 'studio', listQueue: oldQueue } as unknown as ComputerSession
+      const attic = { nodeId: 'attic', listQueue: newQueue } as unknown as ComputerSession
+      let finish!: () => void
+      const send = new Promise<void>((resolve) => { finish = resolve })
+      const { result, rerender } = renderHook(({ session, threadId }) => useThreadQueue(session, threadId, false), {
+        initialProps: { session: studio, threadId: 't1' },
+      })
+      await act(async () => undefined)
+      act(() => { void result.current.enqueue('Old submission', () => send) })
+      rerender({ session: attic, threadId: 't2' })
+      await act(async () => undefined)
+      const oldCalls = oldQueue.mock.calls.length
+      await act(async () => finish())
+      expect(oldQueue).toHaveBeenCalledTimes(oldCalls)
+      expect(result.current.items.map((item) => item.id)).toEqual(['q2'])
+    })
+
     it('renders again only when the queue changed', async () => {
       vi.useFakeTimers()
       let listed = waiting()

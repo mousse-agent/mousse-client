@@ -1,6 +1,9 @@
 import { threadPageNeeds, type NeedsYou } from '../components/needsYou'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatItem, ComputerSession } from '../../connection/types'
+import { isLinkDown, isUnreachable } from '../../connection/types'
+import { THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
+import type { OutboxItem } from '../../connection/outbox'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import type { SeekResult } from '../lib/seekEarlier'
@@ -18,7 +21,7 @@ import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../comp
 import { useThreadSettings } from '../hooks/useThreadSettings'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
-import { OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
+import { Outgoing, OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
 import { markNewThread } from '../../perf/newThread'
 import { PausedRunNotice } from '../components/PausedRunNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
@@ -40,6 +43,8 @@ import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
 
 export interface ThreadViewProps {
   session: ComputerSession
+  connected?: boolean
+  store?: ComputerStore
   threadId: string
   /** Called when a turn starts or ends so lists can refresh their indicators. */
   onActivityChange?(active: boolean): void
@@ -123,8 +128,9 @@ export function threadComposerKey(nodeId: string, threadId: string): string {
   return `${nodeId}.${threadId}`
 }
 
-export function ThreadView({ session, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser }: ThreadViewProps) {
-  const thread = useThread(session, threadId, answers)
+const NO_SENDS: readonly OutboxItem[] = []
+export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser }: ThreadViewProps) {
+  const thread = useThread(session, threadId, answers, connected, store)
   const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
   const secretAnswer = secretRequests.answer
   const answerSecret = useCallback((request: SecretRequestView, choice: SecretChoice) => { void secretAnswer(request, choice) }, [secretAnswer])
@@ -162,14 +168,27 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
   // A steer sent from here shows at the end of the running reply at once, until the computer's copy replaces it.
   const takesSteer = replyTakesSteer(thread.active, thread.display.phase)
   const queueThread = useMemo(() => ({ items: thread.items, takesSteer }), [thread.items, takesSteer])
-  const queue = useThreadQueue(session, threadId, thread.active, hold, queueThread)
+  const queue = useThreadQueue(session, threadId, thread.active, hold, queueThread, store?.threadSendSignal(threadId))
+  const outbox = store?.outbox
+  const subscribe = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
+  const sends = useSyncExternalStore(subscribe, () => outbox?.items() ?? NO_SENDS)
+  const textSends = useMemo(() => sends.filter((send): send is OutboxItem<ThreadSendMeta> => (
+    send.kind === THREAD_SEND && (send.meta as ThreadSendMeta).threadId === threadId
+  )), [sends, threadId])
+  const queueView = useRef({ store, threadId, queue })
+  queueView.current = { store, threadId, queue }
+  const accessLost = Boolean(thread.display.accessError)
   // The person's messages on their way show at once where their copies will be (words alone, and those with pictures or
   // files as they go up), so the reply's Thinking comes under them, never above them.
-  const outgoing = useOutgoingRows(`${session.nodeId}.${threadId}`, thread.items)
+  const sendScope = `${session.nodeId}.${threadId}`
+  const outgoing = useOutgoingRows(sendScope, thread.items)
   const shownItems = useMemo(
     () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay), [...sendRows(thread.sendsOnTheWay, thread.items), ...outgoing.rows]),
     [thread.items, queue.steersOnTheWay, thread.sendsOnTheWay, outgoing.rows],
   )
+  const unshown = textSends.filter((item) => !thread.sendsOnTheWay.some((send) => send.key === item.key)
+    && !queue.items.some((queued) => queued.id === `optimistic:${item.key}`))
+  const waitingHere = textSends.some((item) => item.state === 'waiting' && !unshown.includes(item))
   // A new thread's first message is all the thread has until the computer has set it up (made its worktree) and saved
   // its copy: the thread shows it at once, before its first read, as a running turn whose live line says "Starting…" or
   // what the computer's setup does.
@@ -440,7 +459,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
         }}
       >
         <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={thread.active || undefined}>
-          {thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
+          {connected && thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
           {thread.loadingEarlier && <div className="m-loading"><Spinner label="Loading earlier messages" /></div>}
           {!thread.loading && thread.openError && thread.items.length === 0 && (
             <div className="m-empty" role="alert">
@@ -454,7 +473,7 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
               <ThreadWelcome key={threadId} seed={threadId} draftLength={draftLength} />
             </div>
           )}
-          {(!thread.loading || startingFirst) && (shownItems.length > 0 || thread.display.questions.length > 0) && (
+          {!accessLost && (!thread.loading || !connected || startingFirst) && (shownItems.length > 0 || thread.display.questions.length > 0) && (
             <OutgoingRowsContext.Provider value={outgoing.context}>
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
             <Timeline
@@ -480,23 +499,36 @@ export function ThreadView({ session, threadId, onActivityChange, computerName, 
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>
           )}
-          {(thread.active || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
-          {!thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
+          {!accessLost && (thread.active || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
+          {!accessLost && !thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}
-          {!thread.loading && <QueuedMessages queue={queue} />}
+          {!accessLost && !thread.loading && <QueuedMessages queue={queue} />}
+          {!accessLost && unshown.map((item) => (
+            <Outgoing key={item.key} scope={sendScope} waiting={item.state === 'waiting'}
+              onDelete={() => outbox?.forget(THREAD_SEND, item.key)}
+              message={{ id: item.key, text: item.meta.text, tiles: [], createdAt: item.queuedAt, state: item.state === 'failed' ? 'failed' : 'sending',
+                error: isLinkDown(item.cause) || isUnreachable(item.cause) ? undefined : item.error,
+                retry: () => store?.retryThreadText(item.key, () => {
+                  const current = queueView.current
+                  if (current.store === store && current.threadId === threadId) current.queue.refresh()
+                }),
+              }}
+            />
+          ))}
+          {!accessLost && waitingHere && <div className="m-conn-notice m-conn-notice--quiet" role="status">Waiting to send</div>}
         </div>
       </div>
-      <div ref={composerArea} className="m-thread__composer">
+      {!accessLost && <div ref={composerArea} className="m-thread__composer">
         {thread.items.length > 0 && <JumpToLatest live={thread.active} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
         <ReadAloudBar />
         <SelectionActions source={scroller} />
-        {thread.display.catchingUp && <div className="m-loading" role="status"><Spinner label="Catching up" /><span>Catching up…</span>{thread.display.retry && <button type="button" className="btn btn-sm btn-ghost" onClick={thread.display.retry}>Retry</button>}</div>}
+        {connected && thread.display.catchingUp && <div className="m-loading" role="status"><Spinner label="Catching up" /><span>Catching up…</span>{thread.display.retry && <button type="button" className="btn btn-sm btn-ghost" onClick={thread.display.retry}>Retry</button>}</div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
         <BackgroundRail needs={needs} jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
-        <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} keepPasted={!!secretRequests.support?.keepPasted} />
-      </div>
+        <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} keepPasted={!!secretRequests.support?.keepPasted} />
+      </div>}
     </div>
     </SubagentProvidersContext.Provider>
     </ShowQuotedContext.Provider>

@@ -328,8 +328,8 @@ describe('a thread’s page', () => {
     fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
     await screen.findByLabelText('Loading the pull request')
     act(() => ((connection as FakeMousseConnection).sessions.get('node-studio')! as unknown as { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
-    // The page can't show without the computer: the thread's own Try again is not left under an empty page.
-    const retry = await screen.findByRole('button', { name: 'Try again' })
+    // The page gives way to the thread's connection notice.
+    const retry = await screen.findByRole('button', { name: 'Retry' })
     expect(document.querySelector('.thread-page-layer')).toBeNull()
     expect(retry.closest('[inert]')).toBeNull()
   })

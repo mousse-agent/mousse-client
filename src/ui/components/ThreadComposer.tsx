@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { noteSentTo } from '../share/shareShortcuts'
 import type { ComputerSession, SendOptions, SteerOptions } from '../../connection/types'
-import { isSteerNotReady } from '../../connection/types'
+import { isLinkDown, isSteerNotReady, isUnreachable, LinkDownError } from '../../connection/types'
+import { isOrdinaryThreadSend, THREAD_SEND, type ComputerStore } from '../../connection/computerStore'
+import { newId } from '../../net/canonical'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { holdUpload } from '../../connection/uploadKeepAlive'
 import { sendQuietly } from '../lib/sendQuietly'
@@ -32,7 +34,7 @@ import { sendVoiceTurn } from '../speech/voiceTurn'
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, threadId, thread, queue, settings, computerName, addition, onDraftLength, onSend, secrets, keepPasted = false }: { session: ComputerSession; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; keepPasted?: boolean }) {
+export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, computerName, addition, onDraftLength, onSend, secrets, keepPasted = false }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; keepPasted?: boolean }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
@@ -42,10 +44,13 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   const scope = `${session.nodeId}.${threadId}`
   // The computer's session open now, waiting while its link comes back: a try after a drop goes through it.
   const computers = useComputerStores()
+  const owner = store ?? computers?.(session.nodeId)
+  const signal = owner?.threadSendSignal(threadId)
   const link: QuietLink = {
-    open: () => (computers ? computers(session.nodeId).whenOpen(false) : Promise.resolve(session)),
+    open: () => owner?.whenOpen(false, signal) ?? Promise.resolve(session),
     // A listener keeps the computer's link reconnecting while a send is tried again, also after the screen went.
-    keep: () => (computers ? computers(session.nodeId).subscribe(() => undefined) : () => undefined),
+    keep: () => owner?.subscribe(() => undefined) ?? (() => undefined),
+    signal,
   }
   const speech = useSpeech(session.speech, session.nodeId)
   // Looks like a key: Save as secret keeps it in this thread where the computer offers `secrets.keepPasted`.
@@ -58,6 +63,8 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   }, [addition])
   useEffect(() => setError(undefined), [scope])
   const { active } = thread
+  const queueView = useRef({ scope, session, queue })
+  queueView.current = { scope, session, queue }
 
   const controls: ComposerControls | undefined = options && { skills: options.skills, commands: options.commands }
   // What the computer takes besides pictures: read once the thread opens; picking works meanwhile, and sending checks.
@@ -94,6 +101,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     const drawn = queue.beginSteer(text)
     let taken = false
     return attempt(async () => {
+      if (!connected) throw new LinkDownError()
       const queued = await session.steer(threadId, text, options)
       taken = !queued
       if (queued?.notReady) retrySteer(session, threadId, queued.itemId)
@@ -114,10 +122,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   useEffect(() => settleOutgoing(scope, thread.items), [scope, thread.items])
   // The send of the thread as it is now, for a Retry pressed later (`threadSender`).
   const threadSend = thread.send
-  useEffect(() => {
-    setThreadSender(scope, threadSend)
-    return () => { if (threadSender(scope) === threadSend) setThreadSender(scope, undefined) }
-  }, [scope, threadSend])
+  useEffect(() => setThreadSender(scope, session, threadSend), [scope, session, threadSend])
   useEffect(() => {
     const read = () => items.current
     setThreadRows(scope, read)
@@ -133,10 +138,13 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
   }
 
   const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
+    const { steer, fileDetails, ...sent } = extras
+    const attached = Boolean(sent.images?.length || sent.files?.length)
+    // A saved attachment draft can finish preparing after its grant has ended. Discard that submission.
+    if (attached && signal?.aborted) return true
     movedOn()
     // A send counts at once: one left queued or waiting to retry still goes to this thread.
     noteSent()
-    const { steer, fileDetails, ...sent } = extras
     // The run the person steered when they pressed Steer: the attachments join that one, or wait in the queue once it
     // has ended, never a reply that started while they were uploading.
     const steerRun = steer && active ? thread.display.runId : undefined
@@ -144,6 +152,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     // The file itself is kept on this phone too, so a tap on it opens this copy (`mediaCache.ts`).
     const details = (sent.files ?? []).map((file, index) => ({ size: file.size, ...(file.type ? { mimeType: file.type } : {}), ...fileDetails?.[index], original: file }))
     const accepted = (receipt: SendReceipt) => {
+      if (signal?.aborted) return
       keepSentAttachments(scope, receipt, details)
       // The thread can show the message before this answer arrives: it is matched now, not at the thread's next change,
       // against the rows of the thread's screen open now (a Retry may answer after the screen opened again).
@@ -165,34 +174,56 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
     // attachments is queued with them, then moved into the reply that was running when Steer was pressed.
     if ((active || queue.items.length > 0) && options) {
       setError(undefined)
+      if (store && isOrdinaryThreadSend(text, sendOptions)) {
+        const key = sendOptions.clientRequestId ?? newId('rpc')
+        const queued = await queue.enqueue(text, async () => {
+          try {
+            await store.sendThreadText(threadId, text, { ...sendOptions, clientRequestId: key }, true)
+            const current = queueView.current
+            if (current.scope === scope && current.session !== session) current.queue.refresh()
+          } catch (cause) {
+            if (isLinkDown(cause) || isUnreachable(cause)) return
+            store.outbox.forget(THREAD_SEND, key)
+            throw cause
+          }
+        }, handled, key)
+        return result(queued)
+      }
       const queued = await queue.enqueue(text, async () => {
+        if (!connected && !attached) throw new LinkDownError()
         const { itemId, through } = await enqueueQuietly(session, link, threadId, text, sendOptions)
+        if (signal?.aborted) return
         // Moved into the run through the session that queued it: a try after a drop may have used a newer one.
         if (steerRun && typeof itemId === 'string')
           // The message is queued either way: a reply not started yet takes it once it runs (tried again quietly), and
           // after any other refusal it goes after the reply. Never failed back to the composer, nor shown as an error.
-          await through.steerQueued(threadId, itemId, steerRun).catch((cause: unknown) => {
-            if (isSteerNotReady(cause)) retrySteer(through, threadId, itemId, steerRun)
+          await through.steerQueued(threadId, itemId, steerRun, signal).catch((cause: unknown) => {
+            if (signal?.aborted) return
+            if (isSteerNotReady(cause)) retrySteer(through, threadId, itemId, steerRun, signal)
             // The reply refused it while it still waits in the queue (not one that ended or already took it): say so.
             else if (!replyGone(cause)) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
           })
       }, handled)
-      return result(queued)
+      return attached && signal?.aborted ? true : result(queued)
     }
-    if (!sent.images?.length && !sent.files?.length) return result(await thread.send(text, sendOptions, handled))
+    if (!attached) return result(await thread.send(text, sendOptions, handled))
     // With pictures or files the message shows at the end of the thread at once, with their thumbnails and how far they
     // have gone up. Not sent, it stays there with Retry (the composer is free for the next one); a refused file or a
     // send that may have arrived comes back to the composer as before.
     const id = crypto.randomUUID()
     const last = items.current.at(-1)?.id
-    addOutgoing(scope, { id, text, tiles: tilesOf(sent, fileDetails), createdAt: Date.now(), state: 'sending', ...(last ? { after: last } : {}) })
+    addOutgoing(scope, { id, text, tiles: tilesOf(sent, fileDetails), createdAt: Date.now(), state: 'sending', ...(last ? { after: last } : {}) }, signal)
     // The run the computer started for it tells the thread's copy apart from anything else that arrives meanwhile.
     const takenAs = (receipt: SendReceipt) => {
       sendOptions.accepted?.(receipt)
       if (receipt.runId) updateOutgoing(scope, id, { runId: receipt.runId })
     }
     /** `again`: Retry, after the composer let the message go: whatever happens, it stays here with why. */
+    let going = false
     const go = async (again: boolean): Promise<boolean> => {
+      if (going || signal?.aborted) return true
+      going = true
+      if (again) onSend?.()
       // A Retry looks for its copy only after the rows shown when it was pressed: a message sent since the failure is
       // never taken for it, and a run named for the first try no longer counts.
       const anchor = again ? ((threadRows(scope) ?? (() => items.current))().at(-1)?.id ?? undefined) : undefined
@@ -210,28 +241,33 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
       try {
         done = await sendQuietly<ComputerSession>(async (first, current) => {
           failure = undefined
-          const options: SendOptions = { ...sendOptions, accepted: takenAs, onProgress, clientRequestId: id }
+          const target = current ?? session
+          const options: SendOptions = { ...sendOptions, accepted: takenAs, onProgress, clientRequestId: id, signal }
           // A try after a drop waited for the computer's link (`gate`), and goes through the thread's screen as it is
           // now, or straight through the session open now when the person left the thread.
-          const send = (again || !first ? threadSender(scope) : undefined) ?? (first ? thread.send : undefined)
+          const send = threadSender(scope, target) ?? (first && target === session ? thread.send : undefined)
           if (send) return send(text, options, (cause) => {
             failure = cause
             return true
           }).then((sent) => (sent ? true : { failure }))
-          return (current ?? session).send(threadId, text, options).then(() => true as const, (cause: unknown) => {
+          return target.send(threadId, text, options).then(() => true as const, (cause: unknown) => {
             failure = cause
             return { failure: cause }
           })
         }, {
+          signal,
+          gateFirst: again || !connected || session.state() !== 'open',
           gate: () => link.open().catch((cause: unknown) => {
             failure = cause
             throw cause
           }),
         })
       } finally {
+        going = false
         unkeep()
         release()
       }
+      if (signal?.aborted) return true
       if (done) {
         updateOutgoing(scope, id, { state: 'sent', percent: 100 })
         settleOutgoing(scope, items.current)
@@ -250,7 +286,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
         updateOutgoing(scope, id, { state: 'failed', error: why, retry: undefined })
         return true
       }
-      updateOutgoing(scope, id, { state: 'failed', error: plainErrorMessage(failure), retry: () => { onSend?.(); void go(true) } })
+      updateOutgoing(scope, id, { state: 'failed', error: plainErrorMessage(failure), retry: () => { void go(true) } })
       return true
     }
     // Kept in the thread when not sent: the composer lets it go either way, unless the composer must show why.
@@ -295,6 +331,7 @@ export function ThreadComposer({ session, threadId, thread, queue, settings, com
 
   const newThread = (title: string) => {
     void attempt(async () => {
+      if (!connected) throw new LinkDownError()
       const created = await session.createThread({ projectId: projectId ?? '', ...(title ? { title } : {}) })
       router.replace({ name: 'thread', nodeId: session.nodeId, threadId: created.id })
     })
@@ -349,6 +386,7 @@ function tilesOf(sent: Pick<SendExtras, 'images' | 'files'>, details: SendExtras
 async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadId: string, text: string, options: SendOptions): Promise<{ itemId: string | void; through: ComputerSession }> {
   if (!options.images?.length && !options.files?.length) return { itemId: await session.enqueue(threadId, text, options), through: session }
   const key = crypto.randomUUID()
+  const signal = link.signal
   let itemId: string | void = undefined
   let through = session
   let failure: unknown
@@ -358,16 +396,19 @@ async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadI
     // A try after a drop goes through the session open now: the one this screen started with may have closed.
     const sent = await sendQuietly<ComputerSession>(async (_first, current) => {
       const target = current ?? session
-      return target.enqueue(threadId, text, { ...options, clientRequestId: key }).then(
+      return target.enqueue(threadId, text, { ...options, clientRequestId: key, signal }).then(
         (id) => { itemId = id; through = target; return true as const },
         (cause: unknown) => { failure = cause; return { failure: cause ?? new Error('Not sent.') } },
       )
     }, {
+      signal,
+      gateFirst: session.state() !== 'open',
       gate: () => link.open().catch((cause: unknown) => {
         failure = cause
         throw cause
       }),
     })
+    if (signal?.aborted) return { itemId: undefined, through }
     if (!sent) throw failure
     return { itemId, through }
   } finally {
@@ -380,6 +421,7 @@ async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadI
 interface QuietLink {
   open(): Promise<ComputerSession>
   keep(): () => void
+  signal?: AbortSignal
 }
 
 /** A steer the reply refused while the message waits in the queue: it goes after the reply instead. */

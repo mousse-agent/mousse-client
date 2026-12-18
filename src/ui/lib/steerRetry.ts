@@ -35,13 +35,19 @@ function mark(key: string, itemId: string, on: boolean): void {
  * Tries to move the queued `itemId` into the running reply again, quietly, until it goes, it leaves the queue, the
  * computer refuses it for another reason, or `STEER_RETRY_MS` is over. A second call for the same item joins the first.
  */
-export function retrySteer(session: ComputerSession, threadId: string, itemId: string, expectedRunId?: string): void {
+export function retrySteer(session: ComputerSession, threadId: string, itemId: string, expectedRunId?: string, signal?: AbortSignal): void {
   const key = keyOf(session.nodeId, threadId)
-  if (waiting.get(key)?.has(itemId)) return
+  if (signal?.aborted || waiting.get(key)?.has(itemId)) return
   const id = `${key}|${itemId}`
   const token = Symbol(id)
   owners.set(id, token)
   const owns = () => owners.get(id) === token
+  const clear = () => {
+    if (!owns()) return
+    owners.delete(id)
+    mark(key, itemId, false)
+  }
+  signal?.addEventListener('abort', clear, { once: true })
   mark(key, itemId, true)
   const until = Date.now() + STEER_RETRY_MS
   void (async () => {
@@ -56,7 +62,8 @@ export function retrySteer(session: ComputerSession, threadId: string, itemId: s
         if (state === 'closed') return
         if (state !== 'open') continue
         // Resolves once it went into the reply, or once the message left the queue on its own (it started).
-        const sending = session.steerQueued(threadId, itemId, expectedRunId).then(() => true, (error: unknown) => {
+        const promote = signal ? session.steerQueued(threadId, itemId, expectedRunId, signal) : session.steerQueued(threadId, itemId, expectedRunId)
+        const sending = promote.then(() => true, (error: unknown) => {
           if (isSteerNotReady(error)) return false
           throw error
         })
@@ -71,10 +78,8 @@ export function retrySteer(session: ComputerSession, threadId: string, itemId: s
         }
       }
     } finally {
-      if (owns()) {
-        owners.delete(id)
-        mark(key, itemId, false)
-      }
+      signal?.removeEventListener('abort', clear)
+      clear()
     }
   })()
 }

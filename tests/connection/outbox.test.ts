@@ -282,6 +282,32 @@ describe('outbox', () => {
     expect(outbox.items()).toEqual([])
   })
 
+  it('never retries a send cleared during its retry delay', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link)
+    const run = vi.fn(async () => { throw unreachable(new Error('Lost the answer.')) })
+    const sent = watch(outbox.enqueue('thread.send', 'a', {}, run))
+    await vi.advanceTimersByTimeAsync(0)
+    outbox.clear(new LinkDownError('This computer removed this phone.'))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(sent).toMatchObject({ settled: true, error: expect.any(LinkDownError) })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(outbox.items()).toEqual([])
+  })
+
+  it('lets a new grant send even if the cleared request never answers', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link)
+    const prior = watch(outbox.enqueue('thread.send', 'a', {}, () => new Promise(() => undefined)))
+    await vi.advanceTimersByTimeAsync(0)
+    outbox.clear(new LinkDownError())
+    const next = outbox.enqueue('thread.send', 'b', {}, async () => 'sent')
+    await expect(next).resolves.toBe('sent')
+    expect(prior.error).toBeInstanceOf(LinkDownError)
+  })
+
   it('does not try a refusal again', async () => {
     const link = gate()
     link.open()

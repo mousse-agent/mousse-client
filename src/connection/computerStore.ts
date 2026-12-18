@@ -3,13 +3,14 @@ import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net
 // One computer as the phone's screens see it: the shared session, its connection state, and the
 // lists (projects, threads, chats, run status). Lists come from memory first, then from what the
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
-import type { ComputerLists, ComputerSession, ListsState, ListThread, SessionEndReason, ThreadStatus } from './types'
-import { isUnreachable, LinkDownError } from './types'
+import type { ComputerLists, ComputerSession, ListsState, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
+import { isComputerAccessLoss, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
 import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
 import { ThreadBrowserWatch } from './threadPanels'
 import { NetError } from '../net/errors'
+import { newId } from '../net/canonical'
 import { Outbox } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
@@ -25,6 +26,10 @@ export interface ComputerView {
   session?: ComputerSession
   /** Why the link failed or dropped, when known. */
   error?: string
+  /** The computer is out of reach. Saved thread content can still be shown during and after retries. */
+  unreachable?: true
+  /** Changes when the previous grant ends, even if a new one is ready before the screen next draws. */
+  grant?: number
   lists?: ComputerLists
   /** Where the shown lists come from: none yet, saved on this phone, or the computer. */
   listsState: ListsState | 'none' | 'saved'
@@ -33,6 +38,17 @@ export interface ComputerView {
    * small "Reconnecting…" line. Shorter blips never set it.
    */
   reconnecting?: true
+}
+
+export const THREAD_SEND = 'thread.send'
+
+export interface ThreadSendMeta {
+  threadId: string
+  text: string
+}
+
+export function isOrdinaryThreadSend(text: string, options?: SendOptions): boolean {
+  return !options?.images?.length && !options?.files?.length && typeof options?.mode !== 'object' && !text.trimStart().startsWith('/')
 }
 
 /** Last-known lists, kept per account and computer between app starts. */
@@ -287,6 +303,9 @@ export class ComputerStore {
   /** An open started by `connect` has not settled yet. */
   private inFlight = false
   private disposed = false
+  private grant = 0
+  private sendGrant = new AbortController()
+  private readonly threadSendGrants = new Map<string, AbortController>()
   /** While set, an open link dropped and reconnect attempts that cannot reach the computer stay quiet until then. */
   private quietUntil?: number
   /** Whether a return to the app already renewed the current quiet window. */
@@ -299,7 +318,10 @@ export class ComputerStore {
   private waiters: Array<{ resolve(session: ComputerSession): void; reject(error: Error): void }> = []
   private botsApi?: ComputerBots
   /** Messages and actions sent while the link is down, sent in order once it is back. */
-  readonly outbox: Outbox = new Outbox({ whenOpen: (retry) => this.whenOpen(retry) })
+  readonly outbox: Outbox = new Outbox({
+    openNow: () => this.current.link === 'open' && !this.disposed,
+    whenOpen: (retry) => this.whenOpen(retry),
+  })
   /**
    * Answers to the computer's approvals and questions, sent again quietly with one key while it is busy, offline or
    * slow, for up to half an hour. Each try waits for the link, so an answer goes as soon as the computer is back, even
@@ -372,24 +394,25 @@ export class ComputerStore {
       this.triedGeneration = undefined
       this.detach()
     }
+    if (this.current.link === 'removed') return
     if (!supervised) {
-      this.set({ link: 'idle', session: undefined })
+      this.set({ link: 'idle', session: undefined, unreachable: this.lastSession ? true : undefined })
       if (this.listeners.size) this.connect()
       return
     }
     if (peer?.state === 'connected') {
       if (this.current.link !== 'open' || before?.generation !== peer.generation) {
-        this.set({ link: 'connecting', session: undefined, error: undefined })
+        this.set({ link: 'connecting', session: undefined, error: undefined, unreachable: this.lastSession ? true : undefined })
         if (this.listeners.size || this.waiters.length || this.lastSession) this.connect()
       }
       return
     }
-    if (this.current.link === 'removed') return
     // A disappearing native row may be a foreground restart or a user edit.
     // The existing removal signal owns cache/outbox disposal.
     this.set({
       link: peer?.state === 'connecting' ? 'connecting' : 'closed',
       session: undefined,
+      unreachable: peer?.reason ? undefined : true,
       error: peer?.reason === 'update_needed' ? 'Update Mousse on this computer to connect.'
         : peer?.reason === 'access_denied' ? 'This computer denied access.'
         : undefined,
@@ -428,6 +451,8 @@ export class ComputerStore {
    */
   paired(): void {
     if (this.disposed || this.current.link !== 'removed') return
+    this.sendGrant = new AbortController()
+    this.triedGeneration = undefined
     clearTimeout(this.retryTimer)
     this.retryTimer = undefined
     this.attempts = 0
@@ -474,21 +499,22 @@ export class ComputerStore {
       (error: unknown) => {
         if (this.disposed || attempt !== this.opening) return
         this.inFlight = false
+        if (isComputerAccessLoss((error as { code?: unknown } | null)?.code)) return this.endAccess()
         if (this.supervised) {
-          this.set({ link: 'closed', error: error instanceof Error ? error.message : undefined })
+          this.set({ link: 'closed', unreachable: isUnreachable(error) ? true : undefined, error: error instanceof Error ? error.message : undefined })
           return
         }
         // A computer out of reach is tried again quietly first, also on the first attempt (a return from the
         // background often finds the path still waking up). The window starts once, and is not renewed here.
         if (isUnreachable(error)) {
           this.quietUntil ??= Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
-          if (this.quietRetry()) return
+          if (this.quietRetry({ unreachable: true })) return
         }
         // An expired quiet window stays until a link proves stable or the user retries, so it is not renewed.
         // Each attempt uses one of the account's relay connections for the hour: after a refusal
         // for that, quick retries would only keep the account over its budget.
         const hold = this.holdForQuota((error as { code?: unknown } | null)?.code)
-        this.set({ link: 'error', error: error instanceof Error && error.message ? error.message : 'Could not connect.' })
+        this.set({ link: 'error', unreachable: isUnreachable(error) ? true : undefined, error: error instanceof Error && error.message ? error.message : 'Could not connect.' })
         this.scheduleRetry(hold)
       },
     )
@@ -496,7 +522,7 @@ export class ComputerStore {
 
   /** Starts over now, with a new session. */
   retry(): void {
-    if (this.disposed) return
+    if (this.disposed || this.current.link === 'removed') return
     if (this.supervised) {
       this.triedGeneration = undefined
       if (this.peer?.state === 'connected') this.connect()
@@ -590,6 +616,7 @@ export class ComputerStore {
     this.detach()
     this.answers.cancelAll()
     this.secrets.cancelAll()
+    this.outbox.clear(new LinkDownError())
     this.listeners.clear()
     this.watchers.clear()
     this.settleWaiters()
@@ -607,9 +634,9 @@ export class ComputerStore {
     return (await session.secretRequests?.support())?.keepPasted
   }
 
-  whenOpen(retry = true): Promise<ComputerSession> {
+  whenOpen(retry = true, signal?: AbortSignal): Promise<ComputerSession> {
     // A disposed store no longer follows its session, so a view that still says open may hold a closed one.
-    if (this.disposed) return Promise.reject(this.downError())
+    if (this.disposed || signal?.aborted) return Promise.reject(this.downError())
     if (this.current.link === 'idle') this.connect()
     else if (retry && (this.current.link === 'error' || this.current.link === 'closed')) {
       if (this.supervised) this.retry()
@@ -620,21 +647,77 @@ export class ComputerStore {
     if (now.link !== 'connecting') return Promise.reject(this.downError())
     return new Promise<ComputerSession>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined
-      const waiter = {
-        resolve: (session: ComputerSession) => { clearTimeout(timer); resolve(session) },
-        reject: (error: Error) => { clearTimeout(timer); reject(error) },
+      const clean = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
       }
-      timer = setTimeout(() => {
+      const waiter = {
+        resolve: (session: ComputerSession) => { clean(); resolve(session) },
+        reject: (error: Error) => { clean(); reject(error) },
+      }
+      const cancel = () => {
         this.waiters = this.waiters.filter((entry) => entry !== waiter)
-        reject(this.downError())
-      }, (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS) + WAIT_FOR_LINK_EXTRA_MS)
+        waiter.reject(this.downError())
+      }
+      timer = setTimeout(cancel, (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS) + WAIT_FOR_LINK_EXTRA_MS)
       this.waiters.push(waiter)
+      if (signal?.aborted) cancel()
+      else signal?.addEventListener('abort', cancel, { once: true })
     })
   }
 
   /** The open session, or the last one while the link is down. */
   latestSession(): ComputerSession | undefined {
     return this.current.session ?? this.lastSession
+  }
+
+  /** Ordinary thread messages and additions to its queue share the computer's send order. */
+  sendThreadText(threadId: string, text: string, options: SendOptions, queue: boolean): Promise<void> {
+    const signal = this.threadSendSignal(threadId)
+    if (signal.aborted) return Promise.reject(new LinkDownError())
+    const key = options.clientRequestId ?? newId('rpc')
+    const keep = this.subscribe(() => undefined)
+    return this.outbox.enqueue(THREAD_SEND, key, { threadId, text } satisfies ThreadSendMeta, async (id) => {
+      if (signal.aborted) throw new LinkDownError()
+      const session = this.current.session ?? await this.whenOpen(false, signal)
+      if (signal.aborted) throw new LinkDownError()
+      if (this.current.session !== session || session.state() !== 'open') throw new NetError('peer_offline')
+      const sendOptions = { ...options, clientRequestId: id, signal }
+      if (queue) await session.enqueue(threadId, text, sendOptions)
+      else await session.send(threadId, text, { ...sendOptions, waitForAcceptance: true })
+    }).finally(keep)
+  }
+
+  allowThread(threadId: string): void {
+    if (this.threadSendGrants.get(threadId)?.signal.aborted) this.threadSendGrants.delete(threadId)
+  }
+
+  /** One grant across sessions, aborted before work can move to a replacement grant. */
+  threadSendSignal(threadId?: string): AbortSignal {
+    if (threadId === undefined || this.sendGrant.signal.aborted) return this.sendGrant.signal
+    let grant = this.threadSendGrants.get(threadId)
+    if (!grant) this.threadSendGrants.set(threadId, (grant = new AbortController()))
+    return grant.signal
+  }
+
+  withdrawThread(threadId: string): void {
+    if (this.threadSendSignal(threadId).aborted) return
+    this.threadSendGrants.get(threadId)?.abort()
+    this.outbox.clear(new LinkDownError('This phone lost access to the thread.'),
+      (item) => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+  }
+
+  private abortThreadSends(): void {
+    this.sendGrant.abort()
+    for (const grant of this.threadSendGrants.values()) grant.abort()
+    this.threadSendGrants.clear()
+  }
+
+  retryThreadText(key: string, sent: () => void): void {
+    const keep = this.subscribe(() => undefined)
+    const sending = this.outbox.retry(THREAD_SEND, key)
+    if (sending) void sending.then(() => { keep(); sent() }, keep)
+    else keep()
   }
 
   /**
@@ -769,7 +852,10 @@ export class ComputerStore {
     const stopState = session.onStateChange((state) => {
       if (state === 'closed' && this.attached?.session === session) this.closed(session.endReason() ?? 'ended', session.endMessage?.(), session.endCode?.())
     })
-    this.attached = { session, stop: () => { stopLists(); stopState() } }
+    const stopAccess = session.onThreadAccessEnd?.((threadId) => {
+      if (this.attached?.session === session) this.withdrawThread(threadId)
+    })
+    this.attached = { session, stop: () => { stopLists(); stopState(); stopAccess?.() } }
     this.lastSession = session
     // The waits and the quiet window start over only once the link has proven it stays up: one that
     // drops right after opening (a relay or computer closing it again) would otherwise loop every second.
@@ -780,7 +866,7 @@ export class ComputerStore {
       this.quietRenewed = false
       this.notBefore = 0
     }, this.options.stableOpenMs ?? STABLE_OPEN_MS)
-    this.set({ link: 'open', session, error: undefined })
+    this.set({ link: 'open', session, error: undefined, unreachable: undefined })
   }
 
   private detach(): void {
@@ -795,24 +881,10 @@ export class ComputerStore {
   private closed(reason: SessionEndReason, message?: string, code?: string): void {
     const wasOpen = this.current.link === 'open'
     this.detach()
-    if (reason === 'removed') {
-      // Nothing waiting may write the removed computer's lists back (a hide or pause flushes waiting saves).
-      clearTimeout(this.saveTimer)
-      this.saveTimer = undefined
-      dirtyStores.delete(this)
-      this.confirmed = undefined
-      this.options.cache.remove(this.options.accountId, this.options.nodeId)
-      this.lastSession = undefined
-      // Nothing queued for this computer can reach it any more, nor be shown: its messages leave the phone's memory.
-      this.outbox.clear(new LinkDownError('This computer removed this phone.'))
-      this.answers.cancelAll()
-      this.secrets.cancelAll()
-      this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none' })
-      return
-    }
+    if (reason === 'removed' || isComputerAccessLoss(code)) return this.endAccess()
     const listsState = this.current.lists ? 'saved' : 'none'
     if (this.supervised) {
-      this.set({ link: 'closed', session: undefined, error: message, listsState })
+      this.set({ link: 'closed', session: undefined, error: message, listsState, unreachable: reason === 'lost' ? true : undefined })
       return
     }
     // A link that was up and only lost its path reconnects without a banner: the lists stay on
@@ -822,13 +894,36 @@ export class ComputerStore {
     // A link lost while it was still opening stays inside the window already running, if any.
     if (reason === 'lost') {
       if (wasOpen) this.quietUntil ??= Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
-      if (this.quietRetry({ session: undefined, listsState })) return
+      if (this.quietRetry({ session: undefined, listsState, unreachable: true })) return
     }
     // The window, now over, is kept until a link stays up or the user retries: a link that keeps
     // flapping stays reported instead of starting a fresh quiet window on its next short open.
     const hold = this.holdForQuota(code)
-    this.set({ link: 'closed', session: undefined, error: message, listsState })
+    this.set({ link: 'closed', session: undefined, error: message, listsState, unreachable: reason === 'lost' ? true : undefined })
     this.scheduleRetry(hold)
+  }
+
+  endAccess(): void {
+    if (this.disposed || this.current.link === 'removed') return
+    this.grant += 1
+    this.abortThreadSends()
+    this.opening += 1
+    this.inFlight = false
+    clearTimeout(this.retryTimer)
+    this.retryTimer = undefined
+    this.detach()
+    this.options.drop()
+    // Nothing waiting may write the removed computer's lists back when a hide or pause flushes saves.
+    clearTimeout(this.saveTimer)
+    this.saveTimer = undefined
+    dirtyStores.delete(this)
+    this.confirmed = undefined
+    this.options.cache.remove(this.options.accountId, this.options.nodeId)
+    this.lastSession = undefined
+    this.outbox.clear(new LinkDownError('This computer removed this phone.'))
+    this.answers.cancelAll()
+    this.secrets.cancelAll()
+    this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none', unreachable: undefined, grant: this.grant })
   }
 
   /**

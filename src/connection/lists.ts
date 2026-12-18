@@ -296,6 +296,8 @@ export class ListsWatch {
   private streamAskedAt = 0
   /** The lists come from polls until the stream is followed; a failed poll or retry does not end that. */
   private fallback = false
+  private botsOff = false
+  private accessRefreshPending = false
   current?: ComputerLists
 
   constructor(
@@ -332,6 +334,13 @@ export class ListsWatch {
     this.listeners.clear()
   }
 
+  refreshBotAccess(off: boolean): void {
+    this.botsOff = off
+    if (off && this.current?.bots.length) this.publish(this.current)
+    if (this.loading) this.accessRefreshPending = true
+    else this.reload()
+  }
+
   /** Reads everything again; a no-op while a read is already running. */
   reload(): void {
     if (this.closed || this.loading) return
@@ -359,6 +368,10 @@ export class ListsWatch {
       })
       .finally(() => {
         this.loading = undefined
+        if (this.accessRefreshPending) {
+          this.accessRefreshPending = false
+          this.reload()
+        }
       })
   }
 
@@ -439,8 +452,9 @@ export class ListsWatch {
   }
 
   private publish(lists: ComputerLists): void {
-    this.current = lists
-    for (const listener of this.listeners) listener.lists(lists)
+    const visible = this.botsOff && lists.bots.length ? { ...lists, bots: [] } : lists
+    this.current = visible
+    for (const listener of this.listeners) listener.lists(visible)
   }
 
   private setState(state: ListsState, error?: Error): void {

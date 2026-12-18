@@ -7,6 +7,7 @@ import { Network } from '@capacitor/network'
 import { followForeground } from '../ui/lib/pictureInPicture'
 import { NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
+import { ACCESS_CHANGES_FEATURE } from '../net/engine/client'
 import {
   EngineClient,
   LoopbackPipeClient,
@@ -173,7 +174,7 @@ export async function createNativeEngineConnection(
     const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
     const client = new EngineClient(conn)
     const answer = await client.hello(deviceName, undefined, about, connection.isAccountComputer(identity) ? withoutPairing(proof) : proof)
-    return new RoutedSessionLink(client, { held, ...(answer.computer ? { computer: answer.computer } : {}) })
+    return new RoutedSessionLink(client, { held, accessChanges: answer.features.includes(ACCESS_CHANGES_FEATURE), ...(answer.computer ? { computer: answer.computer } : {}) })
   }
 
   const connection = new EngineMousseConnection({

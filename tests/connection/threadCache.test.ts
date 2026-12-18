@@ -276,7 +276,7 @@ describe('opening threads from the cache', () => {
     session.close()
   })
 
-  it('keeps the saved thread on screen when the computer cannot be asked, and forgets a deleted thread', async () => {
+  it('clears the shown and saved transcript when the computer reports a deleted thread', async () => {
     const cache = new ThreadCache(memoryThreadCacheBackend())
     const scope = cache.scope('acct', 'studio')
     scope.write('t1', entry(['Hi', 'Hello']))
@@ -285,9 +285,8 @@ describe('opening threads from the cache', () => {
     await session.openThread('t1', (items, state) => seen.push({ items, state }))
     const request = await remote.next('rpc.request')
     await remote.send({ t: 'rpc.result', id: request.id, error: { code: 'not_found', message: 'No such thread.', retryable: false } })
-    await until(() => seen.at(-1)?.items.length === 3)
-    expect(texts(seen)?.slice(0, 2)).toEqual(['Hi', 'Hello'])
-    expect(seen.at(-1)?.items[2]).toMatchObject({ role: 'system', status: 'error' })
+    await until(() => !!seen.at(-1)?.state?.accessError)
+    expect(seen.at(-1)?.items).toEqual([])
     expect(scope.peek('t1')).toBeUndefined()
     session.close()
   })
