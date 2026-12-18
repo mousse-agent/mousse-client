@@ -786,39 +786,6 @@ fn peer_record(
     }
 }
 
-#[cfg(test)]
-mod paired_addresses_tests {
-    use super::paired_addresses;
-
-    /// Paired over the owner's tunnel: the tunnel is the person's, the
-    /// ticket's tailnet address is not. Paired on the same Wi-Fi: nothing is
-    /// added (LAN is automatic).
-    #[test]
-    fn the_route_a_pairing_completed_over_is_added() {
-        let tunnel = "wss://t.example.test:443/phone/mousse-net/1".to_owned();
-        let tail = "tcp://100.64.0.2:47100".to_owned();
-        let ticket = [
-            tunnel.clone(),
-            tail.clone(),
-            "tcp://192.168.1.5:47100".into(),
-        ];
-        assert_eq!(
-            paired_addresses(Vec::new(), &ticket, &tunnel),
-            [tunnel.clone()]
-        );
-        assert_eq!(paired_addresses(Vec::new(), &ticket, &tail), [tail]);
-        assert!(
-            paired_addresses(Vec::new(), &ticket, "tcp://192.168.1.5:47100")
-                .iter()
-                .all(|r| r.contains("192.168"))
-        );
-        assert_eq!(
-            paired_addresses(vec![tunnel.clone()], &ticket, &tunnel),
-            [tunnel]
-        );
-    }
-}
-
 async fn finish_pairing(
     identity: String,
     name: String,
@@ -926,4 +893,37 @@ fn tcp_routes(ticket: &Ticket) -> Vec<LocalRoute> {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod paired_addresses_tests {
+    use super::paired_addresses;
+
+    /// Paired over the owner's tunnel: the tunnel is the person's, the
+    /// ticket's tailnet address is not. Paired on the same Wi-Fi: nothing is
+    /// added (LAN is automatic).
+    #[test]
+    fn the_route_a_pairing_completed_over_is_added() {
+        let tunnel = "wss://t.example.test:443/phone/mousse-net/1".to_owned();
+        let tail = "tcp://100.64.0.2:47100".to_owned();
+        let ticket = [
+            tunnel.clone(),
+            tail.clone(),
+            "tcp://192.168.1.5:47100".into(),
+        ];
+        assert_eq!(
+            paired_addresses(Vec::new(), &ticket, &tunnel),
+            [tunnel.clone()]
+        );
+        assert_eq!(paired_addresses(Vec::new(), &ticket, &tail), [tail]);
+        assert!(
+            paired_addresses(Vec::new(), &ticket, "tcp://192.168.1.5:47100")
+                .iter()
+                .all(|r| r.contains("192.168"))
+        );
+        assert_eq!(
+            paired_addresses(vec![tunnel.clone()], &ticket, &tunnel),
+            [tunnel]
+        );
+    }
 }
