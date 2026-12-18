@@ -5,6 +5,7 @@ import { Sheet } from '../components/Sheet'
 import { ChannelChat } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
+import { LeaveGroup } from './LeaveGroup'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
@@ -191,6 +192,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             <Roster title="Bots" entries={bots} />
             {limited && <p>Only these people and bots have access.</p>}
           </>
+        )}
+        {!channel && !editing && directory.session.manage && (
+          <LeaveGroup group={group} request={request} gone={() => { close(); directory.refresh() }} />
         )}
       </>
     )
