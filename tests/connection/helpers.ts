@@ -1,13 +1,11 @@
-// A scripted computer at the far end of a LeafSession, and signed thread-stream records.
 import { appletSourceHash, validateAppletSubmission } from '../../src/connection/applets'
 import { b64url, utf8 } from '../../src/net/bytes'
 import { canonicalJson, newId } from '../../src/net/canonical'
-import { sha256, signBytes, type Signed } from '../../src/net/crypto'
-import { StreamMux } from '../../src/net/mux'
-import type { MuxMessage, WireMessage } from '../../src/net/codec'
-import type { StreamEndpoint } from '../../src/net/stream'
-import type { SecureChannel } from '../../src/net/tls13/client'
-import type { TestComputer, TestUser } from '../net/fixtures'
+import { sha256 } from '../../src/net/crypto'
+import { EngineClient, type EngineSubscribeOptions } from '../../src/net/engine/client'
+import { HeldThreads } from '../../src/net/engine/heldThreads'
+import { RoutedSessionLink } from '../../src/net/engine/routedSession'
+import { FakeConnection, type ServerStream } from '../net/engine/harness'
 
 export const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -16,115 +14,178 @@ export async function until(check: () => boolean, rounds = 50): Promise<void> {
   if (!check()) throw new Error('Condition not reached.')
 }
 
-export function channelOf(stream: StreamEndpoint, peerSpki: Uint8Array): SecureChannel {
-  return Object.assign(stream, { peerSpki, exportKeyingMaterial: () => new Uint8Array(32) }) as unknown as SecureChannel
-}
-
-export interface Record {
+interface Record {
   seq: number
   envelope: Uint8Array
-  signature: Uint8Array
 }
 
-/** The computer end: answers the handshake, then lets the test answer RPCs and stream requests. */
-export function fakeComputer(stream: StreamEndpoint, user: TestUser, computer: TestComputer, signedRoster: Signed) {
-  const mux = new StreamMux(stream)
-  const inbox: WireMessage[] = []
+type Request =
+  | { t: 'rpc.request'; id: string; method: string; params: unknown; idem?: string; deadlineMs?: number }
+  | { t: 'subscribe'; stream: string; after: { epoch: number; seq: number } }
+  | { t: 'snapshot.get'; stream: string }
+  | { t: 'unsubscribe'; stream: string }
+
+type Reply =
+  | { t: 'rpc.result'; id: string; result?: unknown; error?: unknown }
+  | { t: 'snapshotRequired' | 'caughtUp'; stream: string; reason?: string; head?: { epoch: number; seq: number } }
+  | { t: 'error'; re: string; error: unknown }
+
+/** Scripted desktop for computer-session tests, using the engine's real frames. */
+export function fakeComputer(node: string) {
+  const inbox: Request[] = []
   const waiters: Array<() => void> = []
-  mux.onMessage((_lane, message: MuxMessage) => {
-    inbox.push(message.header)
+  const calls = new Map<string, { stream: ServerStream; routed: boolean }>()
+  const subscriptions = new Map<string, ServerStream>()
+  const snapshots = new Map<string, ServerStream>()
+  const requests = new Map<ServerStream, string>()
+  const snapshotRequests = new Set<string>()
+  let seq = 0
+  let epoch = 1
+
+  function received(request: Request) {
+    inbox.push(request)
     waiters.splice(0).forEach((wake) => wake())
+  }
+
+  const connection = new FakeConnection((stream, { header }) => {
+    if (header.t === 'call') {
+      const id = String(header.id)
+      const routedMethod = String(header.method)
+      const routed = routedMethod.startsWith('routed.')
+      let method = routedMethod.replace(/^routed\./, '')
+      let params = header.params
+      if (method === 'stream.close') {
+        stream.send({ t: 'result', result: { ok: true, result: {} } })
+        return
+      }
+      if (method === 'stream.open') {
+        const open = params as { kind: string; threadId?: string }
+        method = open.kind === 'lists' ? 'bridge.lists.open' : 'bridge.thread.open'
+        params = open.kind === 'lists' ? {} : { threadId: open.threadId }
+      } else if (method === 'page') {
+        method = 'reply.page'
+      } else if (method === 'subagents.list' || method === 'threads.backgroundWork') {
+        method = routedMethod
+      }
+      calls.set(id, { stream, routed })
+      received({ t: 'rpc.request', id, method, params, idem: header.idem as string | undefined, deadlineMs: header.deadline as number })
+    } else if (header.t === 'subscribe') {
+      const id = String(header.stream)
+      requests.set(stream, id)
+      if (snapshotRequests.delete(id)) {
+        snapshots.set(id, stream)
+        stream.send({ t: 'snapshotRequired', head: { epoch, seq } })
+      } else {
+        subscriptions.set(id, stream)
+        received({ t: 'subscribe', stream: id, after: header.after as { epoch: number; seq: number } })
+      }
+    } else if (header.t === 'snapshot.get') {
+      received({ t: 'snapshot.get', stream: String(header.stream) })
+    } else if (header.t === 'unsubscribe') {
+      const id = requests.get(stream)!
+      if (subscriptions.get(id) === stream) {
+        subscriptions.delete(id)
+        received({ t: 'unsubscribe', stream: id })
+      }
+    }
   })
-  const send = (header: WireMessage, parts: Uint8Array[] = []) => mux.send({ header, parts })
-  async function next<T extends WireMessage['t']>(t: T): Promise<Extract<WireMessage, { t: T }>> {
+
+  class TestClient extends EngineClient {
+    override snapshot(stream: string, options?: EngineSubscribeOptions) {
+      snapshotRequests.add(stream)
+      return super.snapshot(stream, options)
+    }
+  }
+
+  const link = new RoutedSessionLink(new TestClient(connection), { held: new HeldThreads() })
+
+  async function next<T extends Request['t']>(t: T): Promise<Extract<Request, { t: T }>> {
     for (;;) {
       const index = inbox.findIndex((message) => message.t === t)
-      if (index >= 0) return inbox.splice(index, 1)[0] as Extract<WireMessage, { t: T }>
+      if (index >= 0) return inbox.splice(index, 1)[0] as Extract<Request, { t: T }>
       await new Promise<void>((resolve) => waiters.push(resolve))
     }
   }
-  let seq = 0
-  let epoch = 1
-  function record(streamId: string, type: string, body: unknown): Record {
-    seq++
-    const envelope = canonicalJson({
-      v: 1,
-      minor: 0,
-      id: newId('event'),
-      stream: streamId,
-      type,
-      crit: false,
-      author: { user: user.user, node: computer.node, keyEpoch: 1 },
-      ts: Date.now(),
-      body,
-    })
-    return { seq, envelope, signature: signBytes(envelope, computer.keys.signSecret) }
-  }
-  function batch(records: Record[]) {
-    return {
-      headers: records.map((entry) => ({ seq: entry.seq, epoch, recvTs: entry.seq })),
-      parts: records.flatMap((entry) => [entry.envelope, entry.signature]),
-      lengths: records.flatMap((entry) => [entry.envelope.length, 64]),
+
+  async function send(reply: Reply) {
+    if (reply.t === 'rpc.result') {
+      const call = calls.get(reply.id)
+      if (!call) throw new Error(`No pending call ${reply.id}`)
+      calls.delete(reply.id)
+      if (call.routed) {
+        call.stream.send({ t: 'result', result: reply.error
+          ? { ok: false, error: reply.error }
+          : { ok: true, result: reply.result } })
+      } else if (reply.error) {
+        call.stream.send({ t: 'error', error: reply.error })
+      } else {
+        call.stream.send({ t: 'result', result: reply.result })
+      }
+    } else if (reply.t === 'error') {
+      const target = snapshots.get(reply.re) ?? subscriptions.get(reply.re)
+      snapshots.delete(reply.re)
+      target?.send({ t: 'error', error: reply.error })
+    } else {
+      subscriptions.get(reply.stream)?.send({ t: reply.t, reason: reply.reason, head: reply.head })
     }
   }
+
+  function batch(records: Record[]) {
+    return {
+      rows: records.map((entry) => ({ seq: entry.seq, epoch, recvTs: entry.seq })),
+      parts: records.flatMap((entry) => [entry.envelope, new Uint8Array(64)]),
+    }
+  }
+
   return {
-    mux,
+    link,
     send,
     next,
-    record,
-    get seq() {
-      return seq
-    },
-    get epoch() {
-      return epoch
-    },
-    /** Moves the stream to a position: a later epoch is a new generation, as after a desktop restart. */
-    position(nextEpoch: number, nextSeq: number) {
-      epoch = nextEpoch
-      seq = nextSeq
-    },
-    /** Whether the phone sent a message of this type that no test has taken yet. */
-    has(t: WireMessage['t']) {
-      return inbox.some((message) => message.t === t)
-    },
-    async handshake() {
-      await next('hello')
-      await send({
-        t: 'hello',
-        protoMajor: 1,
-        protoMinor: 0,
-        caps: ['streams.v1', 'blobs.v1', 'rpc.v1', 'presence.v1'],
-        node: computer.node,
-        delegation: computer.delegation,
-        roster: signedRoster,
-        now: Date.now(),
+    record(stream: string, type: string, body: unknown): Record {
+      seq++
+      const envelope = canonicalJson({
+        v: 1,
+        minor: 0,
+        id: newId('event'),
+        stream,
+        type,
+        crit: false,
+        author: { user: 'test-user', node, keyEpoch: 1 },
+        ts: Date.now(),
+        body,
       })
-      // The phone acknowledges what it shares with the computer; the computer echoes that set.
-      const ack = await next('helloAck')
-      await send({ t: 'helloAck', protoMinor: 0, caps: ack.caps, now: Date.now() })
+      return { seq, envelope }
     },
+    get seq() { return seq },
+    get epoch() { return epoch },
+    position(nextEpoch: number, nextSeq: number) { epoch = nextEpoch; seq = nextSeq },
+    cancelled(id: string) { return Boolean(calls.get(id)?.stream.resetReason || calls.get(id)?.stream.ended) },
+    has(t: Request['t']) { return inbox.some((message) => message.t === t) },
     async answer(method: string, result: unknown) {
       const request = await next('rpc.request')
       if (request.method !== method) throw new Error(`Expected ${method}, got ${request.method}`)
       await send({ t: 'rpc.result', id: request.id, result })
       return request
     },
-    async snapshotChunk(streamId: string, records: Record[], done = true) {
-      const { headers, parts, lengths } = batch(records)
-      await send({ t: 'snapshot.chunk', stream: streamId, epoch, throughSeq: seq, records: headers, done, parts: lengths }, parts)
+    async snapshotChunk(stream: string, records: Record[], done = true) {
+      const channel = snapshots.get(stream)!
+      const target = { epoch, seq }
+      if (!records.length) channel.send({ t: 'snapshot', target, records: [], done })
+      records.forEach((record, index) => {
+        const { rows, parts } = batch([record])
+        channel.send({ t: 'snapshot', target, records: rows, done: done && index === records.length - 1 }, parts)
+      })
+      if (done) snapshots.delete(stream)
     },
-    async delta(streamId: string, data: unknown) {
-      await send({ t: 'ephemeral', stream: streamId, kind: 'delta', data })
+    async delta(stream: string, data: unknown) {
+      subscriptions.get(stream)?.send({ t: 'delta', data })
     },
-    async presence(streamId: string) {
-      await send({ t: 'presence', stream: streamId } as WireMessage)
+    async events(stream: string, records: Record[], replay = false) {
+      const { rows, parts } = batch(records)
+      subscriptions.get(stream)?.send({ t: 'records', records: rows, replay }, parts)
     },
-    async events(streamId: string, records: Record[], replay = false) {
-      const { headers, parts, lengths } = batch(records)
-      await send({ t: 'events', stream: streamId, records: headers, replay, parts: lengths }, parts)
-    },
-    async snapshotRequired(streamId: string, reason: string) {
-      await send({ t: 'snapshotRequired', stream: streamId, reason, head: { epoch, seq } } as WireMessage)
+    async snapshotRequired(stream: string, reason: string) {
+      await send({ t: 'snapshotRequired', stream, reason, head: { epoch, seq } })
     },
   }
 }

@@ -1,4 +1,4 @@
-// A ComputerSession over a LeafSession: the phone's view of one computer, through the desktop's
+// A ComputerSession over a SessionLink: the phone's view of one computer, through the desktop's
 // bridge RPCs (projects.list, threads.*, orchestrator.*, bridge.thread.open) and its signed thread
 // display stream.
 import { SessionBots, type ComputerBots } from './bots'

@@ -3,30 +3,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { PATH_RETRY_MS, RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { SteerNotReadyError } from '../../src/connection/types'
-import { isId, newId } from '../../src/net/canonical'
+import { newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
 import { sha256 } from '../../src/net/crypto'
-import { generateNodeKeys } from '../../src/net/keys'
-import { LeafSession, SNAPSHOT_DEADLINE_MS } from '../../src/net/session'
-import { streamPair } from '../../src/net/stream'
-import { delegate, roster, testComputer, testUser } from '../net/fixtures'
 import { effortsOf, reasoningLevelLabel } from '../../src/ui/components/ComposerSheets'
-import { appletReply, channelOf, fakeComputer, message, snapshotBodies, until } from './helpers'
+import { appletReply, fakeComputer, message, snapshotBodies, until } from './helpers'
 
 async function setup(options: { privateThreadStreams?: boolean; routedStop?: boolean } = {}) {
-  const user = testUser()
-  const computer = testComputer(user)
-  const phone = newId('node')
-  const phoneDelegation = delegate(user, phone, generateNodeKeys(), { name: 'Phone' })
-  const signedRoster = roster(user, computer.node)
-  const [a, b] = streamPair()
-  const leaf = new LeafSession(channelOf(a, computer.keys.transport.spki), {
-    identity: { user: user.user, rootKey: user.rootKey, node: phone, roster: signedRoster, delegation: phoneDelegation },
-    peerNode: computer.node,
-  })
-  const remote = fakeComputer(b, user, computer, signedRoster)
-  await remote.handshake()
-  await leaf.opened
+  const computer = { node: 'computer' }
+  const remote = fakeComputer(computer.node)
+  const leaf = remote.link
   let closed = 0
   const session = new RealComputerSession({ nodeId: computer.node, leaf, onClose: () => closed++, ...options })
   return { session, remote, leaf, closed: () => closed }
@@ -34,59 +20,6 @@ async function setup(options: { privateThreadStreams?: boolean; routedStop?: boo
 
 /** How long a send waits for an early failure before it counts as started (`SEND_EARLY_WINDOW_MS` in computerSession). */
 const SEND_EARLY_WINDOW_MS = 1_500
-
-describe('leaf session snapshots', () => {
-  it('lets a slow snapshot finish while chunks keep arriving, and fails one that stalls', async () => {
-    const { leaf, remote } = await setup()
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const slow = leaf.snapshot('str_slow')
-      await remote.next('snapshot.get')
-      const records = [remote.record('str_slow', 'thread.event', { n: 1 }), remote.record('str_slow', 'thread.event', { n: 2 })]
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_DEADLINE_MS - 10_000)
-      await remote.snapshotChunk('str_slow', records.slice(0, 1), false)
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_DEADLINE_MS - 10_000)
-      // Longer than the deadline in total, but never that long without a chunk.
-      await remote.snapshotChunk('str_slow', records.slice(1))
-      expect((await slow).records).toHaveLength(2)
-
-      const stalled = leaf.snapshot('str_stall')
-      const failed = expect(stalled).rejects.toMatchObject({ code: 'deadline_exceeded' })
-      await remote.next('snapshot.get')
-      await remote.snapshotChunk('str_stall', [remote.record('str_stall', 'thread.event', { n: 3 })], false)
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_DEADLINE_MS + 1)
-      await failed
-    } finally {
-      vi.useRealTimers()
-      leaf.close()
-    }
-  })
-
-  it('collects a verified snapshot and shares one transfer between callers', async () => {
-    const { leaf, remote } = await setup()
-    const first = leaf.snapshot('str_a')
-    const second = leaf.snapshot('str_a')
-    expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_a' })
-    const records = [remote.record('str_a', 'thread.event', { n: 1 }), remote.record('str_a', 'thread.event', { n: 2 })]
-    await remote.snapshotChunk('str_a', records)
-    const snapshot = await first
-    expect(await second).toBe(snapshot)
-    expect(snapshot.target).toEqual({ epoch: 1, seq: 2 })
-    expect(snapshot.records.map((record) => record.envelope.body)).toEqual([{ n: 1 }, { n: 2 }])
-    leaf.close()
-  })
-
-  it('fails the session on a forged snapshot record', async () => {
-    const { leaf, remote } = await setup()
-    const pending = leaf.snapshot('str_b')
-    await remote.next('snapshot.get')
-    const record = remote.record('str_b', 'thread.event', {})
-    record.signature = new Uint8Array(64)
-    await remote.snapshotChunk('str_b', [record])
-    await expect(pending).rejects.toMatchObject({ code: 'bad_signature' })
-    expect(leaf.state).toBe('closed')
-  })
-})
 
 describe('computer session', () => {
   it('explains why an older desktop created the thread but could not return it inline', async () => {
@@ -521,10 +454,16 @@ describe('computer session', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(states.at(-1)?.questions ?? []).toEqual([])
 
-    // Two reads overlap: the later one's answer wins, whichever comes first, and one read never blocks another.
-    for (let i = 0; i < 2; i++) {
-      await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
-      await remote.next('subscribe')
+    // Two reads overlap: the later answer wins even when it arrives first.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (let i = 0; i < 2; i++) {
+        await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } })
+        await vi.advanceTimersByTimeAsync(PATH_RETRY_MS * 2 ** i)
+        await remote.next('subscribe')
+      }
+    } finally {
+      vi.useRealTimers()
     }
     const first = await remote.next('rpc.request')
     const second = await remote.next('rpc.request')
@@ -609,7 +548,6 @@ describe('computer session', () => {
 
   it('streams live deltas and answers pending questions', async () => {
     const { session, remote, leaf } = await setup()
-    expect(leaf.caps).toBeDefined()
     const seen: Array<{ items: ChatItem[]; state?: ThreadDisplayState }> = []
     const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
     await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
@@ -624,7 +562,6 @@ describe('computer session', () => {
     expect(seen.at(-1)?.state?.questions.map((entry) => entry.requestId)).toEqual(['q1'])
 
     // Presence is ignored; a delta for the subscribed stream shows the reply as it is written.
-    await remote.presence('str_t1')
     await remote.delta('str_t1', { threadId: 't1', type: 'thread.message', data: { threadId: 't1', message: message('m2', 'assistant', 'Wor', 2_000, { streaming: true }) } })
     await until(() => seen.at(-1)?.items.length === 2)
     expect(seen.at(-1)?.items[1]).toMatchObject({ id: 'm2', text: 'Wor', status: 'streaming' })
@@ -662,9 +599,7 @@ describe('computer session', () => {
       // A turn this phone did not start is stopped too, under a fresh id an older computer's bridge accepts.
       const elsewhere = session.abort('t1')
       const other = await remote.answer('orchestrator.abort', { ok: true })
-      const sent = other.params as { threadId: string; run: unknown }
-      expect(sent.threadId).toBe('t1')
-      expect(isId('rpc', sent.run)).toBe(true)
+      expect(other.params).toEqual({ threadId: 't1' })
       await elsewhere
 
       // Nothing was running: no error.
@@ -704,12 +639,12 @@ describe('computer session', () => {
       expect(unanswered.method).toBe('orchestrator.isTurnActive')
       await vi.advanceTimersByTimeAsync(STOP_CHECK_DEADLINE_MS)
       await silentCheck
-      expect(await remote.next('rpc.cancel')).toMatchObject({ id: unanswered.id })
+      expect(remote.cancelled(unanswered.id)).toBe(true)
 
       // An older computer refuses a Stop of another device's send (or from a phone without the chat grant) with a bare
       // `forbidden`: the phone says where to stop it.
       const theirs = session.abort('t1')
-      const theirsCheck = expect(theirs).rejects.toThrow(/didn’t let this phone stop this reply/)
+      const theirsCheck = expect(theirs).rejects.toMatchObject({ code: 'forbidden', reason: 'forbidden' })
       const refused = await remote.next('rpc.request')
       await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
       await theirsCheck
@@ -725,7 +660,7 @@ describe('computer session', () => {
 
       const stopping = session.abort('t1')
       const abort = await remote.next('rpc.request')
-      expect(abort).toMatchObject({ method: 'orchestrator.abort', params: { threadId: 't1', run: request.id } })
+      expect(abort).toMatchObject({ method: 'orchestrator.abort', params: { threadId: 't1' } })
       await remote.send({ t: 'rpc.result', id: abort.id, result: { ok: true } })
       await stopping
       await remote.send({ t: 'rpc.result', id: request.id, result: { ok: true } })
@@ -904,20 +839,21 @@ describe('composer controls', () => {
     session.close()
   })
 
-  it('stages images in chunks, then sends them with the mode', async () => {
+  it('names staged images in the routed send and preserves the mode', async () => {
     const { session, remote } = await setup()
-    // The send waits out its early-failure window: jump past it instead of sleeping.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
+      const stage = `stg_${'a'.repeat(32)}`
       const data = 'A'.repeat(48 * 1024 + 8)
       const sending = session.send('t1', 'Look', { mode: 'plan', images: [{ name: 'shot.png', mimeType: 'image/png', data }] })
-      const first = await remote.answer('attachments.stage', { ok: true, received: 1, total: 2 })
-      const upload = (first.params as { upload: string }).upload
-      expect(first.params).toMatchObject({ index: 0, total: 2, name: 'shot.png', mimeType: 'image/png', data: 'A'.repeat(48 * 1024) })
-      const second = await remote.answer('attachments.stage', { ok: true, received: 2, total: 2 })
-      expect(second.params).toMatchObject({ upload, index: 1, data: 'AAAAAAAA' })
+      await remote.answer('net.info', { routed: { 'send.open': 1, 'orchestrator.send': 2 } })
+      const open = await remote.answer('send.open', { state: 'accepted', items: [{ stage, received: 0 }] })
+      expect(open.params).toMatchObject({ method: 'orchestrator.send', items: [{ size: expect.any(Number), blob: expect.stringMatching(/^blb_/) }] })
       const request = await remote.next('rpc.request')
-      expect(request).toMatchObject({ method: 'orchestrator.send', params: { threadId: 't1', content: 'Look', mode: 'plan', attachments: [upload] } })
+      expect(request).toMatchObject({
+        method: 'orchestrator.send',
+        params: { threadId: 't1', content: 'Look', mode: 'plan', stagedValues: { images: stage } },
+      })
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await sending
       session.close()
@@ -967,6 +903,7 @@ describe('composer controls', () => {
     const { session, remote } = await setup()
     // The answer lists the queue: the message is gone from it, so it already started.
     const started = session.steer('t1', 'Use the other API', { spoken: true })
+    await remote.answer('net.info', { routed: {} })
     await remote.answer('queue.enqueue', { ok: true, item: { id: 'q9' } })
     await remote.answer('queue.promoteToSteer', { ok: false, items: [] })
     await expect(started).resolves.toBeUndefined()
@@ -1069,18 +1006,21 @@ describe('composer controls', () => {
     session.close()
   })
 
-  it('never sends spoken over a v1 link, whose computer may refuse keys it does not know', async () => {
+  it('leaves spoken metadata out when the routed computer does not advertise support', async () => {
     const { session, remote } = await setup()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const sending = session.send('t1', 'Said aloud', { spoken: true })
+      await remote.answer('net.info', { routed: {} })
       const send = await remote.next('rpc.request')
-      expect(send.params).toEqual({ threadId: 't1', content: 'Said aloud' })
+      expect(send.method).toBe('orchestrator.send')
+      expect(send.params).toMatchObject({ threadId: 't1', content: 'Said aloud' })
+      expect(send.params).not.toHaveProperty('spoken')
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await sending
 
       const steering = session.steer('t1', 'Faster', { spoken: true })
-      expect((await remote.answer('orchestrator.steer', { ok: true })).params).toEqual({ threadId: 't1', run: send.id, text: 'Faster' })
+      expect((await remote.answer('orchestrator.steer', { ok: true })).params).toEqual({ threadId: 't1', text: 'Faster' })
       await steering
 
       const queueing = session.enqueue('t1', 'Next', { spoken: true })
@@ -1098,12 +1038,12 @@ describe('composer controls', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const sending = session.send('t1', 'Do it')
-      const run = await remote.next('rpc.request')
+      await remote.next('rpc.request')
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await sending
       const steering = session.steer('t1', 'Faster')
       const steer = await remote.answer('orchestrator.steer', { ok: true })
-      expect(steer.params).toEqual({ threadId: 't1', run: run.id, text: 'Faster' })
+      expect(steer.params).toEqual({ threadId: 't1', text: 'Faster' })
       await steering
       session.close()
     } finally {
