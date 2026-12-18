@@ -5,7 +5,7 @@ import type { GroupInfo, JoinRequest, Request } from './contract'
 
 // Owners and admins approve or decline people waiting to join. Each decision
 // is one frozen command; the code lets both sides confirm the same request.
-export function JoinRequests({ group, request }: { group: GroupInfo; request: Request }) {
+export function JoinRequests({ profileId, group, request }: { profileId: string; group: GroupInfo; request: Request }) {
   const { groupId } = group
   const admin = group.role !== 'member'
   const [requests, setRequests] = useState<JoinRequest[]>()
@@ -25,7 +25,7 @@ export function JoinRequests({ group, request }: { group: GroupInfo; request: Re
   }, [request, groupId])
   useEffect(() => { if (admin) void load() }, [admin, load])
 
-  const command = useCommand('decide:' + groupId, request, result => {
+  const command = useCommand(`decide:${profileId}:${groupId}`, request, result => {
     const next = (result as { revision?: unknown })?.revision
     if (typeof next === 'string') setRevision(next)
     void load()

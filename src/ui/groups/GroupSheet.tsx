@@ -175,7 +175,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {channel && directory.session.chat && (
           <ChannelChat group={group} channel={channel} request={request} writable={directory.status === 'ready'} />
         )}
-        {!channel && !editing && directory.session.manage && <JoinRequests group={group} request={request} />}
+        {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
           <>
             <div className="mg-card">
@@ -194,7 +194,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           </>
         )}
         {!channel && !editing && directory.session.manage && (
-          <LeaveGroup group={group} request={request} gone={() => { close(); directory.refresh() }} />
+          <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
         )}
       </>
     )

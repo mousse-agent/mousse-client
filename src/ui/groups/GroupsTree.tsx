@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons
 import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { JoinGroupSheet } from './JoinGroupSheet'
+import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
@@ -219,6 +220,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
     <>
       {creator}
       {joiner}
+      {session.manage && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
       {message && <Notice>{message}</Notice>}
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
