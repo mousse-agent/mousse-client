@@ -37,7 +37,7 @@ mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-s
 # #109's account client (account computers with no pairing, the
 # `account-access` feature), #123/#125's Allow for account phones, #124, and
 # #126: an unlink Plus answers 401 or not_found counts as already unlinked.
-# The shared route selector (one ranked list and one loop) and wire minor 5
+# The shared route selector (one ranked list and one loop) and wire minor 6
 # only: mousse-agent/mousse-net branch route-select.
 # Move the phone and the desktop to a new engine together.
 mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "27998a03862cda2ad428f4c734b52cc7871b1729" }

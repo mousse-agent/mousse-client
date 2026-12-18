@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- The phone always uses the cheapest working connection: same Wi-Fi first, then Tailscale, your own internet address, a tunnel, and the relay last. It moves to a cheaper one as soon as it works.
+- The phone moves to the cheapest working route, from local Wi-Fi to relay.
 - Settings show each computer’s current connection and let you manage alternate routes for that computer. Routes from a pairing link other than same Wi-Fi are used only once you turn them on. Removed routes stay removed, even after pairing again.
 
 - iPhones with an enrolled profile can now open Groups.

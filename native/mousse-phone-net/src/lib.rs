@@ -535,7 +535,7 @@ impl PhoneNetEngine {
         let identity = MobileIdentity::new(signer, sandbox.clone())?;
         let plus = plus::PhonePlus::new(identity.clone(), std::path::Path::new(&sandbox));
         let pairing = MobilePairing::new(identity.clone())?;
-        let quic = Arc::new(quic::DirectQuic::default());
+        let quic = Arc::<quic::DirectQuic>::default();
         // Which computer may punch is the route selector's: automatic for a Plus
         // computer, otherwise only a QUIC route the person added.
         quic.start();
