@@ -14,7 +14,6 @@ import uniffi.mousse_phone_net.PhoneSpacesProfile
 import uniffi.mousse_phone_net.PlatformSpacesSigner
 import uniffi.mousse_phone_net.SpacesEnrollment
 import uniffi.mousse_phone_net.SpacesException
-import uniffi.mousse_phone_net.SpacesOperation
 import uniffi.mousse_phone_net.SpacesProfileConfig
 import uniffi.mousse_phone_net.SpacesPurpose
 
@@ -53,7 +52,7 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
     }
 
     override fun request(operation: String, inputJson: String): String = try {
-        profile.request(SpacesOperation.valueOf(OPERATION_NAMES.getValue(operation)), inputJson)
+        profile.request(operation, inputJson)
     } catch (failure: SpacesException.Failed) {
         throw MousseGroupsFailure(failure.code)
     }
@@ -64,7 +63,6 @@ internal class MousseGroupsUniffiBackend(context: Context, json: String) : Mouss
     }
 
     private companion object {
-        val OPERATION_NAMES = mapOf("List" to "LIST", "Info" to "INFO", "ChannelInfo" to "CHANNEL_INFO", "JoinPreview" to "JOIN_PREVIEW", "Join" to "JOIN", "JoinStatus" to "JOIN_STATUS", "PendingList" to "PENDING_LIST", "PendingDecide" to "PENDING_DECIDE", "Leave" to "LEAVE", "Delete" to "DELETE", "CommandStatus" to "COMMAND_STATUS", "Open" to "OPEN", "Send" to "SEND")
         fun b64(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
         fun hex(text: String): ByteArray = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }

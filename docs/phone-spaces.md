@@ -1,9 +1,23 @@
 # Embedded Spaces on the phone
 
-`PhoneSpacesProfile` is a UniFFI object for an already enrolled device. It runs
-the public client in the phone process, independently of computer pairing,
-the byte pipe and account sign-in. The app still needs platform provisioning,
-keystore callbacks and a Capacitor adapter before it can advertise this capability.
+The phone uses its own native Spaces client. A linked phone opens the hosted
+profile for its Plus origin and endpoint. An unlinked phone can open its
+enrolled private server. Neither uses a paired computer.
+
+## Hosted Groups
+
+Call `hostedSession()` on the phone engine for the profile, session and any
+unfinished creation. Pass that session ID to `hostedRequest`. The engine
+checks the current link before dispatch and before returning the result.
+It posts authenticated CBOR to Plus. The embedded profile stores device keys
+in its private database and validates signed passes before opening WSS.
+
+- `groups.usage` returns the used and allowed hosted Group counts.
+- `groups.create` takes one immutable operation ID, name, display name and
+  hosted target. Reuse the submission to check or resume it after a restart.
+- `groups.cancel` takes that submission. If initialization won the race,
+  the result is a created Group. Only its owner can delete it.
+- Owners use `groups.delete` and members use `groups.leave`.
 
 ## Prepare the sources
 
@@ -26,7 +40,7 @@ incomplete, modified or at an old pin, move it aside and rerun preparation.
 Keep build output outside both checkouts. When updating pins, review both
 workspaces, regenerate the phone lockfile and check the locked build.
 
-## Native callers
+## Private server enrollment
 
 Construct one profile per active enrollment set from trusted platform state.
 Keep these inputs outside the WebView.
@@ -34,7 +48,7 @@ Keep these inputs outside the WebView.
 - Use an existing absolute private directory dedicated to this profile and
   excluded from backup. On Unix, give it mode `0700`. The client holds an
   exclusive SQLite database for read positions and pending sends.
-- Supply a stable 16-byte profile ID and one to sixteen unique enrollments.
+- Supply a stable 16-byte profile ID and zero to sixteen unique enrollments.
   Each has a 16-byte Group ID and its enrolled device public key.
 - The pinned client accepts a numeric loopback socket address with a nonzero
   port. Supply a DER trust anchor, the 32-byte SHA-256 digest of the server
@@ -50,25 +64,14 @@ Keep these inputs outside the WebView.
 ## Requests
 
 On a serial native worker outside a Tokio runtime, call
-`request(operation, inputJson)` with one JSON object. The result is the
+`request(method, inputJson)` with one JSON object. The result is the
 client's JSON text. Pass it through without converting decimal counters to
 floating-point numbers. Use the profile-scoped `groupId` from the list.
 
-| UniFFI operation | Client method | Input fields |
-| --- | --- | --- |
-| `List` | `groups.list` | Optional `cursor` from the previous page's `next` |
-| `Info` | `groups.info` | `groupId` |
-| `ChannelInfo` | `groups.channels.info` | `groupId`, `channelId` |
-| `Open` | `groups.open` | `groupId`, `channelId`, optional decimal string `after` |
-| `Send` | `groups.send` | `groupId`, `channelId`, `clientMessageId`, `text`, empty `mentions` array |
-| `JoinPreview` | `groups.join.preview` | `locator` |
-| `Join` | `groups.join` | `operationId`, `locator`, `displayName` |
-| `JoinStatus` | `groups.join.status` | `operationId` |
-| `PendingList` | `groups.pending.list` | `groupId` |
-| `PendingDecide` | `groups.pending.decide` | `groupId`, `opId`, `expectedRevision`, `requestId`, `approve` |
-| `Leave` | `groups.leave` | `groupId`, `opId`, `expectedRevision` |
-| `Delete` | `groups.delete` | `groupId`, `opId`, `expectedRevision` |
-| `CommandStatus` | `groups.commands.status` | `groupId`, `opId` |
+Use the method names from the client directly. For private creation,
+`groups.protect` converts the setup text to a one-use handle.
+`groups.connect` reviews the server locally. Confirm the verified server with
+`groups.confirm` and pass its server handle to `groups.create`.
 
 Omit absent fields. The client limits each input and output to less than
 256 KiB and applies a 30-second request timeout. Keep the signing callback

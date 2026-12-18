@@ -35,7 +35,12 @@ export type {
   PlusStatus,
 } from './contract'
 
-const MousseNet = registerPlugin<MousseNetPluginInterface>('MousseNet')
+type PhoneEngine = MousseNetPluginInterface & {
+  hostedSession(): Promise<{ profileId: string; sessionId: string; pending: import('../../ui/groups/creation').GroupCreateRequest | null }>
+  hostedRequest<T>(args: { sessionId: string; method: string; inputJson: string }): Promise<T>
+}
+
+const MousseNet = registerPlugin<PhoneEngine>('MousseNet')
 
 /** Whether this build has the native engine plugin (native platforms only). */
 export function isMousseNetAvailable(): boolean {
@@ -43,6 +48,6 @@ export function isMousseNetAvailable(): boolean {
 }
 
 /** The native engine plugin, or undefined where there is none (the web). */
-export function nativeMousseNet(): MousseNetPluginInterface | undefined {
+export function nativeMousseNet(): PhoneEngine | undefined {
   return isMousseNetAvailable() ? MousseNet : undefined
 }

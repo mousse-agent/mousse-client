@@ -223,7 +223,9 @@ pub(crate) fn event_of(event: &Json) -> Option<PlusEvent> {
         },
         reachable: event["reachable"].as_bool(),
         since: event["since"].as_u64(),
-        already_unlinked: event["already_unlinked"].as_bool().filter(|_| kind == "link"),
+        already_unlinked: event["already_unlinked"]
+            .as_bool()
+            .filter(|_| kind == "link"),
     })
 }
 
@@ -305,7 +307,10 @@ fn forget_link_in(dir: &Path) -> Result<(), PlusFailure> {
         map.remove("linked_account");
         map.insert("fetched_at".into(), Json::from(0));
         map.insert("lease_requests".into(), Json::Object(Default::default()));
-        map.insert("admission_requests".into(), Json::Object(Default::default()));
+        map.insert(
+            "admission_requests".into(),
+            Json::Object(Default::default()),
+        );
     }
     let bytes = serde_json::to_vec(&file).map_err(|e| failed(e.to_string()))?;
     write_atomic_checked(&path, &bytes).map_err(|f| failed(f.error.to_string()))?;
@@ -881,5 +886,18 @@ mod tests {
         assert!(keys.has_set_aside());
         assert!(matches!(keys.load(), KeyLoad::None));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+impl PhonePlus {
+    pub(crate) fn group_link(&self) -> Option<(Arc<Plus>, [u8; 16], PathBuf)> {
+        let (plus, _) = self.current().ok()?;
+        let endpoint = plus.endpoint_id()?;
+        let url = PlusStatus::of(&plus.status()).url?;
+        let root = self
+            .dir
+            .join(url_folder(&url))
+            .join(format!("groups-{}", hex(&endpoint)));
+        Some((plus, endpoint, root))
     }
 }

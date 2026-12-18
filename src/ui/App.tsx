@@ -1,11 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
 import { NO_ENGINE_MESSAGE } from '../connection/noEngine'
 import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useConnection } from './hooks/connection'
 import { PlusProvider, usePlus } from './hooks/plus'
 import type { PlusApi } from '../plus/plusApi'
-import { plusUrl } from '../plus/plusAddress'
 import { AppearanceProvider } from './hooks/useAppearance'
 import { useVisualViewport } from './hooks/useVisualViewport'
 import { RouterProvider, useRouter, type Route } from './state/router'
@@ -14,7 +13,7 @@ import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
 import { useOverscrollStretch } from './lib/overscroll'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
 import { GroupsScreen } from './groups/GroupsScreen'
-import { GroupHandoffContext, useGroupsEntry, type GroupHandoff } from './groups/useGroups'
+import { useGroupsEntry } from './groups/useGroups'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
@@ -164,15 +163,6 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const admitted = entered || connection.hasPairedComputers() || (linked && !signingIn)
   const checking = !!plusApi && plus.status === undefined
   const { entry, directory } = useGroupsEntry(!admitted && !checking)
-  // Groups can finish browser confirmation before Plus publishes its first
-  // linked status. Carry that submission once, on the same service only.
-  // Until the first plusOpen, sign-in uses the configured address.
-  const service = plus.status?.url ?? plusUrl()
-  const linking = useMemo<GroupHandoff>(() => ({}), [plusApi, service])
-  const handoff = useMemo<GroupHandoff>(() => linked ? { ...linking } : linking, [linking, linked, plus.status?.linkedAccount])
-  useLayoutEffect(() => {
-    if (linked || admitted || signingIn || pairing) linking.submission = undefined
-  }, [linking, linked, admitted, signingIn, pairing])
   const groupsButton = useRef<HTMLButtonElement>(null)
   const restoreFocus = useRef(false)
   useLayoutEffect(() => {
@@ -193,11 +183,11 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   if (entry && directory) {
     const back = () => {
       restoreFocus.current = true
-      entry.close(handoff)
+      entry.close()
     }
     return <RouterProvider><GroupsScreen directory={directory} onBack={back} /></RouterProvider>
   }
-  if (admitted) return <GroupHandoffContext.Provider value={linked ? handoff : undefined}>{app}</GroupHandoffContext.Provider>
+  if (admitted) return app
   if (checking) return <main className="m-screen" aria-busy="true" />
   const groupsEntry = entry && !pairing && !signingIn && (
     <div className="m-plus__text">

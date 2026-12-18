@@ -1,44 +1,27 @@
 import { expect, it, vi } from 'vitest'
 import { nativeGroups } from '../src/ui/groups/native'
 
-const plugin = vi.hoisted(() => ({
-  session: vi.fn(), request: vi.fn(), protectInput: vi.fn(),
-}))
-
+const plugin = vi.hoisted(() => ({ session: vi.fn(), request: vi.fn(), hostedSession: vi.fn(), hostedRequest: vi.fn() }))
 vi.mock('@capacitor/core', () => ({
-  Capacitor: { isNativePlatform: () => true, isPluginAvailable: (key: string) => key === 'MousseGroups' },
+  Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true },
   registerPlugin: () => plugin,
 }))
 
-const base = { channelsV1: true, profileId: 'profile', sessionId: 'phone', writable: true }
-const creationV1 = { displayName: 'Mina' }
-
-it('requires both phone capabilities and leaves existing channel support alone', async () => {
-  const source = nativeGroups()!
-  plugin.session.mockResolvedValueOnce({ ...base, creationV1, channelsV1: false })
-  expect(await source.session()).toBeUndefined()
-  for (const capability of [undefined, true, {}, { ...creationV1, agents: [null] }]) {
-    plugin.session.mockResolvedValueOnce({ ...base, creationV1: capability })
-    const session = await source.session()
-    expect(session?.sessionId).toBe('phone')
-    expect(session?.creation).toBeUndefined()
-  }
+it('recovers the native submission and scopes cancellation to that login', async () => {
+  const pending = { opId: 'op', name: 'Team', displayName: 'Mina', target: 'hosted' }
+  plugin.hostedSession.mockResolvedValueOnce({ profileId: 'profile', sessionId: 'login', pending })
+  const creation = (await nativeGroups(true)!.session())!.creation!
+  expect(creation.pending?.request).toEqual(pending)
+  if (creation.port.kind !== 'hosted') throw new Error()
+  await creation.port['groups.cancel'](creation.pending!.request)
+  expect(plugin.hostedRequest).toHaveBeenCalledWith({ sessionId: 'login', method: 'groups.cancel', inputJson: JSON.stringify(pending) })
 })
 
-it('consumes a protected input once and cancels delayed protection before dispatch', async () => {
-  plugin.session.mockResolvedValueOnce({ ...base, creationV1 })
-  const { port, clearInput } = (await nativeGroups()!.session())!.creation!
-  plugin.protectInput.mockResolvedValue({ codeHandle: 'native' })
-  const link = { intent: 'create' as const, locator: 'server_link' as const, codeHandle: port.protectInput('sample') }
-  await port['groups.connect'](link)
-  expect(plugin.request).toHaveBeenCalledExactlyOnceWith({
-    sessionId: 'phone', method: 'groups.connect', input: { ...link, codeHandle: 'native' },
-  })
-  await expect(port['groups.connect'](link)).rejects.toThrow()
-  const confirmation = port['groups.confirm']({
-    decision: 'sign_in', operationId: 'draft', codeHandle: port.protectInput('discard'),
-  })
-  clearInput!()
-  await expect(confirmation).rejects.toThrow()
-  expect(plugin.request).toHaveBeenCalledOnce()
+it('keeps setup codes out of connection requests', async () => {
+  plugin.session.mockResolvedValueOnce({profileId:'p',sessionId:'local',channelsV1:true})
+  const port = (await nativeGroups()!.session())!.creation!.port
+  if (port.kind !== 'private') throw new Error()
+  plugin.request.mockResolvedValueOnce({codeHandle:'ticket'})
+  await port.review('setup link')
+  expect(plugin.request).toHaveBeenLastCalledWith({sessionId:'local',method:'groups.connect',input:{intent:'create', locator:'server_link',codeHandle:'ticket'}})
 })
