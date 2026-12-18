@@ -23,6 +23,7 @@
 # mousse-net: reflection (Class.forName), JNI and Capacitor plugin lookups.
 -keep class com.ryspa.mousse.client.MousseNetUniffiBackend { *; }
 -keep class com.ryspa.mousse.client.MousseNetTls { *; }
+-keep class com.ryspa.mousse.client.MousseGroupsUniffiBackend { *; }
 -keep class com.ryspa.mousse.client.MousseNetPlugin { *; }
 -keep class com.ryspa.mousse.client.MousseLanPlugin { *; }
 -keep class com.ryspa.mousse.client.MousseSpeechPlugin { *; }
