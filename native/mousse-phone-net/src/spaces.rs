@@ -30,6 +30,7 @@ pub struct SpacesProfileConfig {
 pub enum SpacesPurpose {
     Open,
     Message,
+    Command,
 }
 
 /// Resolve the enrolled key for this Group and verify its public key before
@@ -65,6 +66,7 @@ impl SpaceSigner for Device {
         let purpose = match record.purpose() {
             Purpose::Open => SpacesPurpose::Open,
             Purpose::Message => SpacesPurpose::Message,
+            Purpose::Command => SpacesPurpose::Command,
         };
         let der = self
             .platform
@@ -151,12 +153,15 @@ impl PhoneSpacesProfile {
         if !(1..=16).contains(&config.enrollments.len()) {
             return Err(invalid());
         }
-        let endpoint = Endpoint {
-            address: config.address.parse().map_err(|_| invalid())?,
-            ca: config.ca_der,
-            spki: config.spki_sha256.try_into().map_err(|_| invalid())?,
-            server: PublicKey::from_sec1(&config.server_public_key_sec1).map_err(|_| invalid())?,
-        };
+        let endpoint = Endpoint::pinned(
+            config
+                .address
+                .parse::<std::net::SocketAddr>()
+                .map_err(|_| invalid())?,
+            config.ca_der,
+            config.spki_sha256.try_into().map_err(|_| invalid())?,
+            PublicKey::from_sec1(&config.server_public_key_sec1).map_err(|_| invalid())?,
+        );
         let platform: Arc<dyn PlatformSpacesSigner> = Arc::from(signer);
         let mut bindings = Vec::with_capacity(config.enrollments.len());
         for entry in config.enrollments {

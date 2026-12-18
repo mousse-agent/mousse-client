@@ -40,7 +40,7 @@ Keep these inputs outside the WebView.
   port. Supply a DER trust anchor, the 32-byte SHA-256 digest of the server
   certificate's SPKI and the server signing public key. Both server and
   device signing keys use 65-byte uncompressed P-256 SEC1 public points.
-  This version cannot connect directly to a remote address.
+  A pinned remote address is accepted as well as a loopback one.
 - Bind `PlatformSpacesSigner` to the profile's protected keys. Match the
   Group and expected device public key before signing. Sign the canonical
   `Open` or `Message` record once with ECDSA P-256 and SHA-256, returning

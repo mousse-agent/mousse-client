@@ -202,7 +202,7 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
     );
     let key = Key::new();
     let mut config = root.config(&key);
-    config.address = "192.0.2.1:443".into();
+    config.address = "not an address".into();
     assert!(PhoneSpacesProfile::new(config, Box::new(key)).is_err());
     assert!(!root.0.join("client.sqlite").exists());
     let profile = root.open().unwrap();
