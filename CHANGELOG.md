@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- iPhones with an enrolled profile can now open Groups.
+
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
 - Applets start by themselves just before you scroll to them, with no Run button to tap.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.

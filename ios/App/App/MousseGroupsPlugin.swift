@@ -14,13 +14,19 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     /// PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
     private let worker = DispatchQueue(label: "com.ryspa.mousse.groups")
     private var backend: MousseGroupsBackend?
+    private var channelsV1: Bool { backend != nil }
     private var profileId = ""
     private var sessionId = ""
 
     private static let operations = ["groups.list": "List", "groups.info": "Info", "groups.channels.info": "ChannelInfo"]
 
     override public func load() {
-        worker.async { self.open() }
+        worker.async {
+            self.open()
+            #if DEBUG && targetEnvironment(simulator)
+            NSLog("MousseGroups channelsV1=%@", self.channelsV1 ? "true" : "false")
+            #endif
+        }
     }
 
     deinit {
@@ -45,7 +51,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve([
                 "sessionId": self.sessionId,
                 "profileId": self.profileId,
-                "channelsV1": self.backend != nil,
+                "channelsV1": self.channelsV1,
                 // Changes to Groups come in later slices; this one reads them.
                 "writable": false,
             ])

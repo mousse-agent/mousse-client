@@ -33,7 +33,7 @@ Every WebSocket binary message begins with `[u8 version = 1][u8 op]`:
 - `mousse-net-core`, `mousse-net-io` and `mousse-plus-client` are pinned to mousse-net main at `77921e7` (wire protocol `1.4`: Pair with IP and direct QUIC; account trust; one Plus wire; sign-in through the browser; no OS keystore on Android; the CRL host check; capped app-link codes, with what became of each, `Plus::close` and `pending_return_link`). The phone and the desktop move to a new engine together.
 - Pair with IP needs desktop `v0.2.0` or newer; older desktops answer it with `UNSUPPORTED_VERSION`.
 - Direct QUIC is built in (cargo feature `quic`, on by default) and always on when built in; it is not a user setting. Building with `--no-default-features` leaves it out, and that is the kill switch: the phone then makes no UDP socket and its relay dials offer relay version 1 only. A punched path shows as `path: direct` in `CONN_STATE` and `directKind: 'quic'` in `connectionInfo`.
-- Android ships the engine. The iOS Xcode project does not link `MoussePhoneNet.xcframework` yet, so iOS builds answer every call with "unavailable" and can't reach a computer yet (the start screen says so).
+- Android and iOS link the engine. On macOS, run `bash scripts/build-rust-ios.sh` before building App to generate the XCFramework and Swift bindings.
 - Minimum platforms: Android `minSdk 24` (`arm64-v8a`, `x86_64`), iOS `15.0`.
 
 ## Mousse Plus
