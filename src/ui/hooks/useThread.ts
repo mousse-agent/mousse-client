@@ -111,6 +111,8 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   const baseline = useRef<number | null>(null)
   const alive = useRef(true)
   /** The thread shown now; work started for an earlier thread checks it before touching state. */
+  /** The computer and thread shown: a change starts empty, a new session for the same ones does not. */
+  const scope = useRef<string>()
   const shownThread = useRef(threadId)
   shownThread.current = threadId
   /** Questions the computer is waiting on now. */
@@ -143,22 +145,38 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   }, [session, threadId])
 
   // A layout effect: a thread the session holds in memory draws on the first frame, with no spinner.
+  // Another thread or computer starts empty. A new session for the same thread (a reconnect) keeps what shows.
   useLayoutEffect(() => {
     alive.current = true
     markThreadOpen(threadId, 'route')
+    const key = `${session?.nodeId ?? ''}\n${threadId}`
+    if (scope.current !== key) {
+      scope.current = key
+      setLoading(true)
+      setError(undefined)
+      setOpenError(undefined)
+      setItems([])
+      held.current = { items: [], display: NO_DISPLAY }
+      waiting.current = []
+      setDisplay(NO_DISPLAY)
+    }
+    return () => { alive.current = false }
+  }, [session?.nodeId, threadId])
+
+  useLayoutEffect(() => {
     if (!session) return
     markThreadOpen(threadId, 'session')
     let cancelled = false
-    setLoading(true)
-    setError(undefined)
+    if (!held.current.items.length) setLoading(true)
     setOpenError(undefined)
-    setItems([])
-    held.current = { items: [], display: NO_DISPLAY }
-    waiting.current = []
-    setDisplay(NO_DISPLAY)
     // The release comes at once: leaving while the thread opens, or while it catches up, stops that too.
     const opening = session.openThread(threadId, (next, state) => {
       if (cancelled) return
+      // Catching up after a reconnect with nothing new yet: the transcript on screen stays, marked catching up.
+      if (!next.length && state?.catchingUp && held.current.items.length) {
+        setDisplay({ ...held.current.display, catchingUp: true, ...(state.retry ? { retry: state.retry } : {}) })
+        return
+      }
       if (next.length) requestAnimationFrame(() => markThreadOpen(threadId, 'paint'))
       setItems(next)
       held.current = { items: next, display: state ?? held.current.display }
@@ -178,7 +196,6 @@ export function useThread(session: ComputerSession | undefined, threadId: string
     askActive(0)
     return () => {
       cancelled = true
-      alive.current = false
       clearTimeout(recheck.current)
       opening.release()
     }
