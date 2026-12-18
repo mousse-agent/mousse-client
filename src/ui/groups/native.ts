@@ -5,7 +5,7 @@ import type { CreationMethod, CreationOptions, CreationSession, GroupCreationAda
 // This is a phone-local capability. Never send these requests through a paired computer.
 // Native rejects a stale sessionId before dispatch, including if the same profile signs in again.
 interface PhoneGroups {
-  session(): Promise<Availability & { profileId: string; channelsV1: boolean; creationV1?: CreationOptions & { displayName: string } }>
+  session(): Promise<Availability & { profileId: string; channelsV1: boolean; chatV1?: boolean; creationV1?: CreationOptions & { displayName: string } }>
   protectInput(args: { sessionId: string; value: string }): Promise<{ codeHandle: string }>
   request<M extends CreationMethod>(args: {
     sessionId: string; method: M; input: Parameters<GroupCreationAdapter[M]>[0]
@@ -72,7 +72,7 @@ export function nativeGroups(): GroupsSource | undefined {
   }
   source = {
     async session() {
-      const { profileId, sessionId, channelsV1, writable, creationV1 } = await plugin.session()
+      const { profileId, sessionId, channelsV1, chatV1, writable, creationV1 } = await plugin.session()
       if (channelsV1 !== true || !profileId || !sessionId) return
       const validChoices = (rows?: { id: string; name: string }[]) => rows === undefined || (Array.isArray(rows)
         && rows.every(row => typeof row?.id === 'string' && row.id && typeof row.name === 'string' && row.name.trim())
@@ -84,7 +84,7 @@ export function nativeGroups(): GroupsSource | undefined {
         projects: creationV1.projects,
         agents: creationV1.agents,
       } : undefined
-      return { profileId, sessionId, creation, writable: writable === true, request: (method, input) => request(sessionId, method, input) }
+      return { profileId, sessionId, creation, chat: chatV1 === true, writable: writable === true, request: (method, input) => request(sessionId, method, input) }
     },
     async listen(change, reset, availability) {
       const listeners: PluginListenerHandle[] = []
