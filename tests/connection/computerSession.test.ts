@@ -216,6 +216,60 @@ describe('computer session', () => {
     session.close()
   })
 
+  it.each([
+    // The desktop's pages: each ends just before its cursor, 40 messages at most.
+    ['exclusive pages, as the desktop sends them', [[45, 85], [5, 45], [0, 5]]],
+    // A computer that repeats the cursor's message: the repeat is dropped.
+    ['a page that overlaps the snapshot by one', [[45, 86], [5, 45], [0, 5]]],
+  ] as const)('pages back cleanly from a 40-message, 256 KiB snapshot of a longer thread: %s', async (_, ranges) => {
+    const { session, remote } = await setup()
+    const seen: Array<{ items: ChatItem[]; state?: ThreadDisplayState }> = []
+    const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    // 125 messages; the computer sends the newest 40 (about 256 KiB) and an `earlier` cursor for the other 85.
+    const all = Array.from({ length: 125 }, (_, n) => message(`m${n}`, 'assistant', `reply ${n} ${'x'.repeat(6_400)}`, 1_000 + n))
+    const snapshot = { messages: all.slice(85), earlier: { before: 'm85', count: 85 }, activeTurn: { active: false, running: false } }
+    // The desktop's cap: at most 40 messages and 256 KiB of them; one more would not fit.
+    const bytes = (rows: unknown[]) => new TextEncoder().encode(JSON.stringify(rows)).length
+    expect(bytes(snapshot.messages)).toBeLessThanOrEqual(256 * 1024)
+    expect(bytes(all.slice(84))).toBeGreaterThan(256 * 1024)
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', snapshot).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+    const shown = () => seen.at(-1)!.items.map((item) => item.id)
+    expect(shown()).toEqual(['local-earlier', ...all.slice(85).map((entry) => entry.id)])
+    expect(seen.at(-1)!.state?.earlier).toEqual({ count: 85, loadable: true })
+
+    // Two pages of 40, then the last 5.
+    const pages = ranges.map(([from, to], index) => ({
+      before: `m${[85, 45, 5][index]}`,
+      body: { messages: all.slice(from, to), ...(from ? { earlier: { before: `m${from}`, count: from } } : {}) },
+    }))
+    for (const page of pages) {
+      const loading = session.loadEarlier('t1')
+      // A second scroll while a page is in flight shares the read.
+      expect(session.loadEarlier('t1')).toBeInstanceOf(Promise)
+      // A page this big is a paged reply, checked against its hash.
+      const whole = new TextEncoder().encode(JSON.stringify(page.body))
+      const parts = Math.ceil(whole.length / 48_000)
+      const hex = [...sha256(whole)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+      const id = `reply-${page.before}`
+      expect((await remote.answer('thread.messages', { paged: { id, bytes: whole.length, pages: parts, sha256: hex } })).params).toEqual({ threadId: 't1', before: page.before })
+      for (let index = 0; index < parts; index++) {
+        const part = whole.subarray(index * 48_000, (index + 1) * 48_000)
+        await remote.answer('reply.page', { index, data: Buffer.from(part).toString('base64') })
+      }
+      await loading
+    }
+    expect(shown()).toEqual(all.map((entry) => entry.id))
+    expect(new Set(shown()).size).toBe(all.length)
+    expect(seen.at(-1)!.state?.earlier).toBeUndefined()
+    // Nothing older is left: another scroll asks for nothing.
+    await session.loadEarlier('t1')
+    session.close()
+  })
+
   it('says where the older messages are when the computer cannot send them, and drops a page that does not match its hash', async () => {
     const { session, remote } = await setup()
     const seen: ChatItem[][] = []
