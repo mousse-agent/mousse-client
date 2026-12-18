@@ -185,7 +185,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   // Keep the sheet mounted while a post-create read replaces the directory.
   const joiner = session.manage && !target && (
     <>
-      <button className="mg-link" disabled={!directory.canWrite()} onClick={() => setJoining(true)}>
+      <button className="mg-link" disabled={directory.status !== 'ready'} onClick={() => setJoining(true)}>
         <Plus size={16} />Join a Group
       </button>
       {joining && (

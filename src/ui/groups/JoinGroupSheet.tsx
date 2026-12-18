@@ -33,6 +33,9 @@ function remember(profileId: string, attempt?: Saved) {
   } catch { /* In-memory only. */ }
 }
 
+/** Drop the in-memory link as an app restart does, between tests. */
+export function forgetJoinsInMemoryOnly() { attempts.clear() }
+
 /** Forget unfinished joins, between tests. */
 export function forgetJoins() {
   for (const id of attempts.keys()) remember(id)
@@ -54,7 +57,7 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
   const [name, setName] = useState(attempt?.displayName ?? '')
   const [preview, setPreview] = useState<Reply<'groups.join.preview'>>()
   const [state, setState] = useState<JoinState>()
-  const [uncertain, setUncertain] = useState(false)
+  const [uncertain, setUncertain] = useState(() => !!attempt)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const live = useRef(true)
@@ -65,7 +68,8 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
     setAttempt(next)
   }
 
-  async function run<T>(work: () => Promise<T>, done: (value: T) => void) {
+  // `ambiguous`: the call may have reached the Group, so only a status check may follow.
+  async function run<T>(work: () => Promise<T>, done: (value: T) => void, ambiguous: boolean) {
     setBusy(true)
     setError('')
     try {
@@ -74,8 +78,25 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
     } catch (reason) {
       if (!live.current) return
       const code = (reason as { code?: string })?.code ?? ''
-      if (attempt || code === 'uncertain' || code === 'timeout' || code === 'unavailable') setUncertain(true)
-      setError(failures[code] ?? 'Could not reach the Group. Check its status before trying again.')
+      if (ambiguous && code === 'id_conflict' && attempt) {
+        // Another link under this operation ID: nothing was sent. Ask for the original link.
+        track({ operationId: attempt.operationId, displayName: attempt.displayName })
+        setLink('')
+        setUncertain(false)
+        setError('This is not the link you used before. Paste the original invite link.')
+        return
+      }
+      if (ambiguous && code === 'unknown_operation') {
+        // Nothing was journaled: the same operation ID may ask again.
+        setState(undefined)
+        setUncertain(false)
+        return
+      }
+      if (ambiguous) {
+        setState(undefined)
+        setUncertain(true)
+      }
+      setError(failures[code] ?? (ambiguous ? 'Could not reach the Group. Check its status before trying again.' : 'Could not read this invite.'))
     } finally {
       if (live.current) setBusy(false)
     }
@@ -93,8 +114,8 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
     }
   }
 
-  const status = (operation = attempt) => operation && run(() => request('groups.join.status', { operationId: operation.operationId }), settle)
-  const send = (input: Attempt) => run(() => request('groups.join', input), settle)
+  const status = (operation = attempt) => operation && run(() => request('groups.join.status', { operationId: operation.operationId }), settle, true)
+  const send = (input: Attempt) => run(() => request('groups.join', input), settle, true)
 
   // A saved join reports where it stands before anything else is offered.
   const checked = useRef(false)
@@ -113,8 +134,11 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
 
   // Apply again repeats the journaled join exactly. Only `retry` allows it.
   function applyAgain() {
-    if (!attempt?.locator || !attempt.displayName || state?.state !== 'retry') return
-    void send({ operationId: attempt.operationId, locator: attempt.locator, displayName: attempt.displayName })
+    const locator = attempt?.locator ?? link.trim()
+    if (!attempt || !locator || !attempt.displayName || state?.state !== 'retry' || uncertain) return
+    const input = { operationId: attempt.operationId, locator, displayName: attempt.displayName }
+    track(input)
+    void send(input)
   }
 
   let body
@@ -126,30 +150,27 @@ export function JoinGroupSheet({ profileId, request, close, joined }: {
         <Button disabled={busy} onClick={() => void status()}>Check status</Button>
       </>
     )
+  } else if (uncertain) {
+    body = <Button disabled={busy} onClick={() => void status()}>Check status</Button>
   } else if (state?.state === 'retry') {
     body = (
       <>
         <p>The Group has no record of this request.</p>
         {!attempt?.locator && (
           <Field label="Invite link">
-            <input className="m-input" aria-label="Invite link" value={link} onChange={e => {
-              setLink(e.target.value)
-              if (attempt) track({ ...attempt, locator: e.target.value.trim() || undefined })
-            }} />
+            <input className="m-input" aria-label="Invite link" value={link} onChange={e => setLink(e.target.value)} />
           </Field>
         )}
-        <Button disabled={busy || !attempt?.locator} onClick={applyAgain}>Apply again</Button>
+        <Button disabled={busy || !(attempt?.locator ?? link.trim())} onClick={applyAgain}>Apply again</Button>
       </>
     )
-  } else if (uncertain || (attempt && !state)) {
-    body = <Button disabled={busy} onClick={() => void status()}>Check status</Button>
   } else if (!preview) {
     body = (
       <>
         <Field label="Invite link">
           <input className="m-input" aria-label="Invite link" value={link} onChange={e => setLink(e.target.value)} />
         </Field>
-        <Button disabled={busy || !link.trim()} onClick={() => void run(() => request('groups.join.preview', { locator: link.trim() }), setPreview)}>Continue</Button>
+        <Button disabled={busy || !link.trim()} onClick={() => void run(() => request('groups.join.preview', { locator: link.trim() }), setPreview, false)}>Continue</Button>
       </>
     )
   } else {

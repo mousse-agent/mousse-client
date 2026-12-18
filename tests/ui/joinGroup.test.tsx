@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { JoinGroupSheet, forgetJoins } from '../../src/ui/groups/JoinGroupSheet'
+import { JoinGroupSheet, forgetJoins, forgetJoinsInMemoryOnly } from '../../src/ui/groups/JoinGroupSheet'
 import type { Request } from '../../src/ui/groups/contract'
 
 afterEach(() => { cleanup(); forgetJoins() })
@@ -57,4 +57,68 @@ it('keeps the operation across a remount and opens the Group once joined', async
   const joined = open(request)
   await waitFor(() => expect(request).toHaveBeenLastCalledWith('groups.join.status', { operationId: input.operationId }))
   await waitFor(() => expect(joined).toHaveBeenCalledWith('g1', 'c1'))
+})
+
+it('only offers Check status after Apply again times out', async () => {
+  const request = vi.fn().mockResolvedValueOnce(preview).mockRejectedValueOnce({ code: 'timeout' })
+  open(request)
+  const input = await apply(request)
+  request.mockResolvedValueOnce({ operationId: input.operationId, state: 'retry' }).mockRejectedValueOnce({ code: 'timeout' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Check status' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Apply again' }))
+  expect(await screen.findByRole('button', { name: 'Check status' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Apply again' })).toBeNull()
+})
+
+it('keeps the invite form after a preview failure and reuses the ID when nothing was journaled', async () => {
+  const request = vi.fn().mockRejectedValueOnce({ code: 'timeout' })
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Invite link' }), { target: { value: 'mousse://join/abc' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  expect(await screen.findByRole('button', { name: 'Continue' })).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Check status' })).toBeNull()
+  cleanup()
+  request.mockReset()
+  request.mockResolvedValueOnce(preview).mockRejectedValueOnce({ code: 'timeout' })
+  open(request)
+  const input = await apply(request)
+  request.mockRejectedValueOnce({ code: 'unknown_operation' })
+  fireEvent.click(await screen.findByRole('button', { name: 'Check status' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Ask to join' }))
+  await waitFor(() => expect(request).toHaveBeenLastCalledWith('groups.join', input))
+})
+
+it('keeps the restored invite field editable until Apply again', async () => {
+  const request = vi.fn().mockResolvedValueOnce(preview).mockRejectedValueOnce({ code: 'timeout' })
+  open(request)
+  const input = await apply(request)
+  cleanup()
+  forgetJoinsInMemoryOnly()
+  request.mockResolvedValueOnce({ operationId: input.operationId, state: 'retry' })
+  open(request)
+  const field = await screen.findByRole('textbox', { name: 'Invite link' })
+  fireEvent.change(field, { target: { value: 'm' } })
+  expect(screen.getByRole('textbox', { name: 'Invite link' })).toHaveValue('m')
+  fireEvent.change(field, { target: { value: 'mousse://join/abc' } })
+  request.mockResolvedValueOnce(pending(input.operationId))
+  fireEvent.click(screen.getByRole('button', { name: 'Apply again' }))
+  await waitFor(() => expect(request).toHaveBeenLastCalledWith('groups.join', input))
+})
+
+it('asks for the original link again when Apply again gets id_conflict', async () => {
+  const request = vi.fn().mockResolvedValueOnce(preview).mockRejectedValueOnce({ code: 'timeout' })
+  open(request)
+  const input = await apply(request)
+  cleanup()
+  forgetJoinsInMemoryOnly()
+  request.mockResolvedValueOnce({ operationId: input.operationId, state: 'retry' })
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Invite link' }), { target: { value: 'mousse://join/wrong' } })
+  request.mockRejectedValueOnce({ code: 'id_conflict' })
+  fireEvent.click(screen.getByRole('button', { name: 'Apply again' }))
+  expect(await screen.findByText('This is not the link you used before. Paste the original invite link.')).toBeInTheDocument()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Invite link' }), { target: { value: 'mousse://join/abc' } })
+  request.mockResolvedValueOnce(pending(input.operationId))
+  fireEvent.click(screen.getByRole('button', { name: 'Apply again' }))
+  await waitFor(() => expect(request).toHaveBeenLastCalledWith('groups.join', input))
 })
