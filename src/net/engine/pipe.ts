@@ -17,6 +17,7 @@ import {
   type PipePriority,
   type PeerSnapshot,
   type RouteEdit,
+  type AddRouteKind,
 } from './contract'
 
 export type PipeFrame =
@@ -375,6 +376,10 @@ export class LoopbackPipeClient {
     await this.controlRequest({ op: 'route', identity, id, edit })
   }
 
+  async addRoute(identity: string, kind: AddRouteKind, address: string): Promise<void> {
+    await this.controlRequest({ op: 'route_add', identity, kind, address })
+  }
+
   async accountDescriptors(): Promise<AccountDevice[]> {
     const data = await this.controlRequest({ op: 'descriptors' })
     return JSON.parse(decoder.decode(data)) as AccountDevice[]
@@ -388,7 +393,7 @@ export class LoopbackPipeClient {
         clearTimeout(timer)
         this.controls.delete(request)
         if (ok) resolve(data ?? new Uint8Array())
-        else reject(new NetError('route_unreachable', 'The local engine did not accept the request.'))
+        else reject(new NetError('route_unreachable', data?.length ? decoder.decode(data) : 'The local engine did not accept the request.'))
       }
       const timer = setTimeout(() => settle(false), PIPE_CONNECT_MS)
       this.controls.set(request, settle)

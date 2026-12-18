@@ -308,9 +308,65 @@ mod tests {
         assert!(listed.iter().any(|route| route.id == id && route.enabled));
         assert!(listed
             .iter()
-            .any(|route| route.kind == "network" && !route.enabled));
+            .any(|route| route.host == "192.0.2.10:47100" && !route.enabled));
         assert_eq!(available.routes, [tunnel]);
         let _ = custom;
+    }
+
+    #[test]
+    fn add_route_requires_a_relay_for_quic_and_keeps_manual_routes() {
+        use crate::session_routes::{add, configured, edit, AddRouteKind, RouteEdit};
+
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let phone = sandbox.open(key.public_key(), key.clone());
+        let pin = SoftwareKey::generate(&mut os_rng()).public_key();
+        let peer = PeerRecord {
+            name: "Studio".into(),
+            identity: hex(pin.as_bytes()),
+            role: "owner".into(),
+            routes: Vec::new(),
+            last_route: None,
+            addresses: Vec::new(),
+            offered: Vec::new(),
+            paired_at: 1,
+        };
+        phone.peers().upsert(peer.clone()).unwrap();
+        assert_eq!(
+            add(&phone, &peer, false, AddRouteKind::Quic, "").unwrap_err(),
+            "Direct QUIC needs a relay route to find public addresses; add a relay route too"
+        );
+        add(
+            &phone,
+            &peer,
+            false,
+            AddRouteKind::Address,
+            "studio.example:47100",
+        )
+        .unwrap();
+
+        let phone = sandbox.open(key.public_key(), key);
+        let routes = configured(&phone, &mut peer.clone()).unwrap();
+        let row = &routes.listed[0];
+        assert!(row.enabled);
+        assert_eq!(row.host, "studio.example:47100");
+        edit(&phone, &peer.identity, row.id.clone(), RouteEdit::Disable).unwrap();
+        let routes = configured(&phone, &mut peer.clone()).unwrap();
+        assert!(!routes.listed[0].enabled);
+        edit(&phone, &peer.identity, row.id.clone(), RouteEdit::Remove).unwrap();
+        assert!(configured(&phone, &mut peer.clone())
+            .unwrap()
+            .listed
+            .is_empty());
+        add(
+            &phone,
+            &peer,
+            false,
+            AddRouteKind::Address,
+            "studio.example:47100",
+        )
+        .unwrap();
+        assert!(configured(&phone, &mut peer.clone()).unwrap().listed[0].enabled);
     }
 
     #[test]

@@ -22,10 +22,10 @@ import { usePlus } from '../hooks/plus'
 import { PlusAddressField } from '../components/PlusAddressField'
 import { PLUS_DASHBOARD_URL, isHostedPlus } from '../../plus/plusAddress'
 import { plusErrorText } from '../../plus/plusApi'
-import type { AccountDevice, PeerConnectionState, PlusStatus, RouteEdit } from '../../net/engine/contract'
+import type { AccountDevice, PeerConnectionState, PlusStatus } from '../../net/engine/contract'
 import { openLink } from '../timeline/actions'
 import { useAccountComputers } from './AccountComputersScreen'
-import { accountComputerLabel, type EngineMousseConnection } from '../../connection/engineConnection'
+import { accountComputerLabel } from '../../connection/engineConnection'
 import '../theme/plus.css'
 
 /** 3D bot faces on or off, with `LIVE_FACES` only. The app turns them off by itself when they stopped it last time. */
@@ -248,48 +248,6 @@ const connectionPaths: Record<NonNullable<PeerConnectionState['path']>, string> 
   relay: 'Relay',
 }
 
-function DeviceRoutes({ connection, identity, routes }: {
-  connection: EngineMousseConnection
-  identity: string
-  routes: PeerConnectionState['routes']
-}) {
-  const [pending, setPending] = useState<string>()
-  const [error, setError] = useState<string>()
-  if (!routes.length) return null
-  async function change(id: string, edit: RouteEdit) {
-    setPending(id)
-    setError(undefined)
-    try {
-      await connection.editRoute(identity, id, edit)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not change this route.')
-    } finally {
-      setPending(undefined)
-    }
-  }
-  return (
-    <details>
-      <summary>Alternate routes</summary>
-      {routes.map((route) => (
-        <SettingsRow key={route.id} title={route.host}
-          description={`${route.kind === 'network' ? 'Direct address' : route.kind === 'tunnel' ? 'Tunnel' : 'Self-hosted relay'} · ${route.enabled ? 'Enabled' : 'Disabled'}`}
-          control={<>
-            <Button disabled={pending !== undefined} busy={pending === route.id}
-              aria-label={`${route.enabled ? 'Disable' : 'Enable'} ${route.host}`}
-              onClick={() => void change(route.id, route.enabled ? 'disable' : 'enable')}>
-              {route.enabled ? 'Disable' : 'Enable'}
-            </Button>
-            <IconButton label={`Remove ${route.host}`} disabled={pending !== undefined} onClick={() => void change(route.id, 'remove')}>
-              <Trash2 size={18} />
-            </IconButton>
-          </>}
-        />
-      ))}
-      {error && <Notice>{error}</Notice>}
-    </details>
-  )
-}
-
 /**
  * The paired computers and, signed in to Mousse ID, the account's computers this phone hasn't connected to yet (with
  * Connect on each), with Pair a computer as the way to add one.
@@ -305,19 +263,6 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
     engine ? connection.peerSnapshot : noPeerSnapshot,
   )
   useEffect(() => connection.onComputersChange?.(computers.reload), [connection, computers.reload])
-  const [forgetting, setForgetting] = useState<string>()
-  async function forget(nodeId: string) {
-    if (!isEngineConnection(connection)) return
-    setForgetting(nodeId)
-    try {
-      await connection.forgetComputer(nodeId)
-      computers.reload()
-    } catch (cause) {
-      showToast({ key: 'forget-computer', tone: 'error', message: `Could not forget this computer: ${cause instanceof Error && cause.message ? cause.message : String(cause)}` })
-    } finally {
-      setForgetting(undefined)
-    }
-  }
   const list = computers.data ?? []
   const desktops = list.filter((device) => device.kind === 'computer')
   const phones = list.filter((device) => device.kind === 'phone')
@@ -354,17 +299,12 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
           leading={<span className="m-row__icon"><Icon /><StatusDot state={online ? 'online' : 'offline'} /></span>}
           title={device.name}
           description={detail}
-          control={
-            engine && device.kind === 'computer' ? (
-              !online ? (
-                <Button variant="danger" busy={forgetting === device.nodeId} onClick={() => void forget(device.nodeId)}>Forget</Button>
-              ) : <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
-                <CircleGauge size={20} />
-              </IconButton>
-            ) : undefined
-          }
+          control={engine && device.kind === 'computer' && (
+            <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
+              <CircleGauge size={20} />
+            </IconButton>
+          )}
         />
-        {engine && peer && <DeviceRoutes connection={connection} identity={device.nodeId} routes={peer.routes} />}
       </div>
     )
   }

@@ -88,11 +88,16 @@ export interface EngineComputerStatus {
 
 export interface AlternateRoute {
   readonly id: string
-  readonly kind: 'network' | 'tunnel' | 'relay'
+  readonly kind: 'network' | 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'quic'
   readonly host: string
   readonly enabled: boolean
+  readonly cost?: number
+  readonly automatic?: boolean
+  readonly active?: boolean
+  readonly failure?: string
 }
 
+export type AddRouteKind = 'address' | 'tunnel' | 'tailscale' | 'relay' | 'quic'
 export type RouteEdit = 'enable' | 'disable' | 'remove'
 
 export interface PeerConnectionState {
