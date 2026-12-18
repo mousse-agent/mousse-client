@@ -61,11 +61,19 @@ floating-point numbers. Use the profile-scoped `groupId` from the list.
 | `ChannelInfo` | `groups.channels.info` | `groupId`, `channelId` |
 | `Open` | `groups.open` | `groupId`, `channelId`, optional decimal string `after` |
 | `Send` | `groups.send` | `groupId`, `channelId`, `clientMessageId`, `text`, empty `mentions` array |
+| `JoinPreview` | `groups.join.preview` | `locator` |
+| `Join` | `groups.join` | `operationId`, `locator`, `displayName` |
+| `JoinStatus` | `groups.join.status` | `operationId` |
+| `PendingList` | `groups.pending.list` | `groupId` |
+| `PendingDecide` | `groups.pending.decide` | `groupId`, `opId`, `expectedRevision`, `requestId`, `approve` |
+| `Leave` | `groups.leave` | `groupId`, `opId`, `expectedRevision` |
+| `Delete` | `groups.delete` | `groupId`, `opId`, `expectedRevision` |
+| `CommandStatus` | `groups.commands.status` | `groupId`, `opId` |
 
 Omit absent fields. The client limits each input and output to less than
 256 KiB and applies a 30-second request timeout. Keep the signing callback
 bounded, since a blocking platform call cannot be interrupted by Tokio.
-On an uncertain send, retry explicitly with the original client message ID
+Joins and Group commands are journaled by their operation ID: after `uncertain`, ask `groups.join.status` or `groups.commands.status`, and repeat a join with the same ID and input only when its state is `retry`. On an uncertain send, retry explicitly with the original client message ID
 and unchanged content. Surface the returned failure code without logging
 message data.
 

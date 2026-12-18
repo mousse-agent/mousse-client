@@ -185,6 +185,25 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         }),
         "unsupported",
     );
+    // Join, approvals, leave, delete and recovery reach the client and
+    // reject malformed input before any network call.
+    for operation in [
+        JoinPreview,
+        Join,
+        JoinStatus,
+        PendingList,
+        PendingDecide,
+        Leave,
+        Delete,
+        CommandStatus,
+    ] {
+        check(operation, serde_json::json!({"unexpected": true}), "invalid_request");
+    }
+    check(
+        JoinStatus,
+        serde_json::json!({"operationId":"never-started"}),
+        "unknown_operation",
+    );
     assert_eq!(
         profile.request(List, " ".repeat(mousse_spaces_client::LIMIT)),
         Err(failure("limit"))

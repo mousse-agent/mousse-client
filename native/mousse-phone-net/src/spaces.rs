@@ -114,6 +114,14 @@ pub enum SpacesOperation {
     ChannelInfo,
     Open,
     Send,
+    JoinPreview,
+    Join,
+    JoinStatus,
+    PendingList,
+    PendingDecide,
+    Leave,
+    Delete,
+    CommandStatus,
 }
 
 impl From<SpacesOperation> for Operation {
@@ -124,6 +132,14 @@ impl From<SpacesOperation> for Operation {
             SpacesOperation::ChannelInfo => Self::ChannelInfo,
             SpacesOperation::Open => Self::Open,
             SpacesOperation::Send => Self::Send,
+            SpacesOperation::JoinPreview => Self::JoinPreview,
+            SpacesOperation::Join => Self::Join,
+            SpacesOperation::JoinStatus => Self::JoinStatus,
+            SpacesOperation::PendingList => Self::PendingList,
+            SpacesOperation::PendingDecide => Self::PendingDecide,
+            SpacesOperation::Leave => Self::Leave,
+            SpacesOperation::Delete => Self::Delete,
+            SpacesOperation::CommandStatus => Self::CommandStatus,
         }
     }
 }
