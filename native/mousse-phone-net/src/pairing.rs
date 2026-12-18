@@ -19,7 +19,7 @@ use mousse_net_io::{
     },
     conn::local_minor,
     pipe::{route_from_addr, route_uri, AddrClass, AddrPolicy, LocalRoute, Route},
-    store::{hex, short_id, FlowRecordStore, PeerRecord},
+    store::{hex, FlowRecordStore, PeerRecord},
     Connection, Limits, NetError, SystemClock,
 };
 use std::{
@@ -73,7 +73,10 @@ impl std::error::Error for PairingError {}
 
 impl From<NetError> for PairingError {
     fn from(error: NetError) -> Self {
-        if matches!(error, NetError::Store(_) | NetError::Join(JoinerError::BadRecord)) {
+        if matches!(
+            error,
+            NetError::Store(_) | NetError::Join(JoinerError::BadRecord)
+        ) {
             // `Storage` alone hides the cause (a path, an OS error); keep it in the log.
             crate::perf::log(&format!("pairing storage error: {error:?}"));
         }
@@ -554,7 +557,7 @@ impl MobilePairing {
                 publish(
                     &codes.status,
                     PairingStep::WaitingForAllow {
-                        short_id: short_id(&self.caller.identity()),
+                        short_id: hex(&self.caller.identity().fingerprint()[..3]),
                     },
                 );
             }
@@ -641,7 +644,7 @@ impl MobilePairing {
                 let step = match current {
                     DirectJoinerState::Exchanging => PairingStep::CheckingCode,
                     DirectJoinerState::AwaitingAllow => PairingStep::WaitingForAllow {
-                        short_id: short_id(&self.caller.identity()),
+                        short_id: hex(&self.caller.identity().fingerprint()[..3]),
                     },
                     DirectJoinerState::Away => PairingStep::Reconnecting,
                     _ => PairingStep::Connecting,

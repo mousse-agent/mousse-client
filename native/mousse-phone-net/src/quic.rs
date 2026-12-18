@@ -17,10 +17,8 @@
 //!   as the app stays in the foreground on the relay, with no cap. A busy answer
 //!   waits as the computer asks and is not counted ([`after_miss`]). A network
 //!   change or a return to the foreground starts them over at once.
-//! - **Which path.** A path on the same network (found by the session's TCP
-//!   probes) wins outright, also over a QUIC path. A QUIC path takes over from
-//!   the relay unless the relay answers faster by more than
-//!   [`PUNCH_SWITCH_MARGIN`].
+//! - **Which path.** LAN and explicit direct paths take priority. A punched
+//!   path takes over from the relay after its app hello and probation.
 //! - **Flaps.** A QUIC path that ends by itself within the session's stable
 //!   window holds attempts off, doubling, apart from the TCP direct paths
 //!   ([`PathKind::Quic`]).
@@ -67,8 +65,6 @@ pub(crate) fn after_miss(schedule: &mut PunchSchedule, miss: &PunchMiss, now: In
         PunchMiss::Stop(_) => {}
     }
 }
-/// A QUIC path must not be slower than the relay by more than this.
-pub(crate) const PUNCH_SWITCH_MARGIN: Duration = Duration::from_millis(30);
 /// The longest one attempt may take, round trips included. A blocked UDP path
 /// ends the punch itself well inside this; it is only a guard.
 pub(crate) const PUNCH_WITHIN: Duration = Duration::from_secs(10);
@@ -90,69 +86,93 @@ pub(crate) fn punch_schedule() -> PunchSchedule {
     PunchSchedule::new(PUNCH_LIMITS, 0)
 }
 
-/// Each computer's QUIC flaps, with the session's direct-path limits. A network
-/// change clears them all, as it clears the TCP direct holds. Also which
-/// computers direct QUIC worked to on this network, for a fast return.
+type NetworkFingerprint = u64;
+type PeerPin = mousse_net_core::identity::PublicKey;
+
 #[derive(Default)]
-pub(crate) struct QuicFlaps(
-    std::sync::Mutex<PathFlaps>,
-    std::sync::Mutex<std::collections::HashSet<mousse_net_core::identity::PublicKey>>,
-);
+struct NetworkFlaps {
+    holds: PathFlaps,
+    worked: std::collections::HashSet<PeerPin>,
+}
+
+/// Hold-offs and proven peers are scoped to the local network and kept when
+/// moving between networks.
+#[derive(Default)]
+pub(crate) struct QuicFlaps(std::sync::Mutex<FlapMemory>);
+
+#[derive(Default)]
+struct FlapMemory {
+    network: Option<NetworkFingerprint>,
+    recent: std::collections::VecDeque<(NetworkFingerprint, NetworkFlaps)>,
+}
 
 impl QuicFlaps {
-    fn limits() -> FlapLimits {
-        FlapLimits {
+    fn on_network<T>(&self, f: impl FnOnce(&mut NetworkFlaps) -> T) -> T {
+        let mut memory = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let network = *memory.network.get_or_insert_with(network_fingerprint);
+        let entry = memory.recent.iter().position(|(key, _)| *key == network);
+        let (_, mut flaps) = entry
+            .and_then(|index| memory.recent.remove(index))
+            .unwrap_or_default();
+        let result = f(&mut flaps);
+        memory.recent.push_front((network, flaps));
+        memory.recent.truncate(8);
+        result
+    }
+
+    pub fn down(&self, pin: PeerPin, lasted: Duration) -> Option<Duration> {
+        let limits = FlapLimits {
             stable: crate::direct::DIRECT_STABLE,
             first: crate::direct::FLAP_HOLD_FIRST,
             longest: crate::direct::FLAP_HOLD_MAX,
-        }
+        };
+        self.on_network(|flaps| {
+            flaps
+                .holds
+                .down(pin, PathKind::Quic, lasted, limits, Instant::now)
+        })
     }
 
-    /// A QUIC path to `pin` ended by itself after `lasted`: the hold-off it set.
-    pub fn down(
-        &self,
-        pin: mousse_net_core::identity::PublicKey,
-        lasted: Duration,
-    ) -> Option<Duration> {
-        self.lock()
-            .down(pin, PathKind::Quic, lasted, Self::limits(), Instant::now)
+    pub fn held_off(&self, pin: &PeerPin, now: Instant) -> Option<Instant> {
+        self.on_network(|flaps| flaps.holds.held_off(pin, PathKind::Quic, now))
     }
 
-    /// Until when attempts to `pin` are held off, if they are at `now`.
-    pub fn held_off(
-        &self,
-        pin: &mousse_net_core::identity::PublicKey,
-        now: Instant,
-    ) -> Option<Instant> {
-        self.lock().held_off(pin, PathKind::Quic, now)
+    pub fn network_changed(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).network = None;
     }
 
-    /// The network changed: a hold earned on the old one does not carry over.
-    pub fn clear(&self) {
-        *self.lock() = PathFlaps::default();
-        self.worked().clear();
+    pub fn worked_now(&self, pin: PeerPin) {
+        self.on_network(|flaps| flaps.worked.insert(pin));
     }
 
-    /// Direct QUIC to `pin` worked on this network.
-    pub fn worked_now(&self, pin: mousse_net_core::identity::PublicKey) {
-        self.worked().insert(pin);
+    pub fn has_worked(&self, pin: &PeerPin) -> bool {
+        self.on_network(|flaps| flaps.worked.contains(pin))
     }
 
-    /// Whether direct QUIC to `pin` worked on this network.
-    pub fn has_worked(&self, pin: &mousse_net_core::identity::PublicKey) -> bool {
-        self.worked().contains(pin)
+    #[cfg(test)]
+    pub fn test_network(&self, fingerprint: NetworkFingerprint) {
+        self.0.lock().unwrap().network = Some(fingerprint);
     }
+}
 
-    fn worked(
-        &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashSet<mousse_net_core::identity::PublicKey>>
-    {
-        self.1.lock().unwrap_or_else(|e| e.into_inner())
-    }
+#[cfg(feature = "quic")]
+fn network_fingerprint() -> NetworkFingerprint {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut interfaces = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|interface| interface.is_oper_up() && !interface.is_loopback())
+        .map(|interface| (interface.ip(), interface.name))
+        .collect::<Vec<_>>();
+    interfaces.sort_unstable();
+    let mut hash = DefaultHasher::new();
+    interfaces.hash(&mut hash);
+    hash.finish()
+}
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, PathFlaps> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
+#[cfg(not(feature = "quic"))]
+fn network_fingerprint() -> NetworkFingerprint {
+    0
 }
 
 /// Why one attempt gave no QUIC path.
@@ -387,7 +407,7 @@ mod enabled {
         /// phone is on a local network is learned again from the next browse.
         pub fn network_changed(&self) {
             self.lan.store(true, Ordering::SeqCst);
-            self.flaps.clear();
+            self.flaps.network_changed();
             if let Some(puncher) = self.puncher() {
                 if self.awake.load(Ordering::SeqCst) {
                     puncher.network_changed();
@@ -550,7 +570,7 @@ mod disabled {
         }
         pub fn set_token(&self, _conn: &Arc<Connection>, _token: Option<ObserveToken>) {}
         pub fn network_changed(&self) {
-            self.flaps.clear();
+            self.flaps.network_changed();
         }
         pub fn set_on_lan(&self, _lan: bool) {}
         pub fn set_foreground(&self, _foreground: bool) {}
@@ -658,7 +678,7 @@ mod tests {
             Some(now + crate::direct::FLAP_HOLD_FIRST)
         );
         assert_eq!(
-            flaps.lock().held_off(&pin, PathKind::Lan, now),
+            flaps.on_network(|network| network.holds.held_off(&pin, PathKind::Lan, now)),
             None,
             "a QUIC flap held the LAN off"
         );
@@ -670,15 +690,20 @@ mod tests {
         assert_eq!(flaps.held_off(&pin, now), None);
     }
 
-    /// A network change clears QUIC holds, as it clears the TCP direct holds.
-    #[tokio::test(start_paused = true)]
-    async fn a_network_change_clears_quic_holds() {
-        let quic = DirectQuic::default();
+    #[test]
+    fn flap_memory_is_scoped_to_the_peer_and_survives_return_to_the_network() {
+        let flaps = QuicFlaps::default();
         let pin = pin();
-        assert!(quic.flaps.down(pin, Duration::from_secs(5)).is_some());
-        assert!(quic.flaps.held_off(&pin, Instant::now()).is_some());
-        quic.network_changed();
-        assert_eq!(quic.flaps.held_off(&pin, Instant::now()), None);
+        let now = Instant::now();
+        flaps.test_network(1);
+        flaps.worked_now(pin);
+        assert!(flaps.down(pin, Duration::from_secs(5)).is_some());
+        flaps.test_network(2);
+        assert!(!flaps.has_worked(&pin));
+        assert_eq!(flaps.held_off(&pin, now), None);
+        flaps.test_network(1);
+        assert!(flaps.has_worked(&pin));
+        assert!(flaps.held_off(&pin, now).is_some());
     }
 
     #[test]

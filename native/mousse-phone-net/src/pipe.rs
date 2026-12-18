@@ -15,7 +15,7 @@
 
 use crate::{
     perf,
-    session::{AppConnection, ConnEvent, MobileConnectionPath, MobileSessions},
+    session::{ConnEvent, MobileConnectionPath, MobileSessions},
     CallFailureKind, ComputerStatusKind,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -49,6 +49,11 @@ pub mod op {
     pub const CONN_STATE: u8 = 0x06;
     pub const PING: u8 = 0x07;
     pub const PONG: u8 = 0x08;
+    pub const PEER_SNAPSHOT: u8 = 0x09;
+    pub const CONTROL: u8 = 0x0a;
+    pub const CONTROL_RESULT: u8 = 0x0b;
+    pub const OPEN_STREAM_AT: u8 = 0x0c;
+    pub const WATCH_PEERS: u8 = 0x0d;
 }
 
 /// Labels the WebView may open: the desktop's `ENGINE_LABELS`. The engine's own
@@ -100,6 +105,21 @@ pub enum Frame {
         priority: u8,
         peer: String,
         label: String,
+    },
+    OpenStreamAt {
+        stream: u32,
+        priority: u8,
+        peer: String,
+        label: String,
+        generation: String,
+    },
+    WatchPeers,
+    PeerSnapshot(Vec<u8>),
+    Control(String),
+    ControlResult {
+        request: u32,
+        ok: bool,
+        data: Vec<u8>,
     },
     StreamData {
         stream: u32,
@@ -212,6 +232,35 @@ impl Frame {
                 put_text(&mut out, peer)?;
                 put_text(&mut out, label)?;
             }
+            Self::OpenStreamAt {
+                stream,
+                priority,
+                peer,
+                label,
+                generation,
+            } => {
+                out.push(op::OPEN_STREAM_AT);
+                out.extend_from_slice(&stream.to_be_bytes());
+                out.push(*priority);
+                put_text(&mut out, peer)?;
+                put_text(&mut out, label)?;
+                put_text(&mut out, generation)?;
+            }
+            Self::WatchPeers => out.push(op::WATCH_PEERS),
+            Self::PeerSnapshot(bytes) => {
+                out.push(op::PEER_SNAPSHOT);
+                out.extend_from_slice(bytes);
+            }
+            Self::Control(command) => {
+                out.push(op::CONTROL);
+                put_text(&mut out, command)?;
+            }
+            Self::ControlResult { request, ok, data } => {
+                out.push(op::CONTROL_RESULT);
+                out.extend_from_slice(&request.to_be_bytes());
+                out.push(u8::from(*ok));
+                out.extend_from_slice(data);
+            }
             Self::StreamData { stream, bytes } => {
                 out.reserve(5 + bytes.len());
                 out.push(op::STREAM_DATA);
@@ -269,6 +318,21 @@ impl Frame {
                 priority: cursor.u8()?,
                 peer: cursor.text()?,
                 label: cursor.text()?,
+            },
+            op::OPEN_STREAM_AT => Self::OpenStreamAt {
+                stream: cursor.u32()?,
+                priority: cursor.u8()?,
+                peer: cursor.text()?,
+                label: cursor.text()?,
+                generation: cursor.text()?,
+            },
+            op::WATCH_PEERS => Self::WatchPeers,
+            op::PEER_SNAPSHOT => Self::PeerSnapshot(std::mem::take(&mut cursor.0).to_vec()),
+            op::CONTROL => Self::Control(cursor.text()?),
+            op::CONTROL_RESULT => Self::ControlResult {
+                request: cursor.u32()?,
+                ok: cursor.u8()? != 0,
+                data: std::mem::take(&mut cursor.0).to_vec(),
             },
             op::STREAM_DATA => {
                 let stream = cursor.u32()?;
@@ -402,6 +466,7 @@ pub(crate) fn start(
     runtime: &tokio::runtime::Handle,
     sessions: Weak<MobileSessions>,
     origin: String,
+    plus: Option<Weak<crate::plus::PhonePlus>>,
 ) -> std::io::Result<PipeServer> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     listener.set_nonblocking(true)?;
@@ -432,10 +497,11 @@ pub(crate) fn start(
             }
             let _ = socket.set_nodelay(true);
             let (gate, sessions, root) = (gate.clone(), sessions.clone(), root.clone());
+            let plus = plus.clone();
             tokio::spawn(async move {
                 tokio::select! {
                     _ = root.cancelled() => {}
-                    _ = serve(socket, gate, sessions) => {}
+                    _ = serve(socket, gate, sessions, plus) => {}
                 }
             });
         }
@@ -445,7 +511,12 @@ pub(crate) fn start(
 
 /// The handshake callback's error type is tungstenite's HTTP response.
 #[allow(clippy::result_large_err)]
-async fn serve(socket: TcpStream, gate: Arc<Gate>, sessions: Weak<MobileSessions>) {
+async fn serve(
+    socket: TcpStream,
+    gate: Arc<Gate>,
+    sessions: Weak<MobileSessions>,
+    plus: Option<Weak<crate::plus::PhonePlus>>,
+) {
     let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         match gate.check_request(request) {
             Ok(()) => Ok(response),
@@ -470,11 +541,13 @@ async fn serve(socket: TcpStream, gate: Arc<Gate>, sessions: Weak<MobileSessions
     // Subscribe before the snapshot, so no change falls between them.
     let events = engine.events();
     let snapshot = engine.snapshot();
+    let states = engine.status_receiver();
     drop(engine);
     let (sink, mut incoming) = ws.split();
     let (out, outgoing) = mpsc::channel::<Vec<u8>>(OUT_QUEUE);
     let writer = tokio::spawn(write_out(sink, outgoing));
     let pusher = tokio::spawn(push_states(out.clone(), events, snapshot, sessions.clone()));
+    let mut supervisor = None;
     let mut streams: HashMap<u32, StreamSlot> = HashMap::new();
     while let Some(message) = incoming.next().await {
         let bytes = match message {
@@ -488,7 +561,14 @@ async fn serve(socket: TcpStream, gate: Arc<Gate>, sessions: Weak<MobileSessions
         let Ok(frame) = Frame::decode(&bytes) else {
             break;
         };
-        if !handle(frame, &mut streams, &out, &sessions).await {
+        if matches!(frame, Frame::WatchPeers) {
+            if supervisor.is_none() {
+                pusher.abort();
+                supervisor = Some(tokio::spawn(push_supervisor(out.clone(), states.clone())));
+            }
+            continue;
+        }
+        if !handle(frame, &mut streams, &out, &sessions, plus.as_ref()).await {
             break;
         }
     }
@@ -496,6 +576,9 @@ async fn serve(socket: TcpStream, gate: Arc<Gate>, sessions: Weak<MobileSessions
         slot.cancel.cancel();
     }
     pusher.abort();
+    if let Some(supervisor) = supervisor {
+        supervisor.abort();
+    }
     drop(out);
     let _ = writer.await;
 }
@@ -552,7 +635,7 @@ fn wire_state(event: &ConnEvent) -> Frame {
         connection: event
             .connection
             .filter(|_| state == conn_state::CONNECTED)
-            .map(|id| id.0.to_string())
+            .map(|id| id.to_string())
             .unwrap_or_default(),
     }
 }
@@ -595,6 +678,45 @@ async fn push_states(
     }
 }
 
+async fn push_supervisor(
+    out: mpsc::Sender<Vec<u8>>,
+    mut states: tokio::sync::watch::Receiver<crate::session::PeerSnapshot>,
+) {
+    loop {
+        let bytes = serde_json::to_vec(&*states.borrow_and_update());
+        let Ok(bytes) = bytes else {
+            return;
+        };
+        if !send(&out, Frame::PeerSnapshot(bytes)).await {
+            return;
+        }
+        if states.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Control {
+    Route {
+        request: u32,
+        identity: String,
+        id: String,
+        edit: crate::session_routes::RouteEdit,
+    },
+    Ready {
+        identity: String,
+        generation: String,
+    },
+    Retry {
+        identity: String,
+    },
+    Descriptors {
+        request: u32,
+    },
+}
+
 /// Toward one mux stream, from the WebView.
 enum Inbound {
     Data(Vec<u8>),
@@ -607,6 +729,7 @@ struct Opening {
     class: PriorityClass,
     peer: String,
     label: String,
+    generation: Option<String>,
 }
 
 struct StreamSlot {
@@ -622,7 +745,26 @@ async fn handle(
     streams: &mut HashMap<u32, StreamSlot>,
     out: &mpsc::Sender<Vec<u8>>,
     sessions: &Weak<MobileSessions>,
+    plus: Option<&Weak<crate::plus::PhonePlus>>,
 ) -> bool {
+    let (frame, generation) = match frame {
+        Frame::OpenStreamAt {
+            stream,
+            priority,
+            peer,
+            label,
+            generation,
+        } => (
+            Frame::OpenStream {
+                stream,
+                priority,
+                peer,
+                label,
+            },
+            Some(generation),
+        ),
+        other => (other, None),
+    };
     match frame {
         Frame::OpenStream {
             stream,
@@ -665,6 +807,7 @@ async fn handle(
                     class,
                     peer,
                     label,
+                    generation,
                 },
                 queue,
                 cancel.clone(),
@@ -706,17 +849,79 @@ async fn handle(
         }
         Frame::Ping(seq) => send(out, Frame::Pong(seq)).await,
         Frame::Pong(_) => true,
-        // Only this side sends these.
-        Frame::StreamOpened { .. } | Frame::ConnState { .. } => false,
+        Frame::Control(command) => {
+            let Some(engine) = sessions.upgrade() else {
+                return false;
+            };
+            match serde_json::from_str(&command) {
+                Ok(Control::Ready {
+                    identity,
+                    generation,
+                }) => {
+                    engine.app_ready(&identity, &generation);
+                    true
+                }
+                Ok(Control::Descriptors { request }) => {
+                    let devices = plus
+                        .and_then(Weak::upgrade)
+                        .and_then(|plus| plus.account())
+                        .map(|account| account.devices())
+                        .unwrap_or_default();
+                    let data = serde_json::to_vec(&devices).unwrap_or_default();
+                    send(
+                        out,
+                        Frame::ControlResult {
+                            request,
+                            ok: true,
+                            data,
+                        },
+                    )
+                    .await
+                }
+                Ok(Control::Retry { identity }) => {
+                    engine.retry_peer(&identity);
+                    true
+                }
+                Ok(Control::Route {
+                    request,
+                    identity,
+                    id,
+                    edit,
+                }) => {
+                    let ok = tokio::task::spawn_blocking(move || {
+                        engine.edit_route(&identity, id, edit).is_ok()
+                    })
+                    .await
+                    .unwrap_or(false);
+                    send(
+                        out,
+                        Frame::ControlResult {
+                            request,
+                            ok,
+                            data: Vec::new(),
+                        },
+                    )
+                    .await
+                }
+                Err(_) => false,
+            }
+        }
+        Frame::StreamOpened { .. }
+        | Frame::ConnState { .. }
+        | Frame::PeerSnapshot(_)
+        | Frame::ControlResult { .. }
+        | Frame::OpenStreamAt { .. }
+        | Frame::WatchPeers => false,
     }
 }
 
-fn failure_text(kind: CallFailureKind) -> &'static str {
+pub(crate) fn failure_text(kind: CallFailureKind) -> &'static str {
     match kind {
         CallFailureKind::Connecting => "connecting",
         CallFailureKind::Offline => "offline",
         CallFailureKind::Busy => "busy",
         CallFailureKind::DidNotAnswer => "did not answer",
+        CallFailureKind::AwaitingApproval => "awaiting approval",
         CallFailureKind::AccessDenied => "access denied",
         CallFailureKind::UpdateNeeded => "update needed",
         CallFailureKind::MayHaveHappened => "may have happened",
@@ -744,26 +949,29 @@ async fn run_stream(
         class,
         peer,
         label,
+        generation,
     } = opening;
     let opened = async {
         let engine = sessions.upgrade().ok_or("stopped".to_owned())?;
-        let app = engine
-            .connection_for(&peer)
+        engine
+            .open_stream(
+                &peer,
+                generation.as_deref(),
+                class,
+                &label,
+                BUSY_LABELS.contains(&label.as_str()),
+            )
             .await
-            .map_err(|kind| failure_text(kind).to_owned())?;
-        drop(engine);
-        let mux = app
-            .transport
-            .open_stream(class, &label)
-            .await
-            .map_err(|error| reset_text(&error))?;
-        Ok::<_, String>((app, mux))
+            .map_err(|error| match error {
+                NetError::Refused(reason) => reason,
+                error => reset_text(&error),
+            })
     };
     let opened = tokio::select! {
         _ = cancel.cancelled() => return,
         opened = opened => opened,
     };
-    let (app, mux) = match opened {
+    let (mux, _busy) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             let _ = send(
@@ -778,9 +986,6 @@ async fn run_stream(
             return;
         }
     };
-    let _busy = BUSY_LABELS
-        .contains(&label.as_str())
-        .then(|| AppConnection::busy(&app));
     let (mut reader, writer) = mux.split();
     let ok = Frame::StreamOpened {
         stream,
@@ -1066,6 +1271,7 @@ mod tests {
             &tokio::runtime::Handle::current(),
             Weak::new(),
             "https://localhost".into(),
+            None,
         )
         .unwrap();
         let port = server.port;
