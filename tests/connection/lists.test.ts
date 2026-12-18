@@ -10,26 +10,12 @@ import type { ComputerLists, ComputerSession, ListsHandlers, SessionEndReason, S
 import { isUnreachable, unreachable } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
 import { newId } from '../../src/net/canonical'
-import { generateNodeKeys } from '../../src/net/keys'
-import { LeafSession } from '../../src/net/session'
-import { streamPair } from '../../src/net/stream'
-import { delegate, roster, testComputer, testUser } from '../net/fixtures'
-import { channelOf, fakeComputer, snapshotBodies, until } from './helpers'
+import { fakeComputer, snapshotBodies, until } from './helpers'
 
 async function setup() {
-  const user = testUser()
-  const computer = testComputer(user)
-  const phone = newId('node')
-  const phoneDelegation = delegate(user, phone, generateNodeKeys(), { name: 'Phone' })
-  const signedRoster = roster(user, computer.node)
-  const [a, b] = streamPair()
-  const leaf = new LeafSession(channelOf(a, computer.keys.transport.spki), {
-    identity: { user: user.user, rootKey: user.rootKey, node: phone, roster: signedRoster, delegation: phoneDelegation },
-    peerNode: computer.node,
-  })
-  const remote = fakeComputer(b, user, computer, signedRoster)
-  await remote.handshake()
-  await leaf.opened
+  const computer = { node: 'computer' }
+  const remote = fakeComputer(computer.node)
+  const leaf = remote.link
   return { session: new RealComputerSession({ nodeId: computer.node, leaf }), remote, leaf }
 }
 

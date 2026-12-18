@@ -5,7 +5,7 @@ import { newId } from '../canonical'
 import { sha256 } from '../crypto'
 import { checkCancelled, NetError } from '../errors'
 import type {
-  LeafSessionState,
+  SessionState,
   RpcOptions,
   SessionLink,
   StreamHead,
@@ -283,9 +283,9 @@ export interface RoutedSessionOptions {
 }
 
 export class RoutedSessionLink implements SessionLink {
-  private stateValue: LeafSessionState
+  private stateValue: SessionState
   private closeError?: Error
-  private readonly stateListeners = new Set<(state: LeafSessionState) => void>()
+  private readonly stateListeners = new Set<(state: SessionState) => void>()
   private readonly closeListeners = new Set<(error?: Error) => void>()
   private readonly leases = new Map<string, Lease>()
   /** Streams a bot open named: they ride the bot lane. */
@@ -327,7 +327,7 @@ export class RoutedSessionLink implements SessionLink {
     return this.client.connection.id
   }
 
-  get state(): LeafSessionState {
+  get state(): SessionState {
     return this.stateValue
   }
 
@@ -335,7 +335,7 @@ export class RoutedSessionLink implements SessionLink {
     return this.stateValue === 'closed' ? this.closeError : undefined
   }
 
-  onStateChange(listener: (state: LeafSessionState) => void): () => void {
+  onStateChange(listener: (state: SessionState) => void): () => void {
     this.stateListeners.add(listener)
     return () => this.stateListeners.delete(listener)
   }
