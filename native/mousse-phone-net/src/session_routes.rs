@@ -34,6 +34,9 @@ pub(crate) enum RouteEdit {
 }
 
 fn describe(hint: &str) -> Option<(Way, String, String)> {
+    if hint == QUIC_ROUTE {
+        return Some((Way::Quic, String::new(), QUIC_ROUTE.to_owned()));
+    }
     if let Some(route) = RelayRoute::parse_hint(hint) {
         return Some((Way::Relay, route.endpoint.to_string(), route.to_hint()));
     }
@@ -42,7 +45,6 @@ fn describe(hint: &str) -> Option<(Way, String, String)> {
     let policy = mousse_net_io::pipe::AddrPolicy::for_build().ok()?;
     let way = route_way(&policy, &route).unwrap_or(Way::Public);
     let address = match way {
-        Way::Quic => String::new(),
         Way::Tunnel => uri.clone(),
         _ => uri.split_once("://")?.1.to_owned(),
     };
