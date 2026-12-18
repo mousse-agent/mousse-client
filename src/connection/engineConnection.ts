@@ -16,6 +16,7 @@ import type {
   PeerConnectionState,
   PeerSnapshot,
   RouteEdit,
+  AddRouteKind,
 } from '../net/engine/contract'
 import { Capacitor } from '@capacitor/core'
 import { RoutedSessionLink } from '../net/engine/routedSession'
@@ -320,6 +321,11 @@ export class EngineMousseConnection implements MousseConnection {
   async editRoute(identity: string, id: string, edit: RouteEdit): Promise<void> {
     if (!this.control) throw new NetError('route_unreachable', 'The local engine is unavailable.')
     await this.control.editRoute(identity, id, edit)
+  }
+
+  async addRoute(identity: string, kind: AddRouteKind, address: string): Promise<void> {
+    if (!this.control) throw new NetError('route_unreachable', 'The local engine is unavailable.')
+    await this.control.addRoute(identity, kind, address)
   }
 
   private applyComputers(revision: number, computers: EngineComputerStatus[], force = false) {

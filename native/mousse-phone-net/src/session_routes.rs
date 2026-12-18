@@ -1,7 +1,11 @@
 use crate::{MobileIdentity, PairingError};
-use mousse_net_core::relay_endpoint::RelayRoute;
+use mousse_net_core::{
+    relay_endpoint::RelayRoute,
+    route_select::{Way, QUIC_ROUTE},
+};
+use mousse_net_io::route_way;
 use mousse_net_io::{
-    pipe::{LocalRoute, RouteKind},
+    pipe::LocalRoute,
     store::{hex, write_atomic, PeerRecord},
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +19,10 @@ pub(crate) struct AlternateRoute {
     pub kind: &'static str,
     pub host: String,
     pub enabled: bool,
+    pub cost: u16,
+    pub automatic: bool,
+    pub active: bool,
+    pub failure: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -25,19 +33,57 @@ pub(crate) enum RouteEdit {
     Remove,
 }
 
-fn describe(hint: &str) -> Option<(&'static str, String, String)> {
+fn describe(hint: &str) -> Option<(Way, String, String)> {
+    if hint == QUIC_ROUTE {
+        return Some((Way::Quic, String::new(), QUIC_ROUTE.to_owned()));
+    }
     if let Some(route) = RelayRoute::parse_hint(hint) {
-        return Some(("relay", route.endpoint.to_string(), route.to_hint()));
+        return Some((Way::Relay, route.endpoint.to_string(), route.to_hint()));
     }
     let route = LocalRoute::parse(hint).ok()?;
-    let kind = match route.kind() {
-        RouteKind::Tcp => "network",
-        RouteKind::Ws if hint.starts_with("wss://") => "tunnel",
-        _ => return None,
-    };
     let uri = route.uri();
-    let authority = uri.split_once("://")?.1.split('/').next()?;
-    Some((kind, authority.to_owned(), uri))
+    let policy = mousse_net_io::pipe::AddrPolicy::for_build().ok()?;
+    let way = route_way(&policy, &route).unwrap_or(Way::Public);
+    let address = match way {
+        Way::Tunnel => uri.clone(),
+        _ => uri.split_once("://")?.1.to_owned(),
+    };
+    Some((way, address, uri))
+}
+
+impl AlternateRoute {
+    fn new(id: String, way: Way, host: String, enabled: bool, automatic: bool) -> Self {
+        Self {
+            id,
+            kind: way.name(),
+            host,
+            enabled,
+            cost: way.cost(),
+            automatic,
+            active: false,
+            failure: None,
+        }
+    }
+
+    pub(crate) fn automatic(way: Way) -> Self {
+        Self::new(
+            format!("automatic-{}", way.name()),
+            way,
+            String::new(),
+            true,
+            true,
+        )
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AddRouteKind {
+    Address,
+    Tunnel,
+    Tailscale,
+    Relay,
+    Quic,
 }
 
 pub(crate) fn route_id(uri: &str) -> String {
@@ -57,6 +103,8 @@ fn file(identity: &MobileIdentity, peer: &PeerRecord) -> Result<PathBuf, Pairing
 /// ticket, manifest or learned address offers.
 #[derive(Default, Serialize, Deserialize)]
 struct Preferences {
+    #[serde(default)]
+    manual: BTreeSet<String>,
     /// Routes the person added (Enable): used although not automatic.
     #[serde(default)]
     added: BTreeSet<String>,
@@ -101,6 +149,7 @@ pub(crate) fn configured(
     peer: &mut PeerRecord,
 ) -> Result<ConfiguredRoutes, PairingError> {
     let preferences = preferences(identity, peer)?;
+    peer.addresses.extend(preferences.manual.iter().cloned());
     // What the person typed or added is theirs; a ticket's other routes wait
     // for the person to add them (Enable).
     let typed: BTreeSet<String> = peer
@@ -126,14 +175,8 @@ pub(crate) fn configured(
             if !enabled {
                 unused.insert(id.clone());
             }
-            (!preferences.removed.contains(&id) && seen.insert(id.clone())).then_some(
-                AlternateRoute {
-                    enabled,
-                    id,
-                    kind,
-                    host,
-                },
-            )
+            (!preferences.removed.contains(&id) && seen.insert(id.clone()))
+                .then_some(AlternateRoute::new(id, kind, host, enabled, false))
         })
         .collect();
     let blocked_ids: BTreeSet<String> = unused.union(&preferences.removed).cloned().collect();
@@ -164,11 +207,22 @@ pub(crate) fn kept_addresses(
         .collect())
 }
 
+#[cfg(test)]
 pub(crate) fn edit(
     identity: &MobileIdentity,
     computer: &str,
     id: String,
     edit: RouteEdit,
+) -> Result<(), PairingError> {
+    edit_for(identity, computer, id, edit, None)
+}
+
+pub(crate) fn edit_for(
+    identity: &MobileIdentity,
+    computer: &str,
+    id: String,
+    edit: RouteEdit,
+    account: Option<&PeerRecord>,
 ) -> Result<(), PairingError> {
     let store = identity.peers();
     let guard = store.lock()?;
@@ -176,12 +230,14 @@ pub(crate) fn edit(
         .load()?
         .into_iter()
         .find(|peer| peer.identity == computer)
+        .or_else(|| account.cloned())
         .ok_or(PairingError::WrongState)?;
     let mut preferences = preferences(identity, &peer)?;
     let saved = peer
         .routes
         .iter()
         .chain(&peer.addresses)
+        .chain(&preferences.manual)
         .any(|hint| describe(hint).is_some_and(|(_, _, uri)| route_id(&uri) == id));
     if !saved || preferences.removed.contains(&id) {
         return Err(PairingError::WrongState);
@@ -196,12 +252,80 @@ pub(crate) fn edit(
             preferences.disabled.insert(id);
         }
         RouteEdit::Remove => {
+            preferences.manual.retain(|hint| route_id(hint) != id);
             preferences.added.remove(&id);
             preferences.disabled.remove(&id);
             preferences.removed.insert(id);
         }
     }
-    let bytes = serde_json::to_vec(&preferences).map_err(|_| PairingError::Storage)?;
-    write_atomic(&file(identity, &peer)?, &bytes)?;
+    save(identity, &peer, &preferences)
+}
+
+pub(crate) fn add(
+    identity: &MobileIdentity,
+    peer: &PeerRecord,
+    plus: bool,
+    kind: AddRouteKind,
+    address: &str,
+) -> Result<(), String> {
+    const NEEDS_RELAY: &str =
+        "Direct QUIC needs a relay route to find public addresses; add a relay route too";
+    let invalid = || {
+        match kind {
+            AddRouteKind::Address => "Enter a host and port, such as computer.example:47100.",
+            AddRouteKind::Tailscale => {
+                "Enter a Tailscale IP address and port, such as 100.101.102.103:47100."
+            }
+            AddRouteKind::Tunnel => "Enter a wss:// tunnel URL ending in /mousse-net/1.",
+            AddRouteKind::Relay => "Enter the computer’s complete relay:// route.",
+            AddRouteKind::Quic => NEEDS_RELAY,
+        }
+        .to_owned()
+    };
+    let address = address.trim();
+    let hint = match kind {
+        AddRouteKind::Address | AddRouteKind::Tailscale => format!("tcp://{address}"),
+        AddRouteKind::Quic => QUIC_ROUTE.to_owned(),
+        AddRouteKind::Tunnel | AddRouteKind::Relay => address.to_owned(),
+    };
+    let (way, _, hint) = describe(&hint).ok_or_else(invalid)?;
+    match kind {
+        AddRouteKind::Address if !matches!(way, Way::Public | Way::Lan | Way::Tailscale) => {
+            return Err(invalid())
+        }
+        AddRouteKind::Tailscale if way != Way::Tailscale => return Err(invalid()),
+        AddRouteKind::Tunnel if way != Way::Tunnel || !hint.starts_with("wss://") => {
+            return Err(invalid())
+        }
+        AddRouteKind::Relay if way != Way::Relay => return Err(invalid()),
+        _ => {}
+    }
+    if plus && way == Way::Quic {
+        return Err("Direct QUIC is already automatic for this computer.".into());
+    }
+    if way == Way::Quic
+        && !configured(identity, &mut peer.clone())
+            .map_err(|e| e.to_string())?
+            .listed
+            .iter()
+            .any(|route| route.kind == Way::Relay.name() && route.enabled)
+    {
+        return Err(NEEDS_RELAY.into());
+    }
+    let mut preferences = preferences(identity, peer).map_err(|e| e.to_string())?;
+    let id = route_id(&hint);
+    preferences.removed.remove(&id);
+    preferences.disabled.remove(&id);
+    preferences.manual.insert(hint);
+    save(identity, peer, &preferences).map_err(|e| e.to_string())
+}
+
+fn save(
+    identity: &MobileIdentity,
+    peer: &PeerRecord,
+    preferences: &Preferences,
+) -> Result<(), PairingError> {
+    let bytes = serde_json::to_vec(preferences).map_err(|_| PairingError::Storage)?;
+    write_atomic(&file(identity, peer)?, &bytes)?;
     Ok(())
 }

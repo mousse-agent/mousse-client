@@ -7,8 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The phone moves to the cheapest working route, from local Wi-Fi to relay.
-- Settings show each computer’s connection and let you turn alternate routes on or off.
-- Removed routes stay removed even after pairing again.
+- Connection and speed lets you add, switch off, or remove routes and forget a computer.
 
 - iPhones with an enrolled profile can now open Groups.
 - A message on its way shows a small clock by its time instead of Sending…, and a failed one says Not sent with Retry.

@@ -34,7 +34,7 @@ describe('settings', () => {
     expect(within(accents).getByRole('radio', { name: 'Teal' })).toHaveAttribute('aria-checked', 'true')
   })
 
-  it('updates the active path and saved routes in place', async () => {
+  it('opens offline connection details and manages routes there', async () => {
     const plugin = {
       listComputers: vi.fn(),
       addListener: vi.fn(async () => ({ remove: async () => undefined })),
@@ -43,35 +43,70 @@ describe('settings', () => {
     const connection = new EngineMousseConnection({ plugin, openSessionLink: vi.fn(), threadCache: null })
     vi.spyOn(connection, 'hasPairedComputers').mockReturnValue(true)
     vi.spyOn(connection, 'listComputers').mockResolvedValue([
-      { nodeId: 'studio', name: 'Studio', kind: 'computer', online: true, enrolled: true },
+      { nodeId: 'studio', name: 'Studio', kind: 'computer', online: false, enrolled: true },
     ])
+    vi.spyOn(connection, 'connectionInfo').mockResolvedValue({ kind: 'offline', identity: 'studio', directFailed: false })
     let peer: PeerConnectionState = {
-      identity: 'studio', name: 'Studio', generation: '1', state: 'connected',
-      path: 'relay', reason: null, appReady: true, deadline: 500, candidate: null, companion: null,
-      routes: [{ id: 'tunnel', host: 'studio.example.test', kind: 'tunnel', enabled: true }],
+      identity: 'studio', name: 'Studio', generation: null, state: 'offline',
+      path: null, reason: null, appReady: false, deadline: null, candidate: null, companion: null,
+      routes: [
+        { id: 'relay', host: '', kind: 'relay', cost: 30, automatic: true, enabled: true },
+        { id: 'lan', host: '', kind: 'lan', cost: 10, automatic: true, enabled: true },
+      ],
     }
     let snapshot = new Map([[peer.identity, peer]])
     const listeners = new Set<() => void>()
+    const publish = (routes: PeerConnectionState['routes']) => {
+      peer = { ...peer, routes }
+      snapshot = new Map([[peer.identity, peer]])
+      for (const listener of listeners) listener()
+    }
     vi.spyOn(connection, 'peerSnapshot').mockImplementation(() => snapshot)
     vi.spyOn(connection, 'onPeerStatesChange').mockImplementation((listener) => {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     })
-    const edit = vi.spyOn(connection, 'editRoute').mockImplementation(async (_identity, _id, action) => {
-      peer = { ...peer, path: 'quic', routes: action === 'remove' ? [] : peer.routes.map((route) => ({ ...route, enabled: action === 'enable' })) }
-      snapshot = new Map([[peer.identity, peer]])
-      for (const listener of listeners) listener()
+    const add = vi.spyOn(connection, 'addRoute').mockImplementation(async (_identity, kind, address) => {
+      if (kind === 'quic') throw new Error('Direct QUIC needs a relay route to find public addresses; add a relay route too')
+      publish([...peer.routes, { id: 'tunnel', host: address, kind: 'tunnel', cost: 25, enabled: true }])
+    })
+    const edit = vi.spyOn(connection, 'editRoute').mockImplementation(async (_identity, id, action) => {
+      publish(action === 'remove'
+        ? peer.routes.filter((route) => route.id !== id)
+        : peer.routes.map((route) => route.id === id ? { ...route, enabled: action === 'enable' } : route))
     })
     render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings' }]} />)
 
-    expect(await screen.findByText('Online · Relay')).toBeInTheDocument()
-    fireEvent.click(screen.getByText('Alternate routes'))
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Disable studio.example.test' })))
+    const speed = await screen.findByRole('button', { name: 'Connection to Studio' })
+    expect(screen.queryByRole('button', { name: /forget/i })).not.toBeInTheDocument()
+    fireEvent.click(speed)
+    const routes = await screen.findByRole('region', { name: 'Routes' })
+    expect(screen.getByRole('button', { name: 'Forget this computer' })).toBeInTheDocument()
+    expect(within(routes).getAllByRole('listitem').map((row) => row.querySelector('strong')?.textContent)).toEqual(['LAN', 'Relay'])
+    expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
+
+    fireEvent.click(within(routes).getByRole('button', { name: 'Add route' }))
+    const form = screen.getByRole('dialog', { name: 'Add route' })
+    fireEvent.change(within(form).getByLabelText('Route kind'), { target: { value: 'quic' } })
+    await act(async () => fireEvent.click(within(form).getByRole('button', { name: 'Add route' })))
+    expect(within(form).getByRole('alert')).toHaveTextContent('Direct QUIC needs a relay route')
+    fireEvent.change(within(form).getByLabelText('Route kind'), { target: { value: 'tunnel' } })
+    const address = 'wss://studio.example.test/mousse-net/1'
+    fireEvent.change(within(form).getByLabelText('Address'), { target: { value: address } })
+    await act(async () => fireEvent.click(within(form).getByRole('button', { name: 'Add route' })))
+    expect(add).toHaveBeenCalledWith('studio', 'tunnel', address)
+
+    const toggle = within(routes).getByRole('switch', { name: `Tunnel ${address}` })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    await act(async () => fireEvent.click(toggle))
     expect(edit).toHaveBeenCalledWith('studio', 'tunnel', 'disable')
-    expect(screen.getByText('Online · Direct QUIC')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Enable studio.example.test' })).toBeInTheDocument()
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove studio.example.test' })))
-    expect(screen.queryByText('Alternate routes')).not.toBeInTheDocument()
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(within(routes).getByRole('button', { name: `Remove Tunnel ${address}` }))
+    expect(edit).toHaveBeenCalledTimes(1)
+    const confirmation = screen.getByRole('dialog', { name: 'Remove route?' })
+    await act(async () => fireEvent.click(within(confirmation).getByRole('button', { name: 'Remove route' })))
+    expect(edit).toHaveBeenCalledWith('studio', 'tunnel', 'remove')
+    expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
   })
 
   it('keeps Interrupt by voice under Voice, off by default, and remembers the choice', () => {

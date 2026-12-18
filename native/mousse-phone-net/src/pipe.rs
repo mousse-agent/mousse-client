@@ -705,6 +705,12 @@ enum Control {
         id: String,
         edit: crate::session_routes::RouteEdit,
     },
+    RouteAdd {
+        request: u32,
+        identity: String,
+        kind: crate::session_routes::AddRouteKind,
+        address: String,
+    },
     Ready {
         identity: String,
         generation: String,
@@ -902,6 +908,23 @@ async fn handle(
                         },
                     )
                     .await
+                }
+                Ok(Control::RouteAdd {
+                    request,
+                    identity,
+                    kind,
+                    address,
+                }) => {
+                    let result = tokio::task::spawn_blocking(move || {
+                        engine.add_route(&identity, kind, &address)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("Could not add this route.".into()));
+                    let (ok, data) = match result {
+                        Ok(()) => (true, Vec::new()),
+                        Err(error) => (false, error.into_bytes()),
+                    };
+                    send(out, Frame::ControlResult { request, ok, data }).await
                 }
                 Err(_) => false,
             }

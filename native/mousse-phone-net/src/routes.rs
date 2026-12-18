@@ -1,3 +1,5 @@
+use crate::session_routes::AlternateRoute;
+use mousse_net_core::route_select::Way;
 use mousse_net_core::{
     identity::PublicKey,
     manifest::{Envelope, Manifest},
@@ -351,6 +353,13 @@ pub(crate) struct RelayDial {
 }
 
 impl RelayDial {
+    pub(crate) fn row_id(&self) -> String {
+        match self.auth {
+            RelayAuth::Account(_) => AlternateRoute::automatic(Way::Relay).id,
+            RelayAuth::Paired(..) => crate::session_routes::route_id(&self.route.to_hint()),
+        }
+    }
+
     pub(crate) async fn connect(
         &self,
         caller: &Caller,

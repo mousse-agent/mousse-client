@@ -6,7 +6,7 @@ use crate::{
     pairing::{hello, runtime},
     quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
     routes::{self, RelayDial},
-    session_routes::{self, AlternateRoute, ConfiguredRoutes, RouteEdit},
+    session_routes::{self, AddRouteKind, AlternateRoute, ConfiguredRoutes, RouteEdit},
     CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
 };
 use mousse_net_core::mux::PriorityClass;
@@ -458,6 +458,8 @@ struct Link {
     changed_at_ms: Option<u64>,
     change: Option<MobilePathChange>,
     direct_problem: Option<MobileDirectProblem>,
+    active_route: Option<String>,
+    route_failures: BTreeSet<Way>,
     deadline: Option<u64>,
 }
 
@@ -475,6 +477,8 @@ impl Link {
             changed_at_ms: None,
             change: None,
             direct_problem: None,
+            active_route: None,
+            route_failures: BTreeSet::new(),
             deadline: None,
         }
     }
@@ -571,6 +575,41 @@ impl Book {
                 let link = worker.link.borrow();
                 let (state, reason) = crate::kind_text(link.kind);
                 let conn = link.connection.as_ref();
+                let route_link = if worker.account_access.is_some() {
+                    RouteLink::Plus
+                } else {
+                    RouteLink::Paired
+                };
+                let mut routes = worker.routes.listed.clone();
+                routes.extend(
+                    route_link
+                        .automatic()
+                        .iter()
+                        .copied()
+                        .map(AlternateRoute::automatic),
+                );
+                let saved_active = link
+                    .active_route
+                    .as_ref()
+                    .is_some_and(|id| routes.iter().any(|route| &route.id == id));
+                for route in &mut routes {
+                    route.active = conn.is_some()
+                        && (link.active_route.as_ref() == Some(&route.id)
+                            || (!saved_active
+                                && route.automatic
+                                && route.kind == "lan"
+                                && link.direct_kind == Some(MobileDirectKind::SameNetwork)));
+                    if route.enabled
+                        && !route.active
+                        && link
+                            .route_failures
+                            .iter()
+                            .any(|way| way.name() == route.kind)
+                    {
+                        route.failure = Some("Could not connect");
+                    }
+                }
+                routes.sort_by_key(|route| (route.cost, !route.automatic));
                 PeerConnectionState {
                     identity: worker.record.identity.clone(),
                     name: worker.record.name.clone(),
@@ -587,7 +626,7 @@ impl Book {
                         (_, Some(MobileDirectKind::Quic)) => Some("quic"),
                         _ => None,
                     },
-                    routes: worker.routes.listed.clone(),
+                    routes,
                     app_ready: conn.is_some_and(|app| *app.app_ready.borrow()),
                     deadline: conn.map(|app| app.transport.deadline().0).or(link.deadline),
                     candidate: link
@@ -901,8 +940,35 @@ impl MobileSessions {
         edit: RouteEdit,
     ) -> Result<(), PairingError> {
         let mut state = self.book.state.lock().unwrap();
-        session_routes::edit(&self.identity, identity, route, edit)?;
+        let account = state
+            .workers
+            .get(identity)
+            .filter(|worker| worker.account)
+            .map(|worker| &worker.record);
+        session_routes::edit_for(&self.identity, identity, route, edit, account)?;
         self.reconcile(&mut state)
+    }
+
+    pub(crate) fn add_route(
+        &self,
+        identity: &str,
+        kind: AddRouteKind,
+        address: &str,
+    ) -> Result<(), String> {
+        let mut state = self.book.state.lock().unwrap();
+        let worker = state
+            .workers
+            .get(identity)
+            .ok_or("This computer is no longer saved.")?;
+        session_routes::add(
+            &self.identity,
+            &worker.record,
+            worker.account_access.is_some(),
+            kind,
+            address,
+        )?;
+        self.reconcile(&mut state)
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn app_ready(&self, identity: &str, generation: &str) {
@@ -1269,10 +1335,32 @@ fn reconcile(
         .collect();
     let rt = runtime()?;
     let accounts = state.accounts.clone();
+    let account_routes = accounts
+        .iter()
+        .filter(|(id, _)| !paired_ids.contains(*id))
+        .map(|(id, computer)| {
+            let mut record = PeerRecord {
+                name: computer.name.clone(),
+                identity: id.clone(),
+                role: "account".into(),
+                routes: Vec::new(),
+                last_route: None,
+                addresses: Vec::new(),
+                offered: Vec::new(),
+                paired_at: 0,
+            };
+            let routes = session_routes::configured(identity, &mut record)?;
+            Ok((record, routes, Some(computer.access.clone()), true))
+        })
+        .collect::<Result<Vec<_>, PairingError>>()?;
     state.workers.retain(|id, worker| {
         let paired = paired_ids.contains(id);
         let wanted = if worker.account {
-            !paired && accounts.contains_key(id)
+            account_routes.iter().any(|(peer, routes, _, _)| {
+                peer.identity == *id
+                    && same_record(peer, &worker.record)
+                    && routes == &worker.routes
+            })
         } else {
             peers.iter().any(|(peer, routes)| {
                 peer.identity == *id
@@ -1306,27 +1394,7 @@ fn reconcile(
             .map(|computer| computer.access.clone());
         (record, routes, access, false)
     });
-    let account = accounts
-        .iter()
-        .filter(|(id, _)| !paired_ids.contains(*id))
-        .map(|(id, computer)| {
-            (
-                PeerRecord {
-                    name: computer.name.clone(),
-                    identity: id.clone(),
-                    role: "account".into(),
-                    routes: Vec::new(),
-                    last_route: None,
-                    addresses: Vec::new(),
-                    offered: Vec::new(),
-                    paired_at: 0,
-                },
-                ConfiguredRoutes::default(),
-                Some(computer.access.clone()),
-                true,
-            )
-        });
-    for (record, routes, access, account) in paired.chain(account) {
+    for (record, routes, access, account) in paired.chain(account_routes) {
         if state.workers.contains_key(&record.identity) {
             continue;
         }
@@ -1496,7 +1564,13 @@ impl Peer {
                     mousse_net_io::relay::RelayError::Unreachable,
                 )))
         };
-        if self.paired {
+        if self.paired
+            || self
+                .record
+                .addresses
+                .iter()
+                .any(|hint| mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint).is_some())
+        {
             let result = match try_routes(None) {
                 Ok(routes) => dial(routes).await,
                 Err(error) => Err(error),
@@ -1638,12 +1712,23 @@ fn ways_for<'a>(
     route_select::allowed(link, &added, &[])
 }
 
-/// Back off `ways` after a try on them failed.
-fn failed(selector: &mut Selector, ways: &[Way]) {
+fn route_failures(selector: &Selector) -> BTreeSet<Way> {
+    Way::ALL
+        .into_iter()
+        .filter(|way| selector.health(*way).last == Some(false))
+        .collect()
+}
+
+/// Back off `ways` after a try on them failed and publish their status.
+fn failed(peer: &Peer, selector: &mut Selector, ways: &[Way]) {
     let now = now_ms();
     for way in ways {
         selector.failed(*way, now);
     }
+    amend(&peer.book, &peer.link, |link| {
+        link.route_failures = route_failures(selector);
+        true
+    });
 }
 
 /// The ways of `ways` this phone dials itself: every one but the relay and QUIC.
@@ -1702,7 +1787,9 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             } else {
                 OPEN_WITHIN
             };
-            update(book, link, Link::down(Connecting).until(within));
+            let mut connecting = Link::down(Connecting).until(within);
+            connecting.route_failures = route_failures(&selector);
+            update(book, link, connecting);
         }
         let timer = crate::perf::Timer::start_in(
             "connect",
@@ -1743,6 +1830,11 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 let now = time::Instant::now();
                 // Wire minor 5: the host names the grant's role in the handshake.
                 let may_punch = opened.connection.can_punch().unwrap_or(false);
+                let active_route = opened
+                    .direct
+                    .as_ref()
+                    .map(|reached| session_routes::route_id(&reached.route.uri()))
+                    .or_else(|| opened.relay.as_ref().map(RelayDial::row_id));
                 let mut app = AppConnection::new(opened.connection, opened.hello);
                 if let Some(relay) = opened.relay {
                     // The companion has its own caller so it cannot replace
@@ -1794,6 +1886,8 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         change: Some(why),
                         deadline: None,
                         direct_problem: relayed.then_some(MobileDirectProblem::Looking),
+                        active_route,
+                        route_failures: route_failures(&selector),
                     },
                 );
                 let ended = online(
@@ -1836,7 +1930,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         why = MobilePathChange::Connected;
                         // Health: the way the path died on backs off, so the rest
                         // are tried in cost order.
-                        failed(&mut selector, &[live.way]);
+                        failed(&peer, &mut selector, &[live.way]);
                         if live.way == Way::Quic {
                             let state = if peer.foreground() {
                                 "foreground"
@@ -1885,7 +1979,8 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             Offline => Some(retry),
             _ => None,
         };
-        let down = Link::down(if quiet { Connecting } else { kind });
+        let mut down = Link::down(if quiet { Connecting } else { kind });
+        down.route_failures = route_failures(&selector);
         update(
             book,
             link,
@@ -2019,7 +2114,7 @@ async fn online(
                     "closed: candidate did not pass probation",
                 );
             }
-            failed(selector, &[way]);
+            failed(peer, selector, &[way]);
             continue;
         }
         selector.proven(way);
@@ -2052,6 +2147,12 @@ async fn online(
             link.candidate = None;
             link.path = Some(MobileConnectionPath::Direct);
             link.direct_kind = Some(direct_kind);
+            link.active_route = Some(match &via {
+                Via::Route(reached) => session_routes::route_id(&reached.route.uri()),
+                Via::Quic if peer.access.is_some() => AlternateRoute::automatic(Way::Quic).id,
+                Via::Quic => session_routes::route_id(route_select::QUIC_ROUTE),
+            });
+            link.route_failures = route_failures(selector);
             link.direct_failed = false;
             // The connect time shown was the old path's.
             link.connect_ms = None;
@@ -2142,7 +2243,7 @@ async fn climb(
                 Err(Miss::Problem(problem)) => {
                     timer.note(&format!("{problem:?}"));
                     peer.problem(problem);
-                    failed(selector, &direct);
+                    failed(peer, selector, &direct);
                 }
             }
         }
@@ -2173,7 +2274,7 @@ async fn climb(
                 }
                 Err(PunchMiss::Failed(why) | PunchMiss::Stop(why)) => {
                     crate::perf::log(&format!("quic: {why}"));
-                    failed(selector, &[Way::Quic]);
+                    failed(peer, selector, &[Way::Quic]);
                 }
             }
         }
@@ -2361,7 +2462,7 @@ async fn dial(
                 {
                     return Err(kind);
                 }
-                failed(selector, &direct);
+                failed(peer, selector, &direct);
                 direct_failed = true;
                 last = kind;
             }
@@ -2375,7 +2476,7 @@ async fn dial(
             }
             Err(error) => {
                 crate::perf::log(&format!("relay failed: {error:?}"));
-                failed(selector, &[Way::Relay]);
+                failed(peer, selector, &[Way::Relay]);
                 last = CallFailureKind::from_net(&error);
             }
         }

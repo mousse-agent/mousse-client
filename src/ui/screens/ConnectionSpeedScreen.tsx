@@ -6,13 +6,14 @@ import { newThreadReport } from '../../perf/newThread'
 import { errorMessage } from '../hooks/useAsync'
 import { Button, IconButton, Notice, SectionHeading, TopBar } from '../components/primitives'
 import { ChevronLeft, ChevronRight, Copy, Trash2, Zap } from '../components/icons'
+import { ConnectionRoutes } from './ConnectionRoutes'
 import { Collapse } from '../components/Collapse'
 import { ConnectionNotice } from '../components/ConnectionNotice'
 import '../theme/pairing.css'
 import { readLastCrash } from '../lib/crashLog'
 import { reachText, withoutRelayAddresses } from '../../net/relayNames'
 
-export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans' | 'forgetComputer'>
+export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans' | 'forgetComputer'> & Partial<Pick<EngineMousseConnection, 'peerSnapshot' | 'onPeerStatesChange' | 'editRoute' | 'addRoute'>>
 
 const STATUS_LABEL: Record<EngineConnectionInfo['kind'], string> = {
   connected: 'Connected',
@@ -260,6 +261,15 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
           />}
         </section>
 
+        {connection.addRoute && connection.editRoute && connection.peerSnapshot && connection.onPeerStatesChange ? (
+          <ConnectionRoutes
+            identity={identity}
+            snapshot={connection.peerSnapshot}
+            subscribe={connection.onPeerStatesChange}
+            addRoute={(kind, address) => connection.addRoute!(identity, kind, address)}
+            editRoute={(id, edit) => connection.editRoute!(identity, id, edit)}
+          />
+        ) : (
         <section aria-label="Saved reaches">
           <SectionHeading>Saved reaches</SectionHeading>
           {reaches?.length ? (
@@ -272,6 +282,8 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
           {reachesFailed && <p className="m-conn__line">Couldn’t read saved reaches.</p>}
           {!reaches && !reachesFailed && <p className="m-conn__line">Loading…</p>}
         </section>
+
+        )}
 
         {/* The phone looks for a direct path by itself; asking at once and the raw timings are for diagnosing. */}
         <div className="m-set-fold m-conn__fold">
