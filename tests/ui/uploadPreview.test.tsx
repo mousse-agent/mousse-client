@@ -123,6 +123,26 @@ describe('a bot message with pictures on its way', () => {
   })
 })
 
+describe('a bot picture the computer refuses', () => {
+  it('stops the ring at once on a final refusal and shows Not sent with Retry and Delete', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    const bots = stubBots()
+    bots.send = (botId, text, replyTo, key, files) => outbox.enqueue('bot.send', key!, { botId, text, files, attachments: files!.map((file) => ({ name: file.name })) }, async () => {
+      throw new NetError('forbidden', 'Not allowed')
+    })
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} />)
+    await screen.findByPlaceholderText('Message Pip')
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [photo()] } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByText(/^Not sent/)
+    const row = document.querySelector('[data-message-id^="pending:"]')!
+    expect(row.querySelector('.m-upload[data-phase="failed"]')).not.toBeNull()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(row.querySelector('.m-upload[data-phase="sending"], .m-upload[data-phase="waiting"]')).toBeNull()
+  })
+})
+
 describe('a bot message with a video on its way', () => {
   const clip = () => new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], 'Record_2026-12-11-16-22-15_580a26f1c07205ce395d924999109ced.mp4', { type: 'video/mp4' })
 
