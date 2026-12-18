@@ -10,6 +10,7 @@ import { generateNodeKeys } from '../../src/net/keys'
 import { LeafSession, SNAPSHOT_DEADLINE_MS } from '../../src/net/session'
 import { streamPair } from '../../src/net/stream'
 import { delegate, roster, testComputer, testUser } from '../net/fixtures'
+import { effortsOf, reasoningLevelLabel } from '../../src/ui/components/ComposerSheets'
 import { appletReply, channelOf, fakeComputer, message, snapshotBodies, until } from './helpers'
 
 async function setup(options: { privateThreadStreams?: boolean; routedStop?: boolean } = {}) {
@@ -870,6 +871,17 @@ describe('composer controls', () => {
     expect(setCall.params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:low' } })
     expect(setCall.idem).toBeTruthy()
     await setting
+
+    // The desktop may keep the level apart from the model: it shows (and goes back) as that level, not the default.
+    const split = session.getThread('t1')
+    await remote.answer('threads.get', { thread: { id: 't1', modelOverride: { llmProvider: 'gemini', model: 'gemini-4-neon', effort: 'high' } } })
+    const shown = (await split).model!
+    expect(shown).toEqual({ llmProvider: 'gemini', model: 'gemini-4-neon:high', effort: 'high' })
+    const providers = [{ id: 'gemini', label: 'Gemini', models: [{ id: 'gemini-4-neon', label: 'Neon', efforts: ['low', 'high'] }] }]
+    expect(reasoningLevelLabel(effortsOf(providers, shown.llmProvider, shown.model).current!)).toBe('High')
+    const back = session.setThreadModel('t1', shown)
+    expect((await remote.answer('threads.setModel', { ok: true })).params).toEqual({ threadId: 't1', model: { llmProvider: 'gemini', model: 'gemini-4-neon', effort: 'high' } })
+    await back
 
     const refused = session.setThreadModel('t1', { llmProvider: 'gone', model: 'x' })
     await remote.answer('threads.setModel', { ok: false, error: 'Unknown provider instance' })

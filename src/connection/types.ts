@@ -424,7 +424,10 @@ export type ThreadOpening = Promise<() => void> & { release(): void }
 export interface ModelSelection {
   instanceId?: string
   llmProvider: string
+  /** The model id, with its reasoning level as a `:<effort>` suffix as the composer reads it. */
   model: string
+  /** The reasoning level the desktop stores apart from the model (`{ model, effort }`), when it does. */
+  effort?: string
 }
 
 export interface LlmModelOption {

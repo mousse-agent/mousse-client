@@ -159,7 +159,17 @@ function selection(value: unknown): ModelSelection | undefined {
   const llmProvider = typeof value.llmProvider === 'string' ? value.llmProvider : ''
   const instanceId = typeof value.instanceId === 'string' && value.instanceId ? value.instanceId : undefined
   if (!llmProvider && !instanceId) return undefined
-  return { ...(instanceId ? { instanceId } : {}), llmProvider, model: value.model }
+  // The desktop keeps the level apart (`{ model, effort }`); the composer reads it as the id's `:<effort>` suffix.
+  const effort = typeof value.effort === 'string' && value.effort ? value.effort : undefined
+  const model = effort && !value.model.endsWith(`:${effort}`) ? `${value.model}:${effort}` : value.model
+  return { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}) }
+}
+
+/** A level given apart goes back apart, so the desktop keeps the shape it stored. */
+function modelAndEffort(model: ModelSelection): { model: string; effort?: string } {
+  const suffix = model.effort ? `:${model.effort}` : ''
+  if (!suffix || !model.model.endsWith(suffix)) return { model: model.model }
+  return { model: model.model.slice(0, -suffix.length), effort: model.effort! }
 }
 
 function chatMode(value: unknown): ChatMode | undefined {
@@ -1461,7 +1471,7 @@ export class RealComputerSession implements ComputerSession {
   async setThreadModel(threadId: string, model: ModelSelection): Promise<void> {
     const params = {
       threadId,
-      model: { ...(model.instanceId ? { instanceId: model.instanceId } : {}), ...(model.llmProvider ? { llmProvider: model.llmProvider } : {}), model: model.model },
+      model: { ...(model.instanceId ? { instanceId: model.instanceId } : {}), ...(model.llmProvider ? { llmProvider: model.llmProvider } : {}), ...modelAndEffort(model) },
     }
     refusal(await this.leaf.rpc('threads.setModel', params, { idem: crypto.randomUUID() }))
   }
