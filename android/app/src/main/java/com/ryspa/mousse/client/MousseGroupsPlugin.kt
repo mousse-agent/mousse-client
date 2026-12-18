@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
  * Rust library still compile and report Groups as unavailable.
  */
 internal interface MousseGroupsBackend {
-    /** The client's JSON reply to [operation] ("List", "Info" or "ChannelInfo"). Throws [MousseGroupsFailure]. */
+    /** The client's JSON reply to [operation] ("List", "Info", "ChannelInfo", "Open" or "Send"). Throws [MousseGroupsFailure]. */
     fun request(operation: String, inputJson: String): String
     fun shutdown()
 }
@@ -81,6 +81,7 @@ class MousseGroupsPlugin : Plugin() {
             put("sessionId", holder.sessionId)
             put("profileId", holder.profileId)
             put("channelsV1", holder.backend != null)
+            put("chatV1", holder.backend != null)
             // Changes to Groups come in later slices; this one reads them.
             put("writable", false)
         })
@@ -110,6 +111,8 @@ class MousseGroupsPlugin : Plugin() {
             "groups.list" to "List",
             "groups.info" to "Info",
             "groups.channels.info" to "ChannelInfo",
+            "groups.open" to "Open",
+            "groups.send" to "Send",
         )
     }
 }

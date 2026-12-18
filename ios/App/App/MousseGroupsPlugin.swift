@@ -18,7 +18,10 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     private var profileId = ""
     private var sessionId = ""
 
-    private static let operations = ["groups.list": "List", "groups.info": "Info", "groups.channels.info": "ChannelInfo"]
+    private static let operations = [
+        "groups.list": "List", "groups.info": "Info", "groups.channels.info": "ChannelInfo",
+        "groups.open": "Open", "groups.send": "Send",
+    ]
 
     override public func load() {
         worker.async {
@@ -52,6 +55,7 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
                 "sessionId": self.sessionId,
                 "profileId": self.profileId,
                 "channelsV1": self.channelsV1,
+                "chatV1": self.channelsV1,
                 // Changes to Groups come in later slices; this one reads them.
                 "writable": false,
             ])
@@ -180,6 +184,8 @@ final class MousseGroupsBackend {
         case "List": value = .list
         case "Info": value = .info
         case "ChannelInfo": value = .channelInfo
+        case "Open": value = .open
+        case "Send": value = .send
         default: throw MousseGroupsFailure(code: "unsupported")
         }
         do {
