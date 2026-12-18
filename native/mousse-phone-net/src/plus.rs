@@ -813,6 +813,17 @@ impl PhonePlus {
             }
         }
     }
+
+    pub(crate) fn group_link(&self) -> Option<(Arc<Plus>, [u8; 16], PathBuf)> {
+        let (plus, _) = self.current().ok()?;
+        let endpoint = plus.endpoint_id()?;
+        let url = PlusStatus::of(&plus.status()).url?;
+        let root = self
+            .dir
+            .join(url_folder(&url))
+            .join(format!("groups-{}", hex(&endpoint)));
+        Some((plus, endpoint, root))
+    }
 }
 
 #[cfg(test)]
@@ -886,18 +897,5 @@ mod tests {
         assert!(keys.has_set_aside());
         assert!(matches!(keys.load(), KeyLoad::None));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-impl PhonePlus {
-    pub(crate) fn group_link(&self) -> Option<(Arc<Plus>, [u8; 16], PathBuf)> {
-        let (plus, _) = self.current().ok()?;
-        let endpoint = plus.endpoint_id()?;
-        let url = PlusStatus::of(&plus.status()).url?;
-        let root = self
-            .dir
-            .join(url_folder(&url))
-            .join(format!("groups-{}", hex(&endpoint)));
-        Some((plus, endpoint, root))
     }
 }
