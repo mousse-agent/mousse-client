@@ -101,3 +101,9 @@ it('shows join requests on Group info only when the profile can manage', async (
   expect(await screen.findByRole('switch', { name: 'Members can invite people' })).toBeInTheDocument()
   expect(screen.queryByText('Join requests')).toBeNull()
 })
+
+it('offers Delete Group to the owner on Group info when the profile can manage', async () => {
+  const { request } = open(atlas(), undefined, false, true)
+  request.mockResolvedValueOnce({ groupId: 'atlas', requests: [] })
+  expect(await screen.findByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
+})

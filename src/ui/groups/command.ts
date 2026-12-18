@@ -2,11 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import { operationId, type Request } from './contract'
 
 type Method = 'groups.pending.decide' | 'groups.leave' | 'groups.delete'
-type Frozen = { method: Method; input: { groupId: string; opId: string } & Record<string, unknown> }
+type Frozen = { method: Method; input: { groupId: string; opId: string } & Record<string, unknown>; label?: string }
 
 // Unfinished Group commands by slot. The opId is frozen until the command
 // is confirmed, so a retry after a lost reply never runs it twice.
 const frozen = new Map<string, Frozen>()
+
+/** Unfinished commands whose slot starts with `prefix`, to recover after their screen is gone. */
+export function unfinished(prefix: string) {
+  return [...frozen].filter(([slot]) => slot.startsWith(prefix)).map(([slot, command]) => ({ slot, command }))
+}
 
 /** Forget every unfinished command, between tests. */
 export function forgetCommands() { frozen.clear() }
@@ -17,7 +22,7 @@ export type Command = {
   /** Set when the outcome is unknown: retry only with the frozen command. */
   uncertain: boolean
   error: string
-  start(method: Method, input: Record<string, unknown> & { groupId: string }): void
+  start(method: Method, input: Record<string, unknown> & { groupId: string }, label?: string): void
   retry(): void
 }
 
@@ -81,9 +86,9 @@ export function useCommand(slot: string, request: Request, done: (result: unknow
 
   return {
     pending, busy, uncertain, error,
-    start(method, input) {
+    start(method, input, label) {
       if (busy || pending) return
-      const command = { method, input: { ...input, opId: operationId() } }
+      const command = { method, input: { ...input, opId: operationId() }, label }
       freeze(command)
       void run(command)
     },

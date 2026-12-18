@@ -11,7 +11,7 @@ const list = (requests: { requestId: string; displayName: string; comparison: st
 const sam = { requestId: 'r1', displayName: 'Sam', comparison: '0a1b2c' }
 
 function open(request: ReturnType<typeof vi.fn>, role: 'owner' | 'member' = 'owner') {
-  render(<JoinRequests group={{ ...atlas(), role }} request={request as unknown as Request} />)
+  render(<JoinRequests profileId="p" group={{ ...atlas(), role }} request={request as unknown as Request} />)
 }
 
 it('lists requests with their code and approves with the Group revision', async () => {
