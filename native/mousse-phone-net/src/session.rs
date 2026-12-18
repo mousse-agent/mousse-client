@@ -1,27 +1,26 @@
 use crate::{
     direct::{
-        self, direct_search, LanFinder, LocalNetworkBrowser, LocalNetworkOutcome, MobileDirectKind,
-        MobileDirectProblem, Probes,
+        self, LanFinder, LocalNetworkBrowser, LocalNetworkOutcome, MobileDirectKind,
+        MobileDirectProblem,
     },
     pairing::{hello, runtime},
-    quic::{
-        after_miss, punch_schedule, punches_for, DirectQuic, PunchMiss, PunchSchedule, PUNCH_WITHIN,
-    },
+    quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
     routes::{self, RelayDial},
     session_routes::{self, AlternateRoute, ConfiguredRoutes, RouteEdit},
     CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
 };
 use mousse_net_core::mux::PriorityClass;
+use mousse_net_core::route_select::{self, Backoff, Link as RouteLink, Selector, Step, Way};
 use mousse_net_core::{
     identity::PublicKey, relay::msg::Class, relay_endpoint::RelayEndpoint, ErrorCode,
 };
 use mousse_net_io::{
     caller::Caller,
-    pipe::{AddrPolicy, LocalRoute, Route, RouteKind},
+    pipe::{AddrPolicy, LocalRoute, Route},
     relay::ObserveToken,
     store::PeerRecord,
     upgrade::round_trip,
-    CloseReason, Connection, Limits, MuxStream, NetError, Reached, RouteClass, SystemClock,
+    CloseReason, Connection, Limits, MuxStream, NetError, Reached, SystemClock,
 };
 use mousse_plus_client::account_client::{ComputerAccess, DialError};
 use std::{
@@ -113,9 +112,6 @@ fn event_of(identity: &str, link: &Link) -> ConnEvent {
 
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(30);
-/// How long a direct search runs alone before the relay is tried beside it. A
-/// direct route on the same network answers well within this.
-const DIRECT_HEAD_START: Duration = Duration::from_millis(300);
 /// How long connections stay open after the app leaves the screen, so a quick
 /// switch back needs no new handshake. Then they close cleanly, before Android
 /// freezes the app's sockets and paths die by timeout. A send with files in the
@@ -168,22 +164,6 @@ const COMPARE_PING: Duration = Duration::from_secs(1);
 /// dropped; only then does it show as offline and back off.
 const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 const QUIET_RETRY: Duration = Duration::from_millis(500);
-/// On return to a network where direct QUIC worked, how long QUIC has to land
-/// before the session stays on the relay.
-const FAST_QUIC: Duration = Duration::from_millis(1500);
-/// After a fast return missed, QUIC is tried again quietly after this, within a
-/// fifth either way (36 to 54 s).
-const FAST_MISS_RETRY: Duration = Duration::from_secs(45);
-/// A QUIC drop this soon after coming back is the socket frozen while away, not
-/// a flap.
-const RETURN_SETTLE: Duration = Duration::from_secs(5);
-
-/// Whether a QUIC drop in the foreground counts as a flap: only once the app has
-/// been back for [`RETURN_SETTLE`].
-fn counts_as_flap(foreground_for: Option<Duration>) -> bool {
-    foreground_for.is_some_and(|back| back >= RETURN_SETTLE)
-}
-
 /// Why a QUIC path ended, for the speed log. One row per close, never per
 /// packet. `conn_id` and `idle` are optional: `conn_id` is the transport's
 /// shared connection id (so the phone row lines up with the desktop's close log)
@@ -256,64 +236,6 @@ fn quic_end_note(
     .note()
 }
 
-/// A fast return to QUIC: armed for one punch (no ping race, [`FAST_QUIC`] to
-/// land) on a return to the network where QUIC worked; once one missed, quiet
-/// retries every 36 to 54 s until QUIC lands or the network changes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct FastReturn {
-    armed: bool,
-    quiet: bool,
-}
-
-impl FastReturn {
-    /// Back on screen, or back on the relay after a drop: arm when QUIC worked
-    /// on this network.
-    fn arm(&mut self, quic_worked: bool) {
-        self.armed = quic_worked;
-    }
-
-    /// A new network is unproven: no fast punch and no quiet mode.
-    fn network_changed(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Whether this punch is the fast one; it is used up.
-    fn take(&mut self) -> bool {
-        std::mem::take(&mut self.armed)
-    }
-
-    /// QUIC landed: back to the usual schedule.
-    fn landed(&mut self) {
-        self.quiet = false;
-    }
-
-    /// A punch missed: a fast miss starts quiet mode; in quiet mode a failure
-    /// waits 36 to 54 s again; otherwise the usual rules.
-    fn missed(
-        &mut self,
-        fast: bool,
-        schedule: &mut PunchSchedule,
-        miss: &PunchMiss,
-        now: time::Instant,
-        random: u64,
-    ) {
-        if fast {
-            self.quiet = true;
-        }
-        if self.quiet && matches!(miss, PunchMiss::Failed(_)) {
-            after_fast_miss(schedule, now, random);
-        } else {
-            after_miss(schedule, miss, now);
-        }
-    }
-}
-
-/// The next punch goes at once, as a fast return.
-fn punches_now(ahead: &mut Ahead, quic_worked: bool) {
-    ahead.punches.rearm(0);
-    ahead.fast.arm(quic_worked);
-}
-
 /// Save the speed log's row for a QUIC path that ended, whole (a timer's note
 /// keeps only 48 bytes).
 fn record_quic_end(identity: &str, note: &str) {
@@ -326,36 +248,9 @@ fn record_quic_end(identity: &str, note: &str) {
     );
 }
 
-/// A fast-return punch: [`FAST_QUIC`] to land, or it missed.
-async fn fast_punch<T>(
-    attempt: impl Future<Output = Result<T, PunchMiss>>,
-) -> Result<T, PunchMiss> {
-    time::timeout(FAST_QUIC, attempt)
-        .await
-        .unwrap_or_else(|_| Err(PunchMiss::Failed("no QUIC within 1.5 s".into())))
-}
-
-/// After a fast return missed: the next punch in 36 to 54 s.
-fn after_fast_miss(schedule: &mut PunchSchedule, now: time::Instant, random: u64) {
-    schedule.later(
-        now,
-        mousse_net_io::upgrade::jitter_with(FAST_MISS_RETRY, random),
-    );
-}
 /// The longest one connect attempt may take before it counts as a miss and is
 /// tried again. A socket frozen while the app was away must not hold it for minutes.
 const OPEN_WITHIN: Duration = Duration::from_secs(10);
-
-/// With direct held: how long the relay alone may take, so the direct search
-/// still has [`OPEN_WITHIN`] minus this in the same attempt.
-const HELD_RELAY_WITHIN: Duration = Duration::from_secs(8);
-
-/// The relay alone, for at most [`HELD_RELAY_WITHIN`]; `None` if it failed or
-/// took longer.
-#[cfg(test)]
-async fn relay_first<T, E>(relay: impl Future<Output = Result<T, E>>) -> Option<T> {
-    time::timeout(HELD_RELAY_WITHIN, relay).await.ok()?.ok()
-}
 
 /// Bound one connect attempt by [`OPEN_WITHIN`].
 async fn within_open<T>(
@@ -1636,16 +1531,6 @@ impl Peer {
         self.book.state.lock().unwrap().foreground
     }
 
-    /// How long the app has been in the foreground; `None` in the background.
-    fn foreground_for(&self) -> Option<Duration> {
-        let state = self.book.state.lock().unwrap();
-        state.foreground.then(|| {
-            state
-                .foreground_since
-                .map_or(Duration::MAX, |since| since.elapsed())
-        })
-    }
-
     fn problem(&self, problem: MobileDirectProblem) {
         amend(&self.book, &self.link, |link| {
             if link.path != Some(MobileConnectionPath::Relay)
@@ -1681,15 +1566,14 @@ impl Peer {
 struct Live {
     app: Arc<AppConnection>,
     path: MobileConnectionPath,
-    /// A direct path that is a punched QUIC path.
-    quic: bool,
-    lan: bool,
+    /// The way it is on.
+    way: Way,
     may_punch: bool,
     since: time::Instant,
 }
 
-/// A direct path found from the relay (or from a QUIC path), live and through the
-/// app hello, waiting for probation.
+/// A cheaper path found while one is up, live and through the app hello, waiting
+/// for probation.
 type Found = (Connection, Hello, Via);
 
 /// How a direct path that took over was reached.
@@ -1700,20 +1584,74 @@ enum Via {
     Quic,
 }
 
-/// When a worker next looks for a better path: TCP direct probes and QUIC punches.
-struct Ahead {
-    probes: Probes,
-    punches: PunchSchedule,
-    /// A fast return to QUIC, and its quiet retries.
-    fast: FastReturn,
-}
-
 /// How a connection's time online ended.
 enum Ended {
     /// The network changed or the worker stopped (`true`).
     Wake(bool),
     /// The connection closed.
     Closed(CloseReason),
+}
+
+/// Milliseconds on this process's monotonic clock, for the [`Selector`].
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<time::Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(time::Instant::now);
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The ways this phone may reach `peer`, cheapest first
+/// ([`mousse_net_core::route_select`], the same code the desktop runs). A Plus
+/// computer gets LAN, direct QUIC and its managed relay; any other gets LAN, and
+/// the routes the person added. The record holds only routes that are added
+/// and not removed ([`crate::session_routes::configured`]).
+fn ways_of(peer: &Peer) -> Vec<Way> {
+    ways_for(
+        peer.access.is_some(),
+        peer.record.routes.iter().chain(&peer.record.addresses),
+        peer.caller.addr_policy(),
+    )
+}
+
+/// [`ways_of`] for a computer on the account (`plus`) with `hints` saved.
+fn ways_for<'a>(
+    plus: bool,
+    hints: impl Iterator<Item = &'a String>,
+    policy: &AddrPolicy,
+) -> Vec<Way> {
+    let link = if plus {
+        RouteLink::Plus
+    } else {
+        RouteLink::Paired
+    };
+    let mut added = Vec::new();
+    for hint in hints {
+        if hint == route_select::QUIC_ROUTE {
+            added.push(Way::Quic);
+        } else if mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint).is_some() {
+            added.push(Way::Relay);
+        } else if let Ok(route) = LocalRoute::parse(hint) {
+            if let Some(way) = mousse_net_io::route_way(policy, &route) {
+                added.push(way);
+            }
+        }
+    }
+    route_select::allowed(link, &added, &[])
+}
+
+/// Back off `ways` after a try on them failed.
+fn failed(selector: &mut Selector, ways: &[Way]) {
+    let now = now_ms();
+    for way in ways {
+        selector.failed(*way, now);
+    }
+}
+
+/// The ways of `ways` this phone dials itself: every one but the relay and QUIC.
+fn direct_ways(ways: &[Way]) -> Vec<Way> {
+    ways.iter()
+        .copied()
+        .filter(|way| way.dialled() && *way != Way::Relay)
+        .collect()
 }
 
 async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::Receiver<u64>) {
@@ -1723,24 +1661,14 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         update(book, link, Link::down(Offline));
         return;
     };
+    let mut selector = Selector::new(ways_of(&peer), Backoff::DEFAULT);
     let mut retry = Duration::from_secs(1);
     let mut access: Option<Arc<ComputerAccess>> = None;
-    // The path that worked last, until the network changes.
-    let mut last_path = None;
     let mut trying_since = time::Instant::now();
     // The direct route that worked last in this session.
     let mut learned: Option<LocalRoute> = None;
-    let mut ahead = Ahead {
-        probes: Probes::new(time::Instant::now()),
-        punches: punch_schedule(),
-        // A worker started on return to a network where QUIC worked.
-        fast: FastReturn {
-            armed: peer.quic.flaps.has_worked(&pin),
-            quiet: false,
-        },
-    };
     let mut why = MobilePathChange::Connected;
-    // A direct path just ended: go back through the relay without the usual pause.
+    // A path just ended: try the rest at once.
     let mut at_once = false;
     // Connect attempts so far: each starts at the next relay.
     let mut attempts: usize = 0;
@@ -1750,12 +1678,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         }
         signal.borrow_and_update();
         if why == MobilePathChange::NetworkChanged {
-            // A hold earned on the last network does not carry over.
-            ahead.probes.clear_hold();
-            ahead.probes.network_changed(time::Instant::now());
-            ahead.punches.rearm(0);
-            ahead.fast.network_changed();
-            ahead.fast.arm(peer.quic.flaps.has_worked(&pin));
+            selector.network_changed();
         }
         // Nothing dials in the background; on return, a fresh attempt.
         if !peer.foreground() {
@@ -1764,14 +1687,11 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 Ok(network_changed) => {
                     retry = Duration::from_secs(1);
                     trying_since = time::Instant::now();
-                    ahead.punches.rearm(0);
                     if network_changed {
-                        last_path = None;
                         why = MobilePathChange::NetworkChanged;
-                        ahead.probes.clear_hold();
-                        ahead.fast.network_changed();
+                        selector.network_changed();
                     } else {
-                        ahead.fast.arm(peer.quic.flaps.has_worked(&pin));
+                        selector.retry_now();
                     }
                 }
             }
@@ -1790,25 +1710,18 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             &peer.record.identity,
         );
         let started = time::Instant::now();
-        // A direct path that keeps dropping is not dialled again before its hold
-        // ends, as long as the relay answers.
-        let held = ahead.probes.holding(started);
         let opened = tokio::select! {
             biased;
             wake = signal.changed() => {
                 if wake.is_err() { return; }
                 retry = Duration::from_secs(1);
-                last_path = None;
                 trying_since = time::Instant::now();
                 why = MobilePathChange::NetworkChanged;
                 continue;
             }
             result = async {
-                let opening = async {
-                    attempts += 1;
-                    let search = RouteSearch { last: last_path, held, learned: learned.as_ref() };
-                    Box::pin(open(&peer, pin, search, &timer, attempts - 1, &mut access)).await
-                };
+                attempts += 1;
+                let opening = Box::pin(open(&peer, pin, &mut selector, learned.as_ref(), &timer, attempts - 1, &mut access));
                 if peer.access.is_some() {
                     time::timeout(ACCOUNT_DIAL_WITHIN, opening).await.unwrap_or(Err(CallFailureKind::Offline))
                 } else {
@@ -1819,7 +1732,6 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         let kind = match opened {
             Ok(opened) => {
                 retry = Duration::from_secs(1);
-                last_path = Some(opened.path);
                 let connect_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                 timer.mark("online");
                 drop(timer);
@@ -1827,19 +1739,10 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     learned = Some(reached.route.clone());
                     peer.note(&pin, &reached.route);
                 }
-                let relayed = opened.path == MobileConnectionPath::Relay;
+                let relayed = opened.way == Way::Relay;
                 let now = time::Instant::now();
-                if relayed {
-                    ahead.probes.start(now);
-                }
-                let may_punch = opened.connection.can_punch().unwrap_or_else(|| {
-                    peer.paired
-                        && opened
-                            .relay
-                            .as_ref()
-                            .is_some_and(|relay| !relay.is_account())
-                        && punches_for(&peer.record.role)
-                });
+                // Wire minor 5: the host names the grant's role in the handshake.
+                let may_punch = opened.connection.can_punch().unwrap_or(false);
                 let mut app = AppConnection::new(opened.connection, opened.hello);
                 if let Some(relay) = opened.relay {
                     // The companion has its own caller so it cannot replace
@@ -1856,14 +1759,15 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         app: tokio::sync::Mutex::new(None),
                     });
                 }
+                let path = if relayed {
+                    MobileConnectionPath::Relay
+                } else {
+                    MobileConnectionPath::Direct
+                };
                 let mut live = Live {
                     app: Arc::new(app),
-                    path: opened.path,
-                    quic: false,
-                    lan: opened
-                        .direct
-                        .as_ref()
-                        .is_some_and(|route| route.class == RouteClass::Lan),
+                    path,
+                    way: opened.way,
                     may_punch,
                     since: now,
                 };
@@ -1879,7 +1783,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         connection: Some(live.app.clone()),
                         candidate: None,
                         companion: None,
-                        path: Some(opened.path),
+                        path: Some(path),
                         connect_ms: Some(connect_ms),
                         direct_failed: opened.direct_failed,
                         direct_kind: opened
@@ -1889,29 +1793,23 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         changed_at_ms: Some(unix_ms()),
                         change: Some(why),
                         deadline: None,
-                        direct_problem: relayed.then(|| {
-                            if ahead.probes.holding(now) {
-                                MobileDirectProblem::Unstable
-                            } else {
-                                MobileDirectProblem::Looking
-                            }
-                        }),
+                        direct_problem: relayed.then_some(MobileDirectProblem::Looking),
                     },
                 );
                 let ended = online(
                     &peer,
                     pin,
                     &mut live,
+                    &mut selector,
                     &mut signal,
                     &mut kick,
-                    &mut ahead,
                     &mut learned,
                 )
                 .await;
                 trying_since = time::Instant::now();
                 match ended {
                     Ended::Wake(stopped) => {
-                        if live.path == MobileConnectionPath::Direct && live.quic {
+                        if live.way == Way::Quic {
                             record_quic_closed(
                                 &peer.record.identity,
                                 &live.app.transport,
@@ -1931,54 +1829,33 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         if stopped {
                             return;
                         }
-                        last_path = None;
                         why = MobilePathChange::NetworkChanged;
                         continue;
                     }
                     Ended::Closed(reason) => {
                         why = MobilePathChange::Connected;
-                        if live.path == MobileConnectionPath::Direct {
-                            // Back through the relay at once, and do not come straight
-                            // back to a direct path that keeps dropping.
-                            let lasted = live.since.elapsed();
-                            if !live.quic {
-                                ahead.probes.direct_ended(time::Instant::now(), lasted);
+                        // Health: the way the path died on backs off, so the rest
+                        // are tried in cost order.
+                        failed(&mut selector, &[live.way]);
+                        if live.way == Way::Quic {
+                            let state = if peer.foreground() {
+                                "foreground"
                             } else {
-                                // Diagnostics: why a QUIC path ended, how long it lasted,
-                                // and whether the app was on screen.
-                                let state = if !peer.quic.on() {
-                                    "off"
-                                } else if peer.foreground() {
-                                    "foreground"
-                                } else {
-                                    "background"
-                                };
-                                let why = live.app.transport.closed_error(reason.clone());
-                                // Not when the background or the switch closed it, nor
-                                // just after coming back (a socket frozen while away).
-                                let hold = if state == "foreground"
-                                    && counts_as_flap(peer.foreground_for())
-                                {
-                                    peer.quic.flaps.down(pin, lasted)
-                                } else {
-                                    None
-                                };
-                                record_quic_end(
-                                    &peer.record.identity,
-                                    &quic_end_note(
-                                        lasted,
-                                        state,
-                                        &why.to_string(),
-                                        hold,
-                                        Some(&live.app.transport),
-                                    ),
-                                );
-                                // Back on the relay, the same network: punch again at once.
-                                if state == "foreground" && hold.is_none() {
-                                    punches_now(&mut ahead, peer.quic.flaps.has_worked(&pin));
-                                }
-                            }
-                            last_path = Some(MobileConnectionPath::Relay);
+                                "background"
+                            };
+                            let why = live.app.transport.closed_error(reason.clone());
+                            record_quic_end(
+                                &peer.record.identity,
+                                &quic_end_note(
+                                    live.since.elapsed(),
+                                    state,
+                                    &why.to_string(),
+                                    None,
+                                    Some(&live.app.transport),
+                                ),
+                            );
+                        }
+                        if live.path == MobileConnectionPath::Direct {
                             why = MobilePathChange::DirectLost;
                             at_once = true;
                         }
@@ -2028,12 +1905,12 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             wake = signal.changed() => {
                 if wake.is_err() { return; }
                 retry = Duration::from_secs(1);
-                last_path = None;
                 trying_since = time::Instant::now();
                 why = MobilePathChange::NetworkChanged;
             }
             changed = kick.changed() => {
                 if changed.is_err() { return; }
+                selector.retry_now();
             }
             _ = time::sleep(wait.unwrap_or_default()), if foreground && wait.is_some() => {
                 if kind == Offline && !quiet {
@@ -2048,35 +1925,27 @@ const AWAITING_RETRY: Duration = Duration::from_secs(4);
 const REFUSED_RETRY: Duration = Duration::from_secs(30);
 const ACCOUNT_DIAL_WITHIN: Duration = Duration::from_secs(20);
 
-/// Keep `live` until it ends; meanwhile, through the relay, look for a direct path
-/// and move to it.
+/// Keep `live` until it ends; meanwhile try the cheaper ways as they come due and
+/// move to the first proven.
+#[allow(clippy::too_many_arguments)]
 async fn online(
     peer: &Peer,
     pin: PublicKey,
     live: &mut Live,
+    selector: &mut Selector,
     signal: &mut watch::Receiver<()>,
     kick: &mut watch::Receiver<u64>,
-    ahead: &mut Ahead,
     learned: &mut Option<LocalRoute>,
 ) -> Ended {
-    let Ahead {
-        probes,
-        punches,
-        fast,
-    } = ahead;
     let relay = peer.identity.relay().clone();
-    // A kick from before this connection is served by the first probe, and starts
-    // the punches over, as a kick does while the connection is up.
+    // A kick from before this connection: look at once.
     if kick.has_changed().unwrap_or(false) {
-        punches.rearm(0);
+        selector.retry_now();
     }
     kick.borrow_and_update();
-    let mut punch_kick = kick.clone();
+    selector.proven(live.way);
     loop {
         let connection = live.app.transport.clone();
-        let relayed = live.path == MobileConnectionPath::Relay;
-        // A LAN path already has the highest priority.
-        let lan_only = !relayed && !live.quic;
         let moved = tokio::select! {
             biased;
             wake = signal.changed() => {
@@ -2091,20 +1960,13 @@ async fn online(
                 });
                 std::future::pending::<()>().await;
             } => unreachable!(),
-            moved = async {
-                if live.lan {
-                    return std::future::pending().await;
-                }
-                upgrade(peer, pin, kick, probes, learned.as_ref(), lan_only).await
-            } => moved,
-            moved = async {
-                if !relayed || !live.may_punch {
-                    return std::future::pending().await;
-                }
-                punch(peer, pin, &connection, &mut punch_kick, punches, fast).await
-            } => moved,
+            moved = climb(peer, pin, live, selector, kick, learned.as_ref()) => moved,
         };
         let (candidate, hello, via) = moved;
+        let way = match &via {
+            Via::Route(reached) => reached.class.way(),
+            Via::Quic => Way::Quic,
+        };
         let candidate_since = time::Instant::now();
         let app = Arc::new(AppConnection::new(candidate, hello));
         let candidate = &app.transport;
@@ -2113,6 +1975,7 @@ async fn online(
             link.candidate = Some(app.clone());
             true
         });
+        // The new path is proven before the old one closes.
         let proved = tokio::select! {
             biased;
             wake = signal.changed() => {
@@ -2135,13 +1998,15 @@ async fn online(
         let committed = proved
             && !candidate.is_closing()
             && peer.foreground()
+            && selector.takes_over(way)
             && peer.caller.reopened(candidate).is_ok();
         if !committed {
+            // A failed candidate never touches the working path.
             candidate.close(ErrorCode::Cancelled);
             amend(&peer.book, &peer.link, |link| {
                 link.candidate.take().is_some()
             });
-            if matches!(via, Via::Quic) {
+            if way == Way::Quic {
                 record_quic_closed(
                     &peer.record.identity,
                     candidate,
@@ -2153,58 +2018,42 @@ async fn online(
                     },
                     "closed: candidate did not pass probation",
                 );
-                fast.missed(
-                    false,
-                    punches,
-                    &PunchMiss::Failed("candidate closed".into()),
-                    time::Instant::now(),
-                    direct::random(),
-                );
-            } else {
-                probes.failed(time::Instant::now(), direct::random(), false);
             }
+            failed(selector, &[way]);
             continue;
         }
+        selector.proven(way);
         connection.close(ErrorCode::PathReplaced);
-        if live.quic {
+        if live.way == Way::Quic {
             record_quic_closed(
                 &peer.record.identity,
                 &connection,
                 live.since.elapsed(),
                 "foreground",
-                "closed: replaced by a higher priority path",
+                "closed: replaced by a cheaper path",
             );
         }
         live.app = app.clone();
         live.path = MobileConnectionPath::Direct;
+        live.way = way;
         live.since = time::Instant::now();
         let direct_kind = match &via {
             Via::Route(reached) => {
-                live.quic = false;
-                live.lan = reached.class == RouteClass::Lan;
                 *learned = Some(reached.route.clone());
                 peer.note(&pin, &reached.route);
                 MobileDirectKind::of(reached.class)
             }
             // A punched address is never kept as a route.
-            Via::Quic => {
-                live.quic = true;
-                live.lan = false;
-                fast.landed();
-                punches.moved();
-                peer.quic.flaps.worked_now(pin);
-                probes.start(time::Instant::now());
-                MobileDirectKind::Quic
-            }
+            Via::Quic => MobileDirectKind::Quic,
         };
-        // New calls go to the direct path from now on.
+        // New calls go to the cheaper path from now on.
         amend(&peer.book, &peer.link, |link| {
             link.connection = Some(app.clone());
             link.candidate = None;
             link.path = Some(MobileConnectionPath::Direct);
             link.direct_kind = Some(direct_kind);
             link.direct_failed = false;
-            // The connect time shown was the relay's.
+            // The connect time shown was the old path's.
             link.connect_ms = None;
             link.changed_at_ms = Some(unix_ms());
             link.change = Some(MobilePathChange::FoundDirect);
@@ -2229,86 +2078,104 @@ async fn probation(candidate: &Connection) -> bool {
 /// How long a candidate waits for in-flight calls on the old path to drain.
 const CANDIDATE_HELLO_WITHIN: Duration = Duration::from_secs(5);
 const HAND_OVER_MAX: Duration = Duration::from_secs(20);
+/// After another path change held the turn: look again this soon.
+const BUSY_RETRY: Duration = Duration::from_secs(2);
 
-/// Probe the computer's direct paths on [`Probes`]' schedule until one can take
-/// over from `current` (the relayed path, or with `lan_only` a QUIC path): live,
-/// authorized, the app hello done, a candidate path waiting for probation.
-async fn upgrade(
+/// The one loop while a path is up: wait for the cheaper ways to come due, try
+/// them (the phone's own routes as one search, then direct QUIC through the
+/// relayed session), and return the first that came up. A failure backs that way
+/// off; nothing runs in the background.
+async fn climb(
     peer: &Peer,
     pin: PublicKey,
+    live: &Live,
+    selector: &mut Selector,
     kick: &mut watch::Receiver<u64>,
-    probes: &mut Probes,
     learned: Option<&LocalRoute>,
-    lan_only: bool,
 ) -> Found {
-    let kicked = |kick: &mut watch::Receiver<u64>, probes: &mut Probes| {
-        let asks = *kick.borrow_and_update();
-        probes.notice(time::Instant::now(), asks);
-    };
     loop {
-        tokio::select! {
-            _ = time::sleep_until(probes.due()) => {}
-            changed = kick.changed() => {
-                if changed.is_err() {
-                    std::future::pending::<()>().await;
+        let tries = match selector.step(now_ms()) {
+            Step::Upgrade(tries) if peer.foreground() => tries,
+            step => {
+                let at = match step {
+                    Step::Wait { at } => at,
+                    _ => None,
+                };
+                let sleep = async {
+                    match at.filter(|_| peer.foreground()) {
+                        Some(at) => {
+                            time::sleep(Duration::from_millis(at.saturating_sub(now_ms()))).await
+                        }
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    () = sleep => {}
+                    changed = kick.changed() => {
+                        if changed.is_err() {
+                            std::future::pending::<()>().await;
+                        }
+                        kick.borrow_and_update();
+                        selector.retry_now();
+                    }
                 }
-                kicked(kick, probes);
                 continue;
             }
-        }
-        if !peer.foreground() {
-            // Nothing runs in the background: wait for the app to come back.
-            if kick.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-            kicked(kick, probes);
-            continue;
-        }
-        let timer = crate::perf::Timer::start_in(
-            "direct",
-            &crate::perf::short(&peer.record.identity),
-            &peer.record.identity,
-        );
-        let no_address;
-        match probe(peer, pin, learned, lan_only, &timer).await {
-            Ok(found) => {
-                timer.note(match found.2.class {
-                    RouteClass::Lan => "same network",
-                    RouteClass::Tailnet => "tailnet",
-                    _ => "internet",
-                });
-                if !peer.foreground() {
-                    // The app left while this probe ran: nothing moves in the background.
-                    found.0.close(ErrorCode::Cancelled);
-                    timer.note("in the background");
+        };
+        let direct = direct_ways(&tries);
+        if !direct.is_empty() {
+            let timer = crate::perf::Timer::start_in(
+                "direct",
+                &crate::perf::short(&peer.record.identity),
+                &peer.record.identity,
+            );
+            match probe(peer, pin, learned, &direct, &timer).await {
+                Ok((connection, hello, reached)) => {
+                    timer.mark("moving");
+                    return (connection, hello, Via::Route(reached));
+                }
+                Err(Miss::Busy) => {
+                    timer.note("busy");
+                    time::sleep(BUSY_RETRY).await;
                     continue;
                 }
-                timer.mark("moving");
-                let (connection, hello, reached) = found;
-                return (connection, hello, Via::Route(reached));
-            }
-            Err(Miss::Busy) => {
-                // Another path change holds the turn: a pending ask stays pending.
-                timer.note("busy");
-                probes.busy(time::Instant::now());
-                continue;
-            }
-            Err(Miss::Problem(problem, empty)) => {
-                no_address = empty;
-                timer.note(match problem {
-                    MobileDirectProblem::NoAnswer => "no answer",
-                    MobileDirectProblem::RelayFaster => "relay faster",
-                    MobileDirectProblem::NoLocalNetwork => "not on wi-fi",
-                    MobileDirectProblem::PermissionNeeded => "not asked",
-                    MobileDirectProblem::PermissionDenied => "permission denied",
-                    _ => "no address",
-                });
-                peer.problem(problem);
+                Err(Miss::Problem(problem)) => {
+                    timer.note(&format!("{problem:?}"));
+                    peer.problem(problem);
+                    failed(selector, &direct);
+                }
             }
         }
-        probes.failed(time::Instant::now(), direct::random(), no_address);
-        if probes.holding(time::Instant::now()) {
-            peer.problem(MobileDirectProblem::Unstable);
+        if tries.contains(&Way::Quic) {
+            let timer = crate::perf::Timer::start_in(
+                "quic",
+                &crate::perf::short(&peer.record.identity),
+                &peer.record.identity,
+            );
+            let tried = punch_once(peer, pin, live).await;
+            // Misses of one kind in a row are one row of the speed log, with a count.
+            timer.repeating(match &tried {
+                Ok(_) => "moving",
+                Err(PunchMiss::Failed(_)) => "failed",
+                Err(PunchMiss::Busy(_)) => "busy",
+                Err(PunchMiss::Later(_)) => "later",
+                Err(PunchMiss::Stop(_)) => "stop",
+            });
+            match tried {
+                Ok(found) => return found,
+                Err(PunchMiss::Later(why)) => {
+                    crate::perf::log(&format!("quic later: {why}"));
+                    time::sleep(BUSY_RETRY).await;
+                }
+                Err(PunchMiss::Busy(secs)) => {
+                    // The computer still holds an earlier attempt: wait as it asks.
+                    time::sleep(Duration::from_secs(secs.max(1))).await;
+                }
+                Err(PunchMiss::Failed(why) | PunchMiss::Stop(why)) => {
+                    crate::perf::log(&format!("quic: {why}"));
+                    failed(selector, &[Way::Quic]);
+                }
+            }
         }
     }
 }
@@ -2317,181 +2184,91 @@ async fn upgrade(
 enum Miss {
     /// A renewal or another candidate path is in progress: next time.
     Busy,
-    /// What to show, and whether the search had nothing to try at all.
-    Problem(MobileDirectProblem, bool),
+    /// What to show.
+    Problem(MobileDirectProblem),
 }
 
-/// One probe: search the computer's direct paths, pinned to its identity, then the
-/// app hello on the path found. A path not on the same network must also not be
-/// slower than `current`; with `lan_only` (`current` is a QUIC path) only a path on
-/// the same network counts.
+/// One probe: search the computer's own routes of `ways`, pinned to its identity,
+/// then the app hello on the path found.
 async fn probe(
     peer: &Peer,
     pin: PublicKey,
     learned: Option<&LocalRoute>,
-    lan_only: bool,
+    ways: &[Way],
     timer: &crate::perf::Timer,
 ) -> Result<(Connection, Hello, Reached), Miss> {
     let caller = &peer.caller;
     let Some(_turn) = caller.try_path_turn(&pin) else {
         return Err(Miss::Busy);
     };
-    let policy = caller.addr_policy();
-    let (mut search, seen) = direct_search(
-        candidates(&peer.record, learned),
-        policy,
-        &peer.finder,
-        peer.blocked_routes.clone(),
-    );
-    if lan_only {
-        search
-            .candidates
-            // A name is kept: the search resolves it, and the check below still
-            // turns down a result that is not on the same network.
-            .retain(|route| {
-                mousse_net_io::is_lan_route(policy, route)
-                    || (route.kind() == RouteKind::Tcp && route.ip().is_none())
-            });
-    }
+    let (search, seen) = direct_search(peer, learned, ways);
     let saved = !search.candidates.is_empty();
     let searched = time::timeout(direct::PROBE_WITHIN, caller.search(search, pin)).await;
     timer.mark("searched");
-    // A refusal from the computer reads as no answer too: the relayed path decides
-    // what this phone may do, and probes go on at their pace.
     let missed = || {
-        let (problem, empty) = direct::search_miss(seen.outcome(), saved || seen.found_lan());
-        Miss::Problem(problem, empty)
+        Miss::Problem(direct::problem_of(
+            seen.outcome(),
+            saved || seen.found_lan(),
+        ))
     };
     let (connection, reached) = match searched {
         Ok(Ok(found)) => found,
         Ok(Err(_)) | Err(_) => return Err(missed()),
     };
-    let hello = match hello::exchange(&connection, &peer.name).await {
-        Ok(hello) => hello,
-        Err(_) => {
-            connection.close(ErrorCode::Cancelled);
-            return Err(Miss::Problem(MobileDirectProblem::NoAnswer, false));
-        }
-    };
-    if lan_only && reached.class != RouteClass::Lan {
+    if !ways.contains(&reached.class.way()) {
+        // A name that resolved to a dearer way than asked for.
         connection.close(ErrorCode::Cancelled);
         return Err(missed());
     }
-    Ok((connection, hello, reached))
+    match hello::exchange(&connection, &peer.name).await {
+        Ok(hello) => Ok((connection, hello, reached)),
+        Err(_) => {
+            connection.close(ErrorCode::Cancelled);
+            Err(Miss::Problem(MobileDirectProblem::NoAnswer))
+        }
+    }
 }
 
-/// Punch to the computer on the [`PunchSchedule`] while `relayed` carries it, until
-/// a QUIC path is live, authorized and through the app hello. Only with direct QUIC on,
-/// in the foreground, for an owner grant, once the relayed session is live; a
-/// computer that has punch off or is too old is left alone on this connection.
-async fn punch(
+/// The search of `peer`'s own routes of `ways`, with the browse when LAN is one.
+fn direct_search(
     peer: &Peer,
-    pin: PublicKey,
-    relayed: &Connection,
-    kick: &mut watch::Receiver<u64>,
-    schedule: &mut PunchSchedule,
-    fast: &mut FastReturn,
-) -> Found {
+    learned: Option<&LocalRoute>,
+    ways: &[Way],
+) -> (mousse_net_io::Search, Arc<direct::Seen>) {
+    let policy = peer.caller.addr_policy();
+    let (mut search, seen) = direct::direct_search(
+        candidates(&peer.record, learned),
+        policy,
+        &peer.finder,
+        peer.blocked_routes.clone(),
+    );
+    search
+        .candidates
+        .retain(|route| match mousse_net_io::route_way(policy, route) {
+            Some(way) => ways.contains(&way),
+            // A name: its way is known once it resolved.
+            None => true,
+        });
+    if !ways.contains(&Way::Lan) {
+        search.later = None;
+    }
+    (search, seen)
+}
+
+/// One punch through the live relayed session, then the app hello on the QUIC
+/// path. A punch learns public addresses through the relay, so it needs one.
+async fn punch_once(peer: &Peer, pin: PublicKey, live: &Live) -> Result<Found, PunchMiss> {
+    if live.way != Way::Relay {
+        return Err(PunchMiss::Failed(crate::quic::NEEDS_RELAY.into()));
+    }
+    if !live.may_punch || !peer.quic.may_punch() {
+        return Err(PunchMiss::Failed("direct QUIC is not allowed here".into()));
+    }
+    let relayed = &live.app.transport;
     // Live: the computer's `HELLO` came back on the relayed session.
     if relayed.hello_minor().await.is_none() {
-        return std::future::pending().await;
+        return Err(PunchMiss::Failed("relayed session not live".into()));
     }
-    loop {
-        let now = time::Instant::now();
-        let may = peer.quic.may_punch() && peer.foreground();
-        let at = match (schedule.due(now), peer.quic.flaps.held_off(&pin, now)) {
-            (Some(due), Some(held)) => Some(due.max(held)),
-            (due, _) => due,
-        };
-        if !may || at.is_none_or(|at| at > now) {
-            // Off, in the background or not due: a kick (the switch, the
-            // foreground, the person asking) looks again and starts over.
-            tokio::select! {
-                changed = kick.changed() => {
-                    if changed.is_err() {
-                        return std::future::pending().await;
-                    }
-                    kick.borrow_and_update();
-                    schedule.rearm(0);
-                    // Back on screen (a worker kept through the background):
-                    // fast again where QUIC worked on this network.
-                    fast.arm(peer.quic.flaps.has_worked(&pin));
-                }
-                _ = time::sleep_until(at.unwrap_or(now)), if may && at.is_some() => {}
-            }
-            continue;
-        }
-        let timer = crate::perf::Timer::start_in(
-            "quic",
-            &crate::perf::short(&peer.record.identity),
-            &peer.record.identity,
-        );
-        let quick = fast.take();
-        let tried = if quick {
-            fast_punch(punch_once(peer, pin, relayed)).await
-        } else {
-            punch_once(peer, pin, relayed).await
-        };
-        if let (true, Err(miss)) = (quick, &tried) {
-            // Missed its window: the relay carries on, QUIC retries quietly.
-            fast.missed(true, schedule, miss, time::Instant::now(), direct::random());
-            timer.note(&format!("fast return missed, on the relay: {miss:?}"));
-            continue;
-        }
-        match tried {
-            Ok(found) => {
-                if !peer.foreground() || !peer.quic.on() {
-                    // The app left, or the switch went off, while this ran.
-                    found.0.close(ErrorCode::Cancelled);
-                    timer.note("dropped: background or off");
-                    continue;
-                }
-                timer.mark("moving");
-                return found;
-            }
-            Err(miss) => {
-                // Busy: the computer still holds an earlier attempt; wait as it asks,
-                // uncounted. Later: nothing went out; look again soon (off or in the
-                // background, the loop then waits for a kick). Failed: counted, the
-                // next wait doubles up to a minute.
-                match &miss {
-                    PunchMiss::Busy(secs) => timer.note(&format!("busy {secs} s")),
-                    PunchMiss::Later(why) | PunchMiss::Failed(why) | PunchMiss::Stop(why) => {
-                        timer.note(why)
-                    }
-                }
-                // Misses of one kind in a row are one row of the speed log, with a
-                // count: a failure's reason is never hidden behind waits.
-                let kind = match &miss {
-                    PunchMiss::Failed(_) => "failed",
-                    PunchMiss::Busy(_) => "busy",
-                    PunchMiss::Later(_) => "later",
-                    PunchMiss::Stop(_) => "stop",
-                };
-                timer.repeating(kind);
-                fast.missed(
-                    false,
-                    schedule,
-                    &miss,
-                    time::Instant::now(),
-                    direct::random(),
-                );
-                if matches!(miss, PunchMiss::Stop(_)) {
-                    // Nothing to punch for on this connection: end the row now, it
-                    // would otherwise stay open (and kept) while the relay session
-                    // lasts.
-                    drop(timer);
-                    return std::future::pending().await;
-                }
-            }
-        }
-    }
-}
-
-/// One punch over `relayed`, then the app hello on
-/// the QUIC path. UDP that is blocked ends inside the punch's own deadline; the
-/// relayed session is not touched meanwhile.
-async fn punch_once(peer: &Peer, pin: PublicKey, relayed: &Connection) -> Result<Found, PunchMiss> {
     // One path change at a time: TCP probes and renewals wait for this.
     let Some(_turn) = peer.caller.try_path_turn(&pin) else {
         return Err(PunchMiss::Later("path turn taken".into()));
@@ -2515,138 +2292,6 @@ async fn punch_once(peer: &Peer, pin: PublicKey, relayed: &Connection) -> Result
     Ok((connection, hello, Via::Quic))
 }
 
-struct RouteSearch<'a> {
-    last: Option<MobileConnectionPath>,
-    held: bool,
-    learned: Option<&'a LocalRoute>,
-}
-
-/// Search the computer's direct routes and, after a short head start, its relay
-/// at the same time; the first to connect is used. A direct route on the same
-/// network wins its head start; on mobile data, where saved LAN addresses never
-/// answer, the relay no longer waits for every direct try to time out. When the
-/// relay worked last and the network has not changed, it starts at once.
-async fn race(
-    peer: &Peer,
-    pin: PublicKey,
-    search: RouteSearch<'_>,
-    timer: &crate::perf::Timer,
-    // Which relay this attempt starts at.
-    attempt: usize,
-    access: &mut Option<Arc<ComputerAccess>>,
-) -> Result<(Opened, MobileConnectionPath, bool), CallFailureKind> {
-    let caller = &peer.caller;
-    if search.held {
-        let tried = time::timeout(
-            HELD_RELAY_WITHIN,
-            Box::pin(peer.dial_relay(pin, attempt, access)),
-        )
-        .await;
-        match tried {
-            Ok(Ok(opened)) => {
-                timer.note("relay, direct held");
-                return Ok((opened, MobileConnectionPath::Relay, false));
-            }
-            Ok(Err(error)) if routes::peer_refused(&error) => {
-                return Err(CallFailureKind::from_net(&error))
-            }
-            _ => {}
-        }
-    }
-    let head_start = if search.last == Some(MobileConnectionPath::Relay) {
-        Duration::ZERO
-    } else {
-        DIRECT_HEAD_START
-    };
-    let (search, _) = direct_search(
-        candidates(&peer.record, search.learned),
-        caller.addr_policy(),
-        &peer.finder,
-        peer.blocked_routes.clone(),
-    );
-    first_path(
-        async {
-            caller
-                .search(search, pin)
-                .await
-                .map(|(connection, reached)| (connection, Some(reached), None, None))
-        },
-        Box::pin(peer.dial_relay(pin, attempt, access)),
-        head_start,
-        timer,
-    )
-    .await
-}
-
-/// The first of a direct try and a relay try (started `head_start` later) to
-/// connect. Only a computer that answered and refused ends it early; a direct route
-/// that timed out leaves the relay to finish.
-async fn first_path<C>(
-    direct: impl Future<Output = Result<C, NetError>>,
-    relayed: impl Future<Output = Result<C, NetError>>,
-    head_start: Duration,
-    timer: &crate::perf::Timer,
-) -> Result<(C, MobileConnectionPath, bool), CallFailureKind> {
-    // The relay starts after the head start, or as soon as the direct search fails.
-    let direct_done = tokio::sync::Notify::new();
-    let relayed = async {
-        tokio::select! {
-            _ = time::sleep(head_start) => {}
-            _ = direct_done.notified() => {}
-        }
-        relayed.await
-    };
-    tokio::pin!(direct, relayed);
-    let mut direct_failed: Option<CallFailureKind> = None;
-    let mut relay_failed: Option<CallFailureKind> = None;
-    loop {
-        tokio::select! {
-            result = &mut direct, if direct_failed.is_none() => match result {
-                Ok(connection) => {
-                    timer.note("direct");
-                    return Ok((connection, MobileConnectionPath::Direct, false));
-                }
-                Err(error) => {
-                    let kind = CallFailureKind::from_net(&error);
-                    timer.mark("direct failed");
-                    crate::perf::log(&format!("direct failed: {error:?}"));
-                    // A computer that answered and refused decides; do not go around it.
-                    // A route that did not answer in time (a saved LAN address on mobile
-                    // data) is only unreachable: the relay may still work.
-                    if routes::peer_refused(&error) || matches!(
-                        kind,
-                        CallFailureKind::AccessDenied
-                            | CallFailureKind::UpdateNeeded
-                            | CallFailureKind::Busy
-                    ) {
-                        return Err(kind);
-                    }
-                    direct_failed = Some(kind);
-                    direct_done.notify_one();
-                    if let Some(kind) = relay_failed {
-                        return Err(kind);
-                    }
-                }
-            },
-            result = &mut relayed, if relay_failed.is_none() => match result {
-                Ok(connection) => {
-                    timer.note("relay");
-                    return Ok((connection, MobileConnectionPath::Relay, direct_failed.is_some()));
-                }
-                Err(error) => {
-                    let kind = CallFailureKind::from_net(&error);
-                    timer.mark("relay failed");
-                    crate::perf::log(&format!("relay failed: {error:?}"));
-                    if direct_failed.is_some() || routes::peer_refused(&error) {
-                        return Err(kind);
-                    }
-                    relay_failed = Some(kind);
-                }
-            },
-        }
-    }
-}
-
 /// A connection up to the app hello, how it was reached, and a relayed one's
 /// observe token.
 type Opened = (
@@ -2659,7 +2304,7 @@ type Opened = (
 struct OpenedPath {
     connection: Connection,
     hello: Hello,
-    path: MobileConnectionPath,
+    way: Way,
     /// How a direct path was reached.
     direct: Option<Reached>,
     /// Through the relay: its leg's observe token, for direct QUIC.
@@ -2668,17 +2313,88 @@ struct OpenedPath {
     direct_failed: bool,
 }
 
+/// Dial `peer` on its ways in cost order: its own routes as one search (which
+/// dials them cheapest class first), then the relay. Ways backing off are skipped
+/// while another is due. A computer that answered and refused ends it.
+async fn dial(
+    peer: &Peer,
+    pin: PublicKey,
+    selector: &mut Selector,
+    learned: Option<&LocalRoute>,
+    timer: &crate::perf::Timer,
+    attempt: usize,
+    access: &mut Option<Arc<ComputerAccess>>,
+) -> Result<(Opened, Way, bool), CallFailureKind> {
+    selector.set_allowed(ways_of(peer));
+    let order = match selector.step(now_ms()) {
+        Step::Dial(order) => order,
+        // Nothing due: a connect attempt tries every way.
+        _ => selector
+            .allowed()
+            .iter()
+            .copied()
+            .filter(|way| way.dialled())
+            .collect(),
+    };
+    let mut last = CallFailureKind::Offline;
+    let direct = direct_ways(&order);
+    let mut direct_failed = false;
+    if !direct.is_empty() {
+        let (search, _) = direct_search(peer, learned, &direct);
+        match peer.caller.search(search, pin).await {
+            Ok((connection, reached)) => {
+                timer.note("direct");
+                let way = reached.class.way();
+                return Ok(((connection, Some(reached), None, None), way, false));
+            }
+            Err(error) => {
+                let kind = CallFailureKind::from_net(&error);
+                crate::perf::log(&format!("direct failed: {error:?}"));
+                // A computer that answered and refused decides; do not go around it.
+                if routes::peer_refused(&error)
+                    || matches!(
+                        kind,
+                        CallFailureKind::AccessDenied
+                            | CallFailureKind::UpdateNeeded
+                            | CallFailureKind::Busy
+                    )
+                {
+                    return Err(kind);
+                }
+                failed(selector, &direct);
+                direct_failed = true;
+                last = kind;
+            }
+        }
+    }
+    if order.contains(&Way::Relay) {
+        match Box::pin(peer.dial_relay(pin, attempt, access)).await {
+            Ok(opened) => {
+                timer.note("relay");
+                return Ok((opened, Way::Relay, direct_failed));
+            }
+            Err(error) => {
+                crate::perf::log(&format!("relay failed: {error:?}"));
+                failed(selector, &[Way::Relay]);
+                last = CallFailureKind::from_net(&error);
+            }
+        }
+    }
+    Err(last)
+}
+
 async fn open(
     peer: &Peer,
     pin: PublicKey,
-    search: RouteSearch<'_>,
+    selector: &mut Selector,
+    learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
     // Which relay this attempt starts at.
     attempt: usize,
     access: &mut Option<Arc<ComputerAccess>>,
 ) -> Result<OpenedPath, CallFailureKind> {
-    let ((connection, direct, token, relay), path, direct_failed) =
-        race(peer, pin, search, timer, attempt, access).await?;
+    let ((connection, direct, token, relay), way, direct_failed) =
+        dial(peer, pin, selector, learned, timer, attempt, access).await?;
     timer.mark("secure");
     let app_hello =
         hello::exchange(&connection, &peer.name)
@@ -2698,7 +2414,7 @@ async fn open(
     Ok(OpenedPath {
         connection,
         hello: app_hello,
-        path,
+        way,
         direct,
         token,
         relay,
@@ -2707,107 +2423,8 @@ async fn open(
 }
 
 #[cfg(test)]
-mod race_tests {
+mod quic_end_tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    async fn after<T>(at: u64, value: Result<T, NetError>) -> Result<T, NetError> {
-        time::sleep(Duration::from_millis(at)).await;
-        value
-    }
-
-    async fn pick(
-        direct: impl Future<Output = Result<&'static str, NetError>>,
-        relay: impl Future<Output = Result<&'static str, NetError>>,
-        head_start: u64,
-    ) -> Result<(&'static str, MobileConnectionPath, bool), CallFailureKind> {
-        let timer = crate::perf::Timer::start("connect test", "");
-        first_path(direct, relay, Duration::from_millis(head_start), &timer).await
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_direct_route_that_times_out_leaves_the_relay_to_connect() {
-        let picked = pick(
-            after(2000, Err(NetError::Timeout("TCP connect"))),
-            after(900, Ok("relay")),
-            300,
-        )
-        .await;
-        assert_eq!(picked, Ok(("relay", MobileConnectionPath::Relay, false)));
-        // The relay is slower than the direct timeout (a slow link): still the relay.
-        let picked = pick(
-            after(500, Err(NetError::Timeout("TCP connect"))),
-            after(2500, Ok("relay")),
-            300,
-        )
-        .await;
-        assert_eq!(picked, Ok(("relay", MobileConnectionPath::Relay, true)));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_direct_route_wins_its_head_start_and_the_relay_is_never_dialled() {
-        let dialled = AtomicBool::new(false);
-        let relay = async {
-            dialled.store(true, Ordering::SeqCst);
-            Ok("relay")
-        };
-        let picked = pick(after(40, Ok("direct")), relay, 300).await;
-        assert_eq!(picked, Ok(("direct", MobileConnectionPath::Direct, false)));
-        assert!(!dialled.load(Ordering::SeqCst));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_direct_search_that_fails_fast_starts_the_relay_at_once() {
-        let started = time::Instant::now();
-        let picked = pick(
-            after(20, Err(NetError::Timeout("TCP connect"))),
-            after(100, Ok("relay")),
-            300,
-        )
-        .await;
-        assert_eq!(picked, Ok(("relay", MobileConnectionPath::Relay, true)));
-        assert_eq!(started.elapsed(), Duration::from_millis(120));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_refusal_from_the_computer_is_not_routed_around() {
-        // The computer answered and said it is busy.
-        let picked = pick(
-            after(100, Err(NetError::StreamLimit)),
-            after(400, Ok("relay")),
-            300,
-        )
-        .await;
-        assert_eq!(picked, Err(CallFailureKind::Busy));
-    }
-}
-
-#[cfg(test)]
-mod fast_return_tests {
-    use super::*;
-
-    #[test]
-    fn a_network_change_ends_fast_eligibility() {
-        let mut fast = FastReturn::default();
-        fast.arm(true);
-        fast.network_changed();
-        assert!(!fast.take(), "a fast punch on an unproven network");
-        // On the same network, a return arms it again.
-        fast.arm(true);
-        assert!(fast.take());
-        assert!(!fast.take(), "one fast punch per return");
-    }
-
-    #[test]
-    fn a_return_re_arms_fast_for_a_kept_worker() {
-        let mut fast = FastReturn::default();
-        fast.arm(true);
-        assert!(fast.take());
-        // Away and back within the grace: the same worker, armed again.
-        fast.arm(true);
-        assert!(fast.take());
-    }
-
     #[test]
     fn a_long_close_reason_is_saved_whole_with_its_hold() {
         let identity = "04feedfacecafe01".to_string();
@@ -2828,61 +2445,6 @@ mod fast_return_tests {
             .expect("a quic end row");
         assert_eq!(span.note.as_deref(), Some(note.as_str()));
         assert!(note.contains("; no punch for 60 s | path=direct-quic"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn blocked_udp_keeps_retrying_every_36_to_54_s() {
-        let mut fast = FastReturn::default();
-        fast.arm(true);
-        let mut schedule = punch_schedule();
-        let mut now = time::Instant::now();
-        let quick = fast.take();
-        let miss = PunchMiss::Failed("no QUIC within 1.5 s".into());
-        fast.missed(quick, &mut schedule, &miss, now, 20);
-        for round in 0..6 {
-            let wait = schedule.due(now).expect("a next try") - now;
-            assert!(
-                (Duration::from_secs(36)..=Duration::from_secs(54)).contains(&wait),
-                "round {round}: {wait:?}"
-            );
-            now += wait;
-            let quick = fast.take();
-            assert!(!quick);
-            fast.missed(quick, &mut schedule, &miss, now, 20);
-        }
-        // Once QUIC lands, the usual schedule is back.
-        fast.landed();
-        let mut schedule = punch_schedule();
-        fast.missed(false, &mut schedule, &miss, now, 20);
-        assert!(schedule.due(now).unwrap() - now < Duration::from_secs(36));
-    }
-
-    #[test]
-    fn a_drop_in_the_background_or_just_back_is_no_flap_and_keeps_its_reason() {
-        // In the background, and 1 s after coming back.
-        assert!(!counts_as_flap(None));
-        assert!(!counts_as_flap(Some(Duration::from_secs(1))));
-        assert!(counts_as_flap(Some(RETURN_SETTLE)));
-        let why = "connection closed: the peer stopped answering";
-        let note = quic_end_note(Duration::from_secs(84), "background", why, None, None);
-        assert_eq!(
-            note,
-            format!("after 84 s, background: {why} | path=direct-quic lasted_ms=84000")
-        );
-        // A real flap appends its hold; the reason stays whole.
-        let note = quic_end_note(
-            Duration::from_secs(12),
-            "foreground",
-            why,
-            Some(Duration::from_secs(60)),
-            None,
-        );
-        assert_eq!(
-            note,
-            format!(
-                "after 12 s, foreground: {why}; no punch for 60 s | path=direct-quic lasted_ms=12000"
-            )
-        );
     }
 
     #[test]
@@ -2927,53 +2489,6 @@ mod fast_return_tests {
             end.note(),
             "after 12 s, foreground: idle timeout | path=direct-quic lasted_ms=12345 idle_ms=9000 conn_id=c0ffee12"
         );
-    }
-
-    #[cfg(feature = "quic")]
-    #[test]
-    fn a_return_is_fast_only_where_quic_worked_on_this_network() {
-        let flaps = crate::quic::QuicFlaps::default();
-        let pin =
-            mousse_net_core::identity::SoftwareKey::generate(&mut mousse_net_io::rng::os_rng())
-                .public_key();
-        assert!(!flaps.has_worked(&pin));
-        flaps.worked_now(pin);
-        assert!(flaps.has_worked(&pin));
-        // A background drop sets no hold, so the next punch goes at once.
-        assert!(flaps.held_off(&pin, time::Instant::now()).is_none());
-        flaps.test_network(2);
-        assert!(!flaps.has_worked(&pin));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn udp_answering_lands_on_quic_within_the_window() {
-        let started = time::Instant::now();
-        let got = fast_punch(async {
-            time::sleep(Duration::from_millis(400)).await;
-            Ok::<_, PunchMiss>("quic")
-        })
-        .await;
-        assert_eq!(got.ok(), Some("quic"));
-        assert!(started.elapsed() <= FAST_QUIC);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn udp_blocked_stays_on_the_relay_at_1_5_s_and_retries_quietly() {
-        let started = time::Instant::now();
-        let got: Result<(), _> = fast_punch(std::future::pending()).await;
-        assert!(matches!(got, Err(PunchMiss::Failed(_))));
-        assert_eq!(started.elapsed(), FAST_QUIC);
-        // The next tries come 30 to 60 s apart, whatever the spread.
-        for random in [0, 20, 40, u64::MAX] {
-            let now = time::Instant::now();
-            let mut schedule = punch_schedule();
-            after_fast_miss(&mut schedule, now, random);
-            let wait = schedule.due(now).expect("a next try") - now;
-            assert!(
-                (Duration::from_secs(30)..=Duration::from_secs(60)).contains(&wait),
-                "{wait:?}"
-            );
-        }
     }
 }
 
@@ -3118,21 +2633,6 @@ mod background_tests {
         );
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn with_direct_held_a_silent_relay_leaves_time_for_direct() {
-        let started = time::Instant::now();
-        let opened = within_open(async {
-            let relay = relay_first(std::future::pending::<Result<&str, ()>>()).await;
-            assert!(relay.is_none());
-            time::sleep(Duration::from_millis(500)).await;
-            Ok::<_, CallFailureKind>("direct")
-        })
-        .await;
-        assert_eq!(opened, Ok("direct"));
-        assert!(started.elapsed() < OPEN_WITHIN);
-        assert!(OPEN_WITHIN - HELD_RELAY_WITHIN >= Duration::from_secs(2));
-    }
-
     #[tokio::test]
     async fn a_stopped_worker_leaves_the_background_wait() {
         let (kick_tx, mut kick) = watch::channel(0u64);
@@ -3253,5 +2753,76 @@ mod own_reach_tests {
             .map(|reach| reach.own)
             .collect();
         assert_eq!(own, [false, true]);
+    }
+}
+
+#[cfg(test)]
+mod route_select_tests {
+    use super::*;
+
+    fn ways(plus: bool, hints: &[&str]) -> Vec<Way> {
+        let hints: Vec<String> = hints.iter().map(|h| (*h).to_owned()).collect();
+        ways_for(plus, hints.iter(), &AddrPolicy::release())
+    }
+
+    /// Each setup's ways on the phone: a paired computer gets LAN and what the
+    /// person added, never a relay or QUIC it did not add; a Plus computer gets
+    /// LAN, QUIC and its managed relay.
+    #[test]
+    fn the_four_setups_get_their_ways() {
+        assert_eq!(ways(false, &["tcp://192.168.1.20:47100"]), [Way::Lan]);
+        assert_eq!(
+            ways(false, &["tcp://100.101.102.103:47100"]),
+            [Way::Lan, Way::Tailscale]
+        );
+        assert_eq!(
+            ways(false, &["wss://studio.example.test:443/phone/mousse-net/1"]),
+            [Way::Lan, Way::Tunnel]
+        );
+        assert_eq!(ways(true, &[]), [Way::Lan, Way::Quic, Way::Relay]);
+        // QUIC added to a paired computer: it still needs a relay to punch.
+        assert_eq!(
+            ways(false, &[route_select::QUIC_ROUTE]),
+            [Way::Lan, Way::Quic]
+        );
+    }
+
+    /// Plus relay only: the session comes up on the relay, then moves to QUIC
+    /// once it is proven, and to the LAN once that turns healthy.
+    #[test]
+    fn plus_relay_upgrades_to_quic_then_lan() {
+        let mut s = Selector::new(ways(true, &[]), Backoff::DEFAULT);
+        assert_eq!(s.step(0), Step::Dial(vec![Way::Lan, Way::Relay]));
+        s.failed(Way::Lan, 0);
+        assert_eq!(s.step(1), Step::Dial(vec![Way::Relay]));
+        assert!(s.proven(Way::Relay));
+        assert_eq!(direct_ways(&[Way::Lan, Way::Quic]), [Way::Lan]);
+        assert_eq!(s.step(2), Step::Upgrade(vec![Way::Quic]));
+        assert!(s.takes_over(Way::Quic) && s.proven(Way::Quic));
+        assert_eq!(s.step(1_000), Step::Upgrade(vec![Way::Lan]));
+        assert!(s.proven(Way::Lan));
+        assert_eq!(s.current(), Some(Way::Lan));
+    }
+
+    /// Tunnel only: no relay and no QUIC are ever tried, and the LAN takes over
+    /// when it turns healthy.
+    #[test]
+    fn a_tunnel_link_never_tries_relay_or_quic() {
+        let mut s = Selector::new(
+            ways(false, &["wss://studio.example.test:443/phone/mousse-net/1"]),
+            Backoff::DEFAULT,
+        );
+        s.failed(Way::Lan, 0);
+        assert_eq!(s.step(0), Step::Dial(vec![Way::Tunnel]));
+        assert!(s.proven(Way::Tunnel));
+        for now in [0, 500, 1_000, 60_000] {
+            match s.step(now) {
+                Step::Upgrade(ways) => assert_eq!(ways, [Way::Lan]),
+                Step::Wait { .. } => {}
+                Step::Dial(ways) => panic!("dial while on the tunnel: {ways:?}"),
+            }
+        }
+        assert!(s.proven(Way::Lan));
+        assert_eq!(s.current(), Some(Way::Lan));
     }
 }

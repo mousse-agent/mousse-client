@@ -52,11 +52,18 @@ fn file(identity: &MobileIdentity, peer: &PeerRecord) -> Result<PathBuf, Pairing
         .join("routes.json"))
 }
 
-#[derive(Serialize, Deserialize)]
+/// The person's choices for one computer's routes. Kept through a new pairing of
+/// the same computer: a route the person removed stays removed, whatever a new
+/// ticket, manifest or learned address offers.
+#[derive(Default, Serialize, Deserialize)]
 struct Preferences {
-    paired_at: u64,
-    #[serde(rename = "routes")]
+    /// Routes the person added (Enable): used although not automatic.
+    #[serde(default)]
+    added: BTreeSet<String>,
+    /// Routes the person turned off: listed, not used.
+    #[serde(default, rename = "routes")]
     disabled: BTreeSet<String>,
+    /// Routes the person removed: neither listed nor used, ever.
     #[serde(default)]
     removed: BTreeSet<String>,
 }
@@ -72,22 +79,20 @@ pub(crate) fn blocked(uri: &str, ids: &BTreeSet<String>) -> bool {
 }
 
 fn preferences(identity: &MobileIdentity, peer: &PeerRecord) -> Result<Preferences, PairingError> {
-    let empty = || Preferences {
-        paired_at: peer.paired_at,
-        disabled: BTreeSet::new(),
-        removed: BTreeSet::new(),
+    match std::fs::read(file(identity, peer)?) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| PairingError::Storage),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(Preferences::default()),
+        Err(_) => Err(PairingError::Storage),
+    }
+}
+
+/// Whether `uri` is used without the person adding it: a LAN address (the
+/// automatic way of every link).
+fn automatic(uri: &str) -> bool {
+    let Ok(policy) = mousse_net_io::pipe::AddrPolicy::for_build() else {
+        return false;
     };
-    let bytes = match std::fs::read(file(identity, peer)?) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(empty()),
-        Err(_) => return Err(PairingError::Storage),
-    };
-    let saved: Preferences = serde_json::from_slice(&bytes).map_err(|_| PairingError::Storage)?;
-    Ok(if saved.paired_at == peer.paired_at {
-        saved
-    } else {
-        empty()
-    })
+    LocalRoute::parse(uri).is_ok_and(|route| policy.automatic(&route))
 }
 
 /// Build the display list and strip blocked routes from the worker's copy.
@@ -96,7 +101,20 @@ pub(crate) fn configured(
     peer: &mut PeerRecord,
 ) -> Result<ConfiguredRoutes, PairingError> {
     let preferences = preferences(identity, peer)?;
+    // What the person typed or added is theirs; a ticket's other routes wait
+    // for the person to add them (Enable).
+    let typed: BTreeSet<String> = peer
+        .addresses
+        .iter()
+        .filter_map(|hint| describe(hint).map(|(_, _, uri)| route_id(&uri)))
+        .collect();
+    let used = |id: &String, uri: &str| {
+        !preferences.removed.contains(id)
+            && !preferences.disabled.contains(id)
+            && (automatic(uri) || typed.contains(id) || preferences.added.contains(id))
+    };
     let mut seen = BTreeSet::new();
+    let mut unused = BTreeSet::new();
     let listed = peer
         .routes
         .iter()
@@ -104,21 +122,21 @@ pub(crate) fn configured(
         .filter_map(|hint| describe(hint))
         .filter_map(|(kind, host, uri)| {
             let id = route_id(&uri);
-            (!preferences.removed.contains(&id) && seen.insert(id.clone())).then(|| {
+            let enabled = used(&id, &uri);
+            if !enabled {
+                unused.insert(id.clone());
+            }
+            (!preferences.removed.contains(&id) && seen.insert(id.clone())).then_some(
                 AlternateRoute {
-                    enabled: !preferences.disabled.contains(&id),
+                    enabled,
                     id,
                     kind,
                     host,
-                }
-            })
+                },
+            )
         })
         .collect();
-    let blocked_ids = preferences
-        .disabled
-        .union(&preferences.removed)
-        .cloned()
-        .collect();
+    let blocked_ids: BTreeSet<String> = unused.union(&preferences.removed).cloned().collect();
     let allowed =
         |hint: &String| describe(hint).is_some_and(|(_, _, uri)| !blocked(&uri, &blocked_ids));
     peer.routes.retain(allowed);
@@ -171,11 +189,14 @@ pub(crate) fn edit(
     match edit {
         RouteEdit::Enable => {
             preferences.disabled.remove(&id);
+            preferences.added.insert(id);
         }
         RouteEdit::Disable => {
+            preferences.added.remove(&id);
             preferences.disabled.insert(id);
         }
         RouteEdit::Remove => {
+            preferences.added.remove(&id);
             preferences.disabled.remove(&id);
             preferences.removed.insert(id);
         }

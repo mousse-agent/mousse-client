@@ -299,16 +299,18 @@ mod tests {
             .listed
             .iter()
             .any(|route| route.id == id && !route.enabled));
-        assert_eq!(available.routes.as_slice(), std::slice::from_ref(&custom));
+        // A ticket's routes beyond the LAN wait for the person to add them.
+        assert!(available.routes.is_empty());
         assert_eq!(available.last_route, None);
-        edit(&phone, &peer.identity, id, RouteEdit::Enable).unwrap();
+        edit(&phone, &peer.identity, id.clone(), RouteEdit::Enable).unwrap();
         let mut available = phone.peers().load().unwrap().remove(0);
-        assert!(configured(&phone, &mut available)
-            .unwrap()
-            .listed
+        let listed = configured(&phone, &mut available).unwrap().listed;
+        assert!(listed.iter().any(|route| route.id == id && route.enabled));
+        assert!(listed
             .iter()
-            .all(|route| route.enabled));
-        assert_eq!(available.routes, [tunnel, custom]);
+            .any(|route| route.kind == "network" && !route.enabled));
+        assert_eq!(available.routes, [tunnel]);
+        let _ = custom;
     }
 
     #[test]
@@ -399,7 +401,9 @@ mod tests {
         let configured = configured(&phone, &mut available).unwrap();
         assert_eq!(configured.listed.len(), 1);
         assert_eq!(configured.listed[0].kind, "tunnel");
-        assert_eq!(available.routes, [tunnel]);
+        // Listed, but a ticket's tunnel waits for the person to add it.
+        assert!(available.routes.is_empty());
+        let _ = tunnel;
         assert!(available.addresses.is_empty());
         assert!(crate::session_routes::kept_addresses(&phone, &peer)
             .unwrap()
@@ -416,16 +420,13 @@ mod tests {
             .unwrap();
         assert!(dials.is_empty());
 
-        // An explicit new pairing can add the relay again.
+        // A new pairing of the same computer, offering the relay again, still
+        // cannot bring it back: removed stays removed.
         peer.paired_at += 1;
         phone.peers().upsert(peer.clone()).unwrap();
-        assert_eq!(
-            crate::session_routes::configured(&phone, &mut peer)
-                .unwrap()
-                .listed
-                .len(),
-            2
-        );
+        let again = crate::session_routes::configured(&phone, &mut peer).unwrap();
+        assert!(again.listed.iter().all(|route| route.kind != "relay"));
+        assert!(peer.routes.iter().all(|hint| !hint.starts_with("relay")));
     }
 
     #[test]

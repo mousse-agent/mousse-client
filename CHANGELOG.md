@@ -6,7 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Settings show each computer’s current connection and let you manage alternate routes for that computer. Removed routes stay removed, and disabled routes stay visible without being used.
+- The phone always uses the cheapest working connection: same Wi-Fi first, then Tailscale, your own internet address, a tunnel, and the relay last. It moves to a cheaper one as soon as it works.
+- Settings show each computer’s current connection and let you manage alternate routes for that computer. Routes from a pairing link other than same Wi-Fi are used only once you turn them on. Removed routes stay removed, even after pairing again.
 
 - iPhones with an enrolled profile can now open Groups.
 - A message on its way shows a small clock by its time instead of Sending…, and a failed one says Not sent with Retry.

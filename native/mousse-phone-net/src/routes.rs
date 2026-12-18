@@ -351,10 +351,6 @@ pub(crate) struct RelayDial {
 }
 
 impl RelayDial {
-    pub(crate) fn is_account(&self) -> bool {
-        matches!(self.auth, RelayAuth::Account(_))
-    }
-
     pub(crate) async fn connect(
         &self,
         caller: &Caller,

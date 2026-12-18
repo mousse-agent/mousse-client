@@ -536,8 +536,9 @@ impl PhoneNetEngine {
         let plus = plus::PhonePlus::new(identity.clone(), std::path::Path::new(&sandbox));
         let pairing = MobilePairing::new(identity.clone())?;
         let quic = Arc::new(quic::DirectQuic::default());
-        // Pairing and route preferences cannot authorize punched QUIC.
-        quic.set_on(false);
+        // Which computer may punch is the route selector's: automatic for a Plus
+        // computer, otherwise only a QUIC route the person added.
+        quic.start();
         Ok(Arc::new(Self {
             identity,
             pairing,
@@ -1080,8 +1081,6 @@ mod tests {
             Box::new(NoEvents),
         )
         .unwrap();
-        assert!(!engine.quic.on(), "the phone has no user-added QUIC route");
-        engine.quic.set_on(true);
         assert!(engine.on_background().is_err(), "not running yet");
         engine.start().unwrap();
         assert!(
