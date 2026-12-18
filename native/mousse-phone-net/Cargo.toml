@@ -40,10 +40,10 @@ mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-s
 # The shared route selector (one ranked list and one loop) and wire minor 5
 # only: mousse-agent/mousse-net branch route-select.
 # Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "b5c97d5a2511f86698910dba2091779d7f925780" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "b5c97d5a2511f86698910dba2091779d7f925780" }
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "deb0f2e6d67667437e1eb546fedf2cfb9cc3c640" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "deb0f2e6d67667437e1eb546fedf2cfb9cc3c640" }
 # Mousse Plus: link, tokens, account trust routes (shared with the helper).
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "b5c97d5a2511f86698910dba2091779d7f925780", features = ["account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "deb0f2e6d67667437e1eb546fedf2cfb9cc3c640", features = ["account-access"] }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -65,7 +65,7 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 spaces-core = { path = "../spaces-sources/mousse-spaces/crates/spaces-core" }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "b5c97d5a2511f86698910dba2091779d7f925780", features = ["standin", "account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "deb0f2e6d67667437e1eb546fedf2cfb9cc3c640", features = ["standin", "account-access"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"

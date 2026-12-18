@@ -591,11 +591,17 @@ impl MobilePairing {
                         host.role.as_str().to_owned(),
                         ticket.routes.clone(),
                         Some(candidate.hint()),
-                        existing
-                            .as_ref()
-                            .map(|peer| crate::session_routes::kept_addresses(&self.identity, peer))
-                            .transpose()?
-                            .unwrap_or_default(),
+                        paired_addresses(
+                            existing
+                                .as_ref()
+                                .map(|peer| {
+                                    crate::session_routes::kept_addresses(&self.identity, peer)
+                                })
+                                .transpose()?
+                                .unwrap_or_default(),
+                            &ticket.routes,
+                            &candidate.hint(),
+                        ),
                         self.caller.now().0,
                     );
                     if candidate.is_relay() {
@@ -740,6 +746,25 @@ impl DirectPins for DirectPeerStore {
     }
 }
 
+/// A new pairing's addresses: those the person kept, and the route the
+/// pairing completed over (`completed_over`, canonical), which counts as the
+/// person's. The ticket's other routes stay listed and off.
+fn paired_addresses(mut kept: Vec<String>, ticket: &[String], completed_over: &str) -> Vec<String> {
+    let offered: Vec<String> = ticket
+        .iter()
+        .map(|hint| match mousse_net_core::pairing::Route::parse(hint) {
+            Ok(route) => mousse_net_io::pipe::route_uri(&route),
+            Err(_) => hint.clone(),
+        })
+        .collect();
+    for route in mousse_net_core::route_select::added_at_pairing(&offered, completed_over) {
+        if !kept.contains(&route) {
+            kept.push(route);
+        }
+    }
+    kept
+}
+
 fn peer_record(
     identity: String,
     name: String,
@@ -758,6 +783,39 @@ fn peer_record(
         addresses,
         offered: Vec::new(),
         paired_at,
+    }
+}
+
+#[cfg(test)]
+mod paired_addresses_tests {
+    use super::paired_addresses;
+
+    /// Paired over the owner's tunnel: the tunnel is the person's, the
+    /// ticket's tailnet address is not. Paired on the same Wi-Fi: nothing is
+    /// added (LAN is automatic).
+    #[test]
+    fn the_route_a_pairing_completed_over_is_added() {
+        let tunnel = "wss://t.example.test:443/phone/mousse-net/1".to_owned();
+        let tail = "tcp://100.64.0.2:47100".to_owned();
+        let ticket = [
+            tunnel.clone(),
+            tail.clone(),
+            "tcp://192.168.1.5:47100".into(),
+        ];
+        assert_eq!(
+            paired_addresses(Vec::new(), &ticket, &tunnel),
+            [tunnel.clone()]
+        );
+        assert_eq!(paired_addresses(Vec::new(), &ticket, &tail), [tail]);
+        assert!(
+            paired_addresses(Vec::new(), &ticket, "tcp://192.168.1.5:47100")
+                .iter()
+                .all(|r| r.contains("192.168"))
+        );
+        assert_eq!(
+            paired_addresses(vec![tunnel.clone()], &ticket, &tunnel),
+            [tunnel]
+        );
     }
 }
 
