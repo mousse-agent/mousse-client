@@ -89,7 +89,7 @@ import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { keepSentBotFiles } from './saveBotFile'
+import { forgetSentBotFiles, keepSentBotFiles } from './saveBotFile'
 import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
@@ -1860,6 +1860,18 @@ export function BotChat({
     if (again) again.then((sent) => { if (isView(bots, botId)) put([sent as BotChatMessage]) }, () => undefined)
   }, [outbox, bot.id, bots, put])
 
+  /**
+   * Gives a failed message up: it leaves the outbox, and its files leave this phone, the ones in memory and the copies in
+   * the media cache (after any copy still being written).
+   */
+  const deleteSend = useCallback((key: string) => {
+    const item = outbox?.items().find((entry) => entry.kind === 'bot.send' && entry.key === key)
+    const count = (item && sendMetaOf(item, bot.id)?.attachments?.length) ?? 0
+    outbox?.forget('bot.send', key)
+    forgetFiles(key)
+    if (nodeId) void forgetSentBotFiles(nodeId, bot.id, key, count)
+  }, [outbox, bot.id, forgetFiles, nodeId])
+
   const runCommand = useCallback(async (text: string): Promise<boolean> => {
     const command = parseBotCommand(text)
     if (!command) return false
@@ -2329,7 +2341,7 @@ export function BotChat({
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
                     {failedSends.has(message.id)
-                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => { const key = failedSends.get(message.id)!.key; outbox?.forget('bot.send', key); forgetFiles(key) }} />
+                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => deleteSend(failedSends.get(message.id)!.key)} />
                       : (place.ends || onItsWayEnds(index)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
                   </Fragment>
                 )
