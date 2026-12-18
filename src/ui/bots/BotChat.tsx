@@ -1626,6 +1626,14 @@ export function BotChat({
     [shown],
   )
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
+  // A message on its way shows its time with the clock under it whenever the next row is not also on its way (one not
+  // sent, say), so the group's last row never hides how it stands.
+  const onItsWayEnds = (index: number): boolean => {
+    const row = shown[index]
+    if (index < rows.length || row?.kind !== 'message' || failedSends.has(row.message.id)) return false
+    const next = shown[index + 1]
+    return !next || next.kind !== 'message' || failedSends.has(next.message.id)
+  }
 
   // Runs of messages from the owner's other bots, each folded behind one quiet line until the owner opens it
   // (`botExchanges`), as on the computer. A run is open while any of its messages was open: it stays open as it grows,
@@ -2322,7 +2330,7 @@ export function BotChat({
                     />
                     {failedSends.has(message.id)
                       ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => { const key = failedSends.get(message.id)!.key; outbox?.forget('bot.send', key); forgetFiles(key) }} />
-                      : place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
+                      : (place.ends || onItsWayEnds(index)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
                   </Fragment>
                 )
               })}

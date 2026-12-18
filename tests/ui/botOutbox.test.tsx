@@ -209,6 +209,23 @@ describe('what a message on its way shows', () => {
     expect(css).not.toMatch(/\.bot-you\.is-pending\s*\{[^}]*opacity/)
   })
 
+  it('keeps the clock on a newer message on its way next to an older one that was not sent', async () => {
+    let down = true
+    const outbox = new Outbox({ whenOpen: () => (down ? Promise.reject(new LinkDownError('Couldn’t reach Studio.')) : new Promise(() => undefined)) })
+    await outbox.enqueue('bot.send', 'k-old', { botId: 'bot-1', text: 'Book the table' }, async () => undefined).catch(() => undefined)
+    down = false
+    void outbox.enqueue('bot.send', 'k-new', { botId: 'bot-1', text: 'And a taxi' }, async () => undefined)
+    render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} live={false} />)
+    await screen.findByText('And a taxi')
+    // Two of the owner's messages a moment apart, one waiting and one not sent: each says how it stands under itself.
+    const clock = await screen.findByRole('img', { name: 'Waiting to send' })
+    const newer = document.querySelector('[data-message-id="pending:k-new"]')!
+    const older = document.querySelector('[data-message-id="pending:k-old"]')!
+    expect(newer.compareDocumentPosition(clock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(clock.compareDocumentPosition(older) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(document.querySelector('.bot-failed-send')).toHaveTextContent('Not sent · Retry · Delete')
+  })
+
   it('says "Not sent · Retry · Delete" when it could not get through, and why only for a refusal', async () => {
     const down = new Outbox({ whenOpen: () => Promise.reject(new LinkDownError('Couldn’t reach Studio.')) })
     await down.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'Book the table' }, async () => undefined).catch(() => undefined)
