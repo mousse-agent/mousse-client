@@ -184,7 +184,8 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   }, [directory, target, creation, lostAccess])
 
   // Keep the sheet mounted while a post-create read replaces the directory.
-  const joiner = session.manage && !target && (
+  const hosted = session.creation?.port.kind === 'hosted'
+  const joiner = !hosted && session.manage && !target && (
     <>
       <button className="mg-link" disabled={directory.status !== 'ready'} onClick={() => setJoining(true)}>
         <Plus size={16} />Join a Group
@@ -200,7 +201,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   )
   const creator = session.creation && !target && (
     <>
-      <button className="mg-link" disabled={!directory.canWrite()} onClick={() => setCreatingGroup(true)}>
+      <button className="mg-link" disabled={status !== 'ready'} onClick={() => setCreatingGroup(true)}>
         <Plus size={16} />{session.creation.pending ? 'Check Group status' : 'New Group'}
       </button>
       {creatingGroup && (
@@ -255,7 +256,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
                       </IconButton>
                     </div>
                   ))}
-                  {canCreate(group) && (
+                  {!hosted && canCreate(group) && (
                     <button className="mg-link" disabled={!directory.canWrite()} onClick={() => show({ groupId, create: true })}>
                       <Plus size={16} />Add channel
                     </button>

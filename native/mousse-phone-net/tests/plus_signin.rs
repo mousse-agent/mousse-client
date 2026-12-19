@@ -14,7 +14,7 @@ use mousse_net_core::{
 use mousse_net_io::{rng::os_rng, store::hex, SystemClock};
 use mousse_phone_net::{
     EngineComputersChanged, IdentityError, PairingUpdate, PhoneNetEngine, PhoneNetEvents,
-    PlatformIdentitySigner, PlusEvent, PlusEvents,
+    PlatformIdentitySigner, PlusEvent, PlusEvents, SpacesError,
 };
 use mousse_plus_client::{
     no_log,
@@ -240,6 +240,42 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     assert_eq!(status.linked_account.as_deref(), Some("ana@example.com"));
     assert_eq!(status.link, None);
 
+    let groups: serde_json::Value =
+        serde_json::from_str(&engine.hosted_session().unwrap()).unwrap();
+    let session = groups["sessionId"].as_str().unwrap().to_string();
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _inside = rt.enter();
+        assert!(engine
+            .hosted_request(session.clone(), "groups.list".into(), "{}".into())
+            .is_err());
+    }
+    let list = engine
+        .hosted_request(session.clone(), "groups.list".into(), "{}".into())
+        .unwrap();
+    assert_eq!(list, r#"{"groups":[]}"#);
+    assert!(engine
+        .hosted_request(session.clone(), "groups.pass.supply".into(), "{}".into())
+        .is_err());
+    // The app sends Group requests at once (creation checks `groups.info` and
+    // `groups.channels.info` together): each waits its turn, none is `busy`.
+    let together = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    together.wait();
+                    engine.hosted_request(session.clone(), "groups.list".into(), "{}".into())
+                })
+            })
+            .collect();
+        for call in calls {
+            assert_eq!(call.join().unwrap().as_deref(), Ok(r#"{"groups":[]}"#));
+        }
+    });
+
     // The account: the phone posts its statement and lists the computer.
     wait_for("account active", || {
         engine.account_status().state == "active"
@@ -315,8 +351,36 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
         .unwrap();
     assert!(listed(&engine).is_some());
 
-    // Unlink: Plus forgets the phone, and the account view empties.
-    engine.plus_unlink(None).unwrap();
+    // Unlink: Plus forgets the phone, and the account view empties. Group
+    // requests sent meanwhile finish or end `closed`, never `busy`, and none
+    // holds the unlink up.
+    let together = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    together.wait();
+                    engine.hosted_request(session.clone(), "groups.list".into(), "{}".into())
+                })
+            })
+            .collect();
+        together.wait();
+        engine.plus_unlink(None).unwrap();
+        for call in calls {
+            let result = call.join().unwrap();
+            assert!(
+                result.as_deref() == Ok(r#"{"groups":[]}"#)
+                    || result
+                        == Err(SpacesError::Failed {
+                            code: "closed".into()
+                        }),
+                "{result:?}"
+            );
+        }
+    });
+    assert!(engine
+        .hosted_request(session, "groups.list".into(), "{}".into())
+        .is_err());
     assert!(!engine.plus_status().linked);
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());

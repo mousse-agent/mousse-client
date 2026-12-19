@@ -174,6 +174,8 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun onNetworkChange(call: PluginCall) = run(call, "onNetworkChange")
     @PluginMethod fun perfSpans(call: PluginCall) = run(call, "perfSpans")
     @PluginMethod fun plusOpen(call: PluginCall) { if (needs(call, "url")) run(call, "plusOpen") }
+    @PluginMethod fun hostedSession(call: PluginCall) = run(call, "hostedSession")
+    @PluginMethod fun hostedRequest(call: PluginCall) = run(call, "hostedRequest")
     @PluginMethod fun plusStatus(call: PluginCall) = run(call, "plusStatus")
     @PluginMethod fun plusLinkStart(call: PluginCall) = run(call, "plusLinkStart")
     @PluginMethod fun plusLinkCode(call: PluginCall) { if (needs(call, "code")) run(call, "plusLinkCode") }

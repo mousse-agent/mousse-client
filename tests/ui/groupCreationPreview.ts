@@ -1,4 +1,4 @@
-import type { CreationResult, GroupCreateRequest, GroupCreationAdapter } from '../../src/ui/groups/creation'
+import type { CreationResult, GroupCreateRequest, CreationSession } from '../../src/ui/groups/creation'
 import { atlas, design } from './atlas'
 import { atlasPreview } from './atlasPreview'
 
@@ -9,30 +9,7 @@ export function groupCreationPreview(mode = 'zero') {
   groups.length = channels.length = 0
   const submitted = new Map<string, GroupCreateRequest>()
   const receipts = new Map<string, Extract<CreationResult, { state: 'created' }>>()
-  const port: GroupCreationAdapter = {
-    displayName: 'Mina',
-    protectInput: () => 'protected',
-    'groups.prepare': async () => ({ state: mode === 'signin' ? 'sign_in' : 'ready' }),
-    'groups.connect': async () => ({
-      host: 'team.example', fingerprint: 'AABB CCDD 1122 3344', candidateId: 'candidate',
-      trust: mode === 'untrusted' ? 'mismatch' : 'verified', capabilities: ['create'],
-    }),
-    'groups.confirm': async input => {
-      if (input.decision === 'connect') return { state: 'ready', serverHandle: 'reviewed' }
-      if (input.decision === 'add_agents') {
-        const receipt = receipts.get(input.operationId)
-        const group = groups.find(g => g.groupId === receipt?.groupId)!
-        const general = channels.find(c => c.groupId === group.groupId && c.isGeneral)!
-        group.bots = submitted.get(input.operationId)!.agentIds!.map(botId => ({
-          botId, name: 'Notes', ownerMemberId: group.myMemberId, online: true,
-        }))
-        general.botIds = group.bots.map(b => b.botId)
-        group.revision = String(BigInt(group.revision) + 1n)
-      }
-      return { state: 'ready' }
-    },
-    'groups.cancel': async () => ({ state: 'cancelled' }),
-    'groups.create': async input => {
+  const create = async (input: GroupCreateRequest): Promise<CreationResult> => {
       const { opId, name } = input
       const known = receipts.get(opId)
       if (known) return known
@@ -53,15 +30,16 @@ export function groupCreationPreview(mode = 'zero') {
       if (mode === 'timeout') throw { code: 'timeout' }
       if (mode === 'pending') return { state: 'pending' }
       return receipt
-    },
-    'groups.status': async ({ operationId }) => receipts.get(operationId) ?? { state: 'retry' },
+    }
+  const port: CreationSession['port'] = mode === 'private' ? {
+    kind: 'private', 'groups.create': create,
+    review: async () => ({ host: 'team.example', fingerprint: 'AABB CCDD 1122 3344', candidateId: 'candidate', trust: 'verified', capabilities: ['create'] }),
+    confirm: async () => ({ state: 'ready', serverHandle: 'reviewed' }),
+  } : {
+    kind: 'hosted', 'groups.create': create,
+    usage: async () => ({ used: groups.length, limit: 60 }),
+    'groups.cancel': async () => ({ state: 'failed', errorCode: 'cancelled' }),
   }
-  session.creation = {
-    port,
-    ...(mode === 'agents' && {
-      projects: [{ id: 'local', name: 'Design' }],
-      agents: [{ id: 'notes', name: 'Notes', available: true }, { id: 'build', name: 'Build', available: false }],
-    }),
-  }
+  session.creation = { port }
   return { ...sample, port }
 }

@@ -8,7 +8,7 @@ import Foundation
 public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "MousseGroupsPlugin"
     public let jsName = "MousseGroups"
-    public let pluginMethods: [CAPPluginMethod] = ["session", "protectInput", "request"]
+    public let pluginMethods: [CAPPluginMethod] = ["session", "request"]
         .map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     /// PhoneSpacesProfile wants one caller at a time, outside any Tokio runtime.
@@ -17,19 +17,6 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
     private var channelsV1: Bool { backend != nil }
     private var profileId = ""
     private var sessionId = ""
-
-    private static let operations = [
-        "groups.list": "List", "groups.info": "Info", "groups.channels.info": "ChannelInfo",
-        "groups.open": "Open", "groups.send": "Send",
-        "groups.join.preview": "JoinPreview",
-        "groups.join": "Join",
-        "groups.join.status": "JoinStatus",
-        "groups.pending.list": "PendingList",
-        "groups.pending.decide": "PendingDecide",
-        "groups.leave": "Leave",
-        "groups.delete": "Delete",
-        "groups.commands.status": "CommandStatus",
-    ]
 
     override public func load() {
         worker.async {
@@ -71,20 +58,15 @@ public class MousseGroupsPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    @objc func protectInput(_ call: CAPPluginCall) {
-        call.reject("unsupported", "unsupported")
-    }
-
     @objc func request(_ call: CAPPluginCall) {
         let sessionId = call.getString("sessionId")
         let method = call.getString("method") ?? ""
         let input = call.getObject("input") ?? [:]
         worker.async {
             guard let backend = self.backend, sessionId == self.sessionId else { return call.reject("closed", "closed") }
-            guard let operation = Self.operations[method] else { return call.reject("unsupported", "unsupported") }
             do {
                 let json = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
-                let reply = try backend.request(operation, json)
+                let reply = try backend.request(method, json)
                 guard let object = try JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any] else {
                     return call.reject("unavailable", "unavailable")
                 }
@@ -188,25 +170,8 @@ final class MousseGroupsBackend {
     }
 
     func request(_ operation: String, _ inputJson: String) throws -> String {
-        let value: SpacesOperation
-        switch operation {
-        case "List": value = .list
-        case "Info": value = .info
-        case "ChannelInfo": value = .channelInfo
-        case "Open": value = .open
-        case "Send": value = .send
-        case "JoinPreview": value = .joinPreview
-        case "Join": value = .join
-        case "JoinStatus": value = .joinStatus
-        case "PendingList": value = .pendingList
-        case "PendingDecide": value = .pendingDecide
-        case "Leave": value = .leave
-        case "Delete": value = .delete
-        case "CommandStatus": value = .commandStatus
-        default: throw MousseGroupsFailure(code: "unsupported")
-        }
         do {
-            return try profile.request(operation: value, inputJson: inputJson)
+            return try profile.request(operation: operation, inputJson: inputJson)
         } catch SpacesError.Failed(let code) {
             throw MousseGroupsFailure(code: code)
         }

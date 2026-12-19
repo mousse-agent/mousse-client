@@ -45,8 +45,8 @@ pub use session::{
     SessionStatuses,
 };
 pub use spaces::{
-    PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError, SpacesOperation,
-    SpacesProfileConfig, SpacesPurpose,
+    PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError, SpacesProfileConfig,
+    SpacesPurpose,
 };
 pub use status::*;
 
@@ -287,6 +287,7 @@ pub struct PhoneNetEngine {
     attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
     /// Mousse Plus: sign-in, status and account trust.
     plus: Arc<plus::PhonePlus>,
+    hosted: Mutex<Option<spaces::Hosted>>,
 }
 
 fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
@@ -551,6 +552,7 @@ impl PhoneNetEngine {
             running: Mutex::new(None),
             attempts: Arc::new(Mutex::new(HashMap::new())),
             plus: Arc::new(plus),
+            hosted: Mutex::new(None),
         }))
     }
 

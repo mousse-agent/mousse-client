@@ -29,6 +29,7 @@ function phone(mode = 'zero') {
 async function createGroup() {
   await waitFor(() => expect(screen.getByRole('button', { name: 'New Group' })).toBeEnabled())
   fireEvent.click(screen.getByRole('button', { name: 'New Group' }))
+  fireEvent.change(screen.getByLabelText('Your display name'), { target: { value: 'Mina' } })
   fireEvent.change(screen.getByLabelText('Group name'), { target: { value: 'Studio' } })
   fireEvent.click(screen.getByRole('button', { name: 'Create Group' }))
 }
@@ -92,7 +93,6 @@ it.each(['legacy', 'channels only'])('keeps the no-computer screen without creat
 it('keeps a single pending Group while computer lists arrive and disappear', async () => {
   localStorage.setItem('mousse.sidebar.tab', 'chats')
   const { port, create, identify, listen } = phone('pending')
-  const status = vi.spyOn(port, 'groups.status')
   const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
   const list = connection.listComputers.bind(connection)
   let paired = false
@@ -113,8 +113,8 @@ it('keeps a single pending Group while computer lists arrive and disappear', asy
   await waitFor(() => expect(screen.queryByText('Release crew')).toBeNull())
   fireEvent.click(screen.getByRole('button', { name: 'Check status' }))
   await screen.findByText('Everyone in this Group')
-  expect(create).toHaveBeenCalledOnce()
-  expect(status).toHaveBeenCalledExactlyOnceWith({ operationId: create.mock.calls[0][0].opId })
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create.mock.calls[1][0]).toEqual(create.mock.calls[0][0])
   expect(identify).toHaveBeenCalledOnce()
   expect(listen).toHaveBeenCalledOnce()
 })
