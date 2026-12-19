@@ -490,9 +490,11 @@ export class FakeThreadPanels implements ThreadPanelsApi {
       const host = (() => { try { return new URL(url).hostname } catch { return url } })()
       this.visited = [...this.visited.slice(0, this.at + 1), { url, title: host.replace(/^www\./, '') }]
       this.at = this.visited.length - 1
-      if (this.browserTabs) this.demoTabs = this.demoTabs.map((tab) => (tab.id === this.demoShown ? { ...tab, url, title: host.replace(/^www\./, '') } : tab))
     } else if (input.kind === 'back') this.at = Math.max(0, this.at - 1)
     else if (input.kind === 'forward') this.at = Math.min(this.visited.length - 1, this.at + 1)
+    // The shown tab's entry follows its page, as the grid lists it.
+    const now = this.visited[this.at]
+    if (this.browserTabs && now) this.demoTabs = this.demoTabs.map((tab) => (tab.id === this.demoShown ? { ...tab, url: now.url, title: now.title } : tab))
     this.pageLoading = true
     // Only the latest load ends the loading: an earlier one's timer finds a newer load and leaves it.
     const load = ++this.loads
