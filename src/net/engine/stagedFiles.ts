@@ -65,10 +65,36 @@ async function* filePieces(file: PieceSource, from: number, options: FilePieceOp
 
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
-/** The `blb_` digest of the bytes `pieces` yields, hashed as they come. */
+/**
+ * How much of a piece is hashed before the page gets a turn. A whole piece took about 70 ms on an emulator with a 4x
+ * CPU slowdown, a held frame each time; this much takes about 12 ms there.
+ */
+export const HASH_STEP_BYTES = 256 * 1024
+
+/**
+ * Lets the page run (draw a frame, take a tap) before going on. A message to itself, not a timer: the app's timers wait
+ * while it is in the background, and a send goes on there.
+ */
+export function nextTask(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      channel.port1.close()
+      resolve()
+    }
+    channel.port2.postMessage(null)
+  })
+}
+
+/** The `blb_` digest of the bytes `pieces` yields, hashed as they come, a step at a time. */
 async function hashOf(pieces: AsyncIterable<Uint8Array>): Promise<string> {
   const hash = sha256Hasher()
-  for await (const piece of pieces) hash.update(piece)
+  for await (const piece of pieces) {
+    for (let at = 0; at < piece.byteLength; at += HASH_STEP_BYTES) {
+      if (at) await nextTask()
+      hash.update(piece.subarray(at, at + HASH_STEP_BYTES))
+    }
+  }
   return `blb_${hexOf(hash.digest())}`
 }
 

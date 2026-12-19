@@ -70,6 +70,12 @@ export const ENGINE_LIMITS = {
   snapshotIdleMs: 60_000,
   blobChunkBytes: 48 * 1024,
   /**
+   * How much an upload writes before it waits for the native side to read it (`Channel.drained`). The native side reads
+   * a stream's bytes only as fast as they go out; without the wait the phone read a large file and queued it in the
+   * WebView all at once (over 20 MB of a 44 MB file), in long bursts that held up the page.
+   */
+  sendAheadBytes: 1024 * 1024,
+  /**
    * A stream the computer refused unread (no room there for another yet) opens again after this wait, doubled at each
    * further refusal up to `refusedRetryMaxMs`, as the desktop's own client does (`refusedStreamRetryFirstMs`).
    */
@@ -131,6 +137,8 @@ export class Channel {
   private readonly endListeners = new Set<(reason?: string) => void>()
   private ended = false
   private writable = true
+  /** Bytes written since the native side last read all this stream wrote (`drained`). */
+  private ahead = 0
   constructor(readonly stream: EngineStream) {
     stream.onData((bytes) => {
       for (const listener of [...this.byteListeners]) listener()
@@ -152,10 +160,19 @@ export class Channel {
   }
   send(header: EngineMessage['header'], parts: readonly Uint8Array[] = []): void {
     if (!this.writable) throw new NetError('peer_offline')
-    this.stream.write(encodeMessage(header, parts))
+    const bytes = encodeMessage(header, parts)
+    this.ahead += bytes.byteLength
+    this.stream.write(bytes)
   }
+  /**
+   * Waits until the stream is open and, after every `sendAheadBytes` written, until the native side has read them: a
+   * large upload is read from the file only as fast as it goes out, and the page gets a turn between.
+   */
   async drained(): Promise<void> {
     await this.stream.ready?.()
+    if (this.ahead < ENGINE_LIMITS.sendAheadBytes || !this.stream.drained) return
+    this.ahead = 0
+    await this.stream.drained()
   }
   onMessage(listener: (message: EngineMessage) => void): void {
     this.listeners.add(listener)
