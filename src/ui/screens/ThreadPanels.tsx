@@ -138,7 +138,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, v
   const choose = <IconButton label="Switch panel" onClick={() => onShow('choose')}><LayoutGrid size={20} /></IconButton>
   // Deeper in a panel, Back goes up a step; at its start it goes back to the list of panels.
   const stepBack = path || file ? <IconButton label="Back" onClick={onBack}><ChevronLeft size={22} /></IconButton> : toPanels
-  const bar = { leading: stepBack, trailing: choose }
+  const bar = { leading: stepBack, trailing: choose, onPanels: () => onShow('choose') }
   let content: ReactNode
   if (view === 'choose') {
     content = (
