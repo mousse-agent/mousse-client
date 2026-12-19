@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Reopening a bot chat shows recent messages while the computer catches up.
+
 - The phone moves to the cheapest working route, from local Wi-Fi to relay.
 - Connection and speed lets you add, switch off, or remove routes and forget a computer.
 

@@ -1120,6 +1120,32 @@ describe('BotChat saved copy', () => {
 describe('BotChat saved copy follows the shown bot and the computer', () => {
   fakeSaveClock()
 
+  it('keeps the first page visible if the session changes before the save delay', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const bot = stubBot()
+    const first = { ...stubBots({ chat: async () => ({ messages: [stubMessage({ text: 'Still here' })] }) }), saved: cache.scope('acct', 'studio') }
+    const { rerender } = render(<BotChat bot={bot} bots={first} />)
+    expect(await screen.findByText('Still here')).toBeInTheDocument()
+    const next = { ...stubBots({ chat: () => new Promise<never>(() => {}) }), saved: cache.scope('acct', 'studio') }
+    rerender(<BotChat bot={bot} bots={next} />)
+    expect(screen.getByText('Still here')).toBeInTheDocument()
+    expect(screen.queryByText('Loading messages…')).not.toBeInTheDocument()
+  })
+
+  it('never carries the first page or its read receipt to the same bot id on another computer', async () => {
+    const cache = botChatCache(memoryThreadCacheBackend())
+    const bot = stubBot({ unread: 1 })
+    const first = { ...stubBots({ chat: async () => ({ messages: [stubMessage({ text: 'Studio only' })] }) }), saved: cache.scope('acct', 'studio') }
+    const { rerender } = render(<BotChat bot={bot} bots={first} />)
+    expect(await screen.findByText('Studio only')).toBeInTheDocument()
+    const markRead = vi.fn(async () => undefined)
+    const next = { ...stubBots({ chat: () => new Promise<never>(() => {}), markRead }), saved: cache.scope('acct', 'attic') }
+    rerender(<BotChat bot={bot} bots={next} />)
+    expect(screen.queryByText('Studio only')).not.toBeInTheDocument()
+    expect(next.saved.peek(bot.id)).toBeUndefined()
+    expect(markRead).not.toHaveBeenCalled()
+  })
+
   it('drops a late page of the previous bot instead of saving it under the next one', async () => {
     const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
     let lateA!: (value: { messages: BotChatMessage[] }) => void

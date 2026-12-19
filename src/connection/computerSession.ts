@@ -1108,6 +1108,8 @@ export class RealComputerSession implements ComputerSession {
     const stopAccess = this.leaf.onAccessChange?.((mine) => {
       this.panels.invalidateAccess()
       this.botAccessOff = isObject(mine) && mine.bots === 'off'
+      const saved = this.bots.saved
+      if (this.botAccessOff && saved) void saved.refused(saved.begin())
       this.lists?.refreshBotAccess(this.botAccessOff)
     })
     const decide = (error?: Error) => {

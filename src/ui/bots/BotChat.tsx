@@ -1051,8 +1051,14 @@ export function BotChat({
   )
   const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
   const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
-  /** The bot whose chat the computer answered in this view: only such a chat is saved. */
-  const [liveFor, setLiveFor] = useState<string>()
+  /** Only the session that answered this page can save it or receive its read receipt. */
+  const [liveFor, setLiveFor] = useState<{
+    bots: ComputerBots
+    botId: string
+    valid?: () => boolean
+    request?: number
+    lastAt?: string
+  }>()
   /** The chat turn the newest page read said runs, and what it said it is doing. */
   const [pageLive, setPageLive] = useState<BotChatPage['live']>()
   /** Whether that page was read since the link last dropped: one read before says nothing about the turn now. */
@@ -1218,8 +1224,6 @@ export function BotChat({
   viewRef.current = { bots, botId: bot.id }
   const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
   const older = useRef<Promise<boolean>>()
-  /** Whether the access the shown chat was read under still holds (no removal or clear since): saves check it. */
-  const access = useRef<{ valid?: () => boolean; request?: number; lastAt?: string }>()
   const lastAtRef = useRef(bot.last?.at)
   lastAtRef.current = bot.last?.at
   /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
@@ -1287,8 +1291,7 @@ export function BotChat({
       reactionJournal.settleFromChat(bot.id, page.messages, readAt)
       if (page.messages.length === 0) setLiveFor(undefined)
       else if (!valid || valid()) {
-        access.current = { valid, request, lastAt: askedAt }
-        setLiveFor(bot.id)
+        setLiveFor({ bots, botId: bot.id, valid, request, lastAt: askedAt })
       }
     } catch (failure) {
       const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
@@ -1530,20 +1533,18 @@ export function BotChat({
     return () => { live = false }
   }, [bot.id, bots])
 
-
-  // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
+  const confirmed = liveFor?.bots === bots && liveFor.botId === bot.id
+  // A reconnect can replace this session before the save timer runs. Keep the first page immediately,
+  // then group subsequent changes to avoid rewriting storage on every update.
   useEffect(() => {
     const saved = bots.saved
-    if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
-    const botId = bot.id
-    const since = access.current?.valid
-    const under = access.current?.request
-    const lastAt = access.current?.lastAt
-    const timer = window.setTimeout(() => {
-      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt), since, under)
-    }, CHAT_SAVE_DELAY_MS)
+    if (!saved || !chat?.messages.length || !confirmed || chat.loadingOlder) return
+    const { botId, valid, request, lastAt } = liveFor
+    const save = () => saved.write(botId, savedChat(chat, lastAt), valid, request)
+    if (!saved.peek(botId)) return save()
+    const timer = window.setTimeout(save, CHAT_SAVE_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [chat, liveFor, bot.id, bots])
+  }, [chat, liveFor, confirmed, bots])
 
   const messages = chat?.messages ?? NO_MESSAGES
   // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
@@ -1555,7 +1556,6 @@ export function BotChat({
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
   // Read receipts follow only messages the computer confirmed in this view, never a saved copy.
-  const confirmed = liveFor === bot.id
   useEffect(() => {
     if (confirmed && lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
   }, [bot.id, bot.unread, bots, lastSeq, confirmed])
