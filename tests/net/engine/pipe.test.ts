@@ -228,6 +228,36 @@ describe('LoopbackPipeClient', () => {
     expect(await rtt).toBeGreaterThanOrEqual(0)
   })
 
+  it('says a stream is drained only once the native side answers a ping sent after its writes, or the pipe closes', async () => {
+    const { pipe, socket } = await setup()
+    socket.push(connected('c1'))
+    const stream = pipe.connection('peer-a')!.open('mousse.put', { priority: PIPE_PRIORITY.BULK })
+    socket.push({ op: PIPE_OP.STREAM_OPENED, streamId: 1, ok: true, error: '' })
+    await stream.ready!()
+    stream.write(new Uint8Array([1, 2, 3]))
+    let drained = false
+    void stream.drained!().then(() => (drained = true))
+    // The ping goes after the data: the native side reads it only once it has read the data.
+    expect(socket.sent.slice(-2).map((frame) => frame.op)).toEqual([PIPE_OP.STREAM_DATA, PIPE_OP.PING])
+    const ping = socket.sent.at(-1) as { seq: bigint }
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    // A pong to another ping is not this one.
+    socket.push({ op: PIPE_OP.PONG, seq: ping.seq + 100n })
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    socket.push({ op: PIPE_OP.PONG, seq: ping.seq })
+    await Promise.resolve()
+    expect(drained).toBe(true)
+
+    // A wait never outlives the pipe: closing lets it go, and a closed pipe has nothing to wait for.
+    stream.write(new Uint8Array([4]))
+    const waiting = stream.drained!()
+    socket.close()
+    await expect(waiting).resolves.toBeUndefined()
+    await expect(pipe.drained()).resolves.toBeUndefined()
+  })
+
   it('tears everything down when the socket closes', async () => {
     const { pipe, socket } = await setup()
     socket.push(connected('c1'))
