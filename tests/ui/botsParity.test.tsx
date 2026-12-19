@@ -1120,6 +1120,35 @@ describe('BotChat saved copy', () => {
 describe('BotChat saved copy follows the shown bot and the computer', () => {
   fakeSaveClock()
 
+  it('reopens on the newest shown message when the chat closes during a delayed save', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    const bot = stubBot()
+    const before = stubMessage()
+    saved.write(bot.id, { messages: [before], hasMore: false, savedAt: 1 })
+    const first = { ...stubBots({ chat: async () => ({ messages: [before, stubMessage({ id: 'm2', seq: 2, text: 'Just arrived' })] }) }), saved }
+    const { unmount } = render(<BotChat nodeId="studio" bot={bot} bots={first} />)
+    expect(await screen.findByText('Just arrived')).toBeInTheDocument()
+    unmount()
+    const next = { ...stubBots({ chat: () => new Promise<never>(() => {}) }), saved }
+    render(<BotChat nodeId="studio" bot={bot} bots={next} />)
+    expect(screen.getByText('Just arrived')).toBeInTheDocument()
+    expect(screen.queryByText('Loading messages…')).not.toBeInTheDocument()
+  })
+
+  it('drops an open page and its pending save when access ends before the chat reopens', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    const bot = stubBot()
+    saved.write(bot.id, { messages: [stubMessage()], hasMore: false, savedAt: 1 })
+    const first = { ...stubBots({ chat: async () => ({ messages: [stubMessage({ text: 'Before removal' })] }) }), saved }
+    const { unmount } = render(<BotChat nodeId="studio" bot={bot} bots={first} />)
+    expect(await screen.findByText('Before removal')).toBeInTheDocument()
+    await saved.refused(saved.begin())
+    unmount()
+    render(<BotChat nodeId="studio" bot={bot} bots={{ ...stubBots({ chat: () => new Promise<never>(() => {}) }), saved }} />)
+    expect(screen.queryByText('Before removal')).not.toBeInTheDocument()
+    expect(await saved.read(bot.id)).toBeUndefined()
+  })
+
   it('drops a late page of the previous bot instead of saving it under the next one', async () => {
     const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
     let lateA!: (value: { messages: BotChatMessage[] }) => void

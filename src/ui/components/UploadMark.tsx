@@ -17,7 +17,7 @@ export type UploadPhase =
   /** Just sent: the full ring fades out, and the picture stays as it is. */
   | { kind: 'done' }
 
-/** How far the files of the message `key` have gone up, as a whole percent, as it changes. */
+/** How much of the message the computer has acknowledged, once the first part arrives. */
 export function useUploadPercent(key: string | undefined): number | undefined {
   return useSyncExternalStore(subscribeUploads, () => (key ? uploadPercent(uploadProgress(key)) : undefined))
 }
@@ -60,6 +60,7 @@ export function UploadMark({ phase, name }: { phase: UploadPhase; name?: string 
     )
   }
   const percent = phase.percent
+  const underOne = percent !== undefined && percent > 0 && percent < 1
   return (
     <span className="m-upload" data-phase="sending">
       <span
@@ -68,6 +69,7 @@ export function UploadMark({ phase, name }: { phase: UploadPhase; name?: string 
         aria-label={`Sending${what}`}
         aria-valuemin={0}
         aria-valuemax={100}
+        aria-valuetext={underOne ? 'Less than 1%' : undefined}
         {...(percent !== undefined ? { 'aria-valuenow': percent } : {})}
       >
         <svg className={`m-upload__ring${percent === undefined ? ' is-unknown' : ''}`} viewBox="0 0 32 32" aria-hidden="true">
@@ -82,7 +84,7 @@ export function UploadMark({ phase, name }: { phase: UploadPhase; name?: string 
           />
         </svg>
       </span>
-      {percent !== undefined && <span className="m-upload__percent" aria-hidden="true">{percent}%</span>}
+      {percent !== undefined && <span className="m-upload__percent" aria-hidden="true">{underOne ? '<1' : percent}%</span>}
     </span>
   )
 }

@@ -42,6 +42,7 @@ import {
 import type { SessionLink } from '../net/session'
 import { readBootCache, updateBootCache, type BootStorage } from './bootCache'
 import { RealComputerSession } from './computerSession'
+import { botChatCache, type CachedBotChat } from './botChatCache'
 import { indexedDbThreadCacheBackend, ThreadCache, type CachedThread } from './threadCache'
 import { ThreadProjection } from './threadProjection'
 import type {
@@ -70,6 +71,7 @@ export interface EngineConnectionDeps {
   now?: () => number
   /** Saved thread contents; `null` keeps none. Defaults to the webview's IndexedDB. */
   threadCache?: ThreadCache | null
+  botChatCache?: ThreadCache<CachedBotChat> | null
   /** Told when a computer is forgotten here, after the engine forgot it (its computer id pin goes too). */
   forgotten?: (identity: string) => void | Promise<void>
   /** Where the connected account computers are kept; the webview's localStorage by default. */
@@ -125,6 +127,7 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly proved = new ProvedCandidates<EngineClient, Awaited<ReturnType<EngineClient['hello']>>>()
   private readonly jsSpans: JsPerfSpan[] = []
   private readonly threads?: ThreadCache
+  private readonly botChats?: ThreadCache<CachedBotChat>
   private handles: MousseNetListenerHandle[] = []
   private started?: Promise<void>
   /** Mousse Plus sign-in and status, through the same plugin (src/ui/hooks/plus.tsx). */
@@ -153,6 +156,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.forgotten = deps.forgotten
     this.now = deps.now ?? (() => Date.now())
     this.threads = deps.threadCache === null ? undefined : deps.threadCache ?? new ThreadCache(indexedDbThreadCacheBackend())
+    this.botChats = deps.botChatCache === null ? undefined : deps.botChatCache ?? botChatCache()
     this.accountStorage = deps.accountStorage
     this.legacyStopped = new Set([...loadStoppedAccountComputers(this.accountStorage)].map((id) => id.toLowerCase()))
     const unique = new Map<string, AccountComputer>()
@@ -354,9 +358,10 @@ export class EngineMousseConnection implements MousseConnection {
       else if (!this.peerStates && c.kind === 'connected' && previous.get(c.identity)?.kind !== 'connected') this.accessAvailable(c.identity)
     }
     // The engine's own list is the truth: a computer no longer paired keeps nothing on the phone.
-    if (force && this.threads) {
+    if (force) {
       const kept = new Set([...this.computers.keys(), ...this.accountComputers.map((c) => c.identity)])
-      void this.threads.retainComputers(ENGINE_CACHE_ACCOUNT, kept)
+      void this.threads?.retainComputers(ENGINE_CACHE_ACCOUNT, kept)
+      void this.botChats?.retainComputers(ENGINE_CACHE_ACCOUNT, kept)
     }
     updateBootCache((cache) => {
       const threads: typeof cache.threads = {}
@@ -638,6 +643,7 @@ export class EngineMousseConnection implements MousseConnection {
           else forget()
         },
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
+        botChatCache: this.botChats?.scope(ENGINE_CACHE_ACCOUNT, nodeId),
       })
       return session
     })
@@ -697,6 +703,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.dropSession(identity)
     this.forgetHeld(identity)
     void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
+    void this.botChats?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
     for (const listener of this.accessListeners) listener(identity, 'ended')
   }
 

@@ -64,6 +64,22 @@ describe('a bot message with pictures on its way', () => {
     expect(row.querySelector('.bot-file-pill')).toBeNull()
   })
 
+  it('keeps the ring moving during preparation and shows the first acknowledged part below one percent', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    void outbox.enqueue('bot.send', 'large', meta([photo()]), () => new Promise(() => undefined))
+    render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} />)
+    const ring = await screen.findByRole('progressbar', { name: 'Sending photo.png' })
+    act(() => reportUpload('large', 0, 43_916_369))
+    expect(ring).not.toHaveAttribute('aria-valuenow')
+    expect(screen.queryByText('0%')).not.toBeInTheDocument()
+    act(() => reportUpload('large', 32_768, 43_916_369))
+    expect(screen.getByText('<1%')).toBeInTheDocument()
+    expect(ring).toHaveAttribute('aria-valuetext', 'Less than 1%')
+    act(() => reportUpload('large', 2_097_152, 43_916_369))
+    expect(screen.getByText('4%')).toBeInTheDocument()
+    expect(ring).not.toHaveAttribute('aria-valuetext')
+  })
+
   it('shows how far its files have gone up while it sends', async () => {
     const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
     void outbox.enqueue('bot.send', 'k1', meta([photo(), photo()]), () => new Promise(() => undefined))

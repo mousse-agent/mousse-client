@@ -1051,8 +1051,13 @@ export function BotChat({
   )
   const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
   const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
-  /** The bot whose chat the computer answered in this view: only such a chat is saved. */
-  const [liveFor, setLiveFor] = useState<string>()
+  /** Only the session that answered this page can save it or receive its read receipt. */
+  const [liveFor, setLiveFor] = useState<{
+    botId: string
+    valid?: () => boolean
+    request?: number
+    lastAt?: string
+  }>()
   /** The chat turn the newest page read said runs, and what it said it is doing. */
   const [pageLive, setPageLive] = useState<BotChatPage['live']>()
   /** Whether that page was read since the link last dropped: one read before says nothing about the turn now. */
@@ -1218,8 +1223,6 @@ export function BotChat({
   viewRef.current = { bots, botId: bot.id }
   const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
   const older = useRef<Promise<boolean>>()
-  /** Whether the access the shown chat was read under still holds (no removal or clear since): saves check it. */
-  const access = useRef<{ valid?: () => boolean; request?: number; lastAt?: string }>()
   const lastAtRef = useRef(bot.last?.at)
   lastAtRef.current = bot.last?.at
   /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
@@ -1287,8 +1290,7 @@ export function BotChat({
       reactionJournal.settleFromChat(bot.id, page.messages, readAt)
       if (page.messages.length === 0) setLiveFor(undefined)
       else if (!valid || valid()) {
-        access.current = { valid, request, lastAt: askedAt }
-        setLiveFor(bot.id)
+        setLiveFor({ botId: bot.id, valid, request, lastAt: askedAt })
       }
     } catch (failure) {
       const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
@@ -1323,20 +1325,17 @@ export function BotChat({
     }
   }, [bot.id, bots, put])
   loadLatestRef.current = loadLatest
-  useEffect(() => { void loadLatest() }, [loadLatest, changeKey])
-  // Back after the link was down: only what changed meanwhile is read (the newest page, merged into what shows).
+  // One refresh even when the link and the bot's last message change together.
   const wasLive = useRef(live)
   useEffect(() => {
-    const back = live && !wasLive.current
+    if (live && !wasLive.current) quietReads.current = 0
     wasLive.current = live
-    // A page read before the link dropped says nothing about the turn now: Stop and the bubble wait for a fresh read,
-    // while its turn still keeps the reads going until one succeeds.
-    if (!live) setPageFresh(false)
-    if (back) {
-      quietReads.current = 0
-      void loadLatestRef.current?.()
+    if (!live) {
+      setPageFresh(false)
+      if (chatRef.current) return
     }
-  }, [live])
+    void loadLatest()
+  }, [live, loadLatest, changeKey])
   // A closed view's latest-page answers no longer change the screen (purges still run).
   useEffect(() => () => { reads.current += 1 }, [])
 
@@ -1514,6 +1513,7 @@ export function BotChat({
     if (!shown && viewRef.current.botId === botId) showToast({ key: 'quote-seek', message: 'Original not found' })
   }, [bot.id, showMessage, loadOlder])
 
+  const flushSave = useRef<() => void>()
   useEffect(() => {
     setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined); setSecform(null)
     failedSend.current = undefined
@@ -1527,23 +1527,32 @@ export function BotChat({
         if (live && shown) setChat((current) => current ?? shown)
       })
     }
-    return () => { live = false }
+    return () => {
+      live = false
+      flushSave.current?.()
+      flushSave.current = undefined
+    }
   }, [bot.id, bots])
 
-
-  // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
+  const confirmed = liveFor?.botId === bot.id
+  // A reconnect can replace this session before the save timer runs. Keep the first page immediately,
+  // then group subsequent changes to avoid rewriting storage on every update.
   useEffect(() => {
     const saved = bots.saved
-    if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
-    const botId = bot.id
-    const since = access.current?.valid
-    const under = access.current?.request
-    const lastAt = access.current?.lastAt
+    // Paging leaves the last complete page available to save if the view closes meanwhile.
+    if (chat?.loadingOlder) return
+    flushSave.current = undefined
+    if (!saved || !chat?.messages.length || !confirmed) return
+    const { botId, valid, request, lastAt } = liveFor
+    const save = () => saved.write(botId, savedChat(chat, lastAt), valid, request)
+    if (!saved.peek(botId)) return save()
+    flushSave.current = save
     const timer = window.setTimeout(() => {
-      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt), since, under)
+      flushSave.current = undefined
+      save()
     }, CHAT_SAVE_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [chat, liveFor, bot.id, bots])
+  }, [chat, liveFor, confirmed, bots])
 
   const messages = chat?.messages ?? NO_MESSAGES
   // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
@@ -1555,7 +1564,6 @@ export function BotChat({
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
   // Read receipts follow only messages the computer confirmed in this view, never a saved copy.
-  const confirmed = liveFor === bot.id
   useEffect(() => {
     if (confirmed && lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
   }, [bot.id, bot.unread, bots, lastSeq, confirmed])
@@ -2219,7 +2227,7 @@ export function BotChat({
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
             <div className="bot-transcript" data-tasks-pill={tasksPill || undefined} role="log" aria-label={`${bot.name} messages`}>
-              {!chat && load !== 'failed' && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
+              {!chat && !shown.length && load !== 'failed' && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
               {!chat && load === 'failed' && (
                 <div className="bot-load-state is-failed" role="status">
                   <span>Couldn’t load messages.</span>

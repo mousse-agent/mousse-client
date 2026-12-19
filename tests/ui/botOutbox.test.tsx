@@ -24,6 +24,15 @@ function stubBots(): ComputerBots {
 }
 
 describe('bot chat and the outbox', () => {
+  it('shows the queued upload without a loading screen while the chat read is waiting', () => {
+    const outbox = new Outbox({ whenOpen: () => new Promise(() => undefined) })
+    void outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: '', attachments: [{ name: 'clip.mp4', mime: 'video/mp4' }] }, async () => undefined)
+    const bots = { ...stubBots(), chat: () => new Promise<never>(() => {}) }
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
+    expect(screen.getByText(/clip\.mp4/)).toBeInTheDocument()
+    expect(screen.queryByText('Loading messages…')).not.toBeInTheDocument()
+  })
+
   it('shows waiting messages in the outbox’s order, with their files’ names', async () => {
     const outbox = new Outbox({ whenOpen: () => new Promise(() => undefined) })
     void outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'first' }, async () => undefined)

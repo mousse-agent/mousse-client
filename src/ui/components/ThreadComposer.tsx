@@ -6,6 +6,7 @@ import { isOrdinaryThreadSend, THREAD_SEND, type ComputerStore } from '../../con
 import { newId } from '../../net/canonical'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { holdUpload } from '../../connection/uploadKeepAlive'
+import { uploadPercent } from '../../connection/uploadProgress'
 import { sendQuietly } from '../lib/sendQuietly'
 import { bindSentAttachments, keepSentAttachments } from '../lib/sentAttachments'
 import { addOutgoing, removeOutgoing, setThreadRows, setThreadSender, settleOutgoing, threadRows, threadSender, updateOutgoing, type OutgoingTile } from '../lib/outgoingMessages'
@@ -231,7 +232,9 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       refused = undefined
       uncertain = false
       let failure: unknown
-      const onProgress = (done: number, total: number) => { if (total > 0) updateOutgoing(scope, id, { percent: Math.min(100, Math.floor((done / total) * 100)) }) }
+      const onProgress = (sent: number, total: number) => {
+        if (total > 0) updateOutgoing(scope, id, { percent: uploadPercent({ sent, total }) })
+      }
       // Every attempt carries the message's own key, so one tried again goes on from the bytes the computer already
       // holds and is never taken twice. A dropped link is tried again quietly, through the thread's send as it is
       // then (the link may have changed); the app keeps going meanwhile, also in the background.
