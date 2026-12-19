@@ -11,7 +11,8 @@
 //
 // Every input names the picture under the finger when it went down, and the page point is pinned then, through the same
 // draw receipt as that picture. A touch in the letterbox, or while the page isn't usable (no control, or no fresh
-// picture), sends nothing; a tap then asks the person to take control. Nothing here ever takes control by itself.
+// picture), sends nothing; a tap while it isn't usable says why (`hint`: take control, or the page is updating). Nothing
+// here ever takes control by itself.
 import type { BrowserAck, BrowserInput } from '../../connection/browserInput'
 
 /** A quick tap; any release before the long-press is a tap too. */
@@ -39,7 +40,7 @@ export interface TouchSink {
   /** The person holds the browser and a fresh picture is on screen. */
   usable(): boolean
   send(input: BrowserInput, picture?: number): { done: Promise<BrowserAck> }
-  /** A tap was made while the page isn't usable: say how to use it. */
+  /** A tap was made while the page isn't usable (no control, or no fresh picture), on it or off it: say why. */
   hint(): void
   /** A tap was sent at this screen point: show it at once, then how it went. */
   mark(clientX: number, clientY: number, done: Promise<BrowserAck>): void
@@ -103,9 +104,12 @@ export class PageTouch {
   down(id: number, clientX: number, clientY: number): void {
     this.cancel()
     const at = this.clock.now()
+    const usable = this.sink.usable()
     const point = this.target.pageAt(clientX, clientY)
-    if (!point) return void (this.phase = { kind: 'ignored', id, at, startX: clientX, startY: clientY, tap: false })
-    if (!this.sink.usable()) return void (this.phase = { kind: 'ignored', id, at, startX: clientX, startY: clientY, tap: true })
+    // Off the picture (the letterbox, or no picture on screen yet) a tap says how to use the page only while it can't
+    // take one; a usable page's letterbox just ignores it.
+    if (!point) return void (this.phase = { kind: 'ignored', id, at, startX: clientX, startY: clientY, tap: !usable })
+    if (!usable) return void (this.phase = { kind: 'ignored', id, at, startX: clientX, startY: clientY, tap: true })
     const picture = this.target.frameId()
     this.phase = { kind: 'pending', id, at, startX: clientX, startY: clientY, x: point.x, y: point.y, ...(picture !== undefined ? { picture } : {}) }
     this.longTimer = this.clock.setTimer(() => this.pressed(), LONG_PRESS_MS)

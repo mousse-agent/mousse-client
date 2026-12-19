@@ -56,6 +56,13 @@ describe('lists from the desktop', () => {
     expect(parseLists({ kind: 'thread' })).toBeUndefined()
   })
 
+  it('reads a thread as archived from archivedAt, or from settledAt as an older desktop names it', () => {
+    const base = { createdAt: at, updatedAt: at, order: 0, startedAt: at }
+    expect(listThread({ ...base, id: 'a', name: 'Archived', archivedAt: at })).toMatchObject({ settled: true })
+    expect(listThread({ ...base, id: 's', name: 'Archived, older desktop', settledAt: at })).toMatchObject({ settled: true })
+    expect(listThread({ ...base, id: 'o', name: 'Open' })).toMatchObject({ settled: false })
+  })
+
   it('reads hidden, bot-started, answered-as and Automation manager threads', () => {
     const base = { createdAt: at, updatedAt: at, order: 0, startedAt: at }
     const lists = parseLists(desktopLists({ threads: [

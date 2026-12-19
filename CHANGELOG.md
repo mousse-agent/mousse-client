@@ -9,7 +9,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat hears short replies like "yes" or "stop".
 - Talking over a spoken reply always pauses it, and noise or one stray word lets it carry on.
 - Voice chat says a short "One moment" while a slow reply is on its way.
+- Archived threads show under Archived again with newer Mousse on your computer, not with the open ones.
 - The Browser screen has one slim bar, a ⋮ menu, a tab grid, and a switch for control that stays yours until you tap it.
+- In the Browser screen, a tap while the page is updating says so, and refused typing says why.
 - Bot chats keep messages on screen during reconnects and show recent messages right away when reopened.
 - Uploads show a moving ring while a file is prepared, then progress from the first part the computer gets.
 - Animations such as the upload ring and Working… no longer stutter while a large file goes up.

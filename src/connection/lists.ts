@@ -56,7 +56,8 @@ export function listThread(value: unknown): ListThread | undefined {
     updatedAt,
     order: order(value.order),
     pinned: !!value.pinnedAt,
-    settled: !!value.settledAt,
+    // `archivedAt`; a desktop from before archived threads were called archived names the time `settledAt`.
+    settled: !!value.archivedAt || !!value.settledAt,
     // The desktop hides empty drafts: never sent to, still under their default name.
     started: !!value.startedAt || (!!name && !/^new (thread|chat)$/i.test(name)),
     ...(value.worktreeEnabled === true ? { worktree: true } : {}),
