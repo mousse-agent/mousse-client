@@ -90,6 +90,71 @@ describe('taking control of the browser', () => {
     expect(last().ended).toBe('idle')
   })
 
+  it('keeps a hold taken with the switch until the person hands it back, with no idle give-back', async () => {
+    const { control, holds, last } = setup()
+    await control.take({ keep: true })
+    expect(last()).toMatchObject({ phase: 'held', kept: true })
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 4)
+    expect(last().phase).toBe('held')
+    expect(holds.filter((h) => h.op === 'release')).toHaveLength(0)
+    // Input doesn't start an idle time either.
+    control.setInputReady(true)
+    control.send(click())
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 2)
+    expect(last().phase).toBe('held')
+    // The agent asking and then stopping doesn't start one.
+    control.setAsks(true)
+    control.setAsks(false)
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 2)
+    expect(last().phase).toBe('held')
+    control.release()
+    expect(last()).toMatchObject({ phase: 'view', ended: 'released' })
+    expect(last().kept).toBeUndefined()
+    // Taken again without the switch: the idle give-back is back.
+    await control.take()
+    expect(last().kept).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS)
+    expect(last().ended).toBe('idle')
+  })
+
+  it('keeps a Take over made with the switch, and takes a kept hold again as kept after a drop', async () => {
+    const elsewhere = setup({ heldElsewhere: true })
+    await elsewhere.control.take({ keep: true })
+    expect(elsewhere.last().phase).toBe('elsewhere')
+    expect(elsewhere.last().kept).toBeUndefined()
+    await elsewhere.control.takeOver({ keep: true })
+    expect(elsewhere.last()).toMatchObject({ phase: 'held', kept: true })
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 2)
+    expect(elsewhere.last().phase).toBe('held')
+
+    const { control, last } = setup()
+    await control.take({ keep: true })
+    control.disconnected()
+    control.reconnected('bot')
+    await flush()
+    expect(last()).toMatchObject({ phase: 'held', kept: true })
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 2)
+    expect(last().phase).toBe('held')
+    // The app going to the background still gives it back at once.
+    control.background()
+    expect(last()).toMatchObject({ phase: 'view', ended: 'background' })
+  })
+
+  it('keeps a kept hold kept when a tab operation moves it; a hold given to a view without one goes back when idle', async () => {
+    const kept = setup()
+    await kept.control.take({ keep: true })
+    kept.control.adoptHold({ id: 'tab-hold', lastSeq: 0 })
+    expect(kept.last()).toMatchObject({ phase: 'held', kept: true })
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 2)
+    expect(kept.last().phase).toBe('held')
+
+    const given = setup()
+    given.control.adoptHold({ id: 'tab-hold', lastSeq: 0 })
+    expect(given.last().kept).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS)
+    expect(given.last().ended).toBe('idle')
+  })
+
   it('releases at once when the app goes to the background, and when the screen closes', async () => {
     const first = setup()
     await first.control.take()
