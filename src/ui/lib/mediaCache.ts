@@ -212,7 +212,7 @@ function base64Of(blob: Blob): Promise<string> {
  * How much of a file one write hands to the app's cache folder. Each write's base64 crosses to the app as one string;
  * at this size that takes a few milliseconds, never a whole frame. A multiple of 3, so no slice's base64 is padded.
  */
-export const MEDIA_WRITE_SLICE_BYTES = 3 * 256 * 1024
+export const MEDIA_WRITE_SLICE_BYTES = 3 * 128 * 1024
 
 /** Writes `blob` to the app's cache folder a slice at a time, so a large video is never one huge string. */
 async function writeBlob(path: string, blob: Blob): Promise<void> {
