@@ -4,7 +4,7 @@ import { NetError } from '../../net/errors'
 import { pageIdentity } from '../../connection/threadPanels'
 import type { BrowserAck, BrowserInput, BrowserSent } from '../../connection/browserInput'
 import type { BrowserHold, HoldRequest } from '../../connection/browserControl'
-import type { BrowserDialog, BrowserNeed, BrowserState, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserAccess, BrowserDialog, BrowserNeed, BrowserState, BrowserTab, BrowserTabAnswer, BrowserTabRequest, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
   {
@@ -77,7 +77,7 @@ export interface FixtureFields {
   focused?: 'name' | 'password'
 }
 
-export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number }; said?: string } = {}, clock?: string, fields?: FixtureFields): { bytes: Uint8Array; width: number; height: number } {
+export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number }; said?: string } = {}, clock?: string, fields?: FixtureFields, header: { title: string; color: string } = { title: 'Mousse', color: '#2b2622' }): { bytes: Uint8Array; width: number; height: number } {
   const { width, height } = page
   const margin = 16
   const lines: Array<{ text: string; size: number; bold?: boolean }> = []
@@ -101,8 +101,8 @@ export function pagePicture(page: { width: number; height: number; scale: number
   }).join('')
   const pixels = { width: Math.round(width * page.scale), height: Math.round(height * page.scale) }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pixels.width}" height="${pixels.height}" viewBox="0 0 ${width} ${height}">`
-    + `<rect width="${width}" height="${height}" fill="#f6f4f1"/><rect width="${width}" height="56" fill="#2b2622"/>`
-    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">Mousse</text>${body}${fields ? fieldMarks(fields, width, height) : ''}${printedMarks(printed, width, height)}${clock ? `<text x="${margin}" y="${y + 64}" font-family="monospace" font-size="40" font-weight="bold" fill="#c2410c">${clock}</text>` : ''}</svg>`
+    + `<rect width="${width}" height="${height}" fill="#f6f4f1"/><rect width="${width}" height="56" fill="${header.color}"/>`
+    + `<text x="${margin}" y="37" font-family="sans-serif" font-size="22" fill="#f6f4f1">${xmlText(header.title)}</text>${body}${fields ? fieldMarks(fields, width, height) : ''}${printedMarks(printed, width, height)}${clock ? `<text x="${margin}" y="${y + 64}" font-family="monospace" font-size="40" font-weight="bold" fill="#c2410c">${clock}</text>` : ''}</svg>`
   return { bytes: new TextEncoder().encode(svg), ...pixels }
 }
 
@@ -164,6 +164,14 @@ function demoFlag(name: string): boolean {
   return typeof location !== 'undefined' && new URLSearchParams(location.search).has(name)
 }
 
+/** A dev number of the demo's address (`?browserDrop=8000`); 0 when absent, and in tests. */
+function demoNumber(name: string): number {
+  return typeof location !== 'undefined' ? Number(new URLSearchParams(location.search).get(name)) || 0 : 0
+}
+
+/** The header colour of each demo tab's page, so their pictures tell apart. */
+const DEMO_TAB_COLORS = ['#2b2622', '#1f4e79', '#5b3a6e', '#2f5d3a', '#7a3b1d']
+
 export class FakeThreadPanels implements ThreadPanelsApi {
   /** Every call, for tests. */
   readonly calls: Array<{ method: string; threadId: string }> = []
@@ -184,6 +192,20 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   private printed: { click?: { x: number; y: number }; said?: string } = {}
   /** A computer without focus checks (`?oldFocus`): no focus reports, and `browser.view.send` at version 1. */
   oldFocus = demoFlag('oldFocus')
+  /**
+   * A computer with shared pages (`?browserTabs`): each view shows, opens and closes tabs (`browser.view.tab`). Set only
+   * then, so other demos and tests see a computer without the tab row, as before.
+   */
+  browserTabs?: () => Promise<boolean>
+  tabBrowser?: (threadId: string, viewId: string, request: BrowserTabRequest) => Promise<BrowserTabAnswer>
+  /** What this phone may do with the computer's threads (`?browserViewOnly`: watch only). */
+  browserAccess?: () => Promise<BrowserAccess>
+  /** The demo's tabs while it runs shared pages, and the one this view shows. */
+  private demoTabs: BrowserTab[] = BROWSER.tabs.map((tab) => ({ ...tab }))
+  private demoShown = 'tab-1'
+  private demoTabCount = BROWSER.tabs.length
+  /** `?browserDrop=8000`: a few seconds after it opens, each watch's stream is lost for that long, then comes back. */
+  private readonly dropMs = demoNumber('browserDrop')
   /** The fixture's fields; the password is kept only as its length, never as text. */
   private fields: FixtureFields = { name: '', composing: '', passwordLength: 0 }
   private focusGeneration = 1
@@ -201,7 +223,49 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   readonly sent: BrowserSent[][] = []
   private holdCount = 0
 
-  constructor(private readonly latencyMs = 0) {}
+  constructor(private readonly latencyMs = 0) {
+    if (demoFlag('browserViewOnly')) {
+      this.controlOffered = true
+      this.browserAccess = async () => 'view'
+    }
+    if (demoFlag('browserTabs')) {
+      this.controlOffered = true
+      this.browserTabs = async () => true
+      this.tabBrowser = (threadId, viewId, request) => this.demoTab(request)
+    }
+  }
+
+  /** A tab operation of the demo's shared pages: the view's tab changes, and its answer is the view after it. */
+  private async demoTab(request: BrowserTabRequest): Promise<BrowserTabAnswer> {
+    await this.wait()
+    if (request.op === 'show' && this.demoTabs.some((tab) => tab.id === request.tabId)) this.showDemoTab(request.tabId)
+    else if (request.op === 'new') {
+      const id = `tab-${++this.demoTabCount}`
+      this.demoTabs = [...this.demoTabs, { id, url: request.url ?? 'about:blank', title: 'New tab' }]
+      this.showDemoTab(id)
+    } else if (request.op === 'close') {
+      const at = this.demoTabs.findIndex((tab) => tab.id === request.tabId)
+      if (at >= 0 && this.demoTabs.length > 1) {
+        this.demoTabs = this.demoTabs.filter((tab) => tab.id !== request.tabId)
+        if (this.demoShown === request.tabId) this.showDemoTab(this.demoTabs[Math.max(0, at - 1)]!.id)
+      }
+    }
+    for (const repaint of this.repaints) repaint()
+    return { state: this.demoState() }
+  }
+
+  private showDemoTab(id: string): void {
+    this.demoShown = id
+    this.visited = []
+    this.at = 0
+    this.printed = {}
+  }
+
+  /** The state a watch says now. */
+  private demoState(focus?: BrowserState['focus']): BrowserState {
+    const tabs = this.browserTabs ? { tabs: this.demoTabs.map((tab) => ({ ...tab })), tabId: this.demoShown, tabOperations: ['show', 'new', 'close'] as BrowserState['tabOperations'] } : { tabs: [...BROWSER.tabs] }
+    return { ...BROWSER, ...tabs, ...(this.browserTabs ? { tab: this.shownTab() } : {}), ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(focus ? { focus } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}), ...(this.visited.length ? { tab: this.visited[this.at]! } : {}), ...(this.pageLoading ? { loading: true } : {}) }
+  }
 
   private wait(): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, this.latencyMs))
@@ -271,20 +335,37 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     const send = () => {
       const page = watch.need.page ?? { width: 1280, height: 800, scale: 1 }
       this.drawnAt = { width: page.width, height: page.height }
-      const picture = pagePicture(page, this.printed, clock ? new Date().toLocaleTimeString('en-GB') : undefined, this.fields)
+      const state = this.demoState(this.focusReport())
+      const shownAt = this.browserTabs ? Math.max(0, this.demoTabs.findIndex((tab) => tab.id === this.demoShown)) : 0
+      const picture = pagePicture(page, this.printed, clock ? new Date().toLocaleTimeString('en-GB') : undefined, this.fields, { title: state.tab?.title || 'New tab', color: DEMO_TAB_COLORS[shownAt % DEMO_TAB_COLORS.length]! })
       // Demo builds with `?liveClock` count the pictures sent, to check from outside when the watch sends.
       if (clock) (window as { fakeBrowserFrames?: number }).fakeBrowserFrames = ((window as { fakeBrowserFrames?: number }).fakeBrowserFrames ?? 0) + 1
-      const focus = this.focusReport()
-      const state: BrowserState = { ...BROWSER, tabs: [...BROWSER.tabs], ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(focus ? { focus } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}), ...(this.visited.length ? { tab: this.visited[this.at]! } : {}), ...(this.pageLoading ? { loading: true } : {}) }
+      if (dropped) return
       listener({
         state,
         picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(state), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
         live: true,
+        // As a real watch says once answered: actions (a tab's Show, New, Close) can go now.
+        connected: true,
       })
     }
     // Demo builds with `?liveClock`: the page shows a clock and sends a new picture every second, as a page that changes.
     const clock = typeof location !== 'undefined' && new URLSearchParams(location.search).has('liveClock')
     const ticking = clock ? window.setInterval(() => { if (!stopped) send() }, 1000) : undefined
+    // `?browserDrop`: the stream is lost a few seconds in (the picture stays, stale), and comes back after that long.
+    let dropped = false
+    const timers: number[] = []
+    if (this.dropMs > 0) {
+      timers.push(window.setTimeout(() => {
+        if (stopped) return
+        dropped = true
+        listener({ state: this.demoState(), live: false, stale: true, lost: 1 })
+        timers.push(window.setTimeout(() => {
+          dropped = false
+          if (!stopped) send()
+        }, this.dropMs))
+      }, 5000))
+    }
     void this.wait().then(() => {
       if (!stopped) send()
     })
@@ -300,6 +381,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
       stop: () => {
         stopped = true
         window.clearInterval(ticking)
+        for (const timer of timers) window.clearTimeout(timer)
         this.watches.delete(watch)
         this.repaints.delete(repaint)
       },
@@ -385,6 +467,10 @@ export class FakeThreadPanels implements ThreadPanelsApi {
 
   /** The page the demo shows before any navigation. */
   private shownTab(): { url: string; title: string } {
+    if (this.browserTabs) {
+      const tab = this.demoTabs.find((entry) => entry.id === this.demoShown) ?? this.demoTabs[0]!
+      return { url: tab.url, title: tab.title }
+    }
     return demoFlag('longUrl') ? { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } : { ...BROWSER.tab! }
   }
 
@@ -406,6 +492,9 @@ export class FakeThreadPanels implements ThreadPanelsApi {
       this.at = this.visited.length - 1
     } else if (input.kind === 'back') this.at = Math.max(0, this.at - 1)
     else if (input.kind === 'forward') this.at = Math.min(this.visited.length - 1, this.at + 1)
+    // The shown tab's entry follows its page, as the grid lists it.
+    const now = this.visited[this.at]
+    if (this.browserTabs && now) this.demoTabs = this.demoTabs.map((tab) => (tab.id === this.demoShown ? { ...tab, url: now.url, title: now.title } : tab))
     this.pageLoading = true
     // Only the latest load ends the loading: an earlier one's timer finds a newer load and leaves it.
     const load = ++this.loads

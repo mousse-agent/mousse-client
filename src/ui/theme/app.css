@@ -2074,83 +2074,135 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
 .m-pr__comment[aria-current] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent); }
 .m-pr__comment code { font-family: var(--font-mono); font-size: 12px; }
 .m-pr__body { margin: 0; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
-/* The live page (BrowserView.tsx): the page fills the box under the slim top bar, edge to edge, drawn on one canvas.
-   The bars beside a picture of another shape are plain background. */
+/* The Browser screen (BrowserView.tsx): one slim bar (Back, the address, the tab count, ⋮), the page under it edge to
+   edge, drawn on one canvas, and a small dock floating over the page's foot. The bars beside a picture of another shape
+   are plain background. Nothing that comes and goes takes room from the page. */
 .m-browser__body[data-live-page] { display: flex; flex-direction: column; overflow: hidden; }
 .m-browser { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.m-browser__head { padding: 4px 14px 6px; gap: 2px; align-items: stretch; }
-.m-browser__line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.m-browser__head h2 { flex: 1; min-width: 0; font-size: 15px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
-.m-browser__state { flex: none; display: inline-flex; gap: 6px; margin: 0; }
-.m-browser__url { font-family: var(--font-mono); font-size: 12px; flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The address bar (AddressBar.tsx): back, forward, reload and the address, one row the width of the head. */
-.m-browser__address { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.m-browser__address-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.m-browser__nav { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: inherit; }
-.m-browser__address:not([data-held]) .m-browser__nav { color: var(--text-secondary, inherit); opacity: .6; }
-.m-browser__nav[data-loading] svg { animation: m-spin 1s linear infinite; }
-button.m-browser__url { text-align: left; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--ui-ink) 4%, transparent); color: inherit; }
-.m-browser__url-form { flex: 1; min-width: 0; display: flex; gap: 4px; }
-.m-browser__url-input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 999px; background: transparent; color: inherit; font-family: var(--font-mono); font-size: 16px; }
-.m-browser__go { flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: var(--accent); color: var(--on-accent, #fff); font: inherit; font-size: 13px; }
-/* "Reconnecting…": a small calm chip over the top of the page, never red. */
-.m-browser__reconnect { position: absolute; z-index: 3; top: 8px; left: 50%; transform: translateX(-50%); padding: 3px 12px; border-radius: 999px; font-size: 12px; background: color-mix(in srgb, var(--bg-primary, #000) 80%, transparent); color: var(--text-secondary, inherit); box-shadow: 0 0 0 1px var(--border); pointer-events: none; }
-@media (prefers-reduced-motion: reduce) { .m-browser__nav[data-loading] svg { animation: none; } }
-.m-browser__head .m-icon-button { flex: none; width: 32px; height: 32px; min-width: 32px; min-height: 32px; margin: -4px -6px -4px 0; }
-.m-browser__wider[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); }
-.m-browser__tabs ul { display: flex; gap: 6px; margin: 2px 0 0; padding: 0; list-style: none; overflow-x: auto; scrollbar-width: none; }
-.m-browser__tabs li { flex: none; max-width: 180px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--border); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary, inherit); }
-.m-browser__tabs li[aria-current] { border-color: var(--accent); color: inherit; }
-/* The tab picker (BrowserTabs.tsx): each tab a 44 px target to show it, its own 44 px Close beside it, and + for a new one. */
-.m-browser__tabs[data-picker] ul { align-items: center; }
-.m-browser__tabs[data-picker] li.m-browser__tab { display: inline-flex; align-items: center; max-width: 220px; padding: 0 0 0 4px; }
-.m-browser__tab-row { display: flex; align-items: center; gap: 6px; }
-.m-browser__tab-row > ul { flex: 1; min-width: 0; margin: 0; }
-.m-browser__tab-new { flex: none; display: inline-grid; place-items: center; width: 44px; height: 44px; border: 1px dashed var(--border); border-radius: 999px; background: transparent; color: inherit; }
-.m-browser__tab-new:disabled { opacity: .55; }
-.m-browser__tab-show { flex: 1; min-width: 44px; min-height: 44px; justify-content: center; padding: 0 8px; border: 0; background: transparent; color: inherit; font: inherit; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-flex; align-items: center; }
-span.m-browser__tab-show { min-height: 44px; }
-.m-browser__tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-browser__tab-close { flex: none; display: inline-grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 999px; background: transparent; color: inherit; }
-.m-browser__tab-show:disabled, .m-browser__tab-close:disabled { opacity: .55; }
-.m-browser__tabs[data-picker] li[aria-current] .m-browser__tab-show:disabled { opacity: 1; }
-.m-browser__tabs[data-picker] > .m-browser__note { margin-top: 4px; }
-.m-browser__open-tab { min-height: 44px; min-width: 44px; }
-/* A page the agent asks for a person on: a small dot before its name. */
-.m-browser__tab-waiting { flex: none; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--warning, var(--accent)); }
-.m-browser__resume { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; min-height: 32px; }
-.m-browser__resume:disabled { opacity: .6; }
-.m-browser__close-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; padding: 8px 10px; border-radius: 12px; background: color-mix(in srgb, var(--warning, var(--accent)) 14%, transparent); }
-.m-browser__close-prompt > .m-browser__note { flex: 1 1 180px; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
-.m-browser__close-actions { display: flex; gap: 8px; }
-.m-browser__close-actions > .m-browser__control { min-height: 44px; min-width: 64px; margin: 0; padding: 0 14px; font-size: 14px; }
-.m-browser__notes { display: flex; flex-direction: column; gap: 6px; padding: 0 14px; }
-.m-browser__notes:not(:empty) { padding-bottom: 6px; }
+.m-browser__bar { position: relative; z-index: 2; flex: none; display: flex; align-items: center; gap: 4px; min-height: calc(52px + var(--safe-top)); padding: var(--safe-top) 6px 0; border-bottom: 1px solid var(--ui-line); }
+.m-browser__bar[data-editing] { padding-left: 8px; padding-right: 8px; }
+.m-browser__bar-lead { flex: none; display: flex; }
+.m-browser__bar-lead .m-icon-button, .m-browser__more { width: 40px; height: 40px; min-width: 40px; flex: none; }
+/* A thin accent line along the bar's foot while the page loads (or a tab is on its way). */
+.m-browser__progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; overflow: hidden; pointer-events: none; }
+.m-browser__progress::before { content: ''; position: absolute; top: 0; bottom: 0; width: 40%; border-radius: 2px; background: var(--accent); animation: m-browser-load 1.1s ease-in-out infinite; }
+@keyframes m-browser-load { from { left: -40%; } to { left: 100%; } }
+/* The address: a soft pill with a status dot and only the site's host. */
+.m-browser__url { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 40px; margin: 0; padding: 0 14px; border: 0; border-radius: 999px; background: var(--ui-fill); color: var(--text-primary); font: inherit; font-size: 15px; text-align: left; }
+.m-browser__url:active { background: var(--ui-fill-strong); }
+.m-browser__host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-browser__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ui-faint); }
+.m-browser__dot[data-state="live"] { background: var(--success); }
+.m-browser__dot[data-state="reconnecting"] { background: var(--warning); animation: m-browser-pulse 1.2s ease-in-out infinite; }
+@keyframes m-browser-pulse { 50% { opacity: .35; } }
+.m-browser__url-eye { flex: none; color: var(--text-secondary); }
+.m-browser__url-form { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 4px; border-radius: 999px; background: var(--ui-fill); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.m-browser__url-input { flex: 1; min-width: 0; height: 40px; padding: 0 4px; border: 0; background: transparent; color: inherit; font-family: var(--font-mono); font-size: 16px; outline: none; }
+.m-browser__url-cancel, .m-browser__url-clear { flex: none; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text-secondary); }
+.m-browser__url-cancel:active, .m-browser__url-clear:active { background: var(--ui-pressed); }
+/* The tab count, as a phone's browser shows it: the number in a rounded square, an amber badge when the agent needs
+   you on a tab not shown. */
+.m-browser__tabs-button { position: relative; flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 12px; background: transparent; color: var(--text-primary); }
+.m-browser__tabs-button:active { background: var(--ui-pressed); }
+.m-browser__tabs-count { display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 3px; border: 1.75px solid currentColor; border-radius: 6px; font-size: 12px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.m-browser__tabs-badge { position: absolute; top: 6px; right: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--app-window-bg); }
+/* The page and what floats over it. */
+.m-browser__stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .m-browser__note { margin: 0; font-size: 12px; }
 .m-browser__frame { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; background: color-mix(in srgb, var(--ui-ink) 4%, transparent); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.m-browser__frame--empty { touch-action: auto; }
 .m-browser__frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .m-browser__frame canvas[hidden] { display: none; }
 .m-browser__frame:not([data-live]) canvas, .m-browser__frame:not([data-live]) img { opacity: .72; transition: opacity 200ms ease; }
 .m-browser__frame img { position: absolute; left: 0; top: 0; max-width: none; max-height: none; }
 .m-browser__wait { position: absolute; inset: 0; display: grid; place-items: center; padding: 0 20px; text-align: center; }
 .m-browser__wait > p { display: inline-flex; align-items: center; gap: 8px; }
-.m-browser__exit { position: absolute; top: calc(8px + var(--safe-top, 0px)); right: 8px; border-radius: 999px; background: color-mix(in srgb, var(--bg-primary, #000) 70%, transparent); }
 .m-browser-panel[data-fullscreen] { position: fixed; inset: 0; z-index: 1000; background: #000; }
 /* The page layer slides with a transform hint, which would hold the full-screen page inside it. */
 html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser-panel[data-fullscreen] .m-browser__frame { background: #000; }
-/* A short screen (a phone on its side): the page keeps the room; the tabs and the address step aside. */
-@media (max-height: 500px) { .m-browser__tabs { display: none; } }
+/* One short toast at a time, near the top of the page: an icon and a few words. */
+.m-browser__toast { position: absolute; z-index: 4; top: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 32px); margin: 0; padding: 8px 14px; border-radius: 999px; background: var(--floating-surface); box-shadow: var(--ui-menu-drop), inset 0 0 0 1px var(--ui-line); color: var(--text-primary); font-size: 13px; line-height: 1.35; pointer-events: none; animation: m-browser-toast 160ms ease-out; }
+.m-browser[data-fullscreen] .m-browser__toast { top: calc(12px + var(--safe-top)); }
+.m-browser__toast > svg { flex: none; color: var(--accent-text); }
+@keyframes m-browser-toast { from { opacity: 0; transform: translate(-50%, -6px); } }
+/* The foot over the page: a close that waits, the agent's ask, and the dock, centred over the bottom edge. */
+.m-browser__foot { position: absolute; z-index: 3; left: 12px; right: 12px; bottom: calc(14px + var(--safe-bottom)); display: flex; flex-direction: column; align-items: center; gap: 10px; pointer-events: none; }
+.m-browser__foot > * { pointer-events: auto; }
+.m-browser__dock { display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 999px; background: var(--floating-surface); box-shadow: var(--ui-menu-drop), inset 0 0 0 1px var(--ui-line); }
+.m-browser__dock[data-nudge="a"] { animation: m-browser-wiggle-a 420ms ease-in-out; }
+.m-browser__dock[data-nudge="b"] { animation: m-browser-wiggle-b 420ms ease-in-out; }
+@keyframes m-browser-wiggle-a { 20% { transform: translateX(-6px) rotate(-2deg); } 45% { transform: translateX(5px) rotate(1.5deg); } 70% { transform: translateX(-3px); } }
+@keyframes m-browser-wiggle-b { 20% { transform: translateX(-6px) rotate(-2deg); } 45% { transform: translateX(5px) rotate(1.5deg); } 70% { transform: translateX(-3px); } }
+.m-browser__dock-sep { width: 1px; height: 22px; margin: 0 2px; background: var(--ui-line-strong); }
+.m-browser__dock .m-icon-button { width: 44px; height: 36px; border-radius: 999px; color: var(--text-primary); }
+/* The bot | person switch: two segments, the active side filled; the person side takes the accent while it's yours. */
+.m-browser__switch { display: flex; gap: 2px; padding: 0; border-radius: 999px; background: var(--ui-fill); }
+.m-browser__side { position: relative; display: grid; place-items: center; width: 44px; height: 36px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text-secondary); transition: background-color 160ms ease, color 160ms ease; }
+.m-browser__side[aria-pressed="true"] { background: var(--ui-fill-strong); color: var(--text-primary); }
+.m-browser__side[data-side="person"][aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); box-shadow: var(--accent-glow); }
+.m-browser__side:disabled { cursor: default; }
+/* Resume: handing back answers the agent's ask. */
+.m-browser__side-dot { position: absolute; top: 5px; right: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--floating-surface); }
+/* The person side rings: the agent needs you, or a tap pointed you to it. */
+.m-browser__side[data-ring]::after { content: ''; position: absolute; inset: -3px; border-radius: 999px; box-shadow: 0 0 0 2px var(--accent); animation: m-browser-ring 1.4s ease-out infinite; pointer-events: none; }
+@keyframes m-browser-ring { from { opacity: 1; transform: scale(.92); } to { opacity: 0; transform: scale(1.18); } }
+/* The agent needs you: one card over the dock; a tap takes control. */
+.m-browser__ask { display: flex; align-items: center; gap: 10px; width: min(100%, 420px); margin: 0; padding: 10px 12px 10px 14px; border: 0; border-radius: 16px; background: var(--floating-surface); box-shadow: var(--ui-menu-drop), inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); color: var(--text-primary); font: inherit; font-size: 14px; line-height: 1.35; text-align: left; }
+.m-browser__ask:active { background: color-mix(in srgb, var(--ui-ink) 6%, var(--floating-surface)); }
+.m-browser__ask-icon { flex: none; color: var(--accent-text); }
+.m-browser__ask-text { flex: 1; min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.m-browser__ask > svg:last-child { flex: none; color: var(--text-secondary); }
+.m-browser__card-float { width: min(100%, 420px); }
+.m-browser__card-float .m-browser__close-prompt { margin: 0; background: var(--floating-surface); box-shadow: var(--ui-menu-drop), inset 0 0 0 1px var(--ui-line); }
+.m-browser__close-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; padding: 8px 10px; border-radius: 12px; background: color-mix(in srgb, var(--warning, var(--accent)) 14%, transparent); }
+.m-browser__close-prompt > .m-browser__note { flex: 1 1 180px; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.m-browser__close-actions { display: flex; gap: 8px; }
+.m-browser__close-actions > .m-browser__control { min-height: 44px; min-width: 64px; margin: 0; padding: 0 14px; font-size: 14px; }
 .m-browser__control { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .m-browser__control:disabled { opacity: 0.6; }
 .m-browser__control--ask { display: block; margin-top: 8px; padding: 6px 14px; font-size: 14px; background: var(--accent); color: var(--accent-ink); }
-.m-browser__user { display: inline-grid; place-items: center; color: var(--text-secondary, inherit); }
-.m-browser__user[data-who="you"] { color: var(--accent-text); }
-.m-browser__exit { display: flex; align-items: center; gap: 4px; padding-left: 8px; }
-.m-browser__exit .m-browser__control { background: color-mix(in srgb, var(--bg-primary, #000) 70%, transparent); }
-.m-browser__status { display: inline-flex; align-items: center; gap: 6px; }
-.m-browser__status[data-live]::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
-@media (prefers-reduced-motion: reduce) { .m-browser__frame img, .m-browser__frame canvas { transition: none; } }
+.m-browser__open-tab { min-height: 44px; min-width: 44px; }
+/* The ⋮ menu: under its button, over the page; a row of icons, then rows. */
+.m-browser__menu-layer { position: absolute; z-index: 20; inset: 0; }
+.m-browser__menu { position: absolute; top: calc(var(--safe-top) + 50px); right: 8px; display: flex; flex-direction: column; min-width: 232px; padding: 6px; border-radius: 16px; background: var(--floating-surface); box-shadow: var(--ui-menu-drop), inset 0 0 0 1px var(--ui-line); animation: m-browser-menu 140ms ease-out; transform-origin: top right; }
+@keyframes m-browser-menu { from { opacity: 0; transform: scale(.96); } }
+.m-browser__menu-row { display: flex; justify-content: space-between; gap: 2px; padding: 0 0 6px; margin-bottom: 4px; border-bottom: 1px solid var(--ui-line); }
+.m-browser__menu-row:empty { display: none; }
+.m-browser__menu-icon { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 12px; background: transparent; color: var(--text-primary); }
+.m-browser__menu-icon[data-dim] { color: var(--ui-faint); }
+.m-browser__menu-icon:active, .m-browser__menu-item:active { background: var(--ui-pressed); }
+.m-browser__menu-item { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text-primary); font: inherit; font-size: 15px; text-align: left; }
+.m-browser__menu-item > svg { flex: none; color: var(--text-secondary); }
+.m-browser__menu-item > span:first-of-type { flex: 1; }
+.m-browser__menu-check { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--ui-line-strong); color: var(--accent-ink); }
+.m-browser__menu-item[aria-checked="true"] .m-browser__menu-check { background: var(--accent); box-shadow: none; }
+/* The tab grid (BrowserTabs.tsx): two columns of cards, each with its site's letter, title and last picture. */
+.m-browser__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 4px 0 8px; list-style: none; }
+.m-browser__card { position: relative; min-width: 0; }
+.m-browser__card-show { position: relative; display: flex; flex-direction: column; width: 100%; padding: 0; border: 0; border-radius: 14px; overflow: hidden; background: var(--ui-fill); color: var(--text-primary); font: inherit; text-align: left; box-shadow: inset 0 0 0 1px var(--ui-line); }
+/* The outline sits over the card's picture, so the picture never hides it. */
+.m-browser__card[aria-current] .m-browser__card-show::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 2px var(--accent); pointer-events: none; }
+.m-browser__card-show:disabled { opacity: .55; }
+.m-browser__card-head { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 40px 0 10px; }
+.m-browser__card-icon { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; background: var(--accent-tint); color: var(--accent-text); font-size: 11px; font-weight: 700; }
+.m-browser__card-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.m-browser__card-preview { display: grid; place-items: center; aspect-ratio: 3 / 4; overflow: hidden; background: color-mix(in srgb, var(--ui-ink) 5%, transparent); color: var(--ui-faint); }
+.m-browser__card-preview img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+.m-browser__card-close { position: absolute; top: 2px; right: 2px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--text-secondary); }
+.m-browser__card-close:active { background: var(--ui-pressed); }
+.m-browser__card-close:disabled { opacity: .55; }
+.m-browser__card-badge { position: absolute; left: 8px; bottom: 8px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 999px; background: var(--warning); color: #1a1408; }
+.m-sheet__header > h2 { flex: 1; min-width: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .m-browser__frame img, .m-browser__frame canvas { transition: none; }
+  .m-browser__progress::before { animation: none; left: 0; width: 100%; opacity: .6; }
+  .m-browser__dot[data-state="reconnecting"] { animation: none; }
+  .m-browser__dock[data-nudge] { animation: none; }
+  .m-browser__side[data-ring]::after { animation: none; transform: none; }
+  .m-browser__toast, .m-browser__menu { animation: none; }
+  .m-browser__side { transition: none; }
+}
 
 /* Actions (ActionsPanel.tsx): the project's quick actions, one tap runs one; a spinner while it runs, then a check. */
 .m-actions__list { padding-bottom: 4px; }
@@ -2272,16 +2324,12 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 @media (prefers-reduced-motion: reduce) {
   .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] > .m-bg-ring__svg { animation: none; }
 }
-/* Touch on the live page (PageTouchLayer.tsx): a mark where a tap went, and a calm hint to take control. */
+/* Touch on the live page (PageTouchLayer.tsx): a mark where a tap went. */
 .m-browser__mark { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; border: 2px solid var(--accent); pointer-events: none; transition: opacity 300ms ease, transform 300ms ease; }
 .m-browser__mark[data-state="applied"] { background: color-mix(in srgb, var(--accent) 35%, transparent); transform: scale(1.2); }
 .m-browser__mark[data-state="refused"], .m-browser__mark[data-state="again"] { border-color: var(--text-secondary, #aaa); }
 .m-browser__mark-text { position: absolute; top: 32px; left: 50%; transform: translateX(-50%); padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--bg-primary, #000) 80%, transparent); color: var(--text-primary, #fff); font-size: 12px; white-space: nowrap; }
-/* Lines that come and go (the hint, why control went back, typing that didn't go) float over the foot of the page, so the
-   page never moves or changes size under a finger. */
-.m-browser__float { position: absolute; z-index: 3; left: 12px; right: 12px; bottom: calc(12px + var(--safe-bottom, 0px)); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; }
 .m-browser__float-line { max-width: 100%; margin: 0; padding: 6px 12px; border-radius: 14px; background: color-mix(in srgb, var(--bg-primary, #000) 85%, transparent); box-shadow: 0 0 0 1px var(--border); color: var(--text-primary, #fff); font-size: 12px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; }
-.m-browser__hint { padding: 8px 14px; border-radius: 999px; font-size: 13px; white-space: nowrap; box-shadow: none; }
 .m-browser__sheet-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .m-browser__sheet-message { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .m-browser__sheet-input { width: 100%; }
@@ -2290,20 +2338,12 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 /* Picture-in-picture (Android): only the page, fitted whole in the small window (the panel shows as in full screen). */
 .m-browser[data-pip] .m-browser__frame { border-radius: 0; box-shadow: none; }
 .thread-page-layer:has(.m-browser-panel[data-pip]) { will-change: auto; }
-/* The page's buttons stay together. When a narrow phone has no room left for the address beside them (Wider page, Take
-   control, picture-in-picture, Full screen), they move to a line of their own, on the right. */
-.m-browser__line:has(> .m-browser__actions) { flex-wrap: wrap; row-gap: 6px; }
-.m-browser__line:has(> .m-browser__actions) .m-browser__url { flex: 1 1 96px; }
-.m-browser__line:has(> .m-browser__actions) > h2 { flex: 1 1 72px; }
-.m-browser__actions { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
-/* In the actions row the icon buttons keep inside the head's padding (no pull to the edge), so nothing overflows at 360 px. */
-.m-browser__actions .m-icon-button { margin: -4px 0; }
 /* Typing into the page (BrowserKeyboard.tsx): two hidden fields the soft keyboard types into, and the Keyboard icon in
-   the bar; a small lock on it for the Secure keyboard. */
+   the dock; a small lock on it for the Secure keyboard. */
 .m-browser__keyboard { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .m-browser__key { position: relative; }
 .m-browser__key:disabled { opacity: .4; }
-.m-browser__key-lock { position: absolute; right: 3px; bottom: 3px; padding: 1px; border-radius: 4px; background: var(--bg-primary, #000); color: var(--accent-text); }
+.m-browser__key-lock { position: absolute; right: 7px; bottom: 2px; padding: 1px; border-radius: 4px; background: var(--floating-surface); color: var(--accent-text); }
 .m-browser__keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; resize: none; pointer-events: none; }
 /* A needs-you chip (needsYou.ts): the rail's own pill, first, with a thin accent outline, an accent icon and its action
    word in accent at the chip's text size. Never capped in width like a long work title, and never red. */

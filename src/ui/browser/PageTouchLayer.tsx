@@ -1,15 +1,16 @@
 // The Browser screen's touch input to the page (`PageTouch`), with what the person sees of it: a mark where a tap went
-// (pending, then applied or not), a short "Tap again" when the page moved under it, and a calm hint to take control
-// when the page isn't theirs to use. A tap that opened a dropdown hands its list to the picker sheet.
+// (pending, then applied or not), and a short "Tap again" when the page moved under it. A tap on a page that isn't
+// theirs to use calls `blocked`, which points them to the switch. A tap that opened a dropdown hands its list to the
+// picker sheet.
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import type { BrowserAck, BrowserInput, BrowserSelectPicker } from '../../connection/browserInput'
 import type { BrowserControl } from '../../connection/browserControl'
 import { PageTouch, type TouchTarget } from './touchInput'
 import type { TouchHooks } from './useZoomPan'
 
-/** How long a mark stays once answered, and the hint stays. */
+/** How long a mark stays once answered. */
 export const MARK_MS = 900
-export const HINT_MS = 2500
+/** What a screen reader hears when a tap points to the switch (sighted people see the switch wiggle). */
 export const HINT_TEXT = 'Take control to use the page'
 export const TAP_AGAIN_TEXT = 'Tap again'
 
@@ -31,9 +32,6 @@ export function markState(ack: BrowserAck): MarkState {
 export interface PageTouchApi {
   hooks: MutableRefObject<TouchHooks | null>
   marks: TapMark[]
-  hint: boolean
-  /** Says how to use the page (take control), as a tap on it does while it isn't the person's. */
-  showHint(): void
   picker?: BrowserSelectPicker
   closePicker(): void
   pick(index: number, label: string): void
@@ -41,27 +39,19 @@ export interface PageTouchApi {
 
 /**
  * Touch input for the page while `control` lets this phone use it and `ready` (a fresh picture is on screen). `target`
- * reads the picture on screen; `box` is the element the marks are placed in.
+ * reads the picture on screen; `box` is the element the marks are placed in. A tap while the page can't take it calls
+ * `blocked`.
  */
-export function usePageTouch(control: BrowserControl | undefined, ready: boolean, target: MutableRefObject<TouchTarget | null>, box: MutableRefObject<HTMLElement | null>, page?: string): PageTouchApi {
+export function usePageTouch(control: BrowserControl | undefined, ready: boolean, target: MutableRefObject<TouchTarget | null>, box: MutableRefObject<HTMLElement | null>, page?: string, blocked?: () => void): PageTouchApi {
   const hooks = useRef<TouchHooks | null>(null)
   const [marks, setMarks] = useState<TapMark[]>([])
-  const [hint, setHint] = useState(false)
   const [picker, setPicker] = useState<BrowserSelectPicker>()
   // The interaction a dropdown's list belongs to: a new touch, the end of control or another page starts a new one, and
   // a list answering an older one never shows.
   const interaction = useRef(0)
-  const live = useRef({ control, ready })
-  live.current = { control, ready }
+  const live = useRef({ control, ready, blocked })
+  live.current = { control, ready, blocked }
   const serial = useRef(0)
-  const hintTimer = useRef<number | undefined>(undefined)
-  // Only where this phone may take control at all: a view-only phone is never told to.
-  const showHint = useRef(() => {
-    if (!live.current.control) return
-    setHint(true)
-    window.clearTimeout(hintTimer.current)
-    hintTimer.current = window.setTimeout(() => setHint(false), HINT_MS)
-  })
 
   const touch = useMemo(() => {
     const send = (input: BrowserInput, picture?: number) => {
@@ -80,7 +70,7 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
       {
         usable: () => Boolean(live.current.control?.current.usable && live.current.ready),
         send,
-        hint: () => showHint.current(),
+        hint: () => live.current.blocked?.(),
         mark: (clientX, clientY, done) => {
           const rect = box.current?.getBoundingClientRect()
           const id = ++serial.current
@@ -104,10 +94,7 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
     cancel: touch.cancel.bind(touch),
     holding: () => touch.holding(),
   }), [touch])
-  useEffect(() => () => {
-    touch.cancel()
-    window.clearTimeout(hintTimer.current)
-  }, [touch])
+  useEffect(() => () => { touch.cancel() }, [touch])
   // Losing the page (control ended, a stale picture) ends a gesture where it is; a held press goes up while it still can.
   const usable = Boolean(control?.current.usable && ready)
   useEffect(() => {
@@ -124,8 +111,6 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
   return {
     hooks,
     marks,
-    hint,
-    showHint: () => showHint.current(),
     ...(picker ? { picker } : {}),
     closePicker: () => setPicker(undefined),
     pick: (index, label) => {
@@ -137,7 +122,7 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
   }
 }
 
-/** The marks over the page (the hint floats with the screen's other lines, `HINT_TEXT`). */
+/** The marks over the page. */
 export function TouchMarks({ marks }: { marks: TapMark[] }) {
   return (
     <>

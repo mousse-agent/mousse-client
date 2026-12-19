@@ -1,25 +1,30 @@
-// The Browser screen's live view: the thread agent's page filling the area under the top bar, edge to edge, drawn on one
-// canvas with one draw matrix (viewTransform.ts), with pinch zoom and pan kept on the phone (useZoomPan.ts). The page is
-// laid out at the box's size and asked again after a rotation settles; until the new size comes, the picture of the old
-// one shows at its own shape with plain bars beside it, never stretched. While this phone holds the browser, a finger
-// on the page is input to it (PageTouchLayer.tsx), and the page's dialogs and dropdowns are answered in sheets.
-import { AskTakeControl, BrowserControlButton, BrowserControlChip, BrowserControlNotice, browserUser, type BrowserControlHandle } from './BrowserControlBar'
+// The Browser screen's live view: one slim bar on top (Back, the address, the tab count and ⋮), and the thread agent's
+// page filling the rest, edge to edge, drawn on one canvas with one draw matrix (viewTransform.ts), with pinch zoom and
+// pan kept on the phone (useZoomPan.ts). The page is laid out at the box's size and asked again after a rotation
+// settles; until the new size comes, the picture of the old one shows at its own shape with plain bars beside it, never
+// stretched. Over the foot of the page floats a small dock with the bot | person switch (who uses the page) and, while
+// this phone holds it, the Keyboard; over its top, one short toast at a time. While this phone holds the browser, a
+// finger on the page is input to it (PageTouchLayer.tsx), and the page's dialogs and dropdowns are answered in sheets.
+import { ControlSwitch, controlLine, type BrowserControlHandle } from './BrowserControlBar'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, BrowserWatch, LiveBrowser, BrowserSource } from '../../connection/threadPanels'
 import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
-import { Bot, Maximize, Minimize, Monitor, PictureInPicture, User } from '../components/icons'
+import { ChevronRight, Globe, Hand, Minimize, MoreVertical } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
+import { useBackLayer } from '../state/backLayers'
 import { decodePicture, decodesBitmaps, LatestPictureDecoder } from './frameDecoder'
 import { drawnRect, fitScale, pageAt as pageAtView, pictureShape, type Size, type ViewTransform } from './viewTransform'
 import { useZoomPan, type TouchHooks } from './useZoomPan'
 import { HINT_TEXT, TouchMarks, usePageTouch, type TapMark } from './PageTouchLayer'
 import { DialogSheet, PickerSheet } from './BrowserSheets'
-import { useBrowserKeyboard } from './BrowserKeyboard'
-import { AddressBar, useHeldHistory } from './AddressBar'
-import { ReconnectChip } from './ReconnectChip'
-import { BrowserTabs, type TabOpsHandle } from './BrowserTabs'
+import { SECURE_NOTE, useBrowserKeyboard } from './BrowserKeyboard'
+import { AddressPill, useHeldHistory, VIEW_ONLY_TOAST, type AddressStatus } from './AddressBar'
+import { RECONNECTING_TEXT, useReconnectStage } from './reconnectStage'
+import { asksElsewhere, ClosePromptNote, TabCountButton, TabGridSheet, type TabOpsHandle } from './BrowserTabs'
+import { BrowserMenu } from './BrowserMenu'
+import { PageToast, usePageToast, useSayWhile } from './PageToast'
 
-/** How wide the page is laid out: the phone's width (1), or twice it for a site made for computers ("Wider page", 2). */
+/** How wide the page is laid out: the phone's width (1), or twice it for a site made for computers ("Desktop site", 2). */
 export type BrowserLayout = 1 | 2
 
 /** How long the box must keep its size (a rotation settling) before the page is asked at the new size. */
@@ -53,7 +58,7 @@ class PageSizer {
     const typing = keyboardShown(visible, tallest) || editing()
     const page = pageWhileTyping(this.asked, browserPageSize(size, window.devicePixelRatio || 1, layout), typing)
     this.asked = page
-    // The picture keeps to the relay's cap even when the page is laid out wider (Wider page on a wide screen): the page
+    // The picture keeps to the relay's cap even when the page is laid out wider (Desktop site on a wide screen): the page
     // width sets the layout, the picture width only what is sent.
     return { width: Math.min(page.width * page.scale, BROWSER_PICTURE_CAP.relay), fps: BROWSER_VIEW_FPS, page }
   }
@@ -230,8 +235,8 @@ function useShownPicture(picture: BrowserPicture | undefined): ShownPicture | un
 const onAnotherTab = (state: BrowserState): boolean => state.behind === true && state.control !== 'owner'
 
 /**
- * What the view says of the browser in a word or two, beside its title: only what is out of the ordinary. "Live" is a
- * green dot, who uses the page an icon (`browserUser`), and a page loading spins the Reload button.
+ * What the address's status dot says of the browser: "Live" (green), or why it isn't (grey). Who uses the page is the
+ * switch's to show, and a page loading draws a thin line under the bar.
  */
 function browserStatus(state: BrowserState, live: boolean | undefined, current: boolean): string {
   if (state.windowed) return 'In a window on the computer'
@@ -315,7 +320,7 @@ function drawPicture(canvas: HTMLCanvasElement, bitmap: ImageBitmap, box: Size, 
  * The live picture of the page, filling its box; a calm "Getting the page…" until the first one comes. The computer
  * sends a picture when the page paints: a still page that another view already watches sends none until it changes.
  */
-function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, onBox, onDrawn, stageRef, touch, marks, hint, overlay, notes }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean; handle?: MutableRefObject<BrowserPageHandle | null>; onBox?: () => void; onDrawn?: (receipt: DrawReceipt | undefined) => void; stageRef?: MutableRefObject<HTMLDivElement | null>; touch?: MutableRefObject<TouchHooks | null>; marks?: TapMark[]; hint?: boolean; overlay?: ReactNode; notes?: ReactNode }) {
+function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, onBox, onDrawn, stageRef, touch, marks }: { picture?: BrowserPicture; shown?: ShownPicture; live: boolean; title: string; otherPage: boolean; inputReady: boolean; handle?: MutableRefObject<BrowserPageHandle | null>; onBox?: () => void; onDrawn?: (receipt: DrawReceipt | undefined) => void; stageRef?: MutableRefObject<HTMLDivElement | null>; touch?: MutableRefObject<TouchHooks | null>; marks?: TapMark[] }) {
   const ownStage = useRef<HTMLDivElement>(null)
   const stage = stageRef ?? ownStage
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -400,14 +405,6 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
       {shown && !otherPage && (shown.bitmap ? null : <img ref={image} src={shown.url} alt={label} draggable={false} />)}
       <canvas ref={canvas} role={bitmap && !otherPage ? 'img' : undefined} aria-label={bitmap && !otherPage ? label : undefined} aria-hidden={bitmap && !otherPage ? undefined : true} hidden={!bitmap || otherPage} />
       <TouchMarks marks={marks ?? []} />
-      {overlay}
-      {/* Short lines float over the foot of the page, so the page never moves or changes size as they come and go. */}
-      {(hint || notes) && (
-        <div className="m-browser__float">
-          {hint && <p className="m-browser__float-line m-browser__hint" role="status">{HINT_TEXT}</p>}
-          {notes}
-        </div>
-      )}
       {waiting && (
         <div className="m-browser__wait">
           {waited && !picture
@@ -419,25 +416,20 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
   )
 }
 
-/** Resume: lets the agent go on from its ask on this page; the page is then given back. */
-function ResumeButton({ resume }: { resume: { busy: boolean; run(): void } }) {
-  return (
-    <button type="button" className="m-browser__resume" aria-label="Resume: let the agent go on from here" disabled={resume.busy} onClick={resume.run}>
-      {resume.busy ? 'Resuming…' : 'Resume'}
-    </button>
-  )
-}
+/** How long the switch wiggles when a tap points the person to it. */
+export const NUDGE_MS = 700
 
 export interface BrowserViewProps {
   state: BrowserState
   live?: boolean
   picture?: BrowserPicture
   stale?: boolean
+  /** Why there is no live view (an older Mousse): said where the page would be. */
   note?: string
   error?: string
   layout?: BrowserLayout
   onLayout?: (layout: BrowserLayout) => void
-  /** Shown under the top bar: why the page can only be watched from here. */
+  /** Why the page can only be watched from here: an eye in the address says so. */
   viewOnly?: string
   fullscreen?: boolean
   onFullscreen?: (fullscreen: boolean) => void
@@ -448,15 +440,21 @@ export interface BrowserViewProps {
   control?: BrowserControlHandle
   /** In picture-in-picture: only the page shows, fitted whole, and takes no input. */
   pip?: boolean
-  /** Shrinks the app into picture-in-picture (Android, a live page); the button shows only when given. */
+  /** Shrinks the app into picture-in-picture (Android, a live page); offered in ⋮ only when given. */
   onPip?: () => void
   /** The tab operations this phone may ask (`BrowserTabs.tsx`); without them the tabs are only listed. */
   tabs?: TabOpsHandle
   /** The deliberate Resume of the agent's ask on the page this phone holds, when the computer offers it for that ask. */
   resume?: { busy: boolean; run(): void }
+  /** The bar's first button: leaves the Browser screen (back to the panels, or to a bot's chat). */
+  leading?: ReactNode
+  /** Opens the view again ("Restart view" in ⋮). */
+  onRestart?: () => void
+  /** Shows the thread's other panels ("Panels" in ⋮). */
+  onPanels?: () => void
 }
 
-export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control, pip = false, onPip, tabs, resume }: BrowserViewProps) {
+export function BrowserView({ state, live, picture, stale, note, error, layout, onLayout, viewOnly, fullscreen = false, onFullscreen, handle, onBox, control, pip = false, onPip, tabs, resume, leading, onRestart, onPanels }: BrowserViewProps) {
   // The page, "Live" and the dimming are read from the picture on screen: a newer one counts once it shows.
   const decoded = useShownPicture(picture)
   // A decoded bitmap counts as shown only after the canvas drew it (a WebView without a canvas, or a draw that threw,
@@ -480,8 +478,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   // What the canvas draws, before it counts as shown: hidden while it is of another page than the state's.
   const drawing = decoded && !showsOtherPage(state, decoded.picture) ? decoded : undefined
   const status = browserStatus(state, live, Boolean(shown) && !shownStale && !otherPage)
-  // Input may be aimed at the picture on screen only once its number and the page's size it shows are known. Nothing
-  // sends input yet.
+  // Input may be aimed at the picture on screen only once its number and the page's size it shows are known.
   // While a newer picture of another page waits to be drawn, the canvas is hidden behind the wait: nothing is aimed then.
   const canvasHidden = decoded !== undefined && !drawing
   // Nothing is aimed in picture-in-picture: no input is possible in its small window.
@@ -489,19 +486,53 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const switching = Boolean(tabs?.pending)
   const inputReady = !pip && !switching && Boolean(shown) && !otherPage && !canvasHidden && pictureTakesInput(shown, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
-  // The agent's ask is said on its own page only: one that names another tab waits there (the tab strip marks it).
+  // The agent's ask is said on its own page only: one that names another tab waits there (the tab count marks it).
   const shownAsk = state.ask ? (state.ask.tabId === state.tabId ? state.asks : undefined) : state.asks
   // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
   const controller = control?.control
   useEffect(() => controller?.setInputReady(inputReady), [controller, inputReady])
-  // A finger on the page: input while this phone holds the browser; a hint to take control while it doesn't.
+  const held = control?.state.phase === 'held'
+  // This phone may use the page (take it, hand it back): the switch shows. Otherwise the page is only watched.
+  const canControl = Boolean(controller) && control?.state.phase !== 'unsupported'
+  // Why the page can only be watched, as the eye in the address says it: the computer's word, a take it refused, or an
+  // older computer without a live view.
+  const viewOnlyLabel = viewOnly ?? (control?.state.phase === 'unsupported' ? control.state.note : undefined) ?? (live === undefined ? 'View only' : undefined)
+  const toast = usePageToast()
+  const say = toast.say
+  // "Point you to the switch": a tap on the page, the address, or Back, Forward or Reload without control wiggles it.
+  const [nudge, setNudge] = useState({ count: 0, on: false })
+  const latest = useRef({ canControl, held, viewOnlyLabel })
+  latest.current = { canControl, held, viewOnlyLabel }
+  const pointToSwitch = useCallback(() => {
+    const now = latest.current
+    if (!now.canControl) {
+      if (now.viewOnlyLabel !== undefined) say(VIEW_ONLY_TOAST, 'eye')
+      return
+    }
+    if (!now.held) setNudge((was) => ({ count: was.count + 1, on: true }))
+  }, [say])
+  useEffect(() => {
+    if (!nudge.on) return undefined
+    const timer = window.setTimeout(() => setNudge((was) => ({ ...was, on: false })), NUDGE_MS)
+    return () => window.clearTimeout(timer)
+  }, [nudge.count, nudge.on])
+  // A finger on the page: input while this phone holds the browser; otherwise it points to the switch.
   const ownHandle = useRef<BrowserPageHandle | null>(null)
   const pageHandle = handle ?? ownHandle
   const stage = useRef<HTMLDivElement | null>(null)
-  const touch = usePageTouch(controller, inputReady, pageHandle, stage, state.tab?.pageKey ?? state.tab?.url)
-  const held = control?.state.phase === 'held'
-  // Pages seen while held: kept here, so full screen (which hides the address bar) doesn't forget them.
+  const touch = usePageTouch(controller, inputReady, pageHandle, stage, state.tab?.pageKey ?? state.tab?.url, pointToSwitch)
+  // Pages seen while held: Android's Back goes back in the page while there is one before (not in full screen, whose
+  // Back leaves full screen first, nor while the address is edited).
   const heldHistory = useHeldHistory(held, state.tab?.url)
+  const [, setHistoryVersion] = useState(0)
+  const [editing, setEditing] = useState(false)
+  useBackLayer(Boolean(state.tab) && !fullscreen && held && heldHistory.canGoBack && !editing, () => {
+    heldHistory.back()
+    setHistoryVersion((n) => n + 1)
+    controller?.send({ kind: 'back' })
+  })
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [gridOpen, setGridOpen] = useState(false)
   // The page's dialog, answered once: the sheet closes at the answer, before the computer says it closed.
   // Keyed by the opening's number, not its text: the same question asked again is a new opening and shows again.
   const [answered, setAnswered] = useState<string>()
@@ -513,83 +544,154 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const closeAsks = state.dialog?.type === 'beforeunload' && state.closePrompt?.reason === 'beforeunload' && state.closePrompt.tabId === state.tabId
   const dialog = held && state.dialog && !closeAsks && dialogKey !== answered ? state.dialog : undefined
   const showsPage = live !== undefined && !state.windowed
-  // Typing: the icon goes in the bar, its lines over the page, its hidden fields at the screen's root. None of it in
+  // Typing: the icon goes in the dock, its notes in the toast, its hidden fields at the screen's root. None of it in
   // picture-in-picture, where the page only shows.
   const keyboard = useBrowserKeyboard({ control: controller, usable: Boolean(showsPage && !pip && held && control?.state.typable), focus: control?.state.focus, focusChecks: control?.focusChecks, focusPending: control?.state.focusPending === true, ...(control?.state.tabEpoch !== undefined ? { tabEpoch: control.state.tabEpoch } : {}) })
   const typingFields = showsPage && control && !pip ? keyboard.fields : null
-  const fullscreenButton = onFullscreen && showsPage
-    ? <IconButton label={fullscreen ? 'Leave full screen' : 'Full screen'} onClick={() => onFullscreen(!fullscreen)}>{fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}</IconButton>
-    : null
-  const pipButton = onPip && showsPage ? <IconButton label="Picture in picture" onClick={onPip}><PictureInPicture size={18} /></IconButton> : null
-  const controlButton = control ? <BrowserControlButton handle={control} asks={Boolean(state.asks) && state.tabOperations === undefined} /> : null
-  // Lines that come and go float over the page: the page keeps its size and place under them.
-  const floating = control || keyboard.notes ? <>{control && <BrowserControlChip handle={control} />}{keyboard.notes}</> : null
-  // In picture-in-picture the page only shows: no touch, marks or hint (and no input: inputReady is off).
-  const livePage = showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={canvasHidden} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} handle={pageHandle} stageRef={stage} {...(pip ? {} : { touch: touch.hooks, marks: touch.marks, hint: touch.hint, overlay: <ReconnectChip lost={live === false || shownStale} />, notes: floating })} {...(onBox ? { onBox } : {})} />
+  // The last picture this view had of each tab, for the tab grid's cards.
+  const previews = useRef(new Map<string, BrowserPicture>())
+  const shownTab = state.tabId
+  useEffect(() => {
+    if (shown && !otherPage && !shownStale && shownTab) previews.current.set(shownTab, shown)
+  }, [shown, otherPage, shownStale, shownTab])
+  const tabIds = state.tabs.map((tab) => tab.id).join('\n')
+  useEffect(() => {
+    const open = new Set(tabIds.split('\n'))
+    for (const id of [...previews.current.keys()]) if (!open.has(id)) previews.current.delete(id)
+  }, [tabIds])
+
+  // Short notes, one at a time in the toast: what the icons can't say.
+  const controlText = control ? controlLine(control.state) : undefined
+  useSayWhile(toast, controlText, control?.state.phase === 'elsewhere' ? 'monitor' : control?.state.phase === 'held' && control.state.health === 'unreachable' ? 'alert' : 'info')
+  useSayWhile(toast, state.dialog && !held && !closeAsks ? (controller ? 'The page shows a dialog. Take control to answer it.' : 'The page shows a dialog. It’s answered in Mousse on the computer.') : undefined, 'info')
+  useSayWhile(toast, live !== undefined && onAnotherTab(state) ? 'The agent is using another of its tabs. This picture updates when it’s back on this one.' : undefined, 'tab')
+  useSayWhile(toast, asksElsewhere(state) ? 'The agent needs you on another tab' : undefined, 'hand')
+  // While this phone holds the page the ask's card steps aside (the switch's bot side answers it): its words are said.
+  useSayWhile(toast, held && shownAsk ? `The agent needs a person: ${shownAsk}` : undefined, 'hand')
+  useSayWhile(toast, state.problem, 'alert')
+  useSayWhile(toast, state.stalled, 'info')
+  useSayWhile(toast, state.chooser ? chooserText(state.chooser) : undefined, 'info')
+  useSayWhile(toast, tabs?.error, 'alert')
+  useSayWhile(toast, keyboard.noteText, 'keyboard')
+  useSayWhile(toast, keyboard.secureShown ? SECURE_NOTE : undefined, 'lock')
+
+  // The dot before the host: green only over a current picture; amber and pulsing while the view comes back by itself
+  // (a blip under `RECONNECTING_HINT_MS` stays a quiet grey), grey with why otherwise.
+  const lost = live === false || shownStale
+  const reconnect = useReconnectStage(lost)
+  const addressStatus: AddressStatus = {
+    ...(reconnect === 'shown'
+      ? { kind: 'reconnecting' as const, label: RECONNECTING_TEXT }
+      : status === 'Live'
+        ? { kind: 'live' as const, label: 'Live' }
+        : { kind: 'idle' as const, label: status || (live === undefined ? 'Not live' : 'Waiting for the page') }),
+    ...(viewOnlyLabel !== undefined ? { viewOnly: viewOnlyLabel } : {}),
+  }
+
+  // In picture-in-picture the page only shows: no touch or marks (and no input: inputReady is off).
+  const livePage = showsPage && <LivePage live={Boolean(live) && Boolean(shown) && !shownStale && !onAnotherTab(state)} title={title} otherPage={canvasHidden} inputReady={inputReady} onDrawn={onDrawn} {...(picture ? { picture } : {})} {...(decoded ? { shown: decoded } : {})} handle={pageHandle} stageRef={stage} {...(pip ? {} : { touch: touch.hooks, marks: touch.marks })} {...(onBox ? { onBox } : {})} />
   // In picture-in-picture only the page shows, filling the small window; its box changing size fits it whole again.
   if (pip) return <div className="m-browser" data-pip="">{livePage}</div>
-  const user = browserUser(state, Boolean(held))
+
+  const phase = control?.state.phase
+  const taking = phase === 'taking'
+  // Handing back answers the agent's ask: the computer's Resume, or an older computer's ask on this page.
+  const answersAsk = Boolean(resume) || (Boolean(state.asks) && state.tabOperations === undefined)
+  // The agent needs a person on this page: a card over the dock; a tap takes control (Take over while someone else has it).
+  const askCard = shownAsk && !held
+    ? (canControl
+      ? (
+        <button type="button" className="m-browser__ask" disabled={taking} aria-label={`The agent needs a person: ${shownAsk}. Take control`}
+          onClick={() => void (phase === 'elsewhere' ? controller!.takeOver({ keep: true }) : controller!.take({ keep: true }))}>
+          <Hand size={20} className="m-browser__ask-icon" aria-hidden="true" />
+          <span className="m-browser__ask-text">{shownAsk}</span>
+          <ChevronRight size={18} aria-hidden="true" />
+        </button>
+      )
+      : (
+        <p className="m-browser__ask" role="status">
+          <Hand size={20} className="m-browser__ask-icon" aria-hidden="true" />
+          <span className="m-browser__ask-text">{`The agent needs a person: ${shownAsk}`}</span>
+        </p>
+      ))
+    : null
+  const controlSwitch = canControl && control && showsPage
+    ? <ControlSwitch handle={control} asks={answersAsk} {...(resume ? { resume } : {})} ring={Boolean(askCard) || nudge.on} />
+    : null
+  const canFullscreen = Boolean(onFullscreen) && showsPage
+  const leaveFullscreen = fullscreen && canFullscreen
+    ? <IconButton label="Leave full screen" className="m-browser__dock-button" onClick={() => onFullscreen!(false)}><Minimize size={20} /></IconButton>
+    : null
+  const dockKeyboard = controlSwitch ? keyboard.button : null
+  const dock = controlSwitch || leaveFullscreen
+    ? (
+      <div className="m-browser__dock" data-nudge={nudge.on ? (nudge.count % 2 ? 'a' : 'b') : undefined}>
+        {controlSwitch}
+        {dockKeyboard && <span className="m-browser__dock-sep" aria-hidden="true" />}
+        {dockKeyboard}
+        {leaveFullscreen && controlSwitch && <span className="m-browser__dock-sep" aria-hidden="true" />}
+        {leaveFullscreen}
+        {nudge.on && <span className="m-sr-only" role="status">{HINT_TEXT}</span>}
+      </div>
+    )
+    : null
+  // A close this view asked for that hasn't finished floats over the page while the tab grid is closed.
+  const closePrompt = tabs && state.closePrompt && !gridOpen ? <div className="m-browser__card-float"><ClosePromptNote state={state} ops={tabs} /></div> : null
+  const progress = state.loading || switching
   return (
     <div className="m-browser" data-fullscreen={fullscreen || undefined}>
       {!fullscreen && (
-        <div className="m-pr__head m-browser__head">
-          {state.tab && (
-            <AddressBar
-              url={state.tab.url}
-              loading={state.loading}
-              held={held}
-              backActive={!fullscreen}
-              send={(input) => { controller?.send(input) }}
-              hint={touch.showHint}
-              history={heldHistory}
-              readOnly={!controller || control?.state.phase === 'unsupported'}
-            />
+        <div className="m-browser__bar" data-editing={editing || undefined}>
+          {!editing && leading && <span className="m-browser__bar-lead">{leading}</span>}
+          {state.tab
+            ? <AddressPill url={state.tab.url} status={addressStatus} held={held} readOnly={!canControl} editing={editing} onEditing={setEditing} navigate={(url) => { controller?.send({ kind: 'navigate', url }) }} nudge={pointToSwitch} say={say} />
+            : <span className="m-browser__url m-browser__url--empty" />}
+          {!editing && <TabCountButton state={state} onOpen={() => setGridOpen(true)} />}
+          {!editing && (
+            <IconButton label="More" className="m-browser__more" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>
+              <MoreVertical size={20} />
+            </IconButton>
           )}
-          {/* One line: the page's title with who uses it, then the page's tools as icons and the control button. */}
-          <div className="m-browser__line">
-            {state.tab && <h2>{title}</h2>}
-            <p className="m-pr__meta m-browser__state">
-              {status === 'Live'
-                ? <span className="m-browser__status" data-live=""><span className="m-sr-only">Live</span></span>
-                : status && <span className="m-browser__status">{status}</span>}
-              {showsPage && (
-                <span className="m-browser__user" data-who={user.who} role="img" aria-label={user.label} title={user.label}>
-                  {user.who === 'agent' ? <Bot size={16} /> : <User size={16} />}
-                </span>
-              )}
-            </p>
-            <span className="m-browser__actions">
-              {onLayout && (
-                <IconButton label="Wider page" className="m-browser__wider" aria-pressed={layout === 2} onClick={() => onLayout(layout === 2 ? 1 : 2)}>
-                  <Monitor size={18} />
-                </IconButton>
-              )}
-              {keyboard.button}
-              {pipButton}
-              {fullscreenButton}
-              {resume && <ResumeButton resume={resume} />}
-              {controlButton}
-            </span>
+          {progress && <span className="m-browser__progress" role="progressbar" aria-label="Loading the page" />}
+        </div>
+      )}
+      <div className="m-browser__stage">
+        {livePage || (
+          <div className="m-browser__frame m-browser__frame--empty">
+            <div className="m-browser__wait">
+              <div className="m-files__state">
+                <Globe size={28} aria-hidden="true" />
+                {state.windowed ? <p>The page is open in a window on the computer.</p> : note ? <p>{note}</p> : null}
+                {error && <Notice>{error}</Notice>}
+              </div>
+            </div>
           </div>
-          <BrowserTabs state={state} {...(tabs ? { ops: tabs } : {})} />
-        </div>
-      )}
-      {!fullscreen && (
-        <div className="m-browser__notes">
-          {viewOnly && <p className="m-pr__meta m-browser__note">{viewOnly}</p>}
-          {live !== undefined && onAnotherTab(state) && <p className="m-pr__meta m-browser__note">The agent is using another of its tabs. This picture updates when it’s back on this one.</p>}
-          {control && <BrowserControlNotice handle={control} />}
-          {shownAsk && <Notice tone="info">{`The agent needs a person: ${shownAsk}`}{control && <AskTakeControl handle={control} />}</Notice>}
-          {state.dialog && !held && !closeAsks && <p className="m-pr__meta m-browser__note">{controller ? 'The page shows a dialog. Take control to answer it.' : 'The page shows a dialog. It’s answered in Mousse on the computer.'}</p>}
-          {state.problem && <Notice tone="info">{state.problem}</Notice>}
-          {state.chooser && <p className="m-pr__meta m-browser__note" role="status">{chooserText(state.chooser)}</p>}
-          {state.stalled && <Notice tone="info">{state.stalled}</Notice>}
-          {error && <Notice>{error}</Notice>}
-          {note && <p className="m-pr__meta m-browser__note">{note}</p>}
-        </div>
-      )}
-      {livePage}
+        )}
+        <PageToast {...(toast.line ? { line: toast.line } : {})} />
+        {/* Out of the way while the address is edited: the keyboard is the address's then. */}
+        {!editing && (
+          <div className="m-browser__foot">
+            {closePrompt}
+            {askCard}
+            {dock}
+          </div>
+        )}
+      </div>
       {typingFields}
+      <BrowserMenu
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        held={held}
+        readOnly={!canControl}
+        send={(input) => { controller?.send(input) }}
+        nudge={pointToSwitch}
+        {...(onPip && showsPage ? { onPip } : {})}
+        {...(canFullscreen ? { fullscreen: { on: fullscreen, toggle: () => onFullscreen!(!fullscreen) } } : {})}
+        {...(onLayout ? { desktopSite: { on: layout === 2, toggle: () => onLayout(layout === 2 ? 1 : 2) } } : {})}
+        {...(onRestart ? { onRestart } : {})}
+        {...(onPanels ? { onPanels } : {})}
+      />
+      <TabGridSheet open={gridOpen} onClose={() => setGridOpen(false)} state={state} {...(tabs ? { ops: tabs } : {})} readOnly={!canControl && viewOnlyLabel !== undefined && live !== undefined} previews={previews.current} />
       <DialogSheet dialog={dialog} onAnswer={(accept, text) => {
         const key = dialogKey
         setAnswered(key)
@@ -600,7 +702,6 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
         })
       }} />
       <PickerSheet picker={held ? touch.picker : undefined} onPick={touch.pick} onClose={touch.closePicker} />
-      {fullscreen && fullscreenButton && <div className="m-browser__exit">{resume && <ResumeButton resume={resume} />}{keyboard.button}{controlButton}{fullscreenButton}</div>}
     </div>
   )
 }

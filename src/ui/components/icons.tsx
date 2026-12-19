@@ -125,6 +125,10 @@ import PlugIcon from '@hugeicons/core-free-icons/PlugIcon'
 import WifiDisconnected02Icon from '@hugeicons/core-free-icons/WifiDisconnected02Icon'
 import ViewIcon from '@hugeicons/core-free-icons/ViewIcon'
 import ViewOffSlashIcon from '@hugeicons/core-free-icons/ViewOffSlashIcon'
+import MoreVerticalIcon from '@hugeicons/core-free-icons/MoreVerticalIcon'
+import ArrowLeft02Icon from '@hugeicons/core-free-icons/ArrowLeft02Icon'
+import ArrowRight02Icon from '@hugeicons/core-free-icons/ArrowRight02Icon'
+import HandIcon from '@hugeicons/core-free-icons/HandIcon'
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'stroke'> {
   size?: number | string
@@ -161,6 +165,10 @@ export const Hammer = /* @__PURE__ */ createIcon('Hammer', HammerIcon)
 export const InfinityIcon = /* @__PURE__ */ createIcon('Infinity', Infinity01Icon)
 export const Image = /* @__PURE__ */ createIcon('Image', Image01Icon)
 export const MoreHorizontal = /* @__PURE__ */ createIcon('MoreHorizontal', MoreHorizontalIcon)
+export const MoreVertical = /* @__PURE__ */ createIcon('MoreVertical', MoreVerticalIcon)
+export const ArrowLeft = /* @__PURE__ */ createIcon('ArrowLeft', ArrowLeft02Icon)
+export const ArrowRight = /* @__PURE__ */ createIcon('ArrowRight', ArrowRight02Icon)
+export const Hand = /* @__PURE__ */ createIcon('Hand', HandIcon)
 export const LayoutGrid = /* @__PURE__ */ createIcon('LayoutGrid', GridViewIcon)
 export const Paperclip = /* @__PURE__ */ createIcon('Paperclip', Attachment01Icon)
 export const Pencil = /* @__PURE__ */ createIcon('Pencil', Edit02Icon)

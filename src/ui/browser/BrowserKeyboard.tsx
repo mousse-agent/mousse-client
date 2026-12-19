@@ -7,8 +7,8 @@
 // computer without focus checks, or with no report for a while, the icon becomes the Secure keyboard: the phone can't
 // see which field has focus, so it always types through the password field.
 //
-// The icon sits in the Browser screen's bar and its lines float over the page (`useBrowserKeyboard`), so the page never
-// moves or changes size as typing starts, stops or says something.
+// The icon sits in the Browser screen's dock and its notes go in the screen's toast (`useBrowserKeyboard`), so the page
+// never moves or changes size as typing starts, stops or says something.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { BrowserControl } from '../../connection/browserControl'
 import type { BrowserFocus, BrowserInput } from '../../connection/browserInput'
@@ -64,10 +64,14 @@ export interface BrowserKeyboardProps {
 export interface BrowserKeyboardParts {
   /** The two hidden fields the soft keyboard types into: mounted while the page shows, wherever they go. */
   fields: ReactNode
-  /** The Keyboard (or Secure keyboard) icon, for the screen's bar; null while this phone can't type into the page. */
+  /** The Keyboard (or Secure keyboard) icon, for the screen's dock; null while this phone can't type into the page. */
   button: ReactNode
-  /** The short lines about typing, for over the page; null with none to say. */
+  /** The short lines about typing as elements (a screen without a toast of its own); null with none to say. */
   notes: ReactNode
+  /** The passing note about typing ("Not typed…"), for the screen's toast. */
+  noteText?: string
+  /** The Secure keyboard is open: its note (`SECURE_NOTE`) is said. */
+  secureShown: boolean
 }
 
 export function useBrowserKeyboard({ control, usable, focus, focusChecks, focusPending = false, tabEpoch }: BrowserKeyboardProps): BrowserKeyboardParts {
@@ -188,7 +192,7 @@ export function useBrowserKeyboard({ control, usable, focus, focusChecks, focusP
     ...(mode === 'secure' && open ? [<p key="secure" className="m-browser__float-line">{SECURE_NOTE}</p>] : []),
     ...(note ? [<p key="note" className="m-browser__float-line" role="status">{note}</p>] : []),
   ]
-  return { fields, button, notes: lines.length ? lines : null }
+  return { fields, button, notes: lines.length ? lines : null, ...(note ? { noteText: note } : {}), secureShown: mode === 'secure' && open }
 }
 
 /** The fields, the icon and the lines together (tests, and any screen without a bar of its own). */

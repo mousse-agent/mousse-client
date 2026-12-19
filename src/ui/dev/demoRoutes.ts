@@ -19,6 +19,9 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &startMs=8000  (a new thread's first turn takes that long to set up on the computer, as making a worktree does)
  *   &latencyMs=600  (each call to the computer takes that long; 250 by default)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
+ *   ?signedIn&screen=browser:node-studio:t-redesign&browserControl  (the thread's Browser screen, which this phone may use;
+ *     &browserAsks: the agent needs a person, &browserTabs: shared pages with Show, New and Close, &browserViewOnly: watch
+ *     only, &browserDrop=8000: the view's stream is lost a few seconds in and comes back after that long)
  *   ?plus  (the first screen signs in with a fake Mousse Plus; see fakePlus.ts for its other switches)
  *   ?signedIn&plusLinked&screen=settings  (Settings with the Mousse Plus account card)
  */
