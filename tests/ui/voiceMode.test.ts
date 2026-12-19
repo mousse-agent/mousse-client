@@ -135,7 +135,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: boolean; replyTimeoutMs?: number } = {}) {
+function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: boolean; replyTimeoutMs?: number; settleMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
   if (options.models !== false) {
     speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }
@@ -163,7 +163,7 @@ function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: 
     tickMs: 2,
     endpointer: { speechLevel: 0.5, speechStartMs: 0, silenceEndMs: 20 },
     bargeIn: { speechLevel: 0.5, speechStartMs: 0 },
-    settleMs: 10,
+    settleMs: options.settleMs ?? 10,
     emptyGraceMs: 500,
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
     interruptByVoice: options.interruptByVoice ?? false,
@@ -253,7 +253,8 @@ describe('voice chat', () => {
   })
 
   it('reads a one-paragraph reply sentence by sentence, in order, with the pause each break needs', async () => {
-    const ctx = setup()
+    // The turn settles only after a minute here, so whatever is read before that is read without waiting for it.
+    const ctx = setup({ settleMs: 60_000 })
     // Each read waits until the test lets it finish, after giving one clip.
     const reads: Array<{ text: string; finish(): void }> = []
     ctx.speech.speak = vi.fn((text: string, options: { onClip: (clip: SpeechClip) => void }) => new Promise<void>((resolve) => {
@@ -275,6 +276,7 @@ describe('voice chat', () => {
     await vi.waitFor(() => expect(reads.map((read) => read.text)).toEqual(['Sure, I can help.', 'Let me check the file.', 'It is fine']))
     reads[2]!.finish()
     await vi.waitFor(() => expect(ctx.players[0]!.gaps).toEqual([0, PAUSE_MS.sentence, PAUSE_MS.paragraph]))
+    ctx.voice.exit()
   })
 
   it('asks the computer to warm its models when voice chat starts, and starts anyway when that fails', async () => {
