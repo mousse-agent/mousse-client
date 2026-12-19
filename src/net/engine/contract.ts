@@ -439,6 +439,8 @@ export interface EngineStream {
   end(): void
   reset(reason?: string): void
   ready?(): Promise<void>
+  /** Resolves once the native side has read every byte written so far (at once when the pipe is gone). */
+  drained?(): Promise<void>
   onData(listener: (bytes: Uint8Array) => void): void
   onEnd(listener: (reason?: string) => void): void
 }

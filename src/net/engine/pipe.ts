@@ -268,6 +268,8 @@ export class LoopbackPipeClient {
   private readonly stateListeners = new Set<(event: ConnStateEvent) => void>()
   private readonly closeListeners = new Set<(reason: string) => void>()
   private readonly pings = new Map<bigint, () => void>()
+  /** Pings sent by `drained`, by their seq. */
+  private readonly drains = new Map<bigint, () => void>()
   private snapshot?: PeerSnapshot
   private readonly snapshotListeners = new Set<(state: PeerSnapshot) => void>()
   private readonly controls = new Map<number, (ok: boolean, data?: Uint8Array) => void>()
@@ -440,6 +442,20 @@ export class LoopbackPipeClient {
     })
   }
 
+  /**
+   * Resolves once the native side has read everything written to the socket before this call: it answers a ping only
+   * after reading what came before it, and it reads a stream's bytes only as fast as they go out. No timer: an upload
+   * goes on with the app in the background, where timers wait. At once when the pipe is closed, or when it closes.
+   */
+  drained(): Promise<void> {
+    if (!this.isOpen()) return Promise.resolve()
+    const seq = this.nextPing++
+    return new Promise<void>((resolve) => {
+      this.drains.set(seq, resolve)
+      this.send({ op: PIPE_OP.PING, seq })
+    })
+  }
+
   close(reason = 'closed'): void {
     if (this.closed) return
     try {
@@ -501,8 +517,9 @@ export class LoopbackPipeClient {
       case PIPE_OP.PING:
         return this.send({ op: PIPE_OP.PONG, seq: frame.seq })
       case PIPE_OP.PONG: {
-        const done = this.pings.get(frame.seq)
+        const done = this.pings.get(frame.seq) ?? this.drains.get(frame.seq)
         this.pings.delete(frame.seq)
+        this.drains.delete(frame.seq)
         return done?.()
       }
       case PIPE_OP.OPEN_STREAM:
@@ -562,6 +579,8 @@ export class LoopbackPipeClient {
     for (const stream of [...this.streams.values()]) stream.remoteEnd(reason)
     this.streams.clear()
     this.pings.clear()
+    for (const done of this.drains.values()) done()
+    this.drains.clear()
     for (const settle of this.controls.values()) settle(false)
     for (const listener of [...this.closeListeners]) listener(reason)
   }
@@ -668,6 +687,10 @@ export class PipeStream implements EngineStream {
 
   ready(): Promise<void> {
     return this.readyPromise
+  }
+
+  drained(): Promise<void> {
+    return this.pipe.drained()
   }
 
   write(bytes: Uint8Array): void {

@@ -145,7 +145,7 @@ function threadSummary(value: unknown): ThreadSummary | undefined {
     title: typeof value.name === 'string' && value.name.trim() ? value.name : 'Untitled thread',
     updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
     pinned: !!value.pinnedAt,
-    settled: !!value.settledAt,
+    settled: !!value.archivedAt || !!value.settledAt,
   }
 }
 

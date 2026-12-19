@@ -180,6 +180,18 @@ describe('a finger on the thread browser’s page', () => {
     expect(sent).toEqual([])
     expect(hints()).toBe(0)
   })
+
+  it('says why on a tap off the picture while the page can’t take one, but not on a drag', () => {
+    const { touch, sent, hints } = setup({ view: { z: 1, panX: 0, panY: 100 }, usable: false })
+    touch.down(1, 50, 40)
+    touch.up(1)
+    expect(hints()).toBe(1)
+    touch.down(1, 50, 40)
+    touch.move(1, 50, 90, { dx: 0, dy: 50 })
+    touch.up(1)
+    expect(hints()).toBe(1)
+    expect(sent).toEqual([])
+  })
 })
 
 describe('a held press that moves', () => {

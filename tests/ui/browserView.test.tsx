@@ -174,6 +174,58 @@ describe('the Browser screen’s view', () => {
   })
 })
 
+describe('a tap the page can’t take', () => {
+  const tap = (x = 200, y = 200) => {
+    const stage = frame()
+    for (const type of ['pointerdown', 'pointerup']) act(() => {
+      stage.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { pointerId: 1, clientX: x, clientY: y, button: 0, pointerType: 'touch' }))
+    })
+  }
+  const heldControl = () => {
+    const sent: unknown[] = []
+    // Held, but no picture ready for input: nothing a finger does may go to the page.
+    const current = { phase: 'held' as const, health: 'ok' as const, usable: false, typable: true }
+    const control = { send: (input: unknown) => { sent.push(input); return { seq: 1, done: new Promise(() => undefined) } }, setInputReady: () => undefined, release: vi.fn(), current } as never
+    return { sent, handle: { state: current, control, focusChecks: true } }
+  }
+
+  it('says the page is updating while this phone holds it, never to take control', async () => {
+    const { frames } = bitmapsAndCanvas()
+    const { sent, handle } = heldControl()
+    // The picture on screen came before the view opened again: not ready for input until a new one comes.
+    render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live picture={pictureOf(1)} stale control={handle} />)
+    await act(async () => { await Promise.resolve() })
+    frames.run()
+    expect(frame()).not.toHaveAttribute('data-input-ready')
+    tap()
+    expect(sent).toEqual([])
+    expect(screen.getByText('The page is updating. Tap again.').closest('.m-browser__toast')).toHaveAttribute('role', 'status')
+    expect(document.querySelector('.m-browser__dock[data-nudge]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Take control')
+  })
+
+  it('says so with no picture on screen yet too', () => {
+    const { sent, handle } = heldControl()
+    render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live control={handle} />)
+    tap()
+    expect(sent).toEqual([])
+    expect(screen.getByText('The page is updating. Tap again.')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('Take control')
+  })
+
+  it('still points to the switch while the agent has the page', async () => {
+    const { frames } = bitmapsAndCanvas()
+    const current = { phase: 'view' as const, health: 'ok' as const, usable: false, typable: false }
+    const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, take: () => Promise.resolve(), current } as never
+    render(<BrowserView state={state} live picture={pictureOf(1)} control={{ state: current, control }} />)
+    await act(async () => { await Promise.resolve() })
+    frames.run()
+    tap()
+    expect(document.querySelector('.m-browser__dock[data-nudge]')).not.toBeNull()
+    expect(screen.queryByText('The page is updating. Tap again.')).toBeNull()
+  })
+})
+
 describe('the bot | person switch', () => {
   const VIEW = { phase: 'view' as const, health: 'ok' as const, usable: false, typable: false }
   const HELD = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true }
