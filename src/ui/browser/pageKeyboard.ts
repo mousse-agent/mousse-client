@@ -88,6 +88,10 @@ export function notTypedText(ack: BrowserAck, typed?: string): string {
     // Sent but never answered: it may have been typed. Saying "Not typed" would invite typing it twice.
     case 'dropped': return ack.text === NOT_CONFIRMED_TEXT ? NOT_CONFIRMED_TYPING : 'Not typed: the page didn’t answer in time.'
     case 'busy': return 'Not typed: the page isn’t taking input now.'
+    // Refused on the phone while it holds the page: never "you don't have control", which it has.
+    case 'not-ready': return 'Not typed: the page is updating. Type again in a moment.'
+    case 'focus-pending': return 'Not typed: the page hasn’t said where the cursor is yet. Type again in a moment.'
+    case 'no-field': return 'Not typed: tap a text field on the page first.'
     default: {
       const words = computerWords(ack.text, typed)
       if (!words) return 'Not typed.'

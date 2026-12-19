@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { NOT_CONFIRMED_TYPING, PageKeyboard, SENTINEL, notTypedText } from '../../src/ui/browser/pageKeyboard'
 import { NOT_CONFIRMED_TEXT, NOT_SENT_TEXT } from '../../src/connection/browserInput'
-import { BrowserKeyboard, currentFocus, focusToSend, SECURE_NOTE, typingMode, WAITING_MS } from '../../src/ui/browser/BrowserKeyboard'
+import { BrowserKeyboard, currentFocus, FOCUS_PENDING, focusToSend, NO_FIELD, SECURE_NOTE, typingMode, WAITING_MS } from '../../src/ui/browser/BrowserKeyboard'
 import { BrowserInputSender, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent } from '../../src/connection/browserInput'
 import * as toasts from '../../src/ui/toast/toastStore'
 
@@ -648,6 +648,31 @@ describe('what an unanswered text input says', () => {
     expect(notTypedText({ seq: 1, status: 'refused', reason: 'dropped', text: NOT_CONFIRMED_TEXT })).toBe(NOT_CONFIRMED_TYPING)
     expect(NOT_CONFIRMED_TYPING).toBe('Not confirmed: check the field before typing again.')
     expect(notTypedText({ seq: 1, status: 'refused', reason: 'dropped', text: NOT_SENT_TEXT })).toMatch(/^Not typed/)
+  })
+})
+
+describe('a refusal made on the phone while it holds the page', () => {
+  it('says why, and never that the person lacks the control they have', () => {
+    const lines = ['not-ready', FOCUS_PENDING, NO_FIELD].map((reason) => notTypedText({ seq: 0, status: 'refused', reason }))
+    expect(lines).toEqual([
+      'Not typed: the page is updating. Type again in a moment.',
+      'Not typed: the page hasn’t said where the cursor is yet. Type again in a moment.',
+      'Not typed: tap a text field on the page first.',
+    ])
+    for (const line of lines) expect(line).not.toMatch(/control/i)
+    // Only a real loss of control says so.
+    expect(notTypedText({ seq: 0, status: 'refused', reason: 'not-held' })).toBe('Not typed: you don’t have control now.')
+  })
+
+  it('refuses typing while the page hasn’t said where the cursor went, saying so', async () => {
+    const { control, sent } = fakeControl()
+    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks focusPending />)
+    // Waiting for a tap's answer: the keyboard is open on the password field, and nothing goes.
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    ime(view.container.querySelector('input[type="password"]')!).text('x')
+    await act(async () => { await Promise.resolve() })
+    expect(sent).toEqual([])
+    expect((await screen.findByRole('status')).textContent).toBe('Not typed: the page hasn’t said where the cursor is yet. Type again in a moment.')
   })
 })
 

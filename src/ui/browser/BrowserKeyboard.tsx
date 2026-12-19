@@ -20,6 +20,10 @@ import { PageKeyboard } from './pageKeyboard'
 export const WAITING_MS = 2000
 
 export const SECURE_NOTE = 'Secure keyboard: the phone can’t see the field, so typing goes where the page’s cursor is.'
+/** The keyboard's own refusals: the page hasn't said where the cursor went yet, or no text field has it. */
+export const FOCUS_PENDING = 'focus-pending'
+export const NO_FIELD = 'no-field'
+
 /** How long a "Not typed" line stays. */
 export const NOTE_MS = 4000
 
@@ -107,7 +111,11 @@ export function useBrowserKeyboard({ control, usable, focus, focusChecks, focusP
     send: (input, focus) => {
       const now = live.current
       // Nothing goes while focus is pending: it may be a password field that the keyboard must not learn from.
-      if (now.mode === 'none' || now.pending || !now.control) return { done: Promise.resolve({ seq: 0, status: 'refused' as const, reason: 'not-held' }) }
+      // Refused here, each with its own reason: no control, the page's answer about where the cursor went still coming, or
+      // no text field with the cursor. Only the first is about control.
+      if (!now.control) return { done: Promise.resolve({ seq: 0, status: 'refused' as const, reason: 'not-held' }) }
+      if (now.pending) return { done: Promise.resolve({ seq: 0, status: 'refused' as const, reason: FOCUS_PENDING }) }
+      if (now.mode === 'none') return { done: Promise.resolve({ seq: 0, status: 'refused' as const, reason: NO_FIELD }) }
       // A composition's text goes with the generation it began on; anything else with the one reported now.
       const generation = focusToSend(input, now.mode, now.focus)
       return now.control.send(input, undefined, generation !== undefined && focus !== undefined ? focus : generation)
