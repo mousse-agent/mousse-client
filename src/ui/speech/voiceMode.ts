@@ -1,6 +1,6 @@
 // Voice chat on the phone, as on the desktop (renderer/voice/VoiceSession): a spoken conversation
 // with a thread or a bot. The phone listens; a pause sends what it heard as a message; the reply is
-// read aloud with the computer's voice paragraph by paragraph as it is written; then it listens
+// read aloud with the computer's voice sentence by sentence as it is written; then it listens
 // again. Tapping while a reply speaks cuts the voice short (the reply itself goes on). Speaking over
 // it pauses the voice until the words decide (bargeIn): it plays on after noise or one stray word.
 import { SpeechError, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
@@ -53,7 +53,8 @@ export interface VoiceConversation {
 }
 
 export interface VoicePlayer {
-  push(clip: SpeechClip): void
+  /** Queues a clip; it starts at least `gapMs` after the clip before it ended. */
+  push(clip: SpeechClip, gapMs?: number): void
   end(): void
   /** Holds the audio where it is; clips still coming wait. */
   pause(): void
@@ -148,18 +149,57 @@ export function repliesAfter(messages: readonly VoiceMessage[], anchor: number):
   return replies
 }
 
+/** How a piece of a reply ends, which sets the pause before the next piece. */
+export type SpeechBreak = 'paragraph' | 'sentence' | 'clause'
+
 /**
- * Where the part of `text` that can be read now ends: after its last finished paragraph that is not
- * inside a code block, and never before `from`.
+ * The pause after each kind of break. The computer voices each piece on its own and drops the pause after its last
+ * part, so the phone puts it back between pieces.
  */
-export function speakableEnd(text: string, from: number): number {
-  let at = text.lastIndexOf('\n\n')
-  while (at >= from) {
-    const fences = text.slice(0, at).match(/^\s*(```|~~~)/gm)?.length ?? 0
-    if (fences % 2 === 0) return at
-    at = text.lastIndexOf('\n\n', at - 1)
+export const PAUSE_MS: Record<SpeechBreak, number> = { paragraph: 700, sentence: 450, clause: 200 }
+
+/** A sentence still going after this many words is read up to its last comma, semicolon or colon. */
+export const CLAUSE_WORDS = 12
+
+/** A dot that ends a list number ("1.") or a short abbreviation ("e.g.", "Dr."), not a sentence. */
+const NOT_A_SENTENCE = /(?:^|\s)(?:\d+|[A-Za-z]\.[A-Za-z]|Mr|Mrs|Ms|Dr|St|vs)\.$/
+
+/** Inside an inline code span, link, or bold run that the line has not closed yet. */
+function openInline(line: string): boolean {
+  return (line.match(/`/g)?.length ?? 0) % 2 === 1 || /\[[^\]]*$/.test(line) || /\]\([^)]*$/.test(line) || (line.match(/\*\*/g)?.length ?? 0) % 2 === 1
+}
+
+const words = (text: string) => text.split(/\s+/).filter(Boolean).length
+
+/**
+ * Where the part of `text` after `from` that can be read now ends, and how: after the last finished sentence or
+ * paragraph, or after a clause once the sentence runs long. A break counts only once the next word has started, so
+ * its kind is known and a dot in "3.5" is not one. Never mid-word, and never inside a code block, a code span, a link
+ * or bold text not yet closed. Null when nothing more can be read yet.
+ */
+export function speakableEnd(text: string, from: number): { end: number; pause: SpeechBreak } | null {
+  const fences = [...text.matchAll(/^[ \t]*(?:```|~~~)/gm)].map((match) => match.index)
+  let fenced = 0
+  let best: { end: number; pause: SpeechBreak } | null = null
+  let run = from
+  for (const space of text.slice(from).matchAll(/\s+(?=\S)/g)) {
+    const end = from + space.index
+    if (end <= from) continue
+    const gap = space[0]
+    const line = text.slice(text.lastIndexOf('\n', end - 1) + 1, end)
+    // The mark before any closing quote, bracket or emphasis: `"Done!"`, `**Done.**`.
+    const mark = line.replace(/["'”’)\]*_]+$/, '').at(-1) ?? ''
+    const pause: SpeechBreak | null = /\n[ \t]*\n/.test(gap) ? 'paragraph'
+      : gap.includes('\n') || (/[.!?]/.test(mark) && !NOT_A_SENTENCE.test(line)) ? 'sentence'
+        : /[,;:]/.test(mark) && words(text.slice(run, end)) >= CLAUSE_WORDS ? 'clause'
+          : null
+    if (!pause) continue
+    while (fenced < fences.length && fences[fenced]! < end) fenced++
+    if (fenced % 2 === 1 || openInline(line)) continue
+    best = { end, pause }
+    run = end
   }
-  return from
+  return best
 }
 
 /** The reply of one spoken turn, read aloud as it grows. */
@@ -176,7 +216,10 @@ interface ReplyTurn {
   timeout: ReturnType<typeof setTimeout> | null
   /** The text of each reply already queued to be read. */
   taken: Map<string, string>
-  queue: string[]
+  /** Pieces to read, each with the pause that follows it. */
+  queue: { text: string; pauseMs: number }[]
+  /** The pause before the next clip: the one after the piece read last. */
+  gapMs: number
   inFlight: boolean
   player: VoicePlayer | null
   controller: AbortController
@@ -257,6 +300,12 @@ export class VoiceModeController {
     if (this.state.phase !== 'off' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
+    // The computer loads its models while the phone gets ready, so the first turn does not wait for them.
+    try {
+      this.deps.speech.warm?.()
+    } catch {
+      // Best effort only.
+    }
     try {
       const [dictation, readAloud] = await Promise.all([this.deps.speech.options('dictation'), this.deps.speech.options('readAloud')])
       if (id !== this.session) return
@@ -495,6 +544,7 @@ export class VoiceModeController {
       timeout: null,
       taken: new Map(),
       queue: [],
+      gapMs: 0,
       inFlight: false,
       player: null,
       controller: new AbortController(),
@@ -546,7 +596,9 @@ export class VoiceModeController {
     if (anchor === null) return
     turn.admitted = true
     if (conversation.working) turn.sawWorking = true
-    this.collect(repliesAfter(conversation.messages, anchor), false)
+    // Once the conversation is idle, what the replies say so far is whole: read it all now. A part that follows later
+    // is read when it comes; the turn ends only once the conversation stays idle (settleTurn).
+    this.collect(repliesAfter(conversation.messages, anchor), !conversation.working)
     if (turn.settle) clearTimeout(turn.settle)
     turn.settle = null
     if (conversation.working) return
@@ -581,15 +633,19 @@ export class VoiceModeController {
       const before = turn.taken.get(reply.id) ?? ''
       // As on the desktop, only a reply that grows is read; one rewritten in place is left alone.
       if (!reply.text.startsWith(before)) return
-      const upto = final || index < fresh.length - 1 ? reply.text.length : speakableEnd(reply.text, before.length)
-      if (upto <= before.length) return
-      turn.taken.set(reply.id, reply.text.slice(0, upto))
-      turn.queue.push(...splitSpeech(reply.text.slice(before.length, upto)))
+      const release = final || index < fresh.length - 1 ? { end: reply.text.length, pause: 'paragraph' as const } : speakableEnd(reply.text, before.length)
+      if (!release || release.end <= before.length) return
+      turn.taken.set(reply.id, reply.text.slice(0, release.end))
+      const pieces = splitSpeech(reply.text.slice(before.length, release.end))
+      pieces.forEach((text, at) => turn.queue.push({ text, pauseMs: PAUSE_MS[at === pieces.length - 1 ? release.pause : 'sentence'] }))
     })
     this.pump()
   }
 
-  /** Reads queued paragraphs one request at a time, so their audio plays in order. */
+  /**
+   * Reads queued pieces one request at a time, so their audio plays in order; the next is asked for once the one before
+   * has all its clips, while they still play. The first clip of each piece waits the pause the piece before ended with.
+   */
   private pump(): void {
     const turn = this.turn
     if (!turn || turn.inFlight || this.state.chooser) return
@@ -621,10 +677,20 @@ export class VoiceModeController {
     // The reply is being voiced: a cue never holds the computer's voice ahead of it.
     this.cues?.replyComing()
     const { signal } = turn.controller
-    this.deps.speech.speak(piece, { onClip: (clip) => { if (this.turn === turn) { this.cues?.noteRate(clip.rate); player.push(clip) } }, signal }).then(
+    this.deps.speech.speak(piece.text, {
+      onClip: (clip) => {
+        if (this.turn !== turn) return
+        this.cues?.noteRate(clip.rate)
+        player.push(clip, turn.gapMs)
+        turn.gapMs = 0
+      },
+      signal,
+    }).then(
       () => {
         if (this.turn !== turn) return
         turn.inFlight = false
+        // A piece that gave no audio leaves the pause before it in place.
+        turn.gapMs = Math.max(turn.gapMs, piece.pauseMs)
         this.pump()
       },
       (cause: unknown) => {

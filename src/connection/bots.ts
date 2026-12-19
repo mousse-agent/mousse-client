@@ -827,6 +827,18 @@ export function botFolderListingOf(value: unknown): BotFolderListing {
   return { entries, ...(isObject(value) && value.more === true ? { more: true as const } : {}) }
 }
 
+/** How a bot message is sent. */
+export interface BotSendOptions {
+  /**
+   * Said in voice chat: the bot's computer asks for a reply that reads well aloud. Sent only to a computer that takes it
+   * (`BOT_SPOKEN_SEND_VERSION`); an older one gets the message without it.
+   */
+  spoken?: boolean
+}
+
+/** The `bots.chat.send` version from which a bot's computer takes `spoken`; an older one refuses the key. */
+export const BOT_SPOKEN_SEND_VERSION = 5
+
 export interface ComputerBots {
   /** Bot chats saved on this phone for this account and computer; a copy to show, never proof of access. */
   readonly saved?: BotChatCacheScope
@@ -837,7 +849,7 @@ export interface ComputerBots {
    * `clientRequestId` matches the sent message to the bubble shown while it was on its way; a retry with the same one adds
    * no second message. `files` go up first (`bots.stage`); with files the text may be empty.
    */
-  send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files?: readonly BotOutgoingFile[]): Promise<BotChatMessage>
+  send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files?: readonly BotOutgoingFile[], options?: BotSendOptions): Promise<BotChatMessage>
   /**
    * The largest file this computer takes in a bot message from this phone: what it says (`net.info.botFiles`'s
    * `maxFileBytes`), else what its version of the send takes.
@@ -2508,7 +2520,7 @@ export class SessionBots implements ComputerBots {
     return value
   }
 
-  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), picked: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
+  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), picked: readonly BotOutgoingFile[] = [], options: BotSendOptions = {}): Promise<BotChatMessage> {
     const content = text.trim()
     if (!content && !picked.length) throw new Error('Write a message first.')
     if (picked.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)
@@ -2534,7 +2546,8 @@ export class SessionBots implements ComputerBots {
     const total = files.reduce((sum, file) => sum + file.size, 0)
     try {
       if (files.length) startUpload(clientRequestId, total)
-      const params = { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}) }
+      const spoken = options.spoken && (await this.botVersion('bots.chat.send')) >= BOT_SPOKEN_SEND_VERSION
+      const params = { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}), ...(spoken ? { spoken: true } : {}) }
       let value: unknown
       if (files.length && (await this.takesSends())) {
         value = await this.sendAsOne(params, files, (sent, all) => reportUpload(clientRequestId, sent, all))
@@ -2575,7 +2588,7 @@ export class SessionBots implements ComputerBots {
    * with the message it already took.
    */
   private async sendAsOne(
-    params: { botId: string; text: string; clientRequestId: string; replyTo?: string },
+    params: { botId: string; text: string; clientRequestId: string; replyTo?: string; spoken?: boolean },
     files: readonly BotOutgoingFile[],
     onProgress: (sent: number, total: number) => void,
   ): Promise<unknown> {

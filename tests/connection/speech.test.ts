@@ -41,6 +41,23 @@ describe('computer speech client', () => {
     expect(options.local[0].state).toEqual({ status: 'downloading', receivedBytes: 5, totalBytes: 10 })
   })
 
+  it('asks the computer once to warm each model, and ignores a refusal or an older computer', async () => {
+    const { rpc, calls } = fakeRpc((call) => {
+      if (call.params.kind === 'dictation') throw new NetError('forbidden')
+      return { ok: false, code: 'unavailable', error: 'No window is open.' }
+    })
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      new LeafComputerSpeech(rpc).warm()
+      await new Promise((resolve) => setImmediate(resolve))
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
+    expect(calls.map((call) => [call.method, call.params])).toEqual([['speech.warm', { kind: 'dictation' }], ['speech.warm', { kind: 'readAloud' }]])
+    expect(unhandled).not.toHaveBeenCalled()
+  })
+
   it('turns refusals into errors with their code, and an older computer into an update hint', async () => {
     const refusing = new LeafComputerSpeech(fakeRpc(() => ({ ok: false, code: 'no_host', error: 'Mousse is not open on this computer.' })).rpc)
     await expect(refusing.options('dictation')).rejects.toMatchObject({ name: 'SpeechError', code: 'no_host', message: 'Mousse is not open on this computer.' })
