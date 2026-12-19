@@ -54,8 +54,33 @@ type Field = HTMLTextAreaElement | HTMLInputElement
 /** Typed text sent but never confirmed: it may be in the field already. */
 export const NOT_CONFIRMED_TYPING = 'Not confirmed: check the field before typing again.'
 
-/** What a refusal of typed text says: why, never what. */
-export function notTypedText(ack: BrowserAck): string {
+/** The longest part of the computer's own words a refusal line shows. */
+export const REFUSAL_TEXT_MAX = 80
+
+/**
+ * The computer's own words for a refusal, as a line can show them: on one line, cut at a word to `REFUSAL_TEXT_MAX`,
+ * a plain first word lowercased to follow "Not typed:". Undefined when there are none, or when they hold `typed` (what
+ * was typed is never shown, whatever the computer sends back).
+ */
+function computerWords(text: string | undefined, typed: string | undefined): string | undefined {
+  let words = text?.replace(/\s+/g, ' ').trim().replace(/[.:;,\s]+$/, '')
+  if (!words) return undefined
+  const sent = typed?.trim()
+  if (sent && sent.length >= 3 && words.toLowerCase().includes(sent.toLowerCase())) return undefined
+  if (words.length > REFUSAL_TEXT_MAX) {
+    const cut = words.slice(0, REFUSAL_TEXT_MAX)
+    const space = cut.lastIndexOf(' ')
+    words = `${(space > REFUSAL_TEXT_MAX / 2 ? cut.slice(0, space) : cut).replace(/[.:;,\s]+$/, '')}…`
+  }
+  // "The browser did not answer" reads "the browser did not answer"; "CDP" or "iPhone" stay as they are.
+  return /^[A-Z][a-z]/.test(words) ? words[0]!.toLowerCase() + words.slice(1) : words
+}
+
+/**
+ * What a refusal of typed text says: why, never what. A reason the phone has no words for says the computer's own
+ * (`ack.text`); `typed`, the text that was refused, only keeps those words off the screen if they hold it.
+ */
+export function notTypedText(ack: BrowserAck, typed?: string): string {
   switch (ack.reason) {
     case 'focus-changed': return 'Not typed: the focused field changed. Check it, then type again.'
     case 'not-held': return 'Not typed: you don’t have control now.'
@@ -63,7 +88,11 @@ export function notTypedText(ack: BrowserAck): string {
     // Sent but never answered: it may have been typed. Saying "Not typed" would invite typing it twice.
     case 'dropped': return ack.text === NOT_CONFIRMED_TEXT ? NOT_CONFIRMED_TYPING : 'Not typed: the page didn’t answer in time.'
     case 'busy': return 'Not typed: the page isn’t taking input now.'
-    default: return 'Not typed.'
+    default: {
+      const words = computerWords(ack.text, typed)
+      if (!words) return 'Not typed.'
+      return words.endsWith('…') ? `Not typed: ${words}` : `Not typed: ${words}.`
+    }
   }
 }
 
@@ -282,13 +311,13 @@ export class PageKeyboard {
   }
 
   private text(input: BrowserInput, focus?: number): void {
-    this.watch(this.sink.send(input, focus))
+    this.watch(this.sink.send(input, focus), typeof input.text === 'string' ? input.text : undefined)
   }
 
-  /** A refusal is said in a short line: why it wasn't typed, never what. */
-  private watch(sent: { done: Promise<BrowserAck> }): void {
+  /** A refusal is said in a short line: why it wasn't typed, never what (`typed` only keeps it out of the line). */
+  private watch(sent: { done: Promise<BrowserAck> }, typed?: string): void {
     void sent.done.then((ack) => {
-      if (ack.status === 'refused' && ack.reason !== 'skipped') this.sink.note(notTypedText(ack))
+      if (ack.status === 'refused' && ack.reason !== 'skipped') this.sink.note(notTypedText(ack, typed))
     })
   }
 
