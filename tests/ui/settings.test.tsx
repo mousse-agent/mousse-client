@@ -3,7 +3,8 @@ import type { MousseNetPluginInterface, PeerConnectionState } from '../../src/ne
 import { App } from '../../src/ui/App'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { interruptByVoice, setInterruptByVoice, setSpeechComputer, speechComputer } from '../../src/ui/lib/voicePrefs'
+import { setSpeechComputer, speechComputer } from '../../src/ui/lib/voicePrefs'
+import { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -109,24 +110,33 @@ describe('settings', () => {
     expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
   })
 
-  it('keeps Interrupt by voice under Voice, off by default, and remembers the choice', () => {
-    setInterruptByVoice(false)
+  it('has no Interrupt by voice choice, even with one saved by an older app, since speaking over a reply always pauses it', async () => {
+    localStorage.setItem('mousse.voice.interruptByVoice', '1')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    const voice = screen.getByRole('region', { name: 'Voice' })
-    const control = within(voice).getByRole('tablist', { name: 'Interrupt by voice' })
-    expect(within(control).getByRole('tab', { name: 'Off' })).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(within(control).getByRole('tab', { name: 'On' }))
-    expect(within(control).getByRole('tab', { name: 'On' })).toHaveAttribute('aria-selected', 'true')
-    expect(interruptByVoice()).toBe(true)
-    setInterruptByVoice(false)
+    const voice = await screen.findByRole('region', { name: 'Voice' })
+    await within(voice).findByRole('radiogroup', { name: 'Speech runs on' })
+    expect(screen.queryByText('Interrupt by voice')).not.toBeInTheDocument()
+    expect(screen.queryByRole('tablist', { name: 'Interrupt by voice' })).not.toBeInTheDocument()
+    localStorage.removeItem('mousse.voice.interruptByVoice')
+  })
+
+  it('leaves out the Voice group when there is no computer to pick for speech', async () => {
+    vi.spyOn(FakeMousseConnection.prototype, 'listComputers').mockResolvedValue([])
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+
+    await screen.findByRole('heading', { level: 2, name: 'Appearance' })
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('region', { name: 'Voice' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 2, name: 'Voice' })).not.toBeInTheDocument()
+    vi.restoreAllMocks()
   })
 
   it('picks the computer for speech under Voice from the paired computers, the thread\'s computer by default, and remembers it', async () => {
     setSpeechComputer(null)
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    const voice = screen.getByRole('region', { name: 'Voice' })
+    const voice = await screen.findByRole('region', { name: 'Voice' })
     const group = await within(voice).findByRole('radiogroup', { name: 'Speech runs on' })
     expect(within(group).getByRole('radio', { name: /Thread’s computer/ })).toHaveAttribute('aria-checked', 'true')
     // Only computers this phone can open: not phones, not computers it was not added to.
@@ -143,7 +153,7 @@ describe('settings', () => {
     setSpeechComputer('node-gone')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    const group = await within(screen.getByRole('region', { name: 'Voice' })).findByRole('radiogroup', { name: 'Speech runs on' })
+    const group = await within(await screen.findByRole('region', { name: 'Voice' })).findByRole('radiogroup', { name: 'Speech runs on' })
     expect(within(group).getByRole('radio', { name: /Thread’s computer/ })).toHaveAttribute('aria-checked', 'true')
     setSpeechComputer(null)
   })
