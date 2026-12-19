@@ -22,7 +22,7 @@ export interface BrowserMenuProps {
   onPip?: () => void
   /** Full screen; absent: not offered. */
   fullscreen?: { on: boolean; toggle(): void }
-  /** The page laid out for a computer's screen ("Desktop site"), today's Wider page. */
+  /** The page laid out twice as wide, for a site made for computers ("Desktop site"). */
   desktopSite?: { on: boolean; toggle(): void }
   /** Opens the view again (a new watch of the page). */
   onRestart?: () => void

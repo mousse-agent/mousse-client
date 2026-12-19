@@ -232,7 +232,7 @@ export const BROWSER_PICTURE_CAP = { relay: 1080, direct: 1440 } as const
 
 /**
  * The page's size for a box of `box` CSS pixels on a screen of `pixelRatio`: as wide as the box (`layout` 1) or twice
- * (`layout` 2, the "Wider page"), the box's shape, and a scale of the pixel ratio up to 2 in quarters, lowered so the
+ * (`layout` 2, "Desktop site"), the box's shape, and a scale of the pixel ratio up to 2 in quarters, lowered so the
  * picture (width × scale) stays within `cap`. Kept within the desktop's bounds, and the scale never below 1, as it does.
  */
 export function browserPageSize(box: { width: number; height: number }, pixelRatio: number, layout: 1 | 2, cap: number = BROWSER_PICTURE_CAP.relay): BrowserPageSize {

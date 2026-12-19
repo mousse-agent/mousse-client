@@ -58,7 +58,7 @@ class PageSizer {
     const typing = keyboardShown(visible, tallest) || editing()
     const page = pageWhileTyping(this.asked, browserPageSize(size, window.devicePixelRatio || 1, layout), typing)
     this.asked = page
-    // The picture keeps to the relay's cap even when the page is laid out wider (Wider page on a wide screen): the page
+    // The picture keeps to the relay's cap even when the page is laid out wider (Desktop site on a wide screen): the page
     // width sets the layout, the picture width only what is sent.
     return { width: Math.min(page.width * page.scale, BROWSER_PICTURE_CAP.relay), fps: BROWSER_VIEW_FPS, page }
   }
