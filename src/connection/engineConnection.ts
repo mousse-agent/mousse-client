@@ -1,6 +1,7 @@
 // The account-free connection: paired computers come from the mousse-net engine (via the
 // MousseNetPlugin control plane), and each opened computer rides a SessionLink built by an
 // injected factory.
+import { ProvedCandidates } from './provedCandidates'
 import { forgetShareComputer } from '../ui/share/shareShortcuts'
 import type {
   AccountDevice,
@@ -120,6 +121,8 @@ export class EngineMousseConnection implements MousseConnection {
   private controlEndpoint?: BytePathEndpoint
   private peerStates?: Map<string, PeerConnectionState>
   private readonly candidates = new Set<string>()
+  /** Candidates the app's hello proved: the session on that generation takes the client instead of a second hello. */
+  private readonly proved = new ProvedCandidates<EngineClient, Awaited<ReturnType<EngineClient['hello']>>>()
   private readonly jsSpans: JsPerfSpan[] = []
   private readonly threads?: ThreadCache
   private handles: MousseNetListenerHandle[] = []
@@ -270,12 +273,14 @@ export class EngineMousseConnection implements MousseConnection {
         offers.add(generation)
         if (this.candidates.has(generation)) continue
         this.candidates.add(generation)
-        void this.proveCandidate(pipe, identity, generation)
+        void this.proveCandidate(pipe, identity, generation, generation === state.candidate)
       }
     }
     for (const generation of this.candidates) {
       if (!offers.has(generation)) this.candidates.delete(generation)
     }
+    // A proved candidate that became the live connection stays for its session to take; one native dropped closes.
+    this.proved.retain(new Set([...offers, ...[...peers.values()].map((state) => state.generation).filter((g): g is string => !!g)]))
     for (const listener of this.peerListeners) listener()
     if (first) this.announceAccounts()
   }
@@ -287,18 +292,28 @@ export class EngineMousseConnection implements MousseConnection {
       : port
   }
 
-  private async proveCandidate(pipe: LoopbackPipeClient, identity: string, generation: string): Promise<void> {
+  private async proveCandidate(pipe: LoopbackPipeClient, identity: string, generation: string, keep: boolean): Promise<void> {
     const client = new EngineClient(pipe.candidate(identity, generation))
     try {
-      await client.hello(this.deviceName ?? 'Phone', 4_000, undefined, this.proofFor(identity))
+      const about = { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
+      const hello = await client.hello(this.deviceName ?? 'Phone', 4_000, about, this.proofFor(identity))
+      // The authenticated hello is the proof: the session on this generation reuses it.
+      if (keep) {
+        this.proved.keep(generation, client, hello)
+        return
+      }
     } catch {
       // Native probation expires and discards this candidate.
-    } finally {
-      client.close()
     }
+    client.close()
   }
 
   private async openPeer(identity: string, generation: string, pipe: LoopbackPipeClient, held: HeldThreads): Promise<SessionLink> {
+    const proved = this.proved.take(generation)
+    if (proved) {
+      const { client, hello } = proved
+      return new RoutedSessionLink(client, { held, accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
+    }
     const conn = pipe.connectionAt(identity, generation)
     const client = new EngineClient(conn)
     try {
