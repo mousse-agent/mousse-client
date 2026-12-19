@@ -21,6 +21,24 @@ export function isBareStop(text: string): boolean {
   return BARE_STOP.test(normalizedWords(text))
 }
 
+const plain = (word: string) => word.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '')
+
+/**
+ * The words heard over a reply without the reply's own voice at their start: the recording begins a
+ * moment before the speech, so the phone's speaker can be heard in it. Drops the longest run of
+ * leading words that the reply says in that order. A stop phrase on its own is always kept, even when
+ * the reply said it too.
+ */
+export function withoutEcho(heard: string, reply: string): string {
+  if (isBareStop(heard)) return heard.trim()
+  const words = heard.trim().split(/\s+/).filter((word) => plain(word))
+  const spoken = ` ${reply.split(/\s+/).map(plain).filter(Boolean).join(' ')} `
+  for (let count = words.length; count > 0; count--) {
+    if (spoken.includes(` ${words.slice(0, count).map(plain).join(' ')} `)) return words.slice(count).join(' ')
+  }
+  return words.join(' ')
+}
+
 /**
  * What the words heard over a paused reply do: `resume` plays the reply on from where it paused
  * (nothing, noise or one stray word), `stop` ends its voice and sends nothing (a stop phrase alone),

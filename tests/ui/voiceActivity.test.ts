@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { Endpointer } from '../../src/ui/speech/voiceActivity'
+import { Endpointer, VOICE_TICK_MS } from '../../src/ui/speech/voiceActivity'
 
-/** Feeds loudness in 10 ms steps through voice chat's own settings; true once a turn would start. */
+/** Feeds loudness as voice chat reads it (every VOICE_TICK_MS) through its own settings; true once a turn would start. */
 function startsTurn(segments: ReadonlyArray<readonly number[]>, endpointer = new Endpointer({ noSpeechMs: Number.POSITIVE_INFINITY })): boolean {
   let at = 0
   for (const [level, ms] of segments) {
-    for (const end = at + ms; at < end; at += 10) if (endpointer.push(level, at) === 'speech-start') return true
+    for (const end = at + ms; at < end; at += VOICE_TICK_MS) if (endpointer.push(level, at) === 'speech-start') return true
   }
   return false
 }
@@ -36,7 +36,7 @@ describe('when a spoken turn starts', () => {
     const events: string[] = []
     let at = 0
     const feed = (level: number, ms: number) => {
-      for (const end = at + ms; at < end; at += 10) {
+      for (const end = at + ms; at < end; at += VOICE_TICK_MS) {
         const event = endpointer.push(level, at)
         if (event) events.push(event)
       }

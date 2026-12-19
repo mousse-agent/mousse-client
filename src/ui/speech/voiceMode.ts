@@ -6,8 +6,8 @@
 import { SpeechError, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
-import { bargeInOutcome } from './bargeIn'
-import { Endpointer, type EndpointerOptions } from './voiceActivity'
+import { bargeInOutcome, withoutEcho } from './bargeIn'
+import { Endpointer, VOICE_TICK_MS, type EndpointerOptions } from './voiceActivity'
 import { VoiceCues, type CueTiming } from './voiceCues'
 import type { VoiceMic } from './voiceMic'
 import { microphoneError, NO_SPEECH_MESSAGE } from './useDictation'
@@ -81,6 +81,8 @@ export interface VoiceModeDeps {
   emptyGraceMs?: number
   /** When spoken updates play while a reply is awaited; false for none. */
   cues?: CueTiming | false
+  /** While a reply speaks, the microphone starts a fresh take this often. */
+  heldTakeMs?: number
 }
 
 const NOTICE_VISIBLE_MS = 4000
@@ -91,8 +93,11 @@ export const END_OF_TURN_MS = 800
 /** Speech over a reply must be louder and last longer than a turn's start, so the phone's own voice rarely trips it. */
 const BARGE_IN: Partial<EndpointerOptions> = { speechLevel: 0.35, speechStartMs: 250, noSpeechMs: Number.POSITIVE_INFINITY, maxUtteranceMs: Number.POSITIVE_INFINITY }
 
-/** While a reply speaks, the microphone records in takes this long, so speech over it keeps its first word. */
-const HELD_TAKE_MS = 4000
+/**
+ * While a reply speaks, the microphone records in takes this long, so speech over it keeps its first word
+ * while little of the reply's own voice comes before it.
+ */
+const HELD_TAKE_MS = 1500
 
 const OFF: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null }
 
@@ -285,7 +290,7 @@ export class VoiceModeController {
       if (id === this.session) this.fail(microphoneError(cause))
       return
     }
-    this.ticker = setInterval(() => this.tick(), this.deps.tickMs ?? 50)
+    this.ticker = setInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
     this.listen()
   }
 
@@ -414,7 +419,7 @@ export class VoiceModeController {
       }
     } else if (this.state.phase === 'speaking') {
       if (this.bargeIn.push(level, now) === 'speech-start') this.holdReply(now - (this.deps.bargeIn?.speechStartMs ?? BARGE_IN.speechStartMs ?? 0))
-      else if (!this.bargeIn.pending && now - this.takeAt >= HELD_TAKE_MS) this.armBargeIn()
+      else if (!this.bargeIn.pending && now - this.takeAt >= (this.deps.heldTakeMs ?? HELD_TAKE_MS)) this.armBargeIn()
     }
   }
 
@@ -424,6 +429,8 @@ export class VoiceModeController {
     if (!mic || this.state.phase !== 'listening') return
     const id = this.session
     const verifying = this.verifying
+    // What the reply was saying, so its own voice at the start of the recording is not taken for the person's.
+    const replyText = verifying && this.held ? [...this.held.taken.values()].join(' ') : ''
     const controller = new AbortController()
     this.transcription = controller
     const mine = () => id === this.session && this.transcription === controller && !controller.signal.aborted
@@ -431,7 +438,7 @@ export class VoiceModeController {
     try {
       const utterance = await mic.finish()
       if (!mine()) return
-      const text = utterance
+      let text = utterance
         ? (await utterance.upload.transcribe(utterance.mimeType, {
             signal: controller.signal,
             onPartial: (value) => { if (mine()) this.set({ partial: value }) },
@@ -441,6 +448,7 @@ export class VoiceModeController {
       this.transcription = null
       if (verifying) {
         this.verifying = false
+        text = withoutEcho(text, replyText)
         const outcome = bargeInOutcome(text)
         if (outcome === 'resume') {
           if (!this.resumeHeld()) this.listen()
@@ -506,7 +514,8 @@ export class VoiceModeController {
       return
     }
     this.watchAdmission(turn)
-    this.cues?.wait()
+    // A reply already being voiced (it came before the send was confirmed) needs no cue.
+    if (!turn.player) this.cues?.wait()
     this.followReply()
   }
 

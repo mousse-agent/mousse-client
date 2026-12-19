@@ -112,15 +112,16 @@ class FakePlayer implements VoicePlayer {
     if (this.ended) this.finish()
   }
   stop() { this.stopped = true }
+  fail(error: Error) { this.events.failed(error) }
   private finish() { setTimeout(() => { if (!this.paused && !this.stopped && !this.lasting) this.events.done() }, 5) }
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; heldTakeMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
-  // What the computer hears in each recording, in order; FAKE_TRANSCRIPT once these run out.
-  const transcripts: string[] = []
+  // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
+  const transcripts: Array<string | Error> = []
   const startRecording = speech.startRecording.bind(speech)
   speech.startRecording = () => {
     const upload = startRecording()
@@ -128,7 +129,9 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     return Object.assign(upload, {
       transcribe: async (...args: Parameters<typeof transcribe>) => {
         const text = await transcribe(...args)
-        return transcripts.length ? transcripts.shift()! : text
+        const next = transcripts.shift() ?? text
+        if (next instanceof Error) throw next
+        return next
       },
     })
   }
@@ -162,6 +165,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     emptyGraceMs: 500,
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
     cues: options.cues ?? false,
+    heldTakeMs: options.heldTakeMs,
   })
   voice.update(conversation)
   function change(next: Partial<VoiceConversation>) {
@@ -383,6 +387,100 @@ describe('voice chat', () => {
     await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
     expect(cue.stopped).toBe(true)
     expect(ctx.players).toHaveLength(2)
+    ctx.voice.exit()
+  })
+
+  it('does not take the reply\'s own words at the start of the recording for the person\'s', async () => {
+    const ctx = setup()
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    ctx.reply('r1', 'The build failed on the login test.\n\nNext', true)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    // Only the speaker was heard: the reply plays on.
+    ctx.transcripts.push('on the login test')
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.players[0].paused).toBe(true))
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    expect(ctx.players[0].stopped).toBe(false)
+    // The speaker, then one word of the person's: still not an interruption.
+    ctx.transcripts.push('login test. Yes')
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.players[0].paused).toBe(true))
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    // The speaker, then real speech: only the person's words are sent.
+    ctx.transcripts.push('failed on the login test what broke it')
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.players[0].paused).toBe(true))
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT, 'what broke it']))
+    expect(ctx.players[0].stopped).toBe(true)
+    ctx.voice.exit()
+  })
+
+  it('plays a paused reply on with a note when the words could not be transcribed', async () => {
+    const ctx = setup()
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    ctx.reply('r1', 'One.\n\nTwo', true)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    ctx.transcripts.push(new Error('The computer is busy.'))
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.players[0].paused).toBe(true))
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.voice.get().notice).toBe('Dictation failed: The computer is busy.'))
+    expect(ctx.voice.get().phase).toBe('speaking')
+    expect(ctx.players[0]).toMatchObject({ paused: false, stopped: false })
+    ctx.voice.exit()
+  })
+
+  it('keeps hearing the person when a paused reply fails, then listens', async () => {
+    const ctx = setup()
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    ctx.reply('r1', 'One.\n\nTwo', true)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    ctx.transcripts.push('')
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.players[0].paused).toBe(true))
+    ctx.players[0].fail(new Error('The audio from the computer could not be played.'))
+    expect(ctx.voice.get()).toMatchObject({ phase: 'listening', heard: true })
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.speech.recordings).toHaveLength(2))
+    await waitFor(() => expect(ctx.voice.get()).toMatchObject({ phase: 'listening', heard: false }))
+    expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
+    ctx.voice.exit()
+  })
+
+  it('keeps only a short take on the phone while the reply speaks, and sends none of it unless spoken over', async () => {
+    const ctx = setup({ heldTakeMs: 10 })
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    ctx.reply('r1', 'One.\n\nTwo', true)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    const takes = ctx.mic.takes
+    await pause(60)
+    expect(ctx.mic.takes).toBeGreaterThan(takes + 1)
+    expect(ctx.mic.uploads).toBe(1)
+    ctx.voice.exit()
+  })
+
+  it('plays no cue over a reply that is already speaking when the send is confirmed', async () => {
+    const ctx = setup({ cues: { initialDelayMs: 5, followUpMs: [10], longAfterMs: 60_000 }, lasting: true })
+    // The computer takes the message and its reply starts before the send says it is done.
+    ctx.conversation.send = vi.fn(async (text: string) => {
+      ctx.sent.push(text)
+      ctx.change({ working: true, messages: [...ctx.conversation.messages, { id: 'u1', text, mine: true }, { id: 'r1', text: 'Here it is.\n\nMore' }] })
+      await pause(20)
+      return true
+    })
+    ctx.voice.update(ctx.conversation)
+    await ctx.voice.start()
+    await speakTurn(ctx).catch(() => undefined)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    await pause(60)
+    expect(ctx.speech.spoken).toEqual(['Here it is.'])
     ctx.voice.exit()
   })
 

@@ -18,6 +18,9 @@ export interface EndpointerOptions {
   maxUtteranceMs: number
 }
 
+/** How often voice chat reads the microphone's loudness: often enough that a 120 ms word counts. */
+export const VOICE_TICK_MS = 25
+
 export const DEFAULT_ENDPOINTER: EndpointerOptions = {
   speechLevel: 0.1,
   speechMargin: 0.15,
