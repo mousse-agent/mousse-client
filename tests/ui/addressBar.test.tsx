@@ -75,8 +75,9 @@ describe('the address pill', () => {
     expect(field).toHaveAttribute('autocorrect', 'off')
     expect(field).toHaveValue('https://a.test/')
     expect(screen.queryByRole('button', { name: 'Go' })).toBeNull()
-    // The bar's other buttons step aside while the address is edited.
+    // The bar's other buttons and the dock step aside while the address is edited.
     expect(screen.queryByRole('button', { name: 'More' })).toBeNull()
+    expect(document.querySelector('.m-browser__dock')).toBeNull()
     fireEvent.change(field, { target: { value: 'example.com' } })
     fireEvent.submit(field.closest('form')!)
     expect(sent).toEqual([{ kind: 'navigate', url: 'https://example.com/' }])

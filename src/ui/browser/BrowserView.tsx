@@ -668,11 +668,14 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
           </div>
         )}
         <PageToast {...(toast.line ? { line: toast.line } : {})} />
-        <div className="m-browser__foot">
-          {closePrompt}
-          {askCard}
-          {dock}
-        </div>
+        {/* Out of the way while the address is edited: the keyboard is the address's then. */}
+        {!editing && (
+          <div className="m-browser__foot">
+            {closePrompt}
+            {askCard}
+            {dock}
+          </div>
+        )}
       </div>
       {typingFields}
       <BrowserMenu

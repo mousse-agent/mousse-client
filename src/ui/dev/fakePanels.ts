@@ -345,6 +345,8 @@ export class FakeThreadPanels implements ThreadPanelsApi {
         state,
         picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(state), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
         live: true,
+        // As a real watch says once answered: actions (a tab's Show, New, Close) can go now.
+        connected: true,
       })
     }
     // Demo builds with `?liveClock`: the page shows a clock and sends a new picture every second, as a page that changes.
