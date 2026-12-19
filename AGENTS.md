@@ -15,6 +15,7 @@ The Mousse phone app: React and TypeScript built with Vite and packaged with Cap
 - Check with `npm run typecheck` and `npm test`; build the web bundle with `npm run build` and sync native projects with `npm run cap:sync`.
 - Connections follow `docs/connection.md` on every screen that talks to a computer: keep what is on screen through a dropped link, retry quietly for about 45 seconds, queue sends in the outbox with an idempotency key (other actions fail at once while it is down, never replayed later), and show only real failures, calmly, with `ConnectionNotice`. Use the store's shared layer for this instead of screen-local banners, reloads or retries.
 - The desktop app lives in `../mousse` and the hosted service in `../mousse-plus`. The phone app follows the desktop app's design language and must keep the shared protocol test vectors in step with both.
+- Keep Rust builds small and bounded across worktrees: pass `CARGO_INCREMENTAL=0` for one-shot test or review builds, and pass `ABIS=arm64-v8a` (or `x86_64`) to `scripts/build-rust-android.sh` for local Android builds so it doesn't build both ABIs. Pass `CARGO_TARGET_DIR` only to `scripts/build-rust-android.sh`, not globally (`scripts/build-rust-ios.sh` hardcodes `target/`). Share intermediates across worktrees with `build.build-dir` (Cargo 1.96+) and cap `build.jobs` in `~/.cargo/config.toml`.
 
 ## Team workflow
 
