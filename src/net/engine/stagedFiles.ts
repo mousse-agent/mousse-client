@@ -66,8 +66,8 @@ async function* filePieces(file: PieceSource, from: number, options: FilePieceOp
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
 /**
- * How much of a piece is hashed before the page gets a turn. A whole piece took about 75 ms on a phone, a held frame
- * each time; this much takes about 12 ms.
+ * How much of a piece is hashed before the page gets a turn. A whole piece took about 70 ms on an emulator with a 4x
+ * CPU slowdown, a held frame each time; this much takes about 12 ms there.
  */
 export const HASH_STEP_BYTES = 256 * 1024
 

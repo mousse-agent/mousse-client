@@ -194,7 +194,7 @@ async function record(key: string, entry: Omit<Entry, 'usedAt'>): Promise<void> 
 
 /**
  * The base64 of `blob`, made by the WebView's own reader: a JavaScript loop over the bytes held the page for about
- * 150 ms per 3 MB on a fast phone, so the chat stuttered while a sent file was kept.
+ * 150 ms per 3 MB on an emulator, so the chat stuttered while a sent file was kept.
  */
 function base64Of(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
