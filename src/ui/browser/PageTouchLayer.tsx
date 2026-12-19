@@ -1,7 +1,7 @@
 // The Browser screen's touch input to the page (`PageTouch`), with what the person sees of it: a mark where a tap went
-// (pending, then applied or not), and a short "Tap again" when the page moved under it. A tap on a page that isn't
-// theirs to use calls `blocked`, which points them to the switch. A tap that opened a dropdown hands its list to the
-// picker sheet.
+// (pending, then applied or not), and a short "Tap again" when the page moved under it. A tap the page can't take calls
+// `blocked`: it points to the switch, or, while the person holds the page, says the picture is updating. A tap that
+// opened a dropdown hands its list to the picker sheet.
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import type { BrowserAck, BrowserInput, BrowserSelectPicker } from '../../connection/browserInput'
 import type { BrowserControl } from '../../connection/browserControl'
