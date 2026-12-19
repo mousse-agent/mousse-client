@@ -3,7 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
-import { MAX_PIECE_CHARS, speakableEnd, splitSpeech, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_CHARS, PAUSE_MS, speakableEnd, splitSpeech, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
 
 describe('end of speech', () => {
@@ -44,12 +44,40 @@ describe('end of speech', () => {
 })
 
 describe('speakable text', () => {
-  it('reads finished paragraphs and holds back an open code block', () => {
-    expect(speakableEnd('First paragraph', 0)).toBe(0)
-    expect(speakableEnd('First.\n\nSecond, still being writ', 0)).toBe(6)
-    const text = 'Intro.\n\n```ts\nconst a = 1\n\nconst b = 2'
-    expect(speakableEnd(text, 0)).toBe(6)
-    expect(speakableEnd(text, 7)).toBe(7)
+  const long = 'One two three four five six seven eight nine ten eleven twelve'
+  const fenced = 'Intro.\n\n```ts\nconst a = 1\n\nconst b = 2'
+  // [text so far, already taken, what can be read now (or null), how it ends]
+  const rows: Array<[string, number, string | null, string?]> = [
+    ['First paragraph', 0, null],
+    ['First.\n\nSecond, still being writ', 0, 'First.', 'paragraph'],
+    ['Sure thing. And then', 0, 'Sure thing.', 'sentence'],
+    ['Really? Yes! And', 0, 'Really? Yes!', 'sentence'],
+    // A break counts once the next word starts: until then a dot may be a decimal point.
+    ['Sure thing.', 0, null],
+    ['It went up 3.5 percent', 0, null],
+    ['"Done!" she said', 0, '"Done!"', 'sentence'],
+    ['Steps:\n1. Open the app', 0, 'Steps:', 'sentence'],
+    ['Use a short one, e.g. this', 0, null],
+    ['One. Two. Three', 5, 'One. Two.', 'sentence'],
+    ['One. Two. Three', 9, null],
+    // A long run is read up to its last clause; a short one waits for the sentence's end.
+    [`${long}, and the rest`, 0, `${long},`, 'clause'],
+    [`Yes. ${long}; more`, 0, `Yes. ${long};`, 'clause'],
+    ['One two three, four five', 0, null],
+    // Never inside code, a link or bold text still open.
+    [fenced, 0, 'Intro.', 'paragraph'],
+    [fenced, 7, null],
+    ['```\nx. y\n```\n\nAfter it. More', 0, '```\nx. y\n```\n\nAfter it.', 'sentence'],
+    ['Run `a. b` now', 0, null],
+    ['Run `npm test`. Then', 0, 'Run `npm test`.', 'sentence'],
+    ['See [the docs. Here](https://example.com) too', 0, null],
+    ['See [docs](https://example.com/a.b). Next', 0, 'See [docs](https://example.com/a.b).', 'sentence'],
+    ['**Note. This** is', 0, null],
+    ['**Done.** Next', 0, '**Done.**', 'sentence'],
+  ]
+  it.each(rows)('%j from %i reads %j', (text, from, read, pause) => {
+    const found = speakableEnd(text, from)
+    expect(found && { read: text.slice(0, found.end), pause: found.pause }).toEqual(read === null ? null : { read, pause })
   })
 })
 
@@ -95,17 +123,19 @@ class FakeMic implements VoiceMic {
 
 class FakePlayer implements VoicePlayer {
   clips: SpeechClip[] = []
+  /** The pause asked for before each clip. */
+  gaps: number[] = []
   ended = false
   stopped = false
   constructor(private readonly events: { playing(): void; done(): void; failed(error: Error): void }) {}
-  push(clip: SpeechClip) { this.clips.push(clip); this.events.playing() }
+  push(clip: SpeechClip, gapMs = 0) { this.clips.push(clip); this.gaps.push(gapMs); this.events.playing() }
   end() { this.ended = true; setTimeout(() => this.events.done(), 5) }
   stop() { this.stopped = true }
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: boolean; replyTimeoutMs?: number } = {}) {
+function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: boolean; replyTimeoutMs?: number; settleMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
   if (options.models !== false) {
     speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }
@@ -133,7 +163,7 @@ function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: 
     tickMs: 2,
     endpointer: { speechLevel: 0.5, speechStartMs: 0, silenceEndMs: 20 },
     bargeIn: { speechLevel: 0.5, speechStartMs: 0 },
-    settleMs: 10,
+    settleMs: options.settleMs ?? 10,
     emptyGraceMs: 500,
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
     interruptByVoice: options.interruptByVoice ?? false,
@@ -220,6 +250,46 @@ describe('voice chat', () => {
     ctx.change({ working: true, messages: [...ctx.conversation.messages, { id: 'mine', text: FAKE_TRANSCRIPT, mine: true }] })
     ctx.reply('r1', 'Here is the answer.', false)
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is the answer.']))
+  })
+
+  it('reads a one-paragraph reply sentence by sentence, in order, with the pause each break needs', async () => {
+    // The turn settles only after a minute here, so whatever is read before that is read without waiting for it.
+    const ctx = setup({ settleMs: 60_000 })
+    // Each read waits until the test lets it finish, after giving one clip.
+    const reads: Array<{ text: string; finish(): void }> = []
+    ctx.speech.speak = vi.fn((text: string, options: { onClip: (clip: SpeechClip) => void }) => new Promise<void>((resolve) => {
+      reads.push({ text, finish: () => { options.onClip({ index: 0, bytes: new Uint8Array(1), mimeType: 'audio/wav', rate: 1 }); resolve() } })
+    }))
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    ctx.reply('r1', 'Sure, I can help. Let me', true)
+    expect(reads.map((read) => read.text)).toEqual(['Sure, I can help.'])
+    // More arrives while the first sentence is still being voiced: it waits its turn.
+    ctx.reply('r1', 'Sure, I can help. Let me check the file.\n\nIt', true)
+    expect(reads).toHaveLength(1)
+    reads[0]!.finish()
+    await vi.waitFor(() => expect(reads.map((read) => read.text)).toEqual(['Sure, I can help.', 'Let me check the file.']))
+    // The rest is whole once the conversation is idle: read at once, without waiting for the turn to settle.
+    ctx.reply('r1', 'Sure, I can help. Let me check the file.\n\nIt is fine', false)
+    expect(reads).toHaveLength(2)
+    reads[1]!.finish()
+    await vi.waitFor(() => expect(reads.map((read) => read.text)).toEqual(['Sure, I can help.', 'Let me check the file.', 'It is fine']))
+    reads[2]!.finish()
+    await vi.waitFor(() => expect(ctx.players[0]!.gaps).toEqual([0, PAUSE_MS.sentence, PAUSE_MS.paragraph]))
+    ctx.voice.exit()
+  })
+
+  it('asks the computer to warm its models when voice chat starts, and starts anyway when that fails', async () => {
+    const ctx = setup()
+    await ctx.voice.start()
+    expect(ctx.speech.warmed).toBe(1)
+    ctx.voice.exit()
+
+    const failing = setup()
+    failing.speech.warm = () => { throw new Error('older computer') }
+    await failing.voice.start()
+    expect(failing.voice.get().phase).toBe('listening')
+    failing.voice.exit()
   })
 
   it('splits a long reply into pieces the computer can read', async () => {

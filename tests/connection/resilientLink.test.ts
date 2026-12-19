@@ -344,6 +344,26 @@ describe('offline sends', () => {
     store.dispose()
   })
 
+  it('keeps a voice chat message spoken on every try, a retry after it failed too', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots() as ComputerBots
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(1_000)
+    sessions[1]!.sendFails.push(offline(), new Error('The computer said no.'))
+    const sent = bots.send('bot-1', 'hello', undefined, 'key-s', [], { spoken: true }).catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await sent).toBeInstanceOf(Error)
+    expect(store.outbox.items().map((item) => [item.key, item.state])).toEqual([['key-s', 'failed']])
+    await store.outbox.retry('bot.send', 'key-s')
+    expect(sessions[1]!.bots.send.mock.calls.map((call) => call.slice(3))).toEqual([
+      ['key-s', [], { spoken: true }],
+      ['key-s', [], { spoken: true }],
+      ['key-s', [], { spoken: true }],
+    ])
+    store.dispose()
+  })
+
   it('tries a send cut off on its way again with the same key, and a send of the same key twice goes once', async () => {
     const { store, sessions } = setup()
     await vi.advanceTimersByTimeAsync(0)

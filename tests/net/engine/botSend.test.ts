@@ -175,6 +175,40 @@ describe('a bot message’s files the computer refuses', () => {
   })
 })
 
+describe('a voice chat message to a bot', () => {
+  function sendTo(versions: Record<string, unknown> | 'none') {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = []
+    const rpc = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params })
+      if (method === 'net.info') {
+        if (versions === 'none') throw new Error('The link dropped.')
+        return { bots: versions }
+      }
+      return { message: { ...MESSAGE, clientRequestId: params.clientRequestId } }
+    })
+    return { bots: new SessionBots(rpc as never, undefined, undefined, undefined, vi.fn() as never), calls }
+  }
+  const sent = (calls: Array<{ method: string; params: Record<string, unknown> }>) => calls.find((call) => call.method === 'bots.chat.send')!.params
+
+  // [the computer's bots.chat.send version, sent spoken, whether the computer is told]
+  const rows: Array<[Record<string, unknown> | 'none', boolean, boolean]> = [
+    [{ 'bots.chat.send': 5 }, true, true],
+    [{ 'bots.chat.send': 6 }, true, true],
+    // An older computer refuses keys it does not know: the message goes without it.
+    [{ 'bots.chat.send': 4 }, true, false],
+    [{}, true, false],
+    ['none', true, false],
+    // A typed message never carries it, and asks no version for it.
+    [{ 'bots.chat.send': 5 }, false, false],
+  ]
+  it.each(rows)('to a computer with %j, spoken %s, is marked spoken: %s', async (versions, spoken, marked) => {
+    const { bots, calls } = sendTo(versions)
+    await bots.send('bot-1', 'What is next?', undefined, 'req-v', [], spoken ? { spoken: true } : undefined)
+    expect(sent(calls).spoken).toBe(marked ? true : undefined)
+    if (!spoken) expect(calls.map((call) => call.method)).toEqual(['bots.chat.send'])
+  })
+})
+
 describe('the largest file a bot chat takes', () => {
   it('is read from the computer again each time the chat asks, so a computer updated while the link recovered counts', async () => {
     let info: Record<string, unknown> = { bots: { 'bots.send.open': 1, 'bots.chat.send': 2 } }

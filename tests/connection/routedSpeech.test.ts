@@ -31,6 +31,7 @@ function fakeSpeech(name: string, fail?: () => unknown) {
         },
       }
     }),
+    warm: vi.fn(),
   } satisfies ComputerSpeech
   return Object.assign(speech, { uploads })
 }
@@ -63,6 +64,19 @@ describe('speech on the computer picked in Settings', () => {
     expect(a.options).not.toHaveBeenCalled()
     expect(a.speak).not.toHaveBeenCalled()
     expect(a.startRecording).not.toHaveBeenCalled()
+  })
+
+  it('warms the computer that serves speech now: the picked one, or the thread\'s when the picked one is offline', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    new RoutedSpeech({ preferred: async () => b, fallback: a }).warm()
+    await vi.waitFor(() => expect(b.warm).toHaveBeenCalledTimes(1))
+    expect(a.warm).not.toHaveBeenCalled()
+
+    new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: a }).warm()
+    await vi.waitFor(() => expect(a.warm).toHaveBeenCalledTimes(1))
+    // With no computer to reach at all, it does nothing and nothing throws.
+    new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')) }).warm()
   })
 
   it('falls back to the thread\'s computer when the picked one is offline', async () => {
