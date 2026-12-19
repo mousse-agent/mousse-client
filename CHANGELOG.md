@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat hears short replies like "yes" or "stop".
+- Talking over a spoken reply always pauses it, and noise or one stray word lets it carry on.
+- Voice chat says a short "One moment" while a slow reply is on its way.
 - The Browser screen has one slim bar, a ⋮ menu, a tab grid, and a switch for control that stays yours until you tap it.
 - Bot chats keep messages on screen during reconnects and show recent messages right away when reopened.
 - Uploads show a moving ring while a file is prepared, then progress from the first part the computer gets.

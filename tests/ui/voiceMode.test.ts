@@ -3,6 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
+import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
 import { MAX_PIECE_CHARS, speakableEnd, splitSpeech, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
 
@@ -97,16 +98,40 @@ class FakePlayer implements VoicePlayer {
   clips: SpeechClip[] = []
   ended = false
   stopped = false
+  paused = false
+  /** Plays until stopped, as a long clip would. */
+  lasting = false
   constructor(private readonly events: { playing(): void; done(): void; failed(error: Error): void }) {}
-  push(clip: SpeechClip) { this.clips.push(clip); this.events.playing() }
-  end() { this.ended = true; setTimeout(() => this.events.done(), 5) }
+  push(clip: SpeechClip) { this.clips.push(clip); if (!this.paused) this.events.playing() }
+  end() { this.ended = true; if (!this.paused) this.finish() }
+  pause() { this.paused = true }
+  resume() {
+    if (!this.paused) return
+    this.paused = false
+    this.events.playing()
+    if (this.ended) this.finish()
+  }
   stop() { this.stopped = true }
+  private finish() { setTimeout(() => { if (!this.paused && !this.stopped && !this.lasting) this.events.done() }, 5) }
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: boolean; replyTimeoutMs?: number } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean } = {}) {
   const speech = new FakeComputerSpeech(1)
+  // What the computer hears in each recording, in order; FAKE_TRANSCRIPT once these run out.
+  const transcripts: string[] = []
+  const startRecording = speech.startRecording.bind(speech)
+  speech.startRecording = () => {
+    const upload = startRecording()
+    const transcribe = upload.transcribe.bind(upload)
+    return Object.assign(upload, {
+      transcribe: async (...args: Parameters<typeof transcribe>) => {
+        const text = await transcribe(...args)
+        return transcripts.length ? transcripts.shift()! : text
+      },
+    })
+  }
   if (options.models !== false) {
     speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'GPT-4o Transcribe' }
     speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
@@ -129,14 +154,14 @@ function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: 
   voice = new VoiceModeController({
     speech,
     openMic: async () => mic,
-    createPlayer: (events) => { const player = new FakePlayer(events); players.push(player); return player },
+    createPlayer: (events) => { const player = new FakePlayer(events); player.lasting = !!options.lasting; players.push(player); return player },
     tickMs: 2,
     endpointer: { speechLevel: 0.5, speechStartMs: 0, silenceEndMs: 20 },
     bargeIn: { speechLevel: 0.5, speechStartMs: 0 },
     settleMs: 10,
     emptyGraceMs: 500,
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
-    interruptByVoice: options.interruptByVoice ?? false,
+    cues: options.cues ?? false,
   })
   voice.update(conversation)
   function change(next: Partial<VoiceConversation>) {
@@ -150,7 +175,7 @@ function setup(options: { interruptByVoice?: boolean; models?: boolean; admit?: 
       : [...conversation.messages, { id, text }]
     change({ messages, ...(working === undefined ? {} : { working }) })
   }
-  return { speech, mic, players, sent, conversation, voice, change, reply }
+  return { speech, mic, players, sent, conversation, voice, change, reply, transcripts }
 }
 
 async function speakTurn(ctx: ReturnType<typeof setup>) {
@@ -185,7 +210,9 @@ describe('voice chat', () => {
     expect(ctx.players).toHaveLength(1)
     await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
     expect(ctx.players[0].ended).toBe(true)
-    expect(ctx.mic.takes).toBe(2)
+    // What was recorded while the reply spoke stayed on the phone.
+    expect(ctx.mic.uploads).toBe(1)
+    expect(ctx.mic.recording).toBe(true)
 
     ctx.voice.exit()
     expect(ctx.voice.get().phase).toBe('off')
@@ -253,23 +280,110 @@ describe('voice chat', () => {
     expect(ctx.voice.get().phase).toBe('listening')
   })
 
-  it('cuts a reply short when the person speaks over it, only with interrupt by voice on, and keeps that speech as a turn', async () => {
+  it('pauses a reply the person speaks over, sending what was recorded since it began, and plays it on after an empty transcript', async () => {
+    const ctx = setup()
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    ctx.reply('r1', 'One.\n\nTwo', true)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    // The microphone records over the reply from the start, kept on the phone.
+    const takes = ctx.mic.takes
+    expect(ctx.mic.recording).toBe(true)
+    expect(ctx.mic.uploads).toBe(1)
+
+    ctx.transcripts.push('')
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.voice.get()).toMatchObject({ phase: 'listening', heard: true }))
+    expect(ctx.players[0]).toMatchObject({ paused: true, stopped: false })
+    // That same take goes to the computer, with the first word in it: no new recording starts late.
+    expect(ctx.mic.takes).toBe(takes)
+    expect(ctx.mic.uploads).toBe(2)
+
+    // Only the phone's own voice was heard: the reply plays on from where it paused, with no note.
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    expect(ctx.players[0]).toMatchObject({ paused: false, stopped: false })
+    expect(ctx.voice.get().notice).toBeNull()
+    expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
+    // The rest of the reply is still read, by the same player, then voice chat listens.
+    ctx.reply('r1', 'One.\n\nTwo and three.', false)
+    await waitFor(() => expect(ctx.speech.spoken).toEqual(['One.', 'Two and three.']))
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+    expect(ctx.players).toHaveLength(1)
+  })
+
+  it.each([
+    { heard: '', outcome: 'resume' },
+    { heard: 'um', outcome: 'resume' },
+    { heard: 'Yeah.', outcome: 'resume' },
+    { heard: 'Stop.', outcome: 'stop' },
+    { heard: 'okay wait please', outcome: 'stop' },
+    { heard: 'Tell me more', outcome: 'send' },
+    { heard: 'stop and check the tests', outcome: 'send' },
+  ])('after speech over a reply, "$heard" makes it $outcome', async ({ heard, outcome }) => {
+    const ctx = setup()
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    ctx.reply('r1', 'One.\n\nTwo', true)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    ctx.transcripts.push(heard)
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.players[0].paused).toBe(true))
+    ctx.mic.level = 0
+    // The words over the reply are the second recording the computer transcribes.
+    await waitFor(() => expect(ctx.speech.recordings).toHaveLength(2))
+    await pause(10)
+    if (outcome === 'resume') {
+      expect(ctx.voice.get().phase).toBe('speaking')
+      expect(ctx.players[0].stopped).toBe(false)
+      expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
+    } else if (outcome === 'stop') {
+      expect(ctx.voice.get().phase).toBe('listening')
+      expect(ctx.players[0].stopped).toBe(true)
+      expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
+    } else {
+      expect(ctx.players[0].stopped).toBe(true)
+      await waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT, heard]))
+    }
+    // The reply itself goes on in the conversation either way.
+    expect(ctx.conversation.stop).not.toHaveBeenCalled()
+    ctx.voice.exit()
+  })
+
+  it('sends one word heard over a paused reply on Send now, and plays the reply on when muted instead', async () => {
     const ctx = setup()
     await ctx.voice.start()
     await speakTurn(ctx)
     ctx.reply('r1', 'One.\n\nTwo', true)
     await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
     ctx.mic.level = 0.9
-    await pause(20)
-    expect(ctx.voice.get().phase).toBe('speaking')
+    await waitFor(() => expect(ctx.players[0].paused).toBe(true))
+    ctx.voice.toggleMute()
+    expect(ctx.voice.get()).toMatchObject({ phase: 'speaking', muted: true })
+    expect(ctx.players[0]).toMatchObject({ paused: false, stopped: false })
+    ctx.voice.toggleMute()
 
-    ctx.voice.setInterruptByVoice(true)
-    await waitFor(() => expect(ctx.voice.get().phase).not.toBe('speaking'))
+    ctx.transcripts.push('Yes')
+    await waitFor(() => expect(ctx.players[0].paused).toBe(true))
+    ctx.voice.sendNow()
     expect(ctx.players[0].stopped).toBe(true)
-    // The speech that cut in already counts: a short "wait" is sent once the person pauses.
-    expect(ctx.voice.get().heard).toBe(true)
-    ctx.mic.level = 0
-    await waitFor(() => expect(ctx.sent).toHaveLength(2))
+    await waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT, 'Yes']))
+    ctx.voice.exit()
+  })
+
+  it('plays a cue while the reply is awaited and stops it the moment the reply speaks', async () => {
+    const ctx = setup({ cues: { initialDelayMs: 5, followUpMs: [10_000], longAfterMs: 60_000 }, lasting: true })
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    await waitFor(() => expect(ctx.speech.spoken).toHaveLength(1))
+    expect(CUE_PHRASES.thinking).toContain(ctx.speech.spoken[0])
+    const cue = ctx.players[0]
+    expect(cue.stopped).toBe(false)
+    ctx.reply('r1', 'Here it is.', false)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    expect(cue.stopped).toBe(true)
+    expect(ctx.players).toHaveLength(2)
+    ctx.voice.exit()
   })
 
   it('throws away the turn being spoken on mute, and listens afresh on unmute', async () => {
