@@ -412,7 +412,6 @@ pub(crate) fn peer_refused(error: &NetError) -> bool {
                     | ErrorCode::NotAuthorized
                     | ErrorCode::GrantRevoked
                     | ErrorCode::UnsupportedVersion
-                    | ErrorCode::Cancelled
             ))
     )
 }
@@ -924,5 +923,19 @@ mod in_turn_tests {
         }
         // One dial per attempt: a hanging dial is never doubled up.
         assert_eq!(dials.load(Ordering::SeqCst), 3);
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    /// A `GOAWAY(Cancelled)` (a host restarting or rebinding) is no refusal of
+    /// this phone: the next route or relay is tried.
+    #[test]
+    fn cancelled_is_not_a_refusal() {
+        let closed = |code| NetError::Closed(mousse_net_io::CloseReason::Peer(code));
+        assert!(!peer_refused(&closed(ErrorCode::Cancelled)));
+        assert!(peer_refused(&closed(ErrorCode::NotAuthorized)));
     }
 }

@@ -19,7 +19,6 @@ use mousse_net_io::{
     pipe::{AddrPolicy, LocalRoute, Route},
     relay::ObserveToken,
     store::PeerRecord,
-    upgrade::round_trip,
     CloseReason, Connection, Limits, MuxStream, NetError, Reached, SystemClock,
 };
 use mousse_plus_client::account_client::{ComputerAccess, DialError};
@@ -157,8 +156,6 @@ async fn after_grace(
 /// A connection kept through the background must answer a ping this fast on
 /// return, or it is replaced.
 const RESUME_PING: Duration = Duration::from_millis(800);
-/// How long each ping of a path comparison may take.
-const COMPARE_PING: Duration = Duration::from_secs(1);
 /// A computer that cannot be reached is shown as connecting, and tried again
 /// quickly, for this long after the app or the network came back or a connection
 /// dropped; only then does it show as offline and back off.
@@ -566,6 +563,20 @@ struct Book {
     events: broadcast::Sender<ConnEvent>,
 }
 
+/// A computer's listed routes and its link's automatic ones. A saved
+/// same-network address is the LAN route: no second, automatic LAN row.
+fn with_automatic(mut routes: Vec<AlternateRoute>, link: RouteLink) -> Vec<AlternateRoute> {
+    let lan_listed = routes.iter().any(|route| route.kind == Way::Lan.name());
+    routes.extend(
+        link.automatic()
+            .iter()
+            .copied()
+            .filter(|way| !(lan_listed && *way == Way::Lan))
+            .map(AlternateRoute::automatic),
+    );
+    routes
+}
+
 impl Book {
     fn publish(&self, state: &State) {
         let computers = state
@@ -580,14 +591,7 @@ impl Book {
                 } else {
                     RouteLink::Paired
                 };
-                let mut routes = worker.routes.listed.clone();
-                routes.extend(
-                    route_link
-                        .automatic()
-                        .iter()
-                        .copied()
-                        .map(AlternateRoute::automatic),
-                );
+                let mut routes = with_automatic(worker.routes.listed.clone(), route_link);
                 let saved_active = link
                     .active_route
                     .as_ref()
@@ -1531,6 +1535,18 @@ impl Peer {
         attempt: usize,
         access: &mut Option<Arc<ComputerAccess>>,
     ) -> Result<Opened, NetError> {
+        self.dial_relay_on(&self.caller, pin, attempt, access).await
+    }
+
+    /// [`Peer::dial_relay`] on `caller`: the session's own, or one apart from it
+    /// for a relay leg that only sets up a punch.
+    async fn dial_relay_on(
+        &self,
+        caller: &Arc<Caller>,
+        pin: PublicKey,
+        attempt: usize,
+        access: &mut Option<Arc<ComputerAccess>>,
+    ) -> Result<Opened, NetError> {
         let try_routes = |account: Option<&Arc<ComputerAccess>>| {
             self.identity.relay().dial_routes(
                 &pin,
@@ -1549,7 +1565,7 @@ impl Peer {
             let tries = routes.into_iter().map(|route| async move {
                 let (connection, token) = route
                     .connect(
-                        &self.caller,
+                        caller,
                         pin,
                         self.quic.observe(),
                         attempt,
@@ -2079,7 +2095,12 @@ async fn online(
                 update(&peer.book, &peer.link, Link::down(ComputerStatusKind::Connecting));
                 return Ended::Wake(wake.is_err());
             }
-            reason = connection.closed() => return Ended::Closed(reason),
+            reason = connection.closed() => {
+                // The live path died while the candidate was being proven: the
+                // candidate goes too, and leaves the link.
+                drop_candidate(&peer.book, &peer.link, candidate);
+                return Ended::Closed(reason);
+            }
             _ = candidate.closed() => false,
             proved = async {
                 let hello = time::timeout(CANDIDATE_HELLO_WITHIN, async { ready.wait_for(|ready| *ready).await.map(|_| ()) }).await;
@@ -2087,7 +2108,8 @@ async fn online(
                     return false;
                 }
                 live.app.idle(HAND_OVER_MAX).await;
-                probation(candidate).await
+                // The completed authenticated HELLO is the proof: no extra wait or ping.
+                !candidate.is_closing()
             } => proved,
         };
         let committed = proved
@@ -2164,16 +2186,11 @@ async fn online(
     }
 }
 
-/// Keep the current path published until the candidate survives a brief
-/// probation and answers again after its authenticated application hello.
-async fn probation(candidate: &Connection) -> bool {
-    tokio::select! {
-        biased;
-        _ = candidate.closed() => false,
-        _ = time::sleep(Duration::from_millis(200)) => {
-            round_trip(candidate, COMPARE_PING).await.is_some()
-        }
-    }
+/// Close a candidate path and take it off the link (its live path died while it
+/// was being proven).
+fn drop_candidate(book: &Book, link: &watch::Sender<Link>, candidate: &Connection) {
+    candidate.close(ErrorCode::Cancelled);
+    amend(book, link, |link| link.candidate.take().is_some());
 }
 
 /// How long a candidate waits for in-flight calls on the old path to drain.
@@ -2253,7 +2270,7 @@ async fn climb(
                 &crate::perf::short(&peer.record.identity),
                 &peer.record.identity,
             );
-            let tried = punch_once(peer, pin, live).await;
+            let tried = punch_once(peer, pin, live, selector).await;
             // Misses of one kind in a row are one row of the speed log, with a count.
             timer.repeating(match &tried {
                 Ok(_) => "moving",
@@ -2356,16 +2373,70 @@ fn direct_search(
     (search, seen)
 }
 
-/// One punch through the live relayed session, then the app hello on the QUIC
-/// path. A punch learns public addresses through the relay, so it needs one.
-async fn punch_once(peer: &Peer, pin: PublicKey, live: &Live) -> Result<Found, PunchMiss> {
-    if live.way != Way::Relay {
-        return Err(PunchMiss::Failed(crate::quic::NEEDS_RELAY.into()));
+/// Where a punch is set up from: the live relayed session, or, while a cheaper
+/// path (a tunnel) carries the computer, a relay leg opened only for the punch.
+#[derive(Debug, PartialEq, Eq)]
+enum PunchFrom {
+    Session,
+    SetupLeg,
+    NeedsRelay,
+}
+
+fn punch_from(live: Way, relay_allowed: bool) -> PunchFrom {
+    match (live, relay_allowed) {
+        (Way::Relay, _) => PunchFrom::Session,
+        (_, true) => PunchFrom::SetupLeg,
+        (_, false) => PunchFrom::NeedsRelay,
     }
+}
+
+/// A relay leg that only sets up a punch: closed when the attempt ends.
+struct SetupLeg(Arc<Connection>);
+
+impl Drop for SetupLeg {
+    fn drop(&mut self) {
+        self.0.close(ErrorCode::NoError);
+    }
+}
+
+/// One punch, then the app hello on the QUIC path. A punch learns public
+/// addresses through a relayed session: the live one, or a relay leg opened
+/// for the punch alone on a caller apart from the session's, so it is never a
+/// path and carries nothing else.
+async fn punch_once(
+    peer: &Peer,
+    pin: PublicKey,
+    live: &Live,
+    selector: &Selector,
+) -> Result<Found, PunchMiss> {
     if !live.may_punch || !peer.quic.may_punch() {
         return Err(PunchMiss::Failed("direct QUIC is not allowed here".into()));
     }
-    let relayed = &live.app.transport;
+    let mut leg = None;
+    let relayed = match punch_from(live.way, selector.allows(Way::Relay)) {
+        PunchFrom::Session => live.app.transport.clone(),
+        PunchFrom::NeedsRelay => return Err(PunchMiss::Failed(crate::quic::NEEDS_RELAY.into())),
+        PunchFrom::SetupLeg => {
+            let mut side = Caller::new(
+                peer.identity.signer(),
+                Arc::new(SystemClock::new()),
+                Limits::DEFAULT,
+            );
+            side.use_addr_policy(peer.caller.addr_policy().clone());
+            let mut access = None;
+            let (connection, _, token, _) = peer
+                .dial_relay_on(&Arc::new(side), pin, 0, &mut access)
+                .await
+                .map_err(|error| {
+                    PunchMiss::Failed(format!("no relay leg for the punch: {error}"))
+                })?;
+            let connection = Arc::new(connection);
+            peer.quic.set_token(&connection, token);
+            leg = Some(SetupLeg(connection.clone()));
+            connection
+        }
+    };
+    let relayed = &*relayed;
     // Live: the computer's `HELLO` came back on the relayed session.
     if relayed.hello_minor().await.is_none() {
         return Err(PunchMiss::Failed("relayed session not live".into()));
@@ -2390,6 +2461,7 @@ async fn punch_once(peer: &Peer, pin: PublicKey, live: &Live) -> Result<Found, P
             )));
         }
     };
+    drop(leg);
     Ok((connection, hello, Via::Quic))
 }
 
@@ -2925,5 +2997,32 @@ mod route_select_tests {
         }
         assert!(s.proven(Way::Lan));
         assert_eq!(s.current(), Some(Way::Lan));
+    }
+}
+
+#[cfg(test)]
+mod route_fix_tests {
+    use super::*;
+
+    #[test]
+    fn a_tunnel_sets_up_quic_through_a_relay_leg_when_it_has_one() {
+        assert_eq!(punch_from(Way::Relay, true), PunchFrom::Session);
+        assert_eq!(punch_from(Way::Tunnel, true), PunchFrom::SetupLeg);
+        assert_eq!(punch_from(Way::Tunnel, false), PunchFrom::NeedsRelay);
+    }
+
+    #[test]
+    fn a_saved_lan_address_is_the_only_lan_row() {
+        let saved = AlternateRoute::automatic(Way::Lan);
+        let saved = AlternateRoute {
+            id: "saved".into(),
+            automatic: false,
+            ..saved
+        };
+        let routes = with_automatic(vec![saved], RouteLink::Plus);
+        assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
+        assert!(routes.iter().any(|r| r.kind == "quic"));
+        let routes = with_automatic(Vec::new(), RouteLink::Paired);
+        assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
     }
 }
