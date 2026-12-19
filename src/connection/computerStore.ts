@@ -736,7 +736,7 @@ export class ComputerStore {
       this.outbox,
       {
         send: (args) => {
-          const [botId, text, replyTo, clientRequestId, files] = args as [string, string, string | undefined, string | undefined, unknown]
+          const [botId, text, replyTo, clientRequestId, files, options] = args as [string, string, string | undefined, string | undefined, unknown, unknown]
           const key = clientRequestId ?? crypto.randomUUID()
           const attached = Array.isArray(files) ? (files as Array<{ name?: string; type?: string }>) : []
           return {
@@ -749,7 +749,8 @@ export class ComputerStore {
               ...(replyTo ? { replyTo } : {}),
               ...(attached.length ? { files: attached, attachments: attached.map((file) => ({ name: file.name || 'file', ...(file.type ? { mime: file.type } : {}) })) } : {}),
             },
-            args: (id) => (files === undefined ? [botId, text, replyTo, id] : [botId, text, replyTo, id, files]),
+            // Every attempt, a retry too, carries the same options (a voice chat message stays spoken).
+            args: (id) => (options !== undefined ? [botId, text, replyTo, id, files, options] : files === undefined ? [botId, text, replyTo, id] : [botId, text, replyTo, id, files]),
           }
         },
       },

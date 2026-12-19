@@ -4,7 +4,10 @@ import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } fr
 import { ClipPlayer, readAloud } from '../../src/ui/speech/readAloud'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
 
-/** Audio that records which clip it plays; a clip ends when the test says so, or at once with `autoEnd`. */
+/**
+ * Audio that records which clip it plays; a clip ends when the test says so, or at once with `autoEnd`. `all` holds the
+ * elements played, in order (the player also makes the next one ahead of time, to load it).
+ */
 class FakeAudio {
   static all: FakeAudio[] = []
   static autoEnd = true
@@ -14,8 +17,11 @@ class FakeAudio {
   preservesPitch = true
   playbackRate = 1
   playing = false
-  constructor(readonly src: string) { FakeAudio.all.push(this) }
+  preload = ''
+  src = ''
+  constructor(src?: string) { if (src) this.src = src }
   play(): Promise<void> {
+    if (!FakeAudio.all.includes(this)) FakeAudio.all.push(this)
     if (FakeAudio.failing.has(this.label)) return Promise.reject(new Error('cannot decode'))
     this.playing = true
     if (FakeAudio.autoEnd) queueMicrotask(() => this.end())

@@ -24,6 +24,7 @@ import {
   type BotChipIcon,
   type BotDetail,
   type BotError,
+  type BotSendOptions,
   type BotSnoozeChoice,
   type BotWatcherItem,
   type BotWorkItem,
@@ -1792,7 +1793,7 @@ export function BotChat({
   const needs = useMemo(() => botPageNeeds(bot, messages, onOpenBrowser), [bot, messages, onOpenBrowser])
   const pinnedOff = pinned.filter((item) => !onScreen.split(' ').includes(item.kind))
 
-  const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = []) => {
+  const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = [], options?: BotSendOptions) => {
     const previous = failedSend.current
     const admission = previous?.text === content && sameFiles(previous.files, files) ? previous : { text: content, files, clientRequestId: crypto.randomUUID() }
     failedSend.current = undefined
@@ -1815,9 +1816,11 @@ export function BotChat({
     setReplying(undefined)
     setError(undefined)
     anchor.current.atEnd = true
-    const sending = files.length
-      ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
-      : bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
+    const sending = options
+      ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files, options)
+      : files.length
+        ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
+        : bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
     const unsent = (failure: unknown) => {
       failedSend.current = admission
       setReplying((current) => current ?? replyTarget)
@@ -1934,7 +1937,7 @@ export function BotChat({
     }
   }, [addNote, bot, bots, onOpenMemory])
 
-  const send = useCallback(async (text: string, extras: SendExtras = {}) => {
+  const send = useCallback(async (text: string, extras: SendExtras & BotSendOptions = {}) => {
     const content = text.trim()
     const files = extras.files ?? []
     if (!content && !files.length) return false
@@ -1944,7 +1947,7 @@ export function BotChat({
     }
     // A bot chat this phone sends to shows in other apps' share sheets (Android direct share).
     if (nodeId) noteSentTo({ kind: 'bot', nodeId, botId: bot.id }, bot.name)
-    return sendDirect(content, replying, files)
+    return sendDirect(content, replying, files, extras.spoken ? { spoken: true } : undefined)
   }, [replying, runCommand, sendDirect, nodeId, bot.id, bot.name])
 
   // `/secform`: a share the computer kept shows as its chip at once, closes the form that sent it (not one opened since)
@@ -2160,12 +2163,13 @@ export function BotChat({
     void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
 
-  // Voice chat reads the bot's text replies to its message aloud, not its notices, reports or errors.
+  // Voice chat reads the bot's text replies to its message aloud, not its notices, reports or errors. What it sends is
+  // marked spoken, so the bot answers in a way that reads well aloud.
   const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
     if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
     return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.text }] : []
   }), [messages, pending])
-  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text), stop }, `bot:${bot.id}`)
+  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop }, `bot:${bot.id}`)
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const lastRow = shown.at(-1)
