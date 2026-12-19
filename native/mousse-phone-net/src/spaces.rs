@@ -227,8 +227,10 @@ pub(crate) struct Hosted {
 impl PhoneNetEngine {
     /// The linked endpoint owns this database. No bearer, pass, server
     /// address, device key or filesystem path is supplied by the WebView.
+    /// Hosted calls share one database, so each waits for the one before it
+    /// (the app sends some together); a sign-out ends a waiting call `closed`.
     pub fn hosted_session(&self) -> Result<String, SpacesError> {
-        let mut slot = acquire(&self.hosted)?;
+        let mut slot = self.hosted.lock().map_err(|_| failure("unavailable"))?;
         let Some((link, endpoint, root)) = self.plus.group_link() else {
             *slot = None;
             return Err(failure("closed"));
@@ -271,7 +273,7 @@ impl PhoneNetEngine {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
         }
-        let mut slot = acquire(&self.hosted)?;
+        let mut slot = self.hosted.lock().map_err(|_| failure("unavailable"))?;
         let h = slot
             .as_mut()
             .filter(|h| h.session == session_id)
