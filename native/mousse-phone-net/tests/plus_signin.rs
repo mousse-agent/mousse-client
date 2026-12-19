@@ -240,6 +240,26 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     assert_eq!(status.linked_account.as_deref(), Some("ana@example.com"));
     assert_eq!(status.link, None);
 
+    let groups: serde_json::Value =
+        serde_json::from_str(&engine.hosted_session().unwrap()).unwrap();
+    let session = groups["sessionId"].as_str().unwrap().to_string();
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _inside = rt.enter();
+        assert!(engine
+            .hosted_request(session.clone(), "groups.list".into(), "{}".into())
+            .is_err());
+    }
+    let list = engine
+        .hosted_request(session.clone(), "groups.list".into(), "{}".into())
+        .unwrap();
+    assert_eq!(list, r#"{"groups":[]}"#);
+    assert!(engine
+        .hosted_request(session.clone(), "groups.pass.supply".into(), "{}".into())
+        .is_err());
+
     // The account: the phone posts its statement and lists the computer.
     wait_for("account active", || {
         engine.account_status().state == "active"
@@ -317,6 +337,9 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
 
     // Unlink: Plus forgets the phone, and the account view empties.
     engine.plus_unlink(None).unwrap();
+    assert!(engine
+        .hosted_request(session, "groups.list".into(), "{}".into())
+        .is_err());
     assert!(!engine.plus_status().linked);
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());

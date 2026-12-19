@@ -51,6 +51,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   reload(target?: Target, message?: string): void
 }) {
   const { request } = directory.session
+  const hosted = directory.session.creation?.port.kind === 'hosted'
   const writable = directory.canWrite()
   const [data, setData] = useState<Details>()
   const [editing, setEditing] = useState(false)
@@ -163,7 +164,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           <Portrait name={group.name} group>{limited ? <Lock /> : '#'}</Portrait>
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
-          {!channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
+          {!hosted && !channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
           {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
           {channel?.isGeneral && (
             <>
@@ -203,7 +204,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   return (
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
-        {!writable && <Notice tone="info">Reconnect to make changes.</Notice>}
+        {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
         {error && (
           <div tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>

@@ -6,8 +6,6 @@ export type GroupCreateRequest = {
   target: GroupDestination
   name: string
   displayName: string
-  projectId?: string
-  agentIds?: string[]
 }
 
 export type ServerCandidate = {
@@ -20,39 +18,23 @@ export type ServerCandidate = {
 
 export type CreationResult =
   | { state: 'created'; groupId: string; channelId?: string }
-  | { state: 'pending' | 'retry' }
+  | { state: 'pending' | 'cancelling' }
   | { state: 'failed'; errorCode?: string }
 
-type Operation = { operationId: string }
-type Prepared = { state: 'ready' } | { state: 'sign_in' } | { state: 'failed'; errorCode?: string }
-type Method<I, O> = (input: I) => Promise<O>
-
-export interface GroupCreationAdapter {
-  displayName: string
-  protectInput(value: string): string
-  'groups.prepare': Method<{ draftId: string; target: 'hosted' }, Prepared>
-  'groups.connect': Method<{ intent: 'create'; locator: 'server_link'; codeHandle: string }, ServerCandidate>
-  'groups.confirm': Method<Operation & (
-    | { decision: 'connect'; candidateId: string }
-    | { decision: 'sign_in'; codeHandle?: string }
-    | { decision: 'add_agents' }
-  ), Prepared & { serverHandle?: string }>
-  'groups.cancel': Method<Operation, { state: 'cancelled' }>
-  'groups.create': Method<GroupCreateRequest, CreationResult>
-  'groups.status': Method<Operation, CreationResult>
-}
-
-export type CreationMethod = Extract<keyof GroupCreationAdapter, `groups.${string}`>
-export type CreationOptions = {
-  projects?: { id: string; name: string }[]
-  agents?: { id: string; name: string; available: boolean }[]
-}
-
-// Only IDs from the phone's own profile belong here. A paired computer is not a source of choices.
-export type CreationSession = CreationOptions & {
-  port: GroupCreationAdapter
-  clearInput?(): void
-  pending?: { request: GroupCreateRequest; host?: string; decided?: boolean }
+export type Usage = { used: number; limit: number }
+export type CreationSession = {
+  port: {
+    'groups.create'(input: GroupCreateRequest): Promise<CreationResult>
+  } & ({
+    kind: 'hosted'
+    usage(): Promise<Usage>
+    'groups.cancel'(input: GroupCreateRequest): Promise<CreationResult>
+  } | {
+    kind: 'private'
+    review(value: string): Promise<ServerCandidate>
+    confirm(candidateId: string): Promise<{ state: string; serverHandle?: string }>
+  })
+  pending?: { request: GroupCreateRequest }
 }
 
 export async function bounded<T>(reply: Promise<T>) {
@@ -76,7 +58,7 @@ function complete(ids: string[], actual: string[]) {
 // actual default channel and a roster matching the same revision.
 export async function verifyCreated(directory: Directory, receipt: Extract<CreationResult, { state: 'created' }>, active: () => boolean) {
   const fresh = await directory.revalidate()
-  if (!fresh?.canWrite() || !active() || fresh.session.creation !== directory.session.creation) return
+  if (!fresh?.current() || fresh.status !== 'ready' || !active() || fresh.session.creation !== directory.session.creation) return
   const summary = fresh.groups.find(g => g.groupId === receipt.groupId)
   const general = summary?.channels.find(c => c.isGeneral)
   if (!summary || summary.role !== 'owner' || !general || general.name !== 'general'
@@ -87,7 +69,7 @@ export async function verifyCreated(directory: Directory, receipt: Extract<Creat
     fresh.session.request('groups.info', { groupId }),
     fresh.session.request('groups.channels.info', { groupId, channelId }),
   ]))
-  if (!active() || !fresh.canWrite() || group.groupId !== groupId || group.name !== summary.name
+  if (!active() || !fresh.current() || group.groupId !== groupId || group.name !== summary.name
     || group.role !== 'owner' || group.myMemberId !== myMemberId
     || !group.members.some(m => m.memberId === myMemberId && m.role === 'owner')
     || group.revision !== revision || channel.revision !== revision
@@ -97,7 +79,7 @@ export async function verifyCreated(directory: Directory, receipt: Extract<Creat
     || !complete(group.members.map(m => m.memberId), channel.memberIds)
     || !complete(group.bots.map(b => b.botId), channel.botIds)
     || group.bots.some(b => !channel.memberIds.includes(b.ownerMemberId))) return
-  return { summary, channelId, current: fresh.canWrite }
+  return { summary, channelId, current: fresh.current }
 }
 
 // Only normalize bracketed IPv6. Preserve explicit ports, including :443,

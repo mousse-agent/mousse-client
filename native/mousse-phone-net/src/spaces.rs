@@ -1,5 +1,6 @@
 //! Native-only access to an already enrolled Spaces profile. These records
 //! come from trusted platform storage, never a WebView request.
+use crate::PhoneNetEngine;
 use mousse_spaces_client::{
     Endpoint, Enrollment, Id, Operation, Profile, PublicKey, Purpose, RawSignature, SignerError,
     SpaceRecord, SpaceSigner,
@@ -107,55 +108,16 @@ impl From<mousse_spaces_client::Failure> for SpacesError {
     }
 }
 
-#[derive(Clone, Copy, uniffi::Enum)]
-pub enum SpacesOperation {
-    List,
-    Info,
-    ChannelInfo,
-    Open,
-    Send,
-    JoinPreview,
-    Join,
-    JoinStatus,
-    PendingList,
-    PendingDecide,
-    Leave,
-    Delete,
-    CommandStatus,
-}
-
-impl From<SpacesOperation> for Operation {
-    fn from(value: SpacesOperation) -> Self {
-        match value {
-            SpacesOperation::List => Self::List,
-            SpacesOperation::Info => Self::Info,
-            SpacesOperation::ChannelInfo => Self::ChannelInfo,
-            SpacesOperation::Open => Self::Open,
-            SpacesOperation::Send => Self::Send,
-            SpacesOperation::JoinPreview => Self::JoinPreview,
-            SpacesOperation::Join => Self::Join,
-            SpacesOperation::JoinStatus => Self::JoinStatus,
-            SpacesOperation::PendingList => Self::PendingList,
-            SpacesOperation::PendingDecide => Self::PendingDecide,
-            SpacesOperation::Leave => Self::Leave,
-            SpacesOperation::Delete => Self::Delete,
-            SpacesOperation::CommandStatus => Self::CommandStatus,
-        }
-    }
-}
-
 #[derive(uniffi::Object)]
 pub struct PhoneSpacesProfile {
     profile: Mutex<Option<Profile>>,
 }
 
-impl PhoneSpacesProfile {
-    fn acquire(&self) -> Result<MutexGuard<'_, Option<Profile>>, SpacesError> {
-        self.profile.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => failure("busy"),
-            TryLockError::Poisoned(_) => failure("unavailable"),
-        })
-    }
+fn acquire<T>(slot: &Mutex<T>) -> Result<MutexGuard<'_, T>, SpacesError> {
+    slot.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => failure("busy"),
+        TryLockError::Poisoned(_) => failure("unavailable"),
+    })
 }
 
 #[uniffi::export]
@@ -207,24 +169,45 @@ impl PhoneSpacesProfile {
 
     /// Call from a native worker. A concurrent or reentrant call fails fast.
     /// Only the embedded library parses the original JSON object.
-    pub fn request(
-        &self,
-        operation: SpacesOperation,
-        input_json: String,
-    ) -> Result<String, SpacesError> {
-        let mut guard = self.acquire()?;
+    pub fn request(&self, operation: String, input_json: String) -> Result<String, SpacesError> {
+        let mut guard = acquire(&self.profile)?;
         let profile = guard.as_mut().ok_or_else(|| failure("closed"))?;
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
         }
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
-        let result = runtime.block_on(profile.request(operation.into(), &input_json))?;
+        let op: Operation = serde_json::from_value(serde_json::Value::String(operation))
+            .map_err(|_| failure("unsupported"))?;
+        if !matches!(
+            op,
+            Operation::List
+                | Operation::Info
+                | Operation::ChannelInfo
+                | Operation::Open
+                | Operation::Send
+                | Operation::JoinPreview
+                | Operation::Join
+                | Operation::JoinStatus
+                | Operation::PendingList
+                | Operation::PendingDecide
+                | Operation::Leave
+                | Operation::Delete
+                | Operation::CommandStatus
+                | Operation::Protect
+                | Operation::Connect
+                | Operation::Confirm
+                | Operation::Create
+                | Operation::Status
+        ) {
+            return Err(failure("unsupported"));
+        }
+        let result = runtime.block_on(profile.request(op, &input_json))?;
         serde_json::to_string(&result).map_err(|_| failure("unavailable"))
     }
 
     /// Release the exclusive database and callback. Retry after any active call.
     pub fn shutdown(&self) -> Result<(), SpacesError> {
-        let profile = self.acquire()?.take();
+        let profile = acquire(&self.profile)?.take();
         drop(profile);
         Ok(())
     }
@@ -232,3 +215,92 @@ impl PhoneSpacesProfile {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) struct Hosted {
+    link: Arc<mousse_plus_client::Plus>,
+    endpoint: Id,
+    session: String,
+    profile: Profile,
+}
+
+#[uniffi::export]
+impl PhoneNetEngine {
+    /// The linked endpoint owns this database. No bearer, pass, server
+    /// address, device key or filesystem path is supplied by the WebView.
+    pub fn hosted_session(&self) -> Result<String, SpacesError> {
+        let mut slot = acquire(&self.hosted)?;
+        let Some((link, endpoint, root)) = self.plus.group_link() else {
+            *slot = None;
+            return Err(failure("closed"));
+        };
+        if !slot
+            .as_ref()
+            .is_some_and(|h| h.endpoint == endpoint && Arc::ptr_eq(&h.link, &link))
+        {
+            *slot = None;
+            let mut dir = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                dir.mode(0o700);
+            }
+            dir.recursive(true)
+                .create(&root)
+                .map_err(|_| failure("storage_unavailable"))?;
+            *slot = Some(Hosted {
+                profile: Profile::open_hosted(&root, endpoint)?,
+                link,
+                endpoint,
+                session: crate::attempt_id(),
+            });
+        }
+        let h = slot.as_ref().ok_or_else(|| failure("closed"))?;
+        Ok(serde_json::json!({"sessionId":h.session,"profileId":mousse_net_io::store::hex(&endpoint),
+            "pending":h.profile.pending_hosted()?}).to_string())
+    }
+
+    pub fn hosted_request(
+        &self,
+        session_id: String,
+        method: String,
+        input_json: String,
+    ) -> Result<String, SpacesError> {
+        if input_json.len() >= mousse_spaces_client::LIMIT {
+            return Err(failure("invalid_request"));
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(failure("busy"));
+        }
+        let mut slot = acquire(&self.hosted)?;
+        let h = slot
+            .as_mut()
+            .filter(|h| h.session == session_id)
+            .ok_or_else(|| failure("closed"))?;
+        let current = || {
+            self.plus
+                .group_link()
+                .is_some_and(|(link, id, _)| id == h.endpoint && Arc::ptr_eq(&link, &h.link))
+        };
+        if !current() {
+            *slot = None;
+            return Err(failure("closed"));
+        }
+        let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
+        let link = &h.link;
+        let result = runtime.block_on(h.profile.plus_request(
+            &method,
+            &input_json,
+            |path, body| async move {
+                if !current() {
+                    return None;
+                }
+                link.post_bearer_raw(path, &body, 2).await.ok()
+            },
+        ));
+        if !current() {
+            *slot = None;
+            return Err(failure("closed"));
+        }
+        Ok(result?.to_string())
+    }
+}

@@ -147,7 +147,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
   // Discover phone Groups even when there is no computer to supply the dock.
   // Chats keeps this same subscription and sheet as computer lists come and go.
-  const directory = useGroups(tab === 'chats' || (!!computers.data && !lists))
+  const directory = useGroups(tab === 'chats' || (!!computers.data && !lists), undefined, plus.status?.linked === true)
   const showDock = !!lists || !!directory?.session.creation
   // Polled lists carry no bots: while any computer's lists are polled, an empty Bots section can't say none are shared.
   const botsUnknown = sources.some((source) => views.get(source.nodeId)?.listsState === 'polling')

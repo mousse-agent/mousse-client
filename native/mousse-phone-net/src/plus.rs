@@ -813,6 +813,17 @@ impl PhonePlus {
             }
         }
     }
+
+    pub(crate) fn group_link(&self) -> Option<(Arc<Plus>, [u8; 16], PathBuf)> {
+        let (plus, _) = self.current().ok()?;
+        let endpoint = plus.endpoint_id()?;
+        let url = PlusStatus::of(&plus.status()).url?;
+        let root = self
+            .dir
+            .join(url_folder(&url))
+            .join(format!("groups-{}", hex(&endpoint)));
+        Some((plus, endpoint, root))
+    }
 }
 
 #[cfg(test)]

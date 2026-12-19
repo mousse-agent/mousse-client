@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
  * Rust library still compile and report Groups as unavailable.
  */
 internal interface MousseGroupsBackend {
-    /** The client's JSON reply to [operation] ("List", "Info", "ChannelInfo", "Open" or "Send"). Throws [MousseGroupsFailure]. */
+    /** The client's JSON reply to [operation] . Throws [MousseGroupsFailure]. */
     fun request(operation: String, inputJson: String): String
     fun shutdown()
 }
@@ -89,13 +89,10 @@ class MousseGroupsPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun protectInput(call: PluginCall) = call.reject("unsupported", "unsupported")
-
-    @PluginMethod
     fun request(call: PluginCall) = holder.worker.execute {
         val current = holder.backend
         if (current == null || call.getString("sessionId") != holder.sessionId) return@execute call.reject("closed", "closed")
-        val operation = OPERATIONS[call.getString("method")]
+        val operation = call.getString("method")
             ?: return@execute call.reject("unsupported", "unsupported")
         val input = call.getObject("input") ?: JSObject()
         try {
@@ -105,23 +102,5 @@ class MousseGroupsPlugin : Plugin() {
         } catch (_: Exception) {
             call.reject("unavailable", "unavailable")
         }
-    }
-
-    private companion object {
-        val OPERATIONS = mapOf(
-            "groups.list" to "List",
-            "groups.info" to "Info",
-            "groups.channels.info" to "ChannelInfo",
-            "groups.join.preview" to "JoinPreview",
-            "groups.join" to "Join",
-            "groups.join.status" to "JoinStatus",
-            "groups.pending.list" to "PendingList",
-            "groups.pending.decide" to "PendingDecide",
-            "groups.leave" to "Leave",
-            "groups.delete" to "Delete",
-            "groups.commands.status" to "CommandStatus",
-            "groups.open" to "Open",
-            "groups.send" to "Send",
-        )
     }
 }
