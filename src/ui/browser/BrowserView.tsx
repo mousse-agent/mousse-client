@@ -419,6 +419,9 @@ function LivePage({ picture, shown, live, title, otherPage, inputReady, handle, 
 /** How long the switch wiggles when a tap points the person to it. */
 export const NUDGE_MS = 700
 
+/** A tap while this phone holds the page but its picture isn't ready for input yet: nothing was sent. */
+export const PAGE_UPDATING_TOAST = 'The page is updating. Tap again.'
+
 export interface BrowserViewProps {
   state: BrowserState
   live?: boolean
@@ -516,11 +519,18 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
     const timer = window.setTimeout(() => setNudge((was) => ({ ...was, on: false })), NUDGE_MS)
     return () => window.clearTimeout(timer)
   }, [nudge.count, nudge.on])
-  // A finger on the page: input while this phone holds the browser; otherwise it points to the switch.
+  // A tap the page can't take: while this phone holds the browser the picture is not ready for input yet (it is coming,
+  // or comes again after a blip or a tab change), so the toast says to tap again; otherwise it points to the switch.
+  // Never "Take control" while it's already the person's.
+  const tapBlocked = useCallback(() => {
+    if (latest.current.held) say(PAGE_UPDATING_TOAST, 'info')
+    else pointToSwitch()
+  }, [say, pointToSwitch])
+  // A finger on the page: input while this phone holds the browser and the picture is ready; otherwise `tapBlocked`.
   const ownHandle = useRef<BrowserPageHandle | null>(null)
   const pageHandle = handle ?? ownHandle
   const stage = useRef<HTMLDivElement | null>(null)
-  const touch = usePageTouch(controller, inputReady, pageHandle, stage, state.tab?.pageKey ?? state.tab?.url, pointToSwitch)
+  const touch = usePageTouch(controller, inputReady, pageHandle, stage, state.tab?.pageKey ?? state.tab?.url, tapBlocked)
   // Pages seen while held: Android's Back goes back in the page while there is one before (not in full screen, whose
   // Back leaves full screen first, nor while the address is edited).
   const heldHistory = useHeldHistory(held, state.tab?.url)

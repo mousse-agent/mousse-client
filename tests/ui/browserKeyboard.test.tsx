@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { NOT_CONFIRMED_TYPING, PageKeyboard, SENTINEL, notTypedText } from '../../src/ui/browser/pageKeyboard'
 import { NOT_CONFIRMED_TEXT, NOT_SENT_TEXT } from '../../src/connection/browserInput'
-import { BrowserKeyboard, currentFocus, focusToSend, SECURE_NOTE, typingMode, WAITING_MS } from '../../src/ui/browser/BrowserKeyboard'
+import { BrowserKeyboard, currentFocus, FOCUS_PENDING, focusToSend, NO_FIELD, SECURE_NOTE, typingMode, WAITING_MS } from '../../src/ui/browser/BrowserKeyboard'
 import { BrowserInputSender, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent } from '../../src/connection/browserInput'
 import * as toasts from '../../src/ui/toast/toastStore'
 
@@ -648,6 +648,81 @@ describe('what an unanswered text input says', () => {
     expect(notTypedText({ seq: 1, status: 'refused', reason: 'dropped', text: NOT_CONFIRMED_TEXT })).toBe(NOT_CONFIRMED_TYPING)
     expect(NOT_CONFIRMED_TYPING).toBe('Not confirmed: check the field before typing again.')
     expect(notTypedText({ seq: 1, status: 'refused', reason: 'dropped', text: NOT_SENT_TEXT })).toMatch(/^Not typed/)
+  })
+})
+
+describe('a refusal made on the phone while it holds the page', () => {
+  it('says why, and never that the person lacks the control they have', () => {
+    const lines = ['not-ready', FOCUS_PENDING, NO_FIELD].map((reason) => notTypedText({ seq: 0, status: 'refused', reason }))
+    expect(lines).toEqual([
+      'Not typed: the page is updating. Type again in a moment.',
+      'Not typed: the page hasn’t said where the cursor is yet. Type again in a moment.',
+      'Not typed: tap a text field on the page first.',
+    ])
+    for (const line of lines) expect(line).not.toMatch(/control/i)
+    // Only a real loss of control says so.
+    expect(notTypedText({ seq: 0, status: 'refused', reason: 'not-held' })).toBe('Not typed: you don’t have control now.')
+  })
+
+  it('refuses typing while the page hasn’t said where the cursor went, saying so', async () => {
+    const { control, sent } = fakeControl()
+    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks focusPending />)
+    // Waiting for a tap's answer: the keyboard is open on the password field, and nothing goes.
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    ime(view.container.querySelector('input[type="password"]')!).text('x')
+    await act(async () => { await Promise.resolve() })
+    expect(sent).toEqual([])
+    expect((await screen.findByRole('status')).textContent).toBe('Not typed: the page hasn’t said where the cursor is yet. Type again in a moment.')
+  })
+})
+
+describe('a refusal the phone has no words for', () => {
+  const refused = (reason: string, text?: string): BrowserAck => ({ seq: 1, status: 'refused', reason, ...(text !== undefined ? { text } : {}) })
+
+  it('says the computer’s own words, on one line, after "Not typed:"', () => {
+    expect(notTypedText(refused('failed', 'The browser did not answer'))).toBe('Not typed: the browser did not answer.')
+    expect(notTypedText(refused('tab-closed', 'The tab closed.'))).toBe('Not typed: the tab closed.')
+    expect(notTypedText(refused('too-large', '  That is\n too much   at once: '))).toBe('Not typed: that is too much at once.')
+    // A first word that isn't a plain capitalised one stays as it is.
+    expect(notTypedText(refused('failed', 'CDP session closed'))).toBe('Not typed: CDP session closed.')
+  })
+
+  it('shortens long words at a word, and says only "Not typed." without any', () => {
+    const long = `Protocol error (Input.insertText): ${'the target page went away while the input was on its way '.repeat(3)}`
+    const line = notTypedText(refused('failed', long))
+    expect(line.startsWith('Not typed: protocol error (Input.insertText): the target')).toBe(true)
+    expect(line.endsWith('…')).toBe(true)
+    expect(line.length).toBeLessThanOrEqual('Not typed: '.length + 81)
+    expect(line).not.toMatch(/ …$/)
+    expect(notTypedText(refused('failed'))).toBe('Not typed.')
+    expect(notTypedText(refused('failed', '   '))).toBe('Not typed.')
+  })
+
+  it('never shows the typed text, even when the computer’s words hold it', () => {
+    expect(notTypedText(refused('failed', 'Could not insert "Hunter2-dummy" here'), 'hunter2-dummy')).toBe('Not typed.')
+    // A letter or two typed is no reason to hide the computer's words: they can't show what was typed.
+    expect(notTypedText(refused('failed', 'The browser did not answer'), 'e')).toBe('Not typed: the browser did not answer.')
+  })
+
+  it('shows the computer’s words in the line over the page, never what was typed', async () => {
+    const { control, refuse } = fakeControl()
+    refuse({ seq: 1, status: 'refused', reason: 'tab-closed', text: 'The tab you took has closed' })
+    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks />)
+    fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
+    ime(view.container.querySelector('textarea')!).text('hello there')
+    await act(async () => { await Promise.resolve() })
+    expect((await screen.findByRole('status')).textContent).toBe('Not typed: the tab you took has closed.')
+    expect(document.body.textContent).not.toContain('hello there')
+    cleanup()
+
+    const echo = fakeControl()
+    echo.refuse({ seq: 1, status: 'refused', reason: 'failed', text: 'Could not type "hunter2-dummy"' })
+    const again = render(<BrowserKeyboard control={echo.control} usable focus={{ kind: 'password', generation: 3 }} focusChecks />)
+    fireEvent.click(screen.getByRole('button', { name: 'Type password' }))
+    ime(again.container.querySelector('input[type="password"]')!).text('hunter2-dummy')
+    await act(async () => { await Promise.resolve() })
+    expect((await screen.findByRole('status')).textContent).toBe('Not typed.')
+    expect(document.body.textContent).not.toContain('hunter2-dummy')
   })
 })
 

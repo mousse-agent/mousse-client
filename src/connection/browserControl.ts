@@ -16,6 +16,9 @@
 import { NetError } from '../net/errors'
 import { BrowserInputSender, NOT_CONFIRMED_TEXT, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
 
+/** A refusal made here while the page is held but can't take the input yet (`send`): it is updating, not someone else's. */
+export const NOT_READY = 'not-ready'
+
 /** How often a hold is renewed (the desktop's `WATCHED_BROWSER_HOLD_BEAT_MS`). */
 export const HOLD_BEAT_MS = 5_000
 /** The phone gives the browser back after this long without input (the desktop's `WATCHED_BROWSER_IDLE_GIVE_BACK_MS`). */
@@ -402,6 +405,9 @@ export class BrowserControl {
     const releaseOnly = input.kind === 'pointer' && input.type === 'up'
     const allowed = this.switching && !releaseOnly ? false : holdOnly || navigation ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
     if (!this.sender || !allowed) {
+      // Held, but the page can't take this yet (no fresh picture this hold, or a tab change on its way): it says so, and
+      // never tells the person to take control they already have.
+      if (this.sender && this.state.phase === 'held') return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: NOT_READY, text: 'The page is updating' }) }
       return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take control to use the page' }) }
     }
     const sent = this.sender.push(input, pictureId, focus)
