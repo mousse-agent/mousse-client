@@ -50,12 +50,14 @@ describe('computer session', () => {
       threads: [
         { id: 't1', name: 'Old', projectId: 'p1', updatedAt: '2026-01-01T00:00:00Z' },
         { id: 't2', name: 'New', projectId: 'p1', updatedAt: '2026-02-01T00:00:00Z', pinnedAt: '2026-02-01T00:00:00Z' },
+        { id: 't0', name: 'Archived', projectId: 'p1', updatedAt: '2025-12-01T00:00:00Z', archivedAt: '2025-12-02T00:00:00Z' },
       ],
     })
     expect(listCall.params).toEqual({ projectId: 'p1' })
-    expect((await threads).map((thread) => [thread.id, thread.pinned])).toEqual([
-      ['t2', true],
-      ['t1', false],
+    expect((await threads).map((thread) => [thread.id, thread.pinned, thread.settled])).toEqual([
+      ['t2', true, false],
+      ['t1', false, false],
+      ['t0', false, true],
     ])
 
     const search = session.listThreads({ query: ' fix ' })
