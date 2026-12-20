@@ -46,7 +46,7 @@ describe('PlusSignInScreen', () => {
     expect(onPair).toHaveBeenCalled()
   })
 
-  it('opens the sign-in page in the browser and shows Linked to the email once approved', async () => {
+  it('opens the sign-in page in the browser and shows Signed in once approved, without the email', async () => {
     const { plus, opened, onDone, onBusy, closeBrowser } = setup()
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
     expect(await screen.findByRole('heading', { name: 'Finish in your browser' })).toBeInTheDocument()

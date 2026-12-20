@@ -39,11 +39,13 @@ mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-s
 # #126: an unlink Plus answers 401 or not_found counts as already unlinked.
 # The shared route selector (one ranked list and one loop) and wire minor 6
 # only: mousse-agent/mousse-net branch route-select.
+# #128/#129: the Mousse ID profile (profile, set_profile, upload_avatar,
+# avatar_defaults, check_username). mousse-net main at dc06069, as the desktop.
 # Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "c07db0b8ea3e1937a46f0399d89b787b93463af0" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "c07db0b8ea3e1937a46f0399d89b787b93463af0" }
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "dc06069764a30269c91ee1379951ee3856f37b5b" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "dc06069764a30269c91ee1379951ee3856f37b5b" }
 # Mousse Plus: link, tokens, account trust routes (shared with the helper).
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "c07db0b8ea3e1937a46f0399d89b787b93463af0", features = ["account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "dc06069764a30269c91ee1379951ee3856f37b5b", features = ["account-access"] }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -65,7 +67,7 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 spaces-core = { path = "../spaces-sources/mousse-spaces/crates/spaces-core" }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "c07db0b8ea3e1937a46f0399d89b787b93463af0", features = ["standin", "account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "dc06069764a30269c91ee1379951ee3856f37b5b", features = ["standin", "account-access"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"

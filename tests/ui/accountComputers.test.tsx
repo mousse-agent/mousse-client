@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { AccountBadge } from '../../src/ui/components/ProfileAvatar'
 import { AccountComputerList, AccountConnectScreen, OFFLINE_HINT_MS } from '../../src/ui/screens/AccountComputersScreen'
 import { createFakeAccounts, DEMO_ACCOUNT_DEVICES } from '../../src/ui/dev/fakeAccounts'
 import { createFakePlus } from '../../src/ui/dev/fakePlus'
@@ -20,13 +21,11 @@ describe('Your computers', () => {
   it('lists the account’s computers with Connect, and the way to pair instead', async () => {
     const onConnect = vi.fn()
     const onPair = vi.fn()
-    render(<AccountComputerList accounts={createFakeAccounts()} email="alex@example.com" onConnect={onConnect} onPair={onPair} />)
+    render(<AccountComputerList accounts={createFakeAccounts()} account={<AccountBadge profile={{ username: 'alex', avatarUrl: null, revision: 1 }} />} onConnect={onConnect} onPair={onPair} />)
     expect(await screen.findByText('Mac')).toBeTruthy()
     expect(screen.getByText('macOS arm64')).toBeTruthy()
     expect(screen.getByText('Linux computer')).toBeTruthy()
-    // The account's email, scrambled and blurred until its eye is tapped.
-    expect(screen.getByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
-    expect(screen.queryByText('alex@example.com')).toBeNull()
+    expect(screen.getByTestId('account-badge').textContent).toBe('Aalex')
     expect(screen.getByText(/you’ll need to approve this phone on your computer/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Connect to Mac' }))
     expect(onConnect).toHaveBeenCalledWith(MAC, 'Mac')

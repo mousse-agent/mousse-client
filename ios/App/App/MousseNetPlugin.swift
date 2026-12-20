@@ -75,7 +75,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
             } catch {
                 #if canImport(mousse_phone_netFFI)
                 switch error {
-                case EngineError.Plus(let code, let detail): call.reject(detail, code)
+                case EngineError.Plus(let code, let detail, _): call.reject(detail, code)
                 case EngineError.Pairing(let code), EngineError.Identity(let code), SpacesError.Failed(let code):
                     call.reject(code, code)
                 case EngineError.NotFound: call.reject("not_found", "not_found")
