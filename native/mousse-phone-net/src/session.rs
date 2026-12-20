@@ -1166,7 +1166,7 @@ impl MobileSessions {
         let connected = async {
             let (conn, _) = bulk
                 .route
-                .connect(&bulk.caller, pin, false, 0, Class::Bulk)
+                .connect(&bulk.caller, pin, false, 0, Class::Bulk, false)
                 .await?;
             let minor = conn
                 .minor()
@@ -1561,60 +1561,92 @@ impl Peer {
                 &self.blocked_routes,
             )
         };
-        let dial = |routes: Vec<RelayDial>| async move {
-            let tries = routes.into_iter().map(|route| async move {
-                let (connection, token) = route
-                    .connect(
-                        caller,
-                        pin,
-                        self.quic.observe(),
-                        attempt,
-                        Class::Interactive,
-                    )
-                    .await?;
-                Ok::<_, NetError>((connection, None, token, Some(route)))
+        let paired = self.paired
+            || self.record.addresses.iter().any(|hint| {
+                mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint).is_some()
             });
-            routes::in_turn(tries.collect(), attempt, routes::peer_refused)
+        // Each group needs its own complete turn through the endpoints.
+        let route_attempt = if paired && self.access.is_some() {
+            attempt / 2
+        } else {
+            attempt
+        };
+        let dial = |routes: Vec<RelayDial>| async move {
+            let count = routes.len();
+            let tries = routes
+                .into_iter()
+                .enumerate()
+                .map(|(index, route)| async move {
+                    // Retry every front with its full budget after the fast first pass.
+                    // Punch-only callers never advance their attempt counter.
+                    // Give those and validated winners their full setup window.
+                    let fast_fallback = Arc::ptr_eq(caller, &self.caller)
+                        && routes::fast_setup(route_attempt, index, count)
+                        && !self.identity.relay().won(&pin, &route);
+                    let (connection, token) = route
+                        .connect(
+                            caller,
+                            pin,
+                            self.quic.observe(),
+                            route_attempt,
+                            Class::Interactive,
+                            fast_fallback,
+                        )
+                        .await?;
+                    Ok::<_, NetError>((connection, None, token, Some(route)))
+                });
+            routes::in_turn(tries.collect(), route_attempt, routes::peer_refused)
                 .await
                 .unwrap_or(Err(NetError::Relay(
                     mousse_net_io::relay::RelayError::Unreachable,
                 )))
         };
-        if self.paired
-            || self
-                .record
-                .addresses
-                .iter()
-                .any(|hint| mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint).is_some())
-        {
-            let result = match try_routes(None) {
-                Ok(routes) => dial(routes).await,
-                Err(error) => Err(error),
-            };
-            if result.is_ok()
-                || result.as_ref().is_err_and(routes::peer_refused)
-                || self.access.is_none()
+        let paired_dial = async { dial(try_routes(None)?).await };
+        let account_dial = async {
+            let read = self.access.as_ref().ok_or(NetError::Relay(
+                mousse_net_io::relay::RelayError::Unreachable,
+            ))?;
+            if access
+                .as_ref()
+                .is_none_or(|access| access.usable().is_err())
             {
-                return result;
+                *access = Some(Arc::new(
+                    read(pin)
+                        .await
+                        .map_err(|error| NetError::Refused(error.to_string()))?,
+                ));
             }
+            if !self.foreground() {
+                return Err(NetError::Refused("phone went to the background".into()));
+            }
+            dial(try_routes(access.as_ref())?).await
+        };
+        if !paired {
+            return account_dial.await;
         }
-        let read = self.access.as_ref().ok_or(NetError::Relay(
-            mousse_net_io::relay::RelayError::Unreachable,
-        ))?;
-        if access
-            .as_ref()
-            .is_none_or(|access| access.usable().is_err())
+        if self.access.is_none() {
+            return paired_dial.await;
+        }
+        // Give the last successful credential group first choice on reconnect.
+        // Rotate on failure so a stalled group cannot monopolize every attempt.
+        let account_first = self.identity.relay().account_first(&pin) ^ (attempt % 2 == 1);
+        let (first, second) = if account_first {
+            (
+                futures_util::future::Either::Left(account_dial),
+                futures_util::future::Either::Right(paired_dial),
+            )
+        } else {
+            (
+                futures_util::future::Either::Right(paired_dial),
+                futures_util::future::Either::Left(account_dial),
+            )
+        };
+        let result = first.await;
+        if result.is_ok() || result.as_ref().is_err_and(routes::peer_refused) || !self.foreground()
         {
-            *access = Some(Arc::new(
-                read(pin)
-                    .await
-                    .map_err(|error| NetError::Refused(error.to_string()))?,
-            ));
+            return result;
         }
-        if !self.foreground() {
-            return Err(NetError::Refused("phone went to the background".into()));
-        }
-        dial(try_routes(access.as_ref())?).await
+        second.await
     }
 
     fn foreground(&self) -> bool {
@@ -1771,7 +1803,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
     let mut why = MobilePathChange::Connected;
     // A path just ended: try the rest at once.
     let mut at_once = false;
-    // Connect attempts so far: each starts at the next relay.
+    // Direct-only attempts must not advance the relay retry order.
     let mut attempts: usize = 0;
     loop {
         if signal.has_changed().is_err() {
@@ -1823,8 +1855,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 continue;
             }
             result = async {
-                attempts += 1;
-                let opening = Box::pin(open(&peer, pin, &mut selector, learned.as_ref(), &timer, attempts - 1, &mut access));
+                let opening = Box::pin(open(&peer, pin, &mut selector, learned.as_ref(), &timer, &mut attempts, &mut access));
                 if peer.access.is_some() {
                     time::timeout(ACCOUNT_DIAL_WITHIN, opening).await.unwrap_or(Err(CallFailureKind::Offline))
                 } else {
@@ -1834,6 +1865,10 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         };
         let kind = match opened {
             Ok(opened) => {
+                attempts = 0;
+                if let Some(route) = &opened.relay {
+                    peer.identity.relay().connected(&pin, route);
+                }
                 retry = Duration::from_secs(1);
                 let connect_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
                 timer.mark("online");
@@ -2495,7 +2530,7 @@ async fn dial(
     selector: &mut Selector,
     learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
-    attempt: usize,
+    relay_attempts: &mut usize,
     access: &mut Option<Arc<ComputerAccess>>,
 ) -> Result<(Opened, Way, bool), CallFailureKind> {
     selector.set_allowed(ways_of(peer));
@@ -2541,6 +2576,8 @@ async fn dial(
         }
     }
     if order.contains(&Way::Relay) {
+        let attempt = *relay_attempts;
+        *relay_attempts += 1;
         match Box::pin(peer.dial_relay(pin, attempt, access)).await {
             Ok(opened) => {
                 timer.note("relay");
@@ -2563,11 +2600,11 @@ async fn open(
     learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
     // Which relay this attempt starts at.
-    attempt: usize,
+    relay_attempts: &mut usize,
     access: &mut Option<Arc<ComputerAccess>>,
 ) -> Result<OpenedPath, CallFailureKind> {
     let ((connection, direct, token, relay), way, direct_failed) =
-        dial(peer, pin, selector, learned, timer, attempt, access).await?;
+        dial(peer, pin, selector, learned, timer, relay_attempts, access).await?;
     timer.mark("secure");
     let app_hello =
         hello::exchange(&connection, &peer.name)
