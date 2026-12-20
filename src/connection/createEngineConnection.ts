@@ -21,7 +21,7 @@ import {
   type MousseNetPluginInterface,
   type PipeSocketFactory,
 } from '../net/engine'
-import { appComputerIdentity, appComputerPins, phoneProofPort } from './computerProofPort'
+import { appComputerIdentity, appComputerPins, phoneProofPort, withoutPairing } from './computerProofPort'
 import { EngineMousseConnection } from './engineConnection'
 import { unreachable, type MousseConnection } from './types'
 
@@ -120,22 +120,7 @@ export function waitForPeerConnection(
   })
 }
 
-/**
- * The proof port for a computer reached through the Plus account: the computer proof rides a pairing's enrollment, so
- * with no pairing (`proofContext` refuses it) the hello is plain. The same computer paired too still proves.
- */
-export function withoutPairing(proof: HelloProofPort): HelloProofPort {
-  return {
-    ...proof,
-    prepare: async (peer) => {
-      try {
-        return await proof.prepare(peer)
-      } catch {
-        return undefined
-      }
-    },
-  }
-}
+export { withoutPairing } from './computerProofPort'
 
 /**
  * Starts the native mousse-net engine and connects the loopback binary WebSocket.
