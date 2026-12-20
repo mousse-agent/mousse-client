@@ -75,10 +75,10 @@ mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "c07d
 # client's own mousse-net-core is a path package of the same version, and the
 # lockfile cannot hold two path packages with one name.
 [patch."https://github.com/mousse-agent/mousse-net"]
-mousse-net-core = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "701922c49cce1fe9bfc4fb711367943838e2f76b" }
-mousse-net-io = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "701922c49cce1fe9bfc4fb711367943838e2f76b" }
-mousse-plus-client = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "701922c49cce1fe9bfc4fb711367943838e2f76b" }
-mousse-relay = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "701922c49cce1fe9bfc4fb711367943838e2f76b" }
+mousse-net-core = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "3875fd10cb74299d42b8a7d23d0c0bcfd67bef8d" }
+mousse-net-io = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "3875fd10cb74299d42b8a7d23d0c0bcfd67bef8d" }
+mousse-plus-client = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "3875fd10cb74299d42b8a7d23d0c0bcfd67bef8d" }
+mousse-relay = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "3875fd10cb74299d42b8a7d23d0c0bcfd67bef8d" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"

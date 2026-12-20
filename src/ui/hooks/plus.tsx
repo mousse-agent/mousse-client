@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import type { PlusStatus } from '../../net/engine/contract'
+import { plusLinked } from '../../net/engine/contract'
 import { probePlus, type PlusApi } from '../../plus/plusApi'
 
 /**
@@ -11,7 +12,7 @@ import { probePlus, type PlusApi } from '../../plus/plusApi'
  * phone then signs out here too.
  */
 export async function refusedByPlus(api: PlusApi, status: PlusStatus | null): Promise<boolean> {
-  if (!status?.linked || !api.accountStatus) return false
+  if (!plusLinked(status) || !api.accountStatus) return false
   try {
     const account = await api.accountStatus()
     return account.state === 'signed_out' && account.why === 'refused'

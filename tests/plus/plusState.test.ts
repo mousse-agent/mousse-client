@@ -73,8 +73,8 @@ describe('Mousse Plus sign-in steps', () => {
 
   it('fails to start with a reason, and resumes a sign-in still pending', () => {
     expect(signInReducer({ step: 'starting' }, { type: 'startFailed', message: 'offline' })).toEqual({ step: 'failed', message: 'offline' })
-    expect(initialSignIn({ linked: false, fetchedAt: 0, link: { ...link } })).toEqual(waiting)
-    expect(initialSignIn({ linked: true, fetchedAt: 0 })).toEqual({ step: 'welcome' })
+    expect(initialSignIn({ state: 'unlinked', fetchedAt: 0, link: { ...link } })).toEqual(waiting)
+    expect(initialSignIn({ state: 'connected', fetchedAt: 0 })).toEqual({ step: 'welcome' })
     expect(initialSignIn(undefined)).toEqual({ step: 'welcome' })
   })
 

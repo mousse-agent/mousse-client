@@ -158,7 +158,7 @@ final class MousseNetHost: @unchecked Sendable {
         func plusChanged(event: PlusEvent) {
             let fields: [String: Any?] = [
                 "kind": event.kind, "state": event.state, "linkedAccount": event.linkedAccount,
-                "reachable": event.reachable, "since": event.since, "alreadyUnlinked": event.alreadyUnlinked,
+                "since": event.since, "alreadyUnlinked": event.alreadyUnlinked,
             ]
             if let json = Self.encode(fields.compactMapValues { $0 }) {
                 MousseNetHost.shared.onEvent?("plusChanged", json)
@@ -172,10 +172,10 @@ final class MousseNetHost: @unchecked Sendable {
         }
         static func status(_ status: PlusStatus) -> String? {
             let fields: [String: Any?] = [
-                "url": status.url, "linked": status.linked, "linkedAccount": status.linkedAccount,
+                "url": status.url, "state": status.state, "linkedAccount": status.linkedAccount,
                 "link": status.link.map { link($0.userCode, $0.verifyUrl, $0.expiresAt, $0.browserUrl) },
                 "linkResult": status.linkResult, "plan": status.plan, "periodEndsAt": status.periodEndsAt,
-                "fetchedAt": status.fetchedAt, "unreachableSince": status.unreachableSince,
+                "fetchedAt": status.fetchedAt, "since": status.since,
             ]
             return encode(fields.compactMapValues { $0 })
         }

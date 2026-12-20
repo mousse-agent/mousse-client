@@ -95,16 +95,15 @@ impl PlusFailure {
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PlusEvent {
     /// `link` (a sign-in ended or the phone was unlinked), `status` (account
-    /// and usage refreshed) or `reach` (Plus reachable again, or not).
+    /// and usage refreshed) or `state` (where the phone stands with Plus
+    /// changed).
     pub kind: String,
     /// `link`: `approved`, `denied`, `expired`, `gone`, `unlinked` or
-    /// `code_rejected`.
+    /// `code_rejected`. `state`: as [`PlusStatus::state`].
     pub state: Option<String>,
     /// `link` approved: the account it was approved in (its email).
     pub linked_account: Option<String>,
-    /// `reach`: whether Plus answers.
-    pub reachable: Option<bool>,
-    /// `reach` false: since when (Unix seconds).
+    /// `state` offline: since when Plus has not answered (Unix seconds).
     pub since: Option<u64>,
     /// `link` unlinked: Plus had already unlinked this phone (it answered
     /// 401 or not_found), so the sign-out was done here only.
@@ -146,7 +145,9 @@ pub struct PlusPendingLink {
 pub struct PlusStatus {
     /// The Plus URL, or None when the app has not opened Plus.
     pub url: Option<String>,
-    pub linked: bool,
+    /// `unlinked`, `linking` (a sign-in waits for the browser), `connected`,
+    /// `degraded` or `offline` (linked, and Plus has not answered since `since`).
+    pub state: String,
     pub link: Option<PlusPendingLink>,
     /// The last sign-in result: `approved`, `denied`, `expired` or `gone`.
     pub link_result: Option<String>,
@@ -158,22 +159,27 @@ pub struct PlusStatus {
     pub period_ends_at: Option<u64>,
     /// When account and usage were last fetched (Unix seconds, 0 never).
     pub fetched_at: u64,
-    /// Plus has not answered since then (Unix seconds).
-    pub unreachable_since: Option<u64>,
+    /// `offline`: Plus has not answered since then (Unix seconds).
+    pub since: Option<u64>,
 }
 
 impl PlusStatus {
+    /// Linked to Plus, whether it answers now or not.
+    pub fn linked(&self) -> bool {
+        matches!(self.state.as_str(), "connected" | "degraded" | "offline")
+    }
+
     pub(crate) fn off() -> Self {
         Self {
             url: None,
-            linked: false,
+            state: "unlinked".into(),
             link: None,
             link_result: None,
             linked_account: None,
             plan: None,
             period_ends_at: None,
             fetched_at: 0,
-            unreachable_since: None,
+            since: None,
         }
     }
 
@@ -191,38 +197,41 @@ impl PlusStatus {
             });
         Self {
             url: text(&status["url"]),
-            linked: status["linked"].as_bool().unwrap_or(false),
+            state: text(&status["state"]).unwrap_or_else(|| "unlinked".into()),
             link,
             link_result: text(&status["link_result"]),
             linked_account: text(&status["linked_account"]),
             plan: text(&status["account"]["plan"]),
             period_ends_at: status["account"]["period_ends_at"].as_u64(),
             fetched_at: status["fetched_at"].as_u64().unwrap_or(0),
-            unreachable_since: status["unreachable_since"].as_u64(),
+            since: status["since"].as_u64(),
         }
     }
 }
 
-/// A shared-client event (`plus.link`, `plus.status`, `plus.reach`) as a
+/// A shared-client event (`plus.link`, `plus.status`, `plus.state`) as a
 /// plugin event; None for one the app does not need.
 pub(crate) fn event_of(event: &Json) -> Option<PlusEvent> {
     let text = |key: &str| event[key].as_str().map(str::to_owned);
     let kind = match event["ev"].as_str()? {
         "plus.link" => "link",
         "plus.status" => "status",
-        "plus.reach" => "reach",
+        "plus.state" => "state",
         _ => return None,
     };
     Some(PlusEvent {
         kind: kind.into(),
-        state: if kind == "link" { text("state") } else { None },
+        state: if kind == "status" {
+            None
+        } else {
+            text("state")
+        },
         linked_account: if kind == "link" {
             text("linked_account")
         } else {
             None
         },
-        reachable: event["reachable"].as_bool(),
-        since: event["since"].as_u64(),
+        since: event["since"].as_u64().filter(|_| kind == "state"),
         already_unlinked: event["already_unlinked"]
             .as_bool()
             .filter(|_| kind == "link"),
@@ -438,7 +447,6 @@ impl PhonePlus {
                 kind: "status".into(),
                 state: None,
                 linked_account: None,
-                reachable: None,
                 since: None,
                 already_unlinked: None,
             });
@@ -749,7 +757,6 @@ impl PhonePlus {
                 kind: "link".into(),
                 state: Some("unlinked".into()),
                 linked_account: None,
-                reachable: None,
                 since: None,
                 already_unlinked: None,
             });
@@ -888,13 +895,17 @@ mod tests {
         assert_eq!(approved.kind, "link");
         assert_eq!(approved.state.as_deref(), Some("approved"));
         assert_eq!(approved.linked_account.as_deref(), Some("a@b.c"));
-        let reach = event_of(&serde_json::json!({
-            "ev": "plus.reach", "reachable": false, "since": 7
+        let offline = event_of(&serde_json::json!({
+            "ev": "plus.state", "state": "offline", "since": 7, "url": "https://api.mousse.work"
         }))
         .unwrap();
         assert_eq!(
-            (reach.kind.as_str(), reach.reachable, reach.since),
-            ("reach", Some(false), Some(7))
+            (
+                offline.kind.as_str(),
+                offline.state.as_deref(),
+                offline.since
+            ),
+            ("state", Some("offline"), Some(7))
         );
         assert!(event_of(&serde_json::json!({"ev": "account"})).is_none());
     }
@@ -903,16 +914,16 @@ mod tests {
     fn a_status_reads_the_shared_client_cache() {
         let status = PlusStatus::of(&serde_json::json!({
             "url": "https://api.mousse.work",
-            "linked": true,
+            "state": "offline",
+            "since": 7,
             "link": null,
             "link_result": "approved",
             "linked_account": "a@b.c",
             "account": {"plan": "active", "period_ends_at": 99},
             "usage": null,
             "fetched_at": 5,
-            "unreachable_since": null,
         }));
-        assert!(status.linked);
+        assert_eq!((status.state.as_str(), status.since), ("offline", Some(7)));
         assert_eq!(status.linked_account.as_deref(), Some("a@b.c"));
         assert_eq!(status.plan.as_deref(), Some("active"));
         assert_eq!(status.period_ends_at, Some(99));

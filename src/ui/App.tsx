@@ -32,6 +32,7 @@ import './theme/fonts.css'
 import './theme/tokens.css'
 import './theme/app.css'
 import './theme/timeline.css'
+import { plusLinked } from '../net/engine/contract'
 
 /**
  * Which screen a route shows, for the slide between screens. A thread's or bot's page (its panels, its tabs) is part of
@@ -145,7 +146,7 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const [pairing, setPairing] = useState(false)
   useVisualViewport()
 
-  const linked = plus.status?.linked === true
+  const linked = plusLinked(plus.status)
   // Signed out in Settings: back to the first screen, unless a paired computer keeps the app open.
   const wasLinked = useRef(linked)
   useEffect(() => {

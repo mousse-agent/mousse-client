@@ -80,7 +80,7 @@ function plugin(options: { connectFails?: string; paired?: boolean; slowConnect?
       order.push('forget')
       if (!options.paired) throw Object.assign(new Error('not found'), { code: 'NotFound' })
     }),
-    plusStatus: vi.fn(async () => ({ url: plusState.url, linked: true })),
+    plusStatus: vi.fn(async () => ({ url: plusState.url, state: 'connected' })),
     accountConnect: vi.fn(async ({ identity, name }: { identity: string; name: string }) => {
       order.push(`connect ${identity}`)
       await options.slowConnect
