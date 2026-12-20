@@ -140,6 +140,17 @@ describe('LoopbackPipeClient', () => {
     if (ready?.op === PIPE_OP.CONTROL) {
       expect(JSON.parse(ready.command)).toEqual({ op: 'ready', identity: peer.identity, generation: '2' })
     }
+    pipe.rejectCandidate(peer.identity, '2', 'peer_key_mismatch (proof_required)')
+    const rejected = socket.sent.at(-1)
+    expect(rejected?.op).toBe(PIPE_OP.CONTROL)
+    if (rejected?.op === PIPE_OP.CONTROL) {
+      expect(JSON.parse(rejected.command)).toEqual({
+        op: 'reject',
+        identity: peer.identity,
+        generation: '2',
+        reason: 'peer_key_mismatch (proof_required)',
+      })
+    }
     snapshot(3, peer)
     expect(old.isOpen()).toBe(true)
     expect(pipe.connectionAt(peer.identity, '1')).toBe(old)

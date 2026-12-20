@@ -715,6 +715,12 @@ enum Control {
         identity: String,
         generation: String,
     },
+    Reject {
+        identity: String,
+        generation: String,
+        #[serde(default)]
+        reason: String,
+    },
     Retry {
         identity: String,
     },
@@ -865,6 +871,14 @@ async fn handle(
                     generation,
                 }) => {
                     engine.app_ready(&identity, &generation);
+                    true
+                }
+                Ok(Control::Reject {
+                    identity,
+                    generation,
+                    reason,
+                }) => {
+                    engine.reject_candidate(&identity, &generation, &reason);
                     true
                 }
                 Ok(Control::Descriptors { request }) => {
@@ -1317,5 +1331,27 @@ mod tests {
         // The right request is upgraded (and closed at once: no engine runs).
         assert_eq!(probe(port, Some(&host), origin, &good).await, 101);
         assert!(server.url().ends_with("/bytes"));
+    }
+
+    #[test]
+    fn control_reject_decodes_with_or_without_reason() {
+        let with_reason: Control = serde_json::from_str(
+            r#"{"op":"reject","identity":"ab","generation":"2","reason":"peer_key_mismatch (proof_required)"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            with_reason,
+            Control::Reject { identity, generation, reason }
+                if identity == "ab"
+                    && generation == "2"
+                    && reason == "peer_key_mismatch (proof_required)"
+        ));
+        let without_reason: Control =
+            serde_json::from_str(r#"{"op":"reject","identity":"ab","generation":"3"}"#).unwrap();
+        assert!(matches!(
+            without_reason,
+            Control::Reject { identity, generation, reason }
+                if identity == "ab" && generation == "3" && reason.is_empty()
+        ));
     }
 }

@@ -419,6 +419,12 @@ export class LoopbackPipeClient {
     }
   }
 
+  rejectCandidate(identity: string, generation: string, reason: string): void {
+    if (this.snapshot && this.isOpen()) {
+      this.send({ op: PIPE_OP.CONTROL, command: JSON.stringify({ op: 'reject', identity, generation, reason }) })
+    }
+  }
+
   onClose(listener: (reason: string) => void): () => void {
     this.closeListeners.add(listener)
     return () => this.closeListeners.delete(listener)
