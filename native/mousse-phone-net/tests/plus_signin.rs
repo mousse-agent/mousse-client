@@ -128,6 +128,7 @@ fn link_computer(standin: &PlusStandIn) -> String {
             Settings::default(),
             no_log(),
             tx,
+            mousse_plus_client::system_resolver(),
         )
         .unwrap()
         .unwrap();

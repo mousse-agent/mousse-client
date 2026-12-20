@@ -354,13 +354,8 @@ pub(crate) struct PhonePlus {
     /// from finding its URL to handing the code in, so an `open` from the
     /// app can't switch URLs in between.
     selecting: Mutex<()>,
-}
-
-// All entry points, including saved accounts, validate the origin before make().
-fn hosted_front(origin: &str) -> Option<&'static str> {
-    (origin.eq_ignore_ascii_case("https://api.mousse.work")
-        || origin.eq_ignore_ascii_case("https://api.mousse.work:443"))
-    .then_some(mousse_plus_client::DEFAULT_PLUS_FRONT_URL)
+    /// Looks the Plus host up: every address it has is raced.
+    resolver: Arc<dyn mousse_plus_client::Resolver>,
 }
 
 fn log() -> mousse_plus_client::Log {
@@ -381,6 +376,7 @@ impl PhonePlus {
             opened: Mutex::new(None),
             foreground: AtomicBool::new(true),
             selecting: Mutex::new(()),
+            resolver: mousse_plus_client::system_resolver(),
         }
     }
 
@@ -517,15 +513,15 @@ impl PhonePlus {
             let _ = write_atomic_checked(&dir.join(FOLDER_URL_FILE), url.as_bytes());
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<Json>();
-        let plus = Plus::open_with_front(
+        let plus = Plus::open(
             Some(url),
-            hosted_front(url),
             &dir,
             Arc::new(SystemClock::new()),
             Box::new(FilePlusKeys::new(&dir)),
             Settings::default(),
             log(),
             tx,
+            self.resolver.clone(),
         )
         .map_err(|e| PlusFailure::new("bad_url", e))?
         .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))?;
@@ -838,23 +834,40 @@ impl PhonePlus {
 mod tests {
     use super::*;
 
+    /// Plus on two addresses, the first one dead: the phone's requests go
+    /// to the other at once, with no wait on the dead one.
     #[test]
-    fn only_the_hosted_plus_origin_uses_the_worker() {
-        for url in ["https://api.mousse.work/", "https://API.MOUSSE.WORK:443"] {
-            let origin = mousse_plus_client::check_plus_url(url).unwrap();
-            assert_eq!(
-                hosted_front(&origin),
-                Some(mousse_plus_client::DEFAULT_PLUS_FRONT_URL)
-            );
+    fn plus_answers_from_its_other_address_when_one_is_dead() {
+        use mousse_plus_client::{standin::PlusStandIn, ResolveFuture, Resolver};
+        use std::net::SocketAddr;
+
+        struct Names(Vec<SocketAddr>);
+        impl Resolver for Names {
+            fn resolve<'a>(&'a self, _name: &'a str, _port: u16) -> ResolveFuture<'a> {
+                Box::pin(async move { Ok(self.0.clone()) })
+            }
         }
-        for url in [
-            "https://api.mousse.work:8443",
-            "https://api.mousse.work.example",
-            "https://private.example",
-            "http://api.mousse.work",
-        ] {
-            assert_eq!(hosted_front(url), None);
-        }
+
+        let standin = PlusStandIn::start();
+        let port: u16 = standin.url().rsplit_once(':').unwrap().1.parse().unwrap();
+        // An address nothing listens on any more: connecting is refused.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let live = SocketAddr::from(([127, 0, 0, 1], port));
+        let sandbox = crate::identity::tests::Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let identity = sandbox.open(key.public_key(), key);
+        let mut phone = PhonePlus::new(identity, &sandbox.0);
+        phone.resolver = Arc::new(Names(vec![dead, live]));
+        phone.open(&format!("http://localhost:{port}")).unwrap();
+        let started = std::time::Instant::now();
+        let link = phone.link_start(None).unwrap();
+        assert!(!link.user_code.is_empty());
+        let took = started.elapsed();
+        assert!(took < mousse_net_io::pool::STAGGER, "{took:?}");
+        drop(phone);
     }
 
     #[test]
