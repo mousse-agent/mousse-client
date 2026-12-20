@@ -122,6 +122,7 @@ impl Drop for Credentials {
 pub(crate) struct RelayState {
     root: PathBuf,
     files: Mutex<()>,
+    winners: Mutex<std::collections::BTreeMap<String, (RelayRoute, bool)>>,
 }
 
 impl RelayState {
@@ -129,6 +130,44 @@ impl RelayState {
         Self {
             root: root.join("caller-relay"),
             files: Mutex::new(()),
+            winners: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn connected(&self, pin: &PublicKey, dial: &RelayDial) {
+        self.winners.lock().unwrap().insert(
+            hex(pin.as_bytes()),
+            (
+                dial.route.clone(),
+                matches!(&dial.auth, RelayAuth::Account(_)),
+            ),
+        );
+    }
+
+    pub(crate) fn won(&self, pin: &PublicKey, dial: &RelayDial) -> bool {
+        self.winners
+            .lock()
+            .unwrap()
+            .get(&hex(pin.as_bytes()))
+            .is_some_and(|(route, account)| {
+                route == &dial.route && *account == matches!(&dial.auth, RelayAuth::Account(_))
+            })
+    }
+
+    pub(crate) fn account_first(&self, pin: &PublicKey) -> bool {
+        self.winners
+            .lock()
+            .unwrap()
+            .get(&hex(pin.as_bytes()))
+            .is_some_and(|(_, account)| *account)
+    }
+
+    // Only reorder current candidates. A cached route cannot restore an expired or blocked slot.
+    fn prefer_winner(&self, pin: &PublicKey, routes: &mut [RelayRoute]) {
+        if let Some((winner, _)) = self.winners.lock().unwrap().get(&hex(pin.as_bytes())) {
+            if let Some(index) = routes.iter().position(|route| route == winner) {
+                routes[..=index].rotate_right(1);
+            }
         }
     }
 
@@ -139,6 +178,7 @@ impl RelayState {
     /// Delete the relay credentials and manifest kept for one computer.
     pub(crate) fn forget(&self, pin: &PublicKey) -> std::io::Result<()> {
         let _files = self.files.lock().unwrap();
+        self.winners.lock().unwrap().remove(&hex(pin.as_bytes()));
         match fs::remove_dir_all(self.root.join(hex(pin.as_bytes()))) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -279,6 +319,8 @@ impl RelayState {
                 )
             }
         };
+        let mut routes = routes;
+        self.prefer_winner(pin, &mut routes);
         Ok(routes
             .into_iter()
             .filter(|route| !crate::session_routes::blocked(&route.to_hint(), blocked))
@@ -372,6 +414,7 @@ impl RelayDial {
         observe: bool,
         attempt: usize,
         class: Class,
+        fast_fallback: bool,
     ) -> Result<(Connection, Option<ObserveToken>), NetError> {
         let usable = || {
             if let RelayAuth::Account(access) = &self.auth {
@@ -386,7 +429,7 @@ impl RelayDial {
             RelayAuth::Paired(key, tag) => (key, *tag),
             RelayAuth::Account(access) => (access.caller_key(), None),
         };
-        let mut pipe = dial_relay(
+        let opening = dial_relay(
             caller.addr_policy(),
             &self.route,
             Some(key),
@@ -394,8 +437,9 @@ impl RelayDial {
             observe,
             attempt,
             class,
-        )
-        .await?;
+        );
+        // Bound only relay setup. Never interrupt a peer handshake to try another front.
+        let mut pipe = relay_setup(opening, fast_fallback).await?;
         let token = pipe.take_observe_token();
         let conn = tokio::time::timeout(Duration::from_secs(13), caller.dial(pipe, pin))
             .await
@@ -405,6 +449,23 @@ impl RelayDial {
             return Err(e);
         }
         Ok((conn, token))
+    }
+}
+
+pub(crate) fn fast_setup(attempt: usize, index: usize, count: usize) -> bool {
+    attempt == 0 && index + 1 < count
+}
+
+async fn relay_setup<T>(
+    opening: impl std::future::Future<Output = Result<T, NetError>>,
+    fast: bool,
+) -> Result<T, NetError> {
+    if fast {
+        tokio::time::timeout(Duration::from_secs(2), opening)
+            .await
+            .map_err(|_| NetError::Relay(RelayError::Timeout))?
+    } else {
+        opening.await
     }
 }
 
@@ -731,6 +792,18 @@ mod tests {
         let mut worker = managed.clone();
         worker.endpoint = RelayEndpoint::parse("wss://worker.example:443/relay-a").unwrap();
         let mixed = vec![managed.clone(), worker.clone()];
+        reopened
+            .winners
+            .lock()
+            .unwrap()
+            .insert(hex(pin.as_bytes()), (worker.clone(), true));
+        assert!(reopened.account_first(&pin));
+        let mut ordered = mixed.clone();
+        reopened.prefer_winner(&pin, &mut ordered);
+        assert_eq!(ordered, [worker, managed.clone()]);
+        let mut current = vec![managed.clone()];
+        reopened.prefer_winner(&pin, &mut current);
+        assert_eq!(current, [managed.clone()]);
         assert_eq!(
             reopened.account_routes(&pin, 0, mixed.clone()),
             [managed.clone()]
@@ -918,6 +991,38 @@ mod call_then_join_tests {
 
 #[cfg(test)]
 mod in_turn_tests {
+    #[tokio::test(start_paused = true)]
+    async fn slow_call_gets_a_full_turn_after_the_other_peer_tls_stalls() {
+        for attempt in 0..3 {
+            let tries = (0..2).map(|index| async move {
+                super::relay_setup(
+                    async {
+                        if index == 0 {
+                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        }
+                        Ok(())
+                    },
+                    super::fast_setup(attempt, index, 2),
+                )
+                .await?;
+                if index == 1 {
+                    std::future::pending::<()>().await;
+                }
+                Ok::<_, super::NetError>(index)
+            });
+            let result = timeout(
+                std::time::Duration::from_secs(10),
+                in_turn(tries.collect(), attempt, super::peer_refused),
+            )
+            .await;
+            if attempt < 2 {
+                assert!(result.is_err());
+            } else {
+                assert!(matches!(result, Ok(Some(Ok(0)))));
+            }
+        }
+    }
+
     use super::*;
     use std::{
         future::Future,

@@ -356,6 +356,13 @@ pub(crate) struct PhonePlus {
     selecting: Mutex<()>,
 }
 
+// All entry points, including saved accounts, validate the origin before make().
+fn hosted_front(origin: &str) -> Option<&'static str> {
+    (origin.eq_ignore_ascii_case("https://api.mousse.work")
+        || origin.eq_ignore_ascii_case("https://api.mousse.work:443"))
+    .then_some(mousse_plus_client::DEFAULT_PLUS_FRONT_URL)
+}
+
 fn log() -> mousse_plus_client::Log {
     Arc::new(|line: &str| {
         #[cfg(debug_assertions)]
@@ -510,8 +517,9 @@ impl PhonePlus {
             let _ = write_atomic_checked(&dir.join(FOLDER_URL_FILE), url.as_bytes());
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<Json>();
-        let plus = Plus::open(
+        let plus = Plus::open_with_front(
             Some(url),
+            hosted_front(url),
             &dir,
             Arc::new(SystemClock::new()),
             Box::new(FilePlusKeys::new(&dir)),
@@ -829,6 +837,25 @@ impl PhonePlus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_hosted_plus_origin_uses_the_worker() {
+        for url in ["https://api.mousse.work/", "https://API.MOUSSE.WORK:443"] {
+            let origin = mousse_plus_client::check_plus_url(url).unwrap();
+            assert_eq!(
+                hosted_front(&origin),
+                Some(mousse_plus_client::DEFAULT_PLUS_FRONT_URL)
+            );
+        }
+        for url in [
+            "https://api.mousse.work:8443",
+            "https://api.mousse.work.example",
+            "https://private.example",
+            "http://api.mousse.work",
+        ] {
+            assert_eq!(hosted_front(url), None);
+        }
+    }
 
     #[test]
     fn local_failures_report_their_reason_code() {

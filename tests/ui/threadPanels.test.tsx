@@ -295,9 +295,10 @@ describe('a thread’s page', () => {
     fireEvent.click(link)
     await waitFor(() => expect(window.open).toHaveBeenCalledTimes(1))
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
-    // The connection drops and comes back: the panel shows again and its read fails again, with no second handover.
+    // Wait for a fresh panel read after automatic reconnect so the old alert cannot satisfy the test.
+    vi.mocked(FakeThreadPanels.prototype.viewPullRequest).mockClear()
     act(() => ((connection as FakeMousseConnection).sessions.get('node-studio')! as unknown as { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(FakeThreadPanels.prototype.viewPullRequest).toHaveBeenCalled(), { timeout: 3000 })
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
     expect(heading()).toBe('Pull request')
     await new Promise((resolve) => setTimeout(resolve, 20))

@@ -316,10 +316,10 @@ export class EngineClient {
     try {
       prepared = proof ? await this.bounded(proof.prepare(peer), left()) : undefined
     } catch (error) {
-      // Nothing to prove with (an engine without enrollments, a store that can't be read): a plain hello. A hello
-      // that ran out of time or lost its link ends here.
-      if (error instanceof NetError && (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'revoked')) throw error
-      prepared = undefined
+      // Only an explicit undefined opts into a legacy hello. A failed local read must never look like a
+      // downgrade by a pinned peer, or allow a candidate to become ready without checking its proof.
+      if (error instanceof NetError) throw error
+      throw new NetError('route_unreachable', 'This phone could not prepare its computer proof.')
     }
     const proving = prepared ? { ...prepared, challenge: newChallenge() } : undefined
     let channel: Channel | undefined

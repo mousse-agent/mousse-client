@@ -24,7 +24,7 @@ import { RoutedSessionLink } from '../net/engine/routedSession'
 import { ACCESS_CHANGES_FEATURE, EngineClient } from '../net/engine/client'
 import { LoopbackPipeClient } from '../net/engine/pipe'
 import { publishPeerStates } from '../net/engine/peerState'
-import { appComputerIdentity, phoneProofPort } from './computerProofPort'
+import { appComputerIdentity, phoneProofPort, withoutPairing } from './computerProofPort'
 import { HeldThreads } from '../net/engine/heldThreads'
 import { plusErrorCode, pluginPlusApi, type PlusApi } from '../plus/plusApi'
 import {
@@ -291,9 +291,7 @@ export class EngineMousseConnection implements MousseConnection {
 
   private proofFor(identity: string) {
     const port = phoneProofPort({ plugin: this.plugin, ...appComputerIdentity(this.plugin) })
-    return this.isAccountComputer(identity)
-      ? { ...port, prepare: async (peer: string) => port.prepare(peer).catch(() => undefined) }
-      : port
+    return this.isAccountComputer(identity) ? withoutPairing(port) : port
   }
 
   private async proveCandidate(pipe: LoopbackPipeClient, identity: string, generation: string, keep: boolean): Promise<void> {

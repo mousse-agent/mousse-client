@@ -1,3 +1,4 @@
+import { followNetwork } from './followNetwork'
 // Wires the native MousseNet control-plane plugin, the loopback binary WebSocket pipe,
 // TS EngineClient, RoutedSessionLink, and EngineMousseConnection into one ready-to-use connection.
 import type { HeldThreads } from '../net/engine/heldThreads'
@@ -20,7 +21,7 @@ import {
   type MousseNetPluginInterface,
   type PipeSocketFactory,
 } from '../net/engine'
-import { appComputerIdentity, appComputerPins, phoneProofPort } from './computerProofPort'
+import { appComputerIdentity, appComputerPins, phoneProofPort, withoutPairing } from './computerProofPort'
 import { EngineMousseConnection } from './engineConnection'
 import { unreachable, type MousseConnection } from './types'
 
@@ -119,22 +120,7 @@ export function waitForPeerConnection(
   })
 }
 
-/**
- * The proof port for a computer reached through the Plus account: the computer proof rides a pairing's enrollment, so
- * with no pairing (`proofContext` refuses it) the hello is plain. The same computer paired too still proves.
- */
-export function withoutPairing(proof: HelloProofPort): HelloProofPort {
-  return {
-    ...proof,
-    prepare: async (peer) => {
-      try {
-        return await proof.prepare(peer)
-      } catch {
-        return undefined
-      }
-    },
-  }
-}
+export { withoutPairing } from './computerProofPort'
 
 /**
  * Starts the native mousse-net engine and connects the loopback binary WebSocket.
@@ -205,20 +191,10 @@ export async function createNativeEngineConnection(
     void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
     // Android reports a status change on every capability update (often every few seconds); each
     // onNetworkChange drops and redials every session, so pass on only a real change of network.
-    let lastNetwork: string | undefined
-    void Network.getStatus().then((status) => { lastNetwork ??= networkKey(status) }, () => undefined)
-    void Network.addListener('networkStatusChange', (status) => {
-      const key = networkKey(status)
-      if (key === lastNetwork) return
-      lastNetwork = key
-      void plugin.onNetworkChange().catch(() => undefined)
-    })
+    const network = followNetwork(() => { void plugin.onNetworkChange().catch(() => undefined) })
+    void Network.getStatus().then(network.seed, () => undefined)
+    void Network.addListener('networkStatusChange', network.changed)
   }
 
   return connection
-}
-
-/** What identifies a network for redial purposes: connected or not, and its kind. */
-export function networkKey(status: { connected: boolean; connectionType: string }): string {
-  return `${status.connected}:${status.connectionType}`
 }
