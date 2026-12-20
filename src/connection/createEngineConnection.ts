@@ -1,3 +1,4 @@
+import { followNetwork } from './followNetwork'
 // Wires the native MousseNet control-plane plugin, the loopback binary WebSocket pipe,
 // TS EngineClient, RoutedSessionLink, and EngineMousseConnection into one ready-to-use connection.
 import type { HeldThreads } from '../net/engine/heldThreads'
@@ -205,20 +206,10 @@ export async function createNativeEngineConnection(
     void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))
     // Android reports a status change on every capability update (often every few seconds); each
     // onNetworkChange drops and redials every session, so pass on only a real change of network.
-    let lastNetwork: string | undefined
-    void Network.getStatus().then((status) => { lastNetwork ??= networkKey(status) }, () => undefined)
-    void Network.addListener('networkStatusChange', (status) => {
-      const key = networkKey(status)
-      if (key === lastNetwork) return
-      lastNetwork = key
-      void plugin.onNetworkChange().catch(() => undefined)
-    })
+    const network = followNetwork(() => { void plugin.onNetworkChange().catch(() => undefined) })
+    void Network.getStatus().then(network.seed, () => undefined)
+    void Network.addListener('networkStatusChange', network.changed)
   }
 
   return connection
-}
-
-/** What identifies a network for redial purposes: connected or not, and its kind. */
-export function networkKey(status: { connected: boolean; connectionType: string }): string {
-  return `${status.connected}:${status.connectionType}`
 }
