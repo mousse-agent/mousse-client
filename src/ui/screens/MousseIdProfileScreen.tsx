@@ -1,5 +1,5 @@
 // The Mousse ID profile: a username and a picture, which the phone shows wherever the account appears (the email shows
-// only in Settings › Account). Right after a sign-in with no username yet it is "Choose your Mousse ID", with a
+// only in Settings › Account, and over Your computers while there is no Mousse ID to show). Right after a sign-in with no username yet it is "Choose your Mousse ID", with a
 // suggestion from the email; from Settings it edits the current one. The username is checked as it is typed: by the
 // rule here, then with Plus. The picture is one of the defaults or one uploaded from the photo picker.
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
@@ -67,6 +67,8 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
   const address = url ?? plus.status?.url
   // Only the newest photo picked counts, however long making the earlier ones small takes.
   const picking = useRef(0)
+  // A picked photo is being made small: it shows as busy, and nothing saves until it is ready (or refused).
+  const [preparing, setPreparing] = useState(false)
   const fieldId = useId()
   const statusId = useId()
   const fileInput = useRef<HTMLInputElement>(null)
@@ -126,7 +128,7 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
   const suggested = answer && !answer.available && answer.suggestion && !usernameProblem(answer.suggestion) ? answer.suggestion : undefined
   const nameChanged = name !== current
   const changed = nameChanged || picture.kind !== 'current'
-  const canSave = !saving && !problem && !refused && (mode === 'choose' ? !!name : changed)
+  const canSave = !saving && !preparing && !problem && !refused && (mode === 'choose' ? !!name : changed)
 
   // A photo from the picker, made small here before anything goes up (`prepareAvatar`); only one the phone can't
   // decode is refused.
@@ -134,14 +136,19 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
     if (!file) return
     const mine = ++picking.current
     setError(undefined)
+    setPreparing(true)
     let small: Blob
     try {
       small = await prepareAvatar(file)
     } catch (cause) {
-      if (mounted.current && mine === picking.current) setError(profileErrorText(cause, 'picture'))
+      if (mounted.current && mine === picking.current) {
+        setPreparing(false)
+        setError(profileErrorText(cause, 'picture'))
+      }
       return
     }
     if (!mounted.current || mine !== picking.current) return
+    setPreparing(false)
     setPicture({ kind: 'upload', file: small, url: URL.createObjectURL(small) })
   }
 
@@ -217,8 +224,9 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
       />
       <div className="m-plus__body">
         <form className="m-plus__panel m-profile" onSubmit={(event) => void save(event)} noValidate>
-          <div className="m-profile__preview">
+          <div className="m-profile__preview" aria-busy={preparing || undefined}>
             <ProfileAvatar profile={shown} size={88} plusUrl={address} {...(picture.kind === 'upload' ? { preview: picture.url } : {})} />
+            {preparing && <span className="m-profile__preparing"><Spinner size={28} label="Preparing the photo" /></span>}
           </div>
           <div className="m-plus__text">
             <h2>{choosing ? 'Choose your Mousse ID' : 'Your Mousse ID'}</h2>

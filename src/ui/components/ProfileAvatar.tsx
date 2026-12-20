@@ -40,10 +40,13 @@ export function AccountBadge({ profile }: { profile?: PlusProfile | null }) {
 }
 
 /**
- * The account over Your computers: its picture and Mousse ID once it has one; until then (no profile, as from a Plus
- * with no profiles yet, or no Mousse ID chosen) the email, scrambled and blurred until its eye is tapped.
+ * The account over Your computers: its picture and Mousse ID once it has one; without one (no profile, as from a Plus
+ * with no profiles yet, or no Mousse ID chosen) the email, scrambled and blurred until its eye is tapped. While the
+ * first profile read is still on its way (`settled` false) it shows neither, so the email doesn't flash before the
+ * Mousse ID.
  */
-export function AccountLine({ profile, email }: { profile?: PlusProfile | null; email?: string }) {
+export function AccountLine({ profile, email, settled = true }: { profile?: PlusProfile | null; email?: string; settled?: boolean }) {
   if (profile?.username) return <AccountBadge profile={profile} />
+  if (profile === undefined && !settled) return null
   return email ? <HiddenEmail email={email} /> : null
 }

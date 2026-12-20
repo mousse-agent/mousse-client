@@ -359,7 +359,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         <h2 id="home-computers-title" className="m-home-computers__title">Your computers</h2>
         <AccountComputerList
           accounts={connection.accounts}
-          account={<AccountLine profile={plus.profile} email={plus.status.linkedAccount} />}
+          account={<AccountLine profile={plus.profile} email={plus.status.linkedAccount} settled={plus.profileSettled} />}
           onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
           onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
         />

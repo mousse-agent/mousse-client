@@ -217,8 +217,8 @@ export interface PlusStatus {
 }
 
 /**
- * The Mousse ID profile: what the phone shows wherever the account appears (never the email, which only Settings ›
- * Account shows). mousse-plus-client `profile()`.
+ * The Mousse ID profile: what the phone shows wherever the account appears instead of the email (which shows only in
+ * Settings › Account, and over Your computers while there is no profile). mousse-plus-client `profile()`.
  */
 export interface PlusProfile {
   /** Null until one is chosen. */
