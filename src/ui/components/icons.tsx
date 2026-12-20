@@ -22,6 +22,7 @@ import PlayIcon from '@hugeicons/core-free-icons/PlayIcon'
 import Shield01Icon from '@hugeicons/core-free-icons/Shield01Icon'
 import Brain01Icon from '@hugeicons/core-free-icons/Brain01Icon'
 import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
+import NotificationOff02Icon from '@hugeicons/core-free-icons/NotificationOff02Icon'
 import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardIcon'
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon'
 import WorkflowCircle03Icon from '@hugeicons/core-free-icons/WorkflowCircle03Icon'
@@ -257,6 +258,7 @@ export const Play = /* @__PURE__ */ createIcon('Play', PlayIcon)
 export const Shield = /* @__PURE__ */ createIcon('Shield', Shield01Icon)
 export const Brain = /* @__PURE__ */ createIcon('Brain', Brain01Icon)
 export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
+export const BellOff = /* @__PURE__ */ createIcon('BellOff', NotificationOff02Icon)
 export const Reply = /* @__PURE__ */ createIcon('Reply', ArrowTurnBackwardIcon)
 export const Shuffle = /* @__PURE__ */ createIcon('Shuffle', ShuffleIcon)
 export const Activity = /* @__PURE__ */ createIcon('Activity', Activity01Icon)

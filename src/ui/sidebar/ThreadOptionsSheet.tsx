@@ -2,11 +2,21 @@
 // as a bottom sheet, opened by pressing and holding a thread in the Threads or Projects tab. Each action goes to the
 // computer that runs the thread; Delete stays on that computer, as it does for another computer on the desktop.
 import { useEffect, useState, type ReactNode } from 'react'
-import type { ListThread } from '../../connection/types'
+import type { ListThread, ThreadHide } from '../../connection/types'
+import { isThreadUserHidden } from '../../connection/lists'
 import { THREAD_NAME_MAX, type ThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
-import { Archive, ArchiveRestore, Check, ChevronLeft, ChevronRight, Clock, Pencil, Pin, PinOff, RefreshCw, Trash2 } from '../components/icons'
+import { Archive, ArchiveRestore, Bell, BellOff, Check, ChevronLeft, ChevronRight, Clock, Eye, EyeOff, InfinityIcon, Pencil, Pin, PinOff, RefreshCw, Reply, Trash2 } from '../components/icons'
 import { Button, Field, Notice, Spinner } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import { hiddenLabel } from './model'
+
+/** Preset durations for hiding a thread from the sidebar. */
+export const HIDE_DURATION_PRESETS: readonly { id: string; label: string; ms: number }[] = [
+  { id: '1h', label: 'For 1 hour', ms: 60 * 60 * 1000 },
+  { id: '4h', label: 'For 4 hours', ms: 4 * 60 * 60 * 1000 },
+  { id: '1d', label: 'For 1 day', ms: 24 * 60 * 60 * 1000 },
+  { id: '1w', label: 'For 1 week', ms: 7 * 24 * 60 * 60 * 1000 },
+]
 
 /** The desktop's Delete after choices (mousse/src/shared/threadExpiry.ts EXPIRY_PRESETS). */
 export const EXPIRY_PRESETS: readonly { id: string; label: string; ms: number }[] = [
@@ -58,7 +68,7 @@ export interface ThreadOptionsSheetProps {
   onArchive?(): void
 }
 
-type View = 'menu' | 'rename' | 'expiry'
+type View = 'menu' | 'rename' | 'expiry' | 'hide'
 
 function OptionRow({ icon, title, detail, onClick, disabled, busy, danger, submenu }: {
   icon: ReactNode
@@ -145,6 +155,23 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
   }
 
   const togglePin = () => quick({ pinned: !thread.pinned }, (a) => a.pin(thread.id, !thread.pinned))
+  const toggleMute = () => quick({ muted: !thread.muted }, (a) => a.setMute(thread.id, !thread.muted))
+  const isHidden = isThreadUserHidden(thread) || !!thread.hidden
+  const applyHide = (hide: ThreadHide | null) => {
+    if (!hide) {
+      quick({ hide: undefined, hidden: undefined }, (a) => a.setHide(thread.id, null))
+      return
+    }
+    const toast =
+      hide.mode === 'until_reply' ? `Hid “${thread.title}” until reply.`
+      : hide.mode === 'forever' ? `Hid “${thread.title}”.`
+      : `Hid “${thread.title}” ${(hiddenLabel({ hide }, 'long') ?? '').replace(/^Hidden /, '').toLowerCase()}.`
+    quick(
+      { hide },
+      (a) => a.setHide(thread.id, hide),
+      { message: toast, undo: () => void actions?.setHide(thread.id, null).catch((failure: unknown) => onResult({ error: message(failure) })) },
+    )
+  }
   const toggleArchive = () => {
     if (onArchive) {
       onClose()
@@ -208,13 +235,46 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
         {error && <Notice>{error}</Notice>}
       </div>
     )
+  } else if (view === 'hide') {
+    const detail = hiddenLabel(thread, 'long')
+    body = (
+      <div className="m-options" role="menu" aria-label="Hide">
+        <OptionRow icon={<ChevronLeft size={16} />} title="Hide" detail="Back to the thread's options" disabled={!!busy} onClick={() => { setView('menu'); setError(undefined) }} />
+        {detail && <p className="m-sheet__lead">{detail}.</p>}
+        {HIDE_DURATION_PRESETS.map((preset) => (
+          <OptionRow key={preset.id} icon={<Clock size={16} />} title={preset.label} disabled={off || !!busy} onClick={() => applyHide({ mode: 'until', until: new Date(Date.now() + preset.ms).toISOString() })} />
+        ))}
+        <div className="m-options__separator" role="separator" />
+        <OptionRow icon={<Reply size={16} />} title="Until reply" disabled={off || !!busy} onClick={() => applyHide({ mode: 'until_reply' })} />
+        <OptionRow icon={<InfinityIcon size={16} />} title="Forever" disabled={off || !!busy} onClick={() => applyHide({ mode: 'forever' })} />
+        {isHidden && <OptionRow icon={<Eye size={16} />} title="Unhide" disabled={off || !!busy} onClick={() => applyHide(null)} />}
+        {error && <Notice>{error}</Notice>}
+      </div>
+    )
   } else {
+    const hideDetail = isHidden ? hiddenLabel(thread, 'long') : undefined
     body = (
       <div className="m-options" role="menu" aria-label={`Thread ${thread.title}`}>
         {showComputer && <p className="m-options__heading">On {computerName}</p>}
         {unavailable && <Notice tone="info">{unavailable}</Notice>}
         {!thread.settled && (
           <OptionRow icon={thread.pinned ? <PinOff size={16} /> : <Pin size={16} />} title={thread.pinned ? 'Unpin' : 'Pin'} disabled={off || !!busy} onClick={togglePin} />
+        )}
+        {!thread.settled && support?.mute && (
+          <OptionRow icon={thread.muted ? <Bell size={16} /> : <BellOff size={16} />} title={thread.muted ? 'Unmute' : 'Mute'} disabled={off || !!busy} onClick={toggleMute} />
+        )}
+        {!thread.settled && support?.hide && isHidden && (
+          <OptionRow icon={<Eye size={16} />} title="Unhide" disabled={off || !!busy} onClick={() => applyHide(null)} />
+        )}
+        {!thread.settled && support?.hide && (
+          <OptionRow
+            icon={<EyeOff size={16} />}
+            title="Hide"
+            {...(hideDetail ? { detail: hideDetail } : {})}
+            submenu
+            disabled={off || !!busy}
+            onClick={() => { setError(undefined); setView('hide') }}
+          />
         )}
         <OptionRow icon={thread.settled ? <ArchiveRestore size={16} /> : <Archive size={16} />} title={thread.settled ? 'Unarchive' : 'Archive'} disabled={off || !!busy} onClick={toggleArchive} />
         {support?.regenerateTitle && (
