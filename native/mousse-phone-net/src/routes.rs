@@ -10,8 +10,8 @@ use mousse_net_core::{
         proof::{invitation_tag, RelayClientKey},
     },
     relay_endpoint::{
-        decode_keys_answer, derive_key, encode_keys_request, EndpointHost, RelayRoute,
-        CALLER_KEY_INFO,
+        decode_keys_answer, derive_key, encode_keys_request, EndpointHost, RelayEndpoint,
+        RelayRoute, CALLER_KEY_INFO,
     },
     ErrorCode,
 };
@@ -226,9 +226,14 @@ impl RelayState {
     }
 
     /// Match account routes against the desktop's cached signed manifest.
-    /// Until the first manifest arrives, the verified account slot supplies the routes.
-    fn account_routes(&self, pin: &PublicKey, mut routes: Vec<RelayRoute>) -> Vec<RelayRoute> {
-        if let Some(manifest) = self.manifest(pin) {
+    /// A newer slot is signed by the same host and may add a Worker endpoint.
+    fn account_routes(
+        &self,
+        pin: &PublicKey,
+        slot_sequence: u64,
+        mut routes: Vec<RelayRoute>,
+    ) -> Vec<RelayRoute> {
+        if let Some(manifest) = self.manifest(pin).filter(|m| m.sequence >= slot_sequence) {
             routes.retain(|route| {
                 manifest.routes.iter().any(|entry| {
                     entry.relay() == route.relay && entry.endpoints.contains(&route.endpoint)
@@ -252,7 +257,7 @@ impl RelayState {
                     .usable()
                     .map_err(|e| NetError::Refused(e.to_string()))?;
                 (
-                    self.account_routes(pin, access.routes()),
+                    self.account_routes(pin, access.manifest().sequence, access.routes()),
                     RelayAuth::Account(access.clone()),
                 )
             }
@@ -423,6 +428,24 @@ fn open_manifest(pin: &PublicKey, bytes: &[u8]) -> Option<Manifest> {
     Manifest::open(&Envelope::decode(bytes).ok()?, pin).ok()
 }
 
+// Resolve only the authority. The outer WebSocket consumes the front path.
+fn relay_target(endpoint: &RelayEndpoint) -> Result<LocalRoute, NetError> {
+    LocalRoute::parse(&format!("tcp://{}", endpoint.authority()))
+}
+
+fn relay_address(endpoint: &RelayEndpoint, addr: std::net::SocketAddr) -> RelayAddr {
+    RelayAddr {
+        addr,
+        name: match &endpoint.host {
+            EndpointHost::Dns(name) => Some(name.clone()),
+            _ => None,
+        },
+        front: endpoint.front.clone(),
+        // A Worker's address is not the relay's UDP observation address.
+        udp_ip: None,
+    }
+}
+
 async fn read_frame(mut reader: StreamReader, limit: usize) -> Option<Vec<u8>> {
     let mut frame = Vec::new();
     while let Some(chunk) = reader.read().await.ok()? {
@@ -454,11 +477,7 @@ async fn dial_relay(
 ) -> Result<mousse_net_io::relay::WsPipe, NetError> {
     let deadline = tokio::time::Instant::now() + RELAY_DIAL_WITHIN;
     let endpoint = &route.endpoint;
-    let name = match &endpoint.host {
-        EndpointHost::Dns(name) => Some(name.clone()),
-        _ => None,
-    };
-    let direct = LocalRoute::parse(&format!("tcp://{endpoint}"))?;
+    let direct = relay_target(endpoint)?;
     let resolver: Arc<dyn Resolver> = Arc::new(SystemResolver);
     let addresses = tokio::time::timeout_at(deadline, pipe::resolve(&direct, policy, &resolver))
         .await
@@ -471,10 +490,7 @@ async fn dial_relay(
             AddrClass::Lan => cfg!(debug_assertions) && addr.ip().is_loopback(),
             AddrClass::Forbidden => false,
         })
-        .map(|(addr, _)| RelayAddr {
-            addr,
-            name: name.clone(),
-        })
+        .map(|(addr, _)| relay_address(endpoint, addr))
         .collect();
     let tried = by_address(&allowed, attempt, deadline, |addr, budget| {
         let addr = addr.clone();
@@ -586,8 +602,77 @@ mod tests {
     use mousse_net_core::{
         identity::{IdentityRecord, IdentitySigner, SoftwareKey},
         manifest::ManifestRoute,
-        relay_endpoint::RelayEndpoint,
     };
+
+    #[tokio::test]
+    async fn direct_timeout_falls_through_to_worker_with_its_path_and_tls_name() {
+        let id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let hints = [
+            format!("relay://direct.example:443/{id}/{id}"),
+            format!("relay+wss://worker.example:443/relay-a/{id}/{id}"),
+        ];
+        let routes = RelayState::ticket_routes(&hints).collect::<Vec<_>>();
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[1].to_hint(), hints[1]);
+        let tries = routes.into_iter().enumerate().map(|(i, route)| async move {
+            let endpoint = &route.endpoint;
+            relay_target(endpoint).unwrap();
+            let address = relay_address(endpoint, "203.0.113.7:443".parse().unwrap());
+            if i == 0 {
+                assert!(address.front.is_none());
+                return Err(NetError::Relay(RelayError::Timeout));
+            }
+            Ok(address)
+        });
+        let front = in_turn(tries.collect(), 0, peer_refused)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(front.name.as_deref(), Some("worker.example"));
+        assert_eq!(front.front.as_deref(), Some("relay-a"));
+        assert!(front.udp_ip.is_none());
+    }
+
+    #[tokio::test]
+    async fn phone_dial_reaches_worker_after_direct_socket_closes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let hints = [
+            format!("relay://127.0.0.1:{port}/{id}/{id}"),
+            format!("relay+wss://localhost:{port}/relay-a/{id}/{id}"),
+        ];
+        let policy = AddrPolicy::debug().with_class_map("*=public").unwrap();
+        let tries = RelayState::ticket_routes(&hints).map(|route| {
+            let policy = &policy;
+            async move {
+                dial_relay(
+                    policy,
+                    &route,
+                    None,
+                    Some([5; 32]),
+                    false,
+                    0,
+                    Class::Interactive,
+                )
+                .await
+            }
+        });
+        let observed = async {
+            use tokio::io::AsyncReadExt;
+            let (direct, _) = listener.accept().await.unwrap();
+            drop(direct);
+            let (mut worker, _) = listener.accept().await.unwrap();
+            let mut record = [0; 5];
+            worker.read_exact(&mut record).await.unwrap();
+            assert_eq!(record[0], 22); // TLS handshake
+        };
+        let (_, result) = tokio::join!(
+            in_turn(tries.collect(), 0, peer_refused),
+            tokio::time::timeout(RELAY_DIAL_WITHIN, observed)
+        );
+        result.unwrap();
+    }
 
     #[tokio::test]
     async fn a_cached_account_manifest_supplies_the_relay_when_plus_is_down() {
@@ -621,7 +706,7 @@ mod tests {
         let account_routes = vec![other, managed.clone()];
         let state = RelayState::new(&root);
         assert_eq!(
-            state.account_routes(&pin, account_routes.clone()),
+            state.account_routes(&pin, 1, account_routes.clone()),
             account_routes
         );
 
@@ -641,7 +726,17 @@ mod tests {
         assert!(tokio::net::TcpStream::connect(plus_addr).await.is_err());
 
         let reopened = RelayState::new(&root);
-        let routes = reopened.account_routes(&pin, account_routes);
+        // A newer signed slot can add a front even if only the old direct
+        // route has reached the phone over a live session.
+        let mut worker = managed.clone();
+        worker.endpoint = RelayEndpoint::parse("wss://worker.example:443/relay-a").unwrap();
+        let mixed = vec![managed.clone(), worker.clone()];
+        assert_eq!(
+            reopened.account_routes(&pin, 0, mixed.clone()),
+            [managed.clone()]
+        );
+        assert_eq!(reopened.account_routes(&pin, 2, mixed.clone()), mixed);
+        let routes = reopened.account_routes(&pin, 1, account_routes);
         assert_eq!(routes, [managed]);
         let policy = AddrPolicy::debug().with_class_map("*=public").unwrap();
         let sent = dial_relay(
