@@ -290,7 +290,11 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   private proofFor(identity: string) {
-    const port = phoneProofPort({ plugin: this.plugin, ...appComputerIdentity(this.plugin) })
+    const port = phoneProofPort({
+      plugin: this.plugin,
+      ...appComputerIdentity(this.plugin),
+      log: (line) => console.info(`[mousse] ${line}`),
+    })
     return this.isAccountComputer(identity) ? withoutPairing(port) : port
   }
 
@@ -304,8 +308,14 @@ export class EngineMousseConnection implements MousseConnection {
         this.proved.keep(generation, client, hello)
         return
       }
-    } catch {
+    } catch (error) {
       // Native probation expires and discards this candidate.
+      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'unknown'
+      const details = error && typeof error === 'object' && 'details' in error
+        ? (error.details as Record<string, unknown> | undefined)
+        : undefined
+      const reason = typeof details?.reason === 'string' ? ` (${details.reason})` : ''
+      console.warn(`[mousse] candidate hello failed for ${identity.slice(0, 12)}… gen=${generation}: ${code}${reason}`)
     }
     client.close()
   }
