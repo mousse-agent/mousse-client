@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your phone can try another way through Mousse Plus when a network blocks the usual connection.
 - Voice chat hears short replies like "yes" or "stop".
 - Talking over a spoken reply always pauses it, and noise or one stray word lets it carry on.
 - Voice chat says a short "One moment" while a slow reply is on its way.
