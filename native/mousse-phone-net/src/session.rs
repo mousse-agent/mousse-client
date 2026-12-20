@@ -46,6 +46,7 @@ pub(crate) struct AppConnection {
     pub minor: Hello,
     busy: watch::Sender<usize>,
     app_ready: watch::Sender<bool>,
+    reject_reason: Mutex<Option<String>>,
     generation: u64,
     bulk: Option<BulkRelay>,
 }
@@ -73,6 +74,7 @@ impl AppConnection {
             minor,
             busy: watch::channel(0).0,
             app_ready: watch::channel(false).0,
+            reject_reason: Mutex::new(None),
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             bulk: None,
         }
@@ -991,6 +993,28 @@ impl MobileSessions {
             }
         }
         self.book.publish(&state);
+    }
+
+    pub(crate) fn reject_candidate(&self, identity: &str, generation: &str, reason: &str) -> bool {
+        let clean = sanitize_reject_reason(reason);
+        let rejected = {
+            let state = self.book.state.lock().unwrap();
+            state.workers.get(identity).is_some_and(|worker| {
+                reject_candidate_on(&worker.link.borrow(), generation, &clean)
+            })
+        };
+        if rejected {
+            let shown = if clean.is_empty() {
+                "unknown"
+            } else {
+                clean.as_str()
+            };
+            crate::perf::log(&format!(
+                "candidate rejected for {} gen={generation}: {shown}",
+                crate::perf::short(identity)
+            ));
+        }
+        rejected
     }
 
     pub fn statuses(&self) -> SessionStatuses {
@@ -2179,6 +2203,11 @@ async fn online(
                 link.candidate.take().is_some()
             });
             if way == Way::Quic {
+                let reason = app.reject_reason.lock().unwrap().clone();
+                let why = match reason {
+                    Some(reason) => format!("closed: candidate hello failed: {reason}"),
+                    None => "closed: candidate did not pass probation".to_owned(),
+                };
                 record_quic_closed(
                     &peer.record.identity,
                     candidate,
@@ -2188,7 +2217,7 @@ async fn online(
                     } else {
                         "background"
                     },
-                    "closed: candidate did not pass probation",
+                    &why,
                 );
             }
             failed(peer, selector, &[way]);
@@ -2239,6 +2268,30 @@ async fn online(
             true
         });
     }
+}
+
+const MAX_REJECT_REASON: usize = 80;
+
+fn sanitize_reject_reason(raw: &str) -> String {
+    raw.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(MAX_REJECT_REASON)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// Closes only the matching candidate generation, never the live connection or companion.
+fn reject_candidate_on(link: &Link, generation: &str, clean_reason: &str) -> bool {
+    let Some(app) = link.candidate.as_ref() else {
+        return false;
+    };
+    if app.generation.to_string() != generation {
+        return false;
+    }
+    *app.reject_reason.lock().unwrap() = (!clean_reason.is_empty()).then(|| clean_reason.to_owned());
+    app.transport.close(ErrorCode::Cancelled);
+    true
 }
 
 /// Close a candidate path and take it off the link (its live path died while it
@@ -3096,5 +3149,114 @@ mod route_fix_tests {
         assert!(routes.iter().any(|r| r.kind == "quic"));
         let routes = with_automatic(Vec::new(), RouteLink::Paired);
         assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
+    }
+
+    #[test]
+    fn sanitize_reject_reason_strips_controls_and_bounds_length() {
+        let raw = format!("peer_key_mismatch\n\r\t{}", "x".repeat(120));
+        let clean = sanitize_reject_reason(&raw);
+        assert!(clean.starts_with("peer_key_mismatch"));
+        assert!(!clean.chars().any(char::is_control));
+        assert_eq!(clean.chars().count(), MAX_REJECT_REASON);
+    }
+
+    #[tokio::test]
+    async fn reject_candidate_closes_only_matching_candidate_generation() {
+        use mousse_net_core::{
+            grants::OwnerRef,
+            identity::SoftwareKey,
+            pairing::{Arrival, CpaceExchangeFactory, InvitationKind, Ticket},
+        };
+        use mousse_net_io::{
+            pipe::{connect_tcp, route_from_addr, route_uri},
+            rng::os_rng,
+            Host, HostConfig, HostEvent, ManualClock,
+        };
+        use std::net::Ipv4Addr;
+        use tokio::net::TcpListener;
+
+        let make_signer = || Arc::new(SoftwareKey::generate(&mut os_rng()));
+        let config = HostConfig {
+            name: "desk".into(),
+            state_dir: None,
+            owner: OwnerRef::from_bytes([0x11; 16]),
+            limits: Limits::DEFAULT,
+            clock: Arc::new(ManualClock::new()),
+            ticket_identity: None,
+            streams: None,
+        };
+        let (host, mut events) = Host::new(make_signer(), config, CpaceExchangeFactory).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_host = host.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let h = accept_host.clone();
+                tokio::spawn(async move {
+                    if let Ok(conn) = h.accept(tcp).await {
+                        while conn.accept_stream().await.is_some() {}
+                    }
+                });
+            }
+        });
+        let caller = Arc::new(Caller::new(
+            make_signer(),
+            Arc::new(ManualClock::new()),
+            Limits::DEFAULT,
+        ));
+        let route = route_from_addr(addr);
+        let created = host
+            .invite(InvitationKind::InPerson, vec![route_uri(&route)])
+            .unwrap();
+        let ticket = Ticket::from_fragment(&created.fragment).unwrap();
+        let pipe = connect_tcp(&route).await.unwrap();
+        let join = caller.join(pipe, &ticket, Arrival::InAppScan, "phone");
+        let approve = async {
+            loop {
+                match events.recv().await {
+                    Some(HostEvent::ApprovalRequested(req)) => {
+                        host.approve(&req).unwrap();
+                        return;
+                    }
+                    Some(_) => continue,
+                    None => panic!("host events ended"),
+                }
+            }
+        };
+        let (joined, ()) = tokio::join!(join, approve);
+        let (live_conn, _) = joined.unwrap();
+        let cand_pipe = connect_tcp(&route).await.unwrap();
+        let cand_conn = caller
+            .connect(cand_pipe, host.identity())
+            .await
+            .unwrap();
+
+        let live_app = Arc::new(AppConnection::new(live_conn, 0));
+        let cand_app = Arc::new(AppConnection::new(cand_conn, 0));
+        let mut link = Link::down(ComputerStatusKind::Online);
+        link.connection = Some(live_app.clone());
+        link.candidate = Some(cand_app.clone());
+
+        // Rejecting the live generation or an unknown generation does nothing.
+        assert!(!reject_candidate_on(&link, &live_app.generation.to_string(), "bad"));
+        assert!(!reject_candidate_on(&link, "999999", "bad"));
+        assert!(!live_app.transport.is_closing());
+        assert!(!cand_app.transport.is_closing());
+
+        // Rejecting the candidate closes only the candidate and records the reason.
+        assert!(reject_candidate_on(
+            &link,
+            &cand_app.generation.to_string(),
+            "peer_key_mismatch (proof_required)"
+        ));
+        assert!(cand_app.transport.is_closing());
+        assert!(!live_app.transport.is_closing());
+        assert_eq!(
+            cand_app.reject_reason.lock().unwrap().as_deref(),
+            Some("peer_key_mismatch (proof_required)")
+        );
+        assert!(live_app.reject_reason.lock().unwrap().is_none());
+
+        server.abort();
     }
 }
