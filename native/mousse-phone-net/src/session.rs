@@ -35,7 +35,8 @@ type Hello = u64;
 
 /// One live connection to a computer, shared by every pipe stream on it.
 /// Streams that wait for an answer count as busy, so a move to a direct path
-/// lets them finish on the old one first.
+/// lets them finish on the old one first. Bulk transfers keep the path until
+/// they end ([`hand_over_wait`]).
 pub(crate) struct AppConnection {
     pub transport: Arc<Connection>,
     /// The wire minor the computer agreed.
@@ -45,6 +46,8 @@ pub(crate) struct AppConnection {
     app_ready: watch::Sender<bool>,
     generation: u64,
     bulk: Option<BulkRelay>,
+    /// Of the busy streams, the bulk transfers (`mousse.put`, `mousse.blob`).
+    transfers: watch::Sender<usize>,
 }
 
 struct BulkRelay {
@@ -53,12 +56,33 @@ struct BulkRelay {
     app: tokio::sync::Mutex<Option<Arc<AppConnection>>>,
 }
 
-/// Holds a connection busy until dropped.
-pub(crate) struct Busy(watch::Sender<usize>);
+/// How a stream counts toward its connection being busy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Counts {
+    Not,
+    /// A call that waits for an answer.
+    Call,
+    /// A bulk transfer: the path does not change under it.
+    Transfer,
+}
+
+/// Holds a connection busy (and, for a transfer, transferring) until dropped.
+pub(crate) struct Busy(watch::Sender<usize>, Option<watch::Sender<usize>>);
+
+impl Busy {
+    fn hold(busy: &watch::Sender<usize>, transfers: Option<&watch::Sender<usize>>) -> Self {
+        for count in std::iter::once(busy).chain(transfers) {
+            count.send_modify(|count| *count += 1);
+        }
+        Busy(busy.clone(), transfers.cloned())
+    }
+}
 
 impl Drop for Busy {
     fn drop(&mut self) {
-        self.0.send_modify(|count| *count = count.saturating_sub(1));
+        for count in std::iter::once(&self.0).chain(&self.1) {
+            count.send_modify(|count| *count = count.saturating_sub(1));
+        }
     }
 }
 
@@ -72,18 +96,12 @@ impl AppConnection {
             app_ready: watch::channel(false).0,
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             bulk: None,
+            transfers: watch::channel(0).0,
         }
     }
 
-    pub(crate) fn busy(this: &Arc<Self>) -> Busy {
-        this.busy.send_modify(|count| *count += 1);
-        Busy(this.busy.clone())
-    }
-
-    /// Wait until nothing is busy on this connection, at most `max`.
-    pub(crate) async fn idle(&self, max: Duration) {
-        let mut receiver = self.busy.subscribe();
-        let _ = time::timeout(max, receiver.wait_for(|count| *count == 0)).await;
+    pub(crate) fn busy(this: &Arc<Self>, transfer: bool) -> Busy {
+        Busy::hold(&this.busy, transfer.then_some(&this.transfers))
     }
 }
 
@@ -1133,13 +1151,14 @@ impl MobileSessions {
         generation: Option<&str>,
         class: PriorityClass,
         label: &str,
-        count_busy: bool,
+        counts: Counts,
     ) -> Result<(MuxStream, Option<Busy>), NetError> {
         let app = self
             .connection_for(identity, generation, label == "mousse.hello")
             .await
             .map_err(|kind| NetError::Refused(crate::pipe::failure_text(kind).into()))?;
-        let busy = count_busy.then(|| AppConnection::busy(&app));
+        let busy =
+            (counts != Counts::Not).then(|| AppConnection::busy(&app, counts == Counts::Transfer));
         let stream = if matches!(class, PriorityClass::Bulk) && app.bulk.is_some() {
             let companion = self.bulk_companion(identity, &app).await?;
             companion.transport.open_stream(class, label).await?
@@ -2159,7 +2178,7 @@ async fn online(
                 if !matches!(hello, Ok(Ok(_))) {
                     return false;
                 }
-                live.app.idle(HAND_OVER_MAX).await;
+                hand_over_wait(&live.app.busy, &live.app.transfers, live.way, way).await;
                 // The completed authenticated HELLO is the proof: no extra wait or ping.
                 !candidate.is_closing()
             } => proved,
@@ -2248,6 +2267,143 @@ fn drop_candidate(book: &Book, link: &watch::Sender<Link>, candidate: &Connectio
 /// How long a candidate waits for in-flight calls on the old path to drain.
 const CANDIDATE_HELLO_WITHIN: Duration = Duration::from_secs(5);
 const HAND_OVER_MAX: Duration = Duration::from_secs(20);
+
+/// Whether a move from a path on `live` to a proven one on `to` waits for the
+/// bulk transfers on the live path to end. It does, except off a relay onto a
+/// direct path: the relay is the slow one, and a transfer cut there carries on
+/// from what the computer last confirmed.
+fn waits_for_transfers(live: Way, to: Way) -> bool {
+    !(live == Way::Relay && to != Way::Relay)
+}
+
+/// Whether climbing waits for the live path's bulk transfers to end. Climbing
+/// tries only ways cheaper than the live one, so off a relay every try is direct
+/// and may cut in; off any other way nothing is tried while a transfer runs.
+fn climb_waits_for_transfers(live: Way) -> bool {
+    Way::ALL
+        .iter()
+        .filter(|to| to.cost() < live.cost())
+        .any(|to| waits_for_transfers(live, *to))
+}
+
+/// Until no bulk transfer runs on a connection.
+async fn transfers_done(transfers: &watch::Sender<usize>) {
+    let _ = transfers.subscribe().wait_for(|count| *count == 0).await;
+}
+
+/// Wait until a live path on `live` may hand over to a proven one on `to`: its
+/// bulk transfers end first, with no limit, unless [`waits_for_transfers`] says
+/// otherwise; then its other busy streams, for at most [`HAND_OVER_MAX`]. The
+/// live path dying ends the wait from outside (`online`).
+async fn hand_over_wait(
+    busy: &watch::Sender<usize>,
+    transfers: &watch::Sender<usize>,
+    live: Way,
+    to: Way,
+) {
+    if waits_for_transfers(live, to) {
+        transfers_done(transfers).await;
+    }
+    let _ = time::timeout(
+        HAND_OVER_MAX,
+        busy.subscribe().wait_for(|count| *count == 0),
+    )
+    .await;
+}
+
+#[cfg(test)]
+mod hand_over_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_move_off_a_relay_onto_a_direct_path_cuts_in() {
+        assert!(!waits_for_transfers(Way::Relay, Way::Quic));
+        assert!(!waits_for_transfers(Way::Relay, Way::Lan));
+        assert!(!waits_for_transfers(Way::Relay, Way::Tunnel));
+        assert!(waits_for_transfers(Way::Relay, Way::Relay));
+        assert!(waits_for_transfers(Way::Quic, Way::Lan));
+        assert!(waits_for_transfers(Way::Tailscale, Way::Lan));
+        assert!(waits_for_transfers(Way::Tunnel, Way::Quic));
+        // Before climbing: off a relay it goes ahead, off a direct path it waits.
+        assert!(!climb_waits_for_transfers(Way::Relay));
+        assert!(climb_waits_for_transfers(Way::Quic));
+        assert!(climb_waits_for_transfers(Way::Tunnel));
+        assert!(climb_waits_for_transfers(Way::Tailscale));
+    }
+
+    /// Counters as a connection keeps them, and how long a hand-over waited.
+    fn counters() -> (watch::Sender<usize>, watch::Sender<usize>) {
+        (watch::channel(0).0, watch::channel(0).0)
+    }
+
+    async fn waited(
+        busy: &watch::Sender<usize>,
+        transfers: &watch::Sender<usize>,
+        live: Way,
+        to: Way,
+    ) -> Duration {
+        let started = time::Instant::now();
+        hand_over_wait(busy, transfers, live, to).await;
+        started.elapsed()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_between_direct_paths_waits_for_an_upload_however_long() {
+        let (busy, transfers) = counters();
+        let upload = Busy::hold(&busy, Some(&transfers));
+        let ends = tokio::spawn(async move {
+            time::sleep(Duration::from_secs(300)).await;
+            drop(upload);
+        });
+        // Internet QUIC to the same Wi-Fi: not cut at 20 s, only once it ends.
+        let wait = waited(&busy, &transfers, Way::Quic, Way::Lan).await;
+        assert_eq!(wait, Duration::from_secs(300));
+        ends.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_move_off_a_relay_onto_a_direct_path_cuts_in_after_the_usual_wait() {
+        let (busy, transfers) = counters();
+        let _upload = Busy::hold(&busy, Some(&transfers));
+        let wait = waited(&busy, &transfers, Way::Relay, Way::Quic).await;
+        assert_eq!(wait, HAND_OVER_MAX);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_still_get_at_most_the_usual_wait() {
+        let (busy, transfers) = counters();
+        let _call = Busy::hold(&busy, None);
+        assert_eq!(
+            waited(&busy, &transfers, Way::Quic, Way::Lan).await,
+            HAND_OVER_MAX
+        );
+        let (busy, transfers) = counters();
+        assert_eq!(
+            waited(&busy, &transfers, Way::Quic, Way::Lan).await,
+            Duration::ZERO,
+            "nothing running: at once"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_that_ends_leaves_only_the_calls_to_wait_for() {
+        let (busy, transfers) = counters();
+        let upload = Busy::hold(&busy, Some(&transfers));
+        let call = Busy::hold(&busy, None);
+        let ends = tokio::spawn(async move {
+            time::sleep(Duration::from_secs(45)).await;
+            drop(upload);
+            time::sleep(Duration::from_secs(3)).await;
+            drop(call);
+        });
+        assert_eq!(
+            waited(&busy, &transfers, Way::Tailscale, Way::Lan).await,
+            Duration::from_secs(48)
+        );
+        ends.await.unwrap();
+        assert_eq!((*busy.borrow(), *transfers.borrow()), (0, 0));
+    }
+}
 /// After another path change held the turn: look again this soon.
 const BUSY_RETRY: Duration = Duration::from_secs(2);
 
@@ -2264,6 +2420,11 @@ async fn climb(
     learned: Option<&LocalRoute>,
 ) -> Found {
     loop {
+        // Off a direct path, nothing cheaper is tried while a bulk transfer
+        // runs: checked before every try, as one may start between tries.
+        if climb_waits_for_transfers(live.way) {
+            transfers_done(&live.app.transfers).await;
+        }
         let tries = match selector.step(now_ms()) {
             Step::Upgrade(tries) if peer.foreground() => tries,
             step => {

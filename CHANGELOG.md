@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - On the same Wi-Fi as your computer, the phone finds the direct local route again after you return to the app.
 - Your phone can try another way through Mousse Plus when a network blocks the usual connection.
+- A file you send keeps its connection until it is done, instead of restarting when a faster route turns up.
 - Voice chat hears short replies like "yes" or "stop".
 - Talking over a spoken reply always pauses it, and noise or one stray word lets it carry on.
 - Voice chat says a short "One moment" while a slow reply is on its way.

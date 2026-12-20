@@ -15,7 +15,7 @@
 
 use crate::{
     perf,
-    session::{ConnEvent, MobileConnectionPath, MobileSessions},
+    session::{ConnEvent, Counts, MobileConnectionPath, MobileSessions},
     CallFailureKind, ComputerStatusKind,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -73,6 +73,32 @@ pub const ENGINE_LABELS: [&str; 9] = [
 /// Streams that wait for an answer: a move to a direct path lets them finish
 /// on the old path first. Subscriptions and tunnels are reopened instead.
 const BUSY_LABELS: [&str; 4] = ["mousse.rpc", "mousse.botrpc", "mousse.put", "mousse.blob"];
+/// Of those, the bulk transfers: a route change waits for them to end (`session.rs`).
+const TRANSFER_LABELS: [&str; 2] = ["mousse.put", "mousse.blob"];
+
+fn counts(label: &str) -> Counts {
+    if TRANSFER_LABELS.contains(&label) {
+        Counts::Transfer
+    } else if BUSY_LABELS.contains(&label) {
+        Counts::Call
+    } else {
+        Counts::Not
+    }
+}
+
+#[cfg(test)]
+mod counts_tests {
+    use super::*;
+
+    #[test]
+    fn uploads_and_downloads_are_transfers_and_calls_are_calls() {
+        assert_eq!(counts("mousse.put"), Counts::Transfer);
+        assert_eq!(counts("mousse.blob"), Counts::Transfer);
+        assert_eq!(counts("mousse.rpc"), Counts::Call);
+        assert_eq!(counts("mousse.botrpc"), Counts::Call);
+        assert_eq!(counts("mousse.hello"), Counts::Not);
+    }
+}
 
 /// Most streams one WebSocket may hold open at once.
 const MAX_STREAMS: usize = 1024;
@@ -977,13 +1003,7 @@ async fn run_stream(
     let opened = async {
         let engine = sessions.upgrade().ok_or("stopped".to_owned())?;
         engine
-            .open_stream(
-                &peer,
-                generation.as_deref(),
-                class,
-                &label,
-                BUSY_LABELS.contains(&label.as_str()),
-            )
+            .open_stream(&peer, generation.as_deref(), class, &label, counts(&label))
             .await
             .map_err(|error| match error {
                 NetError::Refused(reason) => reason,
