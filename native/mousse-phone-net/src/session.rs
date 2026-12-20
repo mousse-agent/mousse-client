@@ -1769,7 +1769,7 @@ fn route_failures(selector: &Selector) -> BTreeSet<Way> {
 
 // A dial cancelled on the old network says nothing about the preferred relay on the new one.
 // Reset once per notification, so later failures on the same network still rotate routes.
-fn network_changed(selector: &mut Selector, attempts: &mut usize) -> MobilePathChange {
+fn reset_after_handoff(selector: &mut Selector, attempts: &mut usize) -> MobilePathChange {
     selector.network_changed();
     *attempts = 0;
     MobilePathChange::NetworkChanged
@@ -1826,7 +1826,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     retry = Duration::from_secs(1);
                     trying_since = time::Instant::now();
                     if network_changed {
-                        why = network_changed(&mut selector, &mut attempts);
+                        why = reset_after_handoff(&mut selector, &mut attempts);
                     } else {
                         selector.retry_now();
                     }
@@ -1855,7 +1855,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 if wake.is_err() { return; }
                 retry = Duration::from_secs(1);
                 trying_since = time::Instant::now();
-                why = network_changed(&mut selector, &mut attempts);
+                why = reset_after_handoff(&mut selector, &mut attempts);
                 continue;
             }
             result = async {
@@ -1978,7 +1978,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         if stopped {
                             return;
                         }
-                        why = network_changed(&mut selector, &mut attempts);
+                        why = reset_after_handoff(&mut selector, &mut attempts);
                         continue;
                     }
                     Ended::Closed(reason) => {
@@ -2056,7 +2056,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 if wake.is_err() { return; }
                 retry = Duration::from_secs(1);
                 trying_since = time::Instant::now();
-                why = network_changed(&mut selector, &mut attempts);
+                why = reset_after_handoff(&mut selector, &mut attempts);
             }
             changed = kick.changed() => {
                 if changed.is_err() { return; }
@@ -3006,7 +3006,7 @@ mod route_select_tests {
         let mut selector = Selector::new(ways(true, &[]), Backoff::DEFAULT);
         selector.failed(Way::Lan, 0);
         let mut attempts = 1;
-        network_changed(&mut selector, &mut attempts);
+        reset_after_handoff(&mut selector, &mut attempts);
         assert_eq!(attempts, 0);
         assert_eq!(selector.step(1), Step::Dial(vec![Way::Lan, Way::Relay]));
     }
