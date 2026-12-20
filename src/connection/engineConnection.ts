@@ -309,13 +309,15 @@ export class EngineMousseConnection implements MousseConnection {
         return
       }
     } catch (error) {
-      // Native probation expires and discards this candidate.
       const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : 'unknown'
       const details = error && typeof error === 'object' && 'details' in error
         ? (error.details as Record<string, unknown> | undefined)
         : undefined
       const reason = typeof details?.reason === 'string' ? ` (${details.reason})` : ''
-      console.warn(`[mousse] candidate hello failed for ${identity.slice(0, 12)}… gen=${generation}: ${code}${reason}`)
+      const summary = `${code}${reason}`
+      console.warn(`[mousse] candidate hello failed for ${identity.slice(0, 12)}… gen=${generation}: ${summary}`)
+      // Tell native to drop the failed candidate immediately instead of waiting out its 5 s probation timer.
+      if (keep) pipe.rejectCandidate(identity, generation, summary)
     }
     client.close()
   }

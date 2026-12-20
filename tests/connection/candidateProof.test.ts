@@ -174,6 +174,12 @@ describe('candidate hello proof failure diagnostics', () => {
         expect(socket.resets).toContainEqual({ streamId: 1, reason: 'proof_refused' })
       })
       expect(socket.controlOps.some((op) => op.op === 'ready' && op.generation === '2')).toBe(false)
+      expect(socket.controlOps).toContainEqual({
+        op: 'reject',
+        identity: DESK,
+        generation: '2',
+        reason: 'peer_key_mismatch (proof_required)',
+      })
       expect(infoSpy).toHaveBeenCalledWith(`[mousse] computer proof refused (proof_required) for ${DESK.slice(0, 12)}…`)
       expect(warnSpy).toHaveBeenCalledWith(`[mousse] candidate hello failed for ${DESK.slice(0, 12)}… gen=2: peer_key_mismatch (proof_required)`)
 
