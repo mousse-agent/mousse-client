@@ -1,0 +1,56 @@
+name: Published APK install check
+on:
+  push:
+    branches: [verify/apk-50627794540]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.5.2-rc.1 -R mousse-agent/mousse-client -p '*.apk'
+          echo '4bb5cce2540082be45cf0bc3d466c4d1bf2deb4f047162b24b2ef18b4dc4acfd  mousse-client-0.5.2-rc.1.apk' | sha256sum -c -
+          gh release download v0.5.2-rc.2 -R mousse-agent/mousse-client -p '*.apk'
+          echo 'a9d8bbead144b783906ae2718f253da11aea4e08c7d6fa301a327f7d4d1548c5  mousse-client-0.5.2-rc.2.apk' | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sudo apt-get install -y ripgrep && sudo chmod 666 /dev/kvm
+          sdkmanager "system-images;android-34;google_apis;x86_64" "emulator"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android272"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          device="$ANDROID_AVD_HOME/isolated.avd"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -f -n isolated -p "$device" -k "system-images;android-34;google_apis;x86_64" -d pixel_5
+          test -s "$device/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$device" > "$ANDROID_AVD_HOME/isolated.ini"
+          test -s "$ANDROID_AVD_HOME/isolated.ini"
+          df -h /home
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+          "$ANDROID_HOME/emulator/emulator" -avd isolated -port 5554 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim -no-metrics -memory 2048 -cores 2 -partition-size 2048 > /tmp/emu.log 2>&1 &
+          pid=$!
+          trap 'tail /tmp/emu.log' EXIT
+          timeout 150 adb wait-for-device
+          until adb shell getprop sys.boot_completed | rg -q 1; do sleep 3; done
+          adb shell getprop ro.product.cpu.abilist
+          adb install mousse-client-0.5.2-rc.1.apk
+          adb shell pm list packages --show-versioncode com.ryspa.mousse.client | rg 'versionCode:500261'
+          adb logcat -b crash -c
+          adb install -r mousse-client-0.5.2-rc.2.apk
+          adb shell pm list packages --show-versioncode com.ryspa.mousse.client | rg 'versionCode:500262'
+          adb shell monkey -p com.ryspa.mousse.client 1
+          sleep 8
+          adb shell pidof com.ryspa.mousse.client
+          adb shell dumpsys activity activities | rg 'mResumedActivity|topResumedActivity' | rg 'com.ryspa.mousse.client'
+          adb exec-out screencap -p > launch.png
+          adb logcat -b crash -d > crash.txt
+          if rg "FATAL EXCEPTION|Fatal signal" crash.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: released-launch
+          path: launch.png
