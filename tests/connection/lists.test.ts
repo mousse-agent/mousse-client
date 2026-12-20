@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { ComputerStore, flushSavedLists, memoryListsCache } from '../../src/connection/computerStore'
-import { LISTS_THREAD_ID, ListsWatch, listThread, parseLists, shownStatus } from '../../src/connection/lists'
+import { LISTS_THREAD_ID, ListsWatch, isThreadUserHidden, listThread, parseLists, shownStatus } from '../../src/connection/lists'
 import { triageMatches } from '../../src/ui/sidebar/model'
 import { unreadTargets } from '../../src/ui/sidebar/batch'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
@@ -79,6 +79,32 @@ describe('lists from the desktop', () => {
     expect(m.automationManager).toBe(true)
     expect(m.hidden).toBeUndefined()
     expect(m.answeredAs).toBeUndefined()
+  })
+
+  it('reads user muted and hide settings and checks whether a hide is still active', () => {
+    const base = { createdAt: at, updatedAt: at, order: 0, startedAt: at }
+    const future = '2026-10-21T12:00:00.000Z'
+    const now = Date.parse(at)
+    expect(listThread({ ...base, id: 'm', name: 'Muted', muted: true })).toMatchObject({ muted: true })
+    expect(listThread({ ...base, id: 'm2', name: 'Bad mute', muted: 'yes' })).not.toHaveProperty('muted')
+
+    const until = listThread({ ...base, id: 'u', name: 'Until', hide: { mode: 'until', until: future } })!
+    const reply = listThread({ ...base, id: 'r', name: 'Reply', hide: { mode: 'until_reply' } })!
+    const forever = listThread({ ...base, id: 'f', name: 'Forever', hide: { mode: 'forever' } })!
+    expect(until.hide).toEqual({ mode: 'until', until: future })
+    expect(reply.hide).toEqual({ mode: 'until_reply' })
+    expect(forever.hide).toEqual({ mode: 'forever' })
+
+    expect(isThreadUserHidden(until, now)).toBe(true)
+    expect(isThreadUserHidden(until, Date.parse(future))).toBe(false)
+    expect(isThreadUserHidden(reply, Date.parse(future) + 1000)).toBe(true)
+    expect(isThreadUserHidden(forever, Date.parse(future) + 1000)).toBe(true)
+    expect(isThreadUserHidden({}, now)).toBe(false)
+
+    // Invalid hide shapes are dropped cleanly.
+    expect(listThread({ ...base, id: 'b1', name: 'Bad', hide: { mode: 'until', until: 'soon' } })).not.toHaveProperty('hide')
+    expect(listThread({ ...base, id: 'b2', name: 'Bad', hide: { mode: 'later' } })).not.toHaveProperty('hide')
+    expect(listThread({ ...base, id: 'b3', name: 'Bad', hide: 'forever' })).not.toHaveProperty('hide')
   })
 
   it('reads where a thread sits in its family', () => {

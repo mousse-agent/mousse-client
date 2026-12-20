@@ -53,7 +53,7 @@ const renderFake = () => renderApp({ signedIn: true }).connection as FakeMousseC
 /** Studio Mac with the `settings` grant, which routed mark seen needs; a phone does not have it by default. */
 function renderGranted(): FakeMousseConnection {
   const connection = renderFake()
-  connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: true, archiveGuard: true })
+  connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: true, archiveGuard: true, mute: true, hide: true })
   return connection
 }
 
@@ -148,7 +148,7 @@ describe('triage filters', () => {
 
   it('does not mark seen without the computer’s settings grant (a phone’s default)', async () => {
     const connection = renderFake()
-    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true })
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true })
     await screen.findByText('Relay reconnect backoff')
     const session = await studio(connection)
     fireEvent.click(card('Relay reconnect backoff'))
@@ -509,7 +509,7 @@ describe('archive safeguards and results', () => {
 
   it('on an older computer asks before archiving even an idle thread, then archives with its say-so', async () => {
     const connection = renderFake()
-    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: false })
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: false, mute: true, hide: true })
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
     fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
@@ -617,7 +617,7 @@ describe('archive safeguards and results', () => {
 
   it('hides Mark read when no picked thread’s computer offers it', async () => {
     const connection = renderFake()
-    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true })
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true })
     await screen.findByText('Relay reconnect backoff')
     await studio(connection)
     await holdCard('Relay reconnect backoff')

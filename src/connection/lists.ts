@@ -8,7 +8,7 @@ import { sha256 } from '../net/crypto'
 import { NetError } from '../net/errors'
 import type { SessionLink, StreamHead, StreamRecord } from '../net/session'
 import { parseBots } from './bots'
-import type { ComputerLists, ListChat, ListProject, ListThread, ListsState, RunState, ThreadStatus } from './types'
+import type { ComputerLists, ListChat, ListProject, ListThread, ListsState, RunState, ThreadHide, ThreadStatus } from './types'
 
 /** The desktop's reserved id for the lists stream's snapshot records. */
 export const LISTS_THREAD_ID = 'mousse:lists'
@@ -64,6 +64,7 @@ export function listThread(value: unknown): ListThread | undefined {
     ...lineageOf(value),
     ...rowExtras(value),
     ...expiryOf(value),
+    ...muteHideOf(value),
     ...botsOf(value),
     ...(typeof value.openSecretRequests === 'number' && Number.isInteger(value.openSecretRequests) && value.openSecretRequests > 0
       ? { openSecretRequests: value.openSecretRequests }
@@ -128,6 +129,34 @@ function expiryOf(value: Record<string, unknown>): Pick<ListThread, 'expiresAt' 
   const at = typeof value.expiresAt === 'string' && time(value.expiresAt) !== undefined ? value.expiresAt : undefined
   if (!at) return {}
   return { expiresAt: at, ...(value.expiryStopsRun === true ? { expiryStopsRun: true } : {}) }
+}
+
+/** User mute/hide settings (`Thread.muted`, `Thread.hide`), ignoring malformed values. */
+function muteHideOf(value: Record<string, unknown>): Pick<ListThread, 'muted' | 'hide'> {
+  const hide = parseThreadHide(value.hide)
+  return {
+    ...(value.muted === true ? { muted: true } : {}),
+    ...(hide ? { hide } : {}),
+  }
+}
+
+function parseThreadHide(value: unknown): ThreadHide | undefined {
+  if (!isObject(value)) return undefined
+  if (value.mode === 'until_reply') return { mode: 'until_reply' }
+  if (value.mode === 'forever') return { mode: 'forever' }
+  if (value.mode === 'until' && typeof value.until === 'string' && time(value.until) !== undefined) {
+    return { mode: 'until', until: value.until }
+  }
+  return undefined
+}
+
+/** Whether the user currently has this thread hidden (timed hides expire automatically once `until` passes). */
+export function isThreadUserHidden(thread: Pick<ListThread, 'hide'>, now = Date.now()): boolean {
+  const hide = thread.hide
+  if (!hide) return false
+  if (hide.mode === 'forever' || hide.mode === 'until_reply') return true
+  const until = Date.parse(hide.until)
+  return Number.isFinite(until) && until > now
 }
 
 function status(value: unknown): ThreadStatus | undefined {

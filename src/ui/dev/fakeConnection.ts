@@ -36,6 +36,7 @@ import type {
   QuestionAnswers,
   SessionState,
   ThreadDisplayState,
+  ThreadHide,
   ThreadOpening,
   ThreadSummary
 } from '../../connection/types'
@@ -342,7 +343,7 @@ export class FakeSession implements ComputerSession {
   /** What `projectBranches` answers; null as a computer without the call. */
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
-  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
+  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
@@ -391,6 +392,7 @@ export class FakeSession implements ComputerSession {
         settled: !!thread.settled,
         started: !this.unstarted.has(thread.id),
         ...this.threadMenu.expiryOf(thread.id),
+        ...this.threadMenu.muteHideOf(thread.id),
         ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {})
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
@@ -976,6 +978,8 @@ export class FakeThreadMenu extends SessionThreadActions {
   /** The next change happens, but its answer is lost (`outcome_uncertain`), for tests. */
   uncertainNext = false
   private readonly expiry = new Map<string, { expiresAt: string; stopsRun: boolean }>()
+  private readonly muted = new Set<string>()
+  private readonly hidden = new Map<string, ThreadHide>()
   private titles = 0
 
   constructor(
@@ -995,12 +999,22 @@ export class FakeThreadMenu extends SessionThreadActions {
     return entry ? { expiresAt: entry.expiresAt, ...(entry.stopsRun ? { expiryStopsRun: true } : {}) } : {}
   }
 
+  muteHideOf(threadId: string): { muted?: boolean; hide?: ThreadHide } {
+    const hide = this.hidden.get(threadId)
+    return {
+      ...(this.muted.has(threadId) ? { muted: true } : {}),
+      ...(hide ? { hide } : {}),
+    }
+  }
+
   /** net.info as the desktop answers it: the phone methods (`remote`) and the routed methods with their versions. */
   private info(): Record<string, unknown> {
     // `archiveGuard` off: a computer from before `threads.archive`, which takes only `threads.settle`.
     const remote = ['threads.rename', 'threads.pin', ...(this.offered.archiveGuard ? ['threads.archive'] : []), 'threads.settle']
     if (this.offered.regenerateTitle) remote.push('threads.regenerateTitle')
     if (this.offered.expiry) remote.push('threads.setExpiry')
+    if (this.offered.mute) remote.push('threads.setMute')
+    if (this.offered.hide) remote.push('threads.setHide')
     // A current desktop lists its routed methods to everyone, though a phone may call them only with `settings`.
     const routed: Record<string, number> = { 'threads.get': 1, 'threads.pin': 1, 'threads.markSeen': 1, 'threads.archive': 3 }
     return { v: 1, version: 'demo', remote, routed }
@@ -1020,7 +1034,7 @@ export class FakeThreadMenu extends SessionThreadActions {
     // Every routed method needs the computer's `settings` grant; `markSeen` here stands for a phone given it.
     if (routed && !this.offered.markSeen) throw new NetError('forbidden')
     if (method === 'routed.threads.markSeen' && !this.threads.some((entry) => entry.id === threadId)) return { ok: true, result: { seen: false } }
-    const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : undefined
+    const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : 'muted' in params ? params.muted : 'hide' in params ? params.hide : undefined
     this.calls.push({ method, threadId, ...(value !== undefined ? { value } : {}), ...(params.force === true ? { force: true as const } : {}) })
     await sleep(method === 'threads.regenerateTitle' ? (this.latencyMs > 0 ? this.latencyMs + 900 : 0) : this.latencyMs)
     if (this.failNext) {
@@ -1059,6 +1073,19 @@ export class FakeThreadMenu extends SessionThreadActions {
         const at = typeof params.expiresAt === 'string' ? params.expiresAt : null
         if (at) this.expiry.set(threadId, { expiresAt: at, stopsRun: params.stopsRun === true })
         else this.expiry.delete(threadId)
+        return done()
+      }
+      case 'threads.setMute': {
+        if (!this.offered.mute) throw new Error('unknown_method')
+        if (params.muted === true) this.muted.add(threadId)
+        else this.muted.delete(threadId)
+        return done()
+      }
+      case 'threads.setHide': {
+        if (!this.offered.hide) throw new Error('unknown_method')
+        const hide = params.hide as ThreadHide | null
+        if (hide) this.hidden.set(threadId, hide)
+        else this.hidden.delete(threadId)
         return done()
       }
     }

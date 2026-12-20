@@ -73,6 +73,11 @@ export interface ListProject {
   pinned: boolean
 }
 
+export type ThreadHide =
+  | { mode: 'until'; until: string }
+  | { mode: 'until_reply' }
+  | { mode: 'forever' }
+
 export interface ListThread {
   id: string
   title: string
@@ -105,6 +110,10 @@ export interface ListThread {
   expiryStopsRun?: boolean
   /** Kept out of the sidebar by the agent or bot that started it (`Thread.hidden`). */
   hidden?: boolean
+  /** Notifications muted for this thread by the user (`Thread.muted`). */
+  muted?: boolean
+  /** Kept out of the sidebar by the user (`Thread.hide`). */
+  hide?: ThreadHide
   /** The personal bot that started it; `botId` is `''` when the computer redacted an unshared bot. */
   startedByBot?: { botId: string; name: string; node?: string }
   /** The bot the thread is answered as (`Thread.answeredAs`). */

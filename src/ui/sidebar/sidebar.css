@@ -144,6 +144,7 @@ html[data-theme='light'] .m-sidebar { --m-text-muted: rgba(0, 0, 0, 0.6); }
 .m-sb-card:active { background: var(--ui-pressed); }
 .m-sb-card.is-active { background: color-mix(in srgb, var(--accent) 9%, var(--ui-raised)); }
 .m-sb-card.is-settled .m-sb-card__title,
+.m-sb-card.is-hidden .m-sb-card__title,
 .m-sb-card.is-offline .m-sb-card__title { color: var(--text-secondary); }
 
 /* The project's picture: its icon, or its initials on its colour. */
@@ -199,6 +200,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-sb-card__end[data-tone='done'] { color: var(--status-done); }
 .m-sb-card__end[data-tone='error'] { color: var(--status-error); }
 .m-sb-card__pin { color: var(--m-text-muted); margin-right: 2px; }
+.m-sb-card__muted { color: var(--m-text-muted); margin-right: 2px; opacity: 0.8; }
 .m-sb-card__provider { display: inline-flex; margin-left: 2px; }
 .m-sb-card__title {
   display: block;
@@ -212,6 +214,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
   text-overflow: ellipsis;
 }
 .m-sb-card__worktree { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.m-sb-card__hidden { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--m-text-muted); font-size: 12px; }
 .m-sb-card__prs { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-left: auto; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .m-sb-card__secret { flex: none; font-size: 12px; font-weight: 500; color: var(--status-waiting); }
 /* The computer a row runs on: a monitor and its name. */
@@ -293,6 +296,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-sb-row:active { background: var(--ui-pressed); }
 .m-sb-row.is-active { background: color-mix(in srgb, var(--accent) 9%, var(--ui-raised)); box-shadow: var(--ui-specular); color: var(--text-primary); font-weight: 500; }
 .m-sb-row__pin { flex-shrink: 0; color: var(--text-secondary); }
+.m-sb-row__muted { flex-shrink: 0; color: var(--m-text-muted); opacity: 0.8; }
 .m-sb-row__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-sb-row__trailing { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto; }
 .m-sb-more {
