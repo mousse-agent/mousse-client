@@ -5,8 +5,10 @@ from playwright.sync_api import sync_playwright
 from PIL import Image
 from io import BytesIO
 frames=[]
+def screenshot():
+    return subprocess.check_output(['adb','exec-out','screencap','-p'],timeout=20)
 def capture(page):
-    image=Image.open(BytesIO(page.screenshot()))
+    image=Image.open(BytesIO(screenshot()))
     image.thumbnail((420,800))
     frames.append(image.convert("RGB"))
 events=[]
@@ -31,7 +33,7 @@ subprocess.check_call(['adb','forward','tcp:9222','localabstract:webview_devtool
 with sync_playwright() as pw:
     browser=pw.chromium.connect_over_cdp('http://127.0.0.1:9222',timeout=10000,no_defaults=True)
     page=browser.contexts[0].pages[0]
-    page.set_default_timeout(6000)
+    page.set_default_timeout(30000)
     def tap(label):
         page.get_by_text(label,exact=True).first.click()
         page.wait_for_timeout(1000)
@@ -45,12 +47,12 @@ with sync_playwright() as pw:
     page.get_by_label('Pairing link').fill(link)
     tap('Continue')
     page.get_by_label('Pairing code').fill('123456')
-    page.screenshot(path='evidence/before.png')
-    tap('Pair')
+    open('evidence/before.png','wb').write(screenshot())
+    page.get_by_role('button',name='Pair',exact=True).click()
     for _ in range(5):
         page.wait_for_timeout(1000)
         capture(page)
     frames[0].save("evidence/flow.gif",save_all=True,append_images=frames[1:],duration=1000,loop=0)
     print(page.locator('body').inner_text()[:400])
-    page.screenshot(path="evidence/after.png")
+    open('evidence/after.png','wb').write(screenshot())
     assert [p for p,d in events]==[19301,19302] and events[1][1].startswith('1603')
