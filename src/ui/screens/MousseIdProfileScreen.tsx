@@ -109,6 +109,9 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
     avatarUrl: picture.kind === 'current' ? profile?.avatarUrl ?? null : picture.url,
   }), [name, current, picture, profile?.avatarUrl])
 
+  // The default the account has now, by its URL (no picture of its own is `lilac`'s); none for an uploaded one.
+  const currentDefault = profile?.avatarUrl ? defaults?.find((option) => option.url === profile.avatarUrl)?.id : undefined
+
   const answer = check?.name === name && check.state === 'answered' ? check.answer : undefined
   const refused = !!answer && !answer.available
   const suggested = answer && !answer.available && answer.suggestion && !usernameProblem(answer.suggestion) ? answer.suggestion : undefined
@@ -236,7 +239,7 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
             ) : (
               <div className="m-profile__grid" role="radiogroup" aria-label="Pictures">
                 {defaults.map((option) => {
-                  const chosen = picture.kind === 'default' && picture.id === option.id
+                  const chosen = picture.kind === 'current' ? option.id === currentDefault : picture.kind === 'default' && picture.id === option.id
                   return (
                     <button
                       key={option.id}
@@ -245,7 +248,8 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
                       aria-checked={chosen}
                       aria-label={`Picture ${option.id}`}
                       className={`m-profile__option${chosen ? ' m-profile__option--chosen' : ''}`}
-                      onClick={() => setPicture({ kind: 'default', id: option.id, url: option.url })}
+                      // The account's own default again is no change.
+                      onClick={() => setPicture(option.id === currentDefault ? { kind: 'current' } : { kind: 'default', id: option.id, url: option.url })}
                     >
                       <img src={option.url} alt="" draggable={false} />
                     </button>

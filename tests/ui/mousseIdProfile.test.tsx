@@ -148,6 +148,39 @@ describe('the profile screen on its own', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Too many changes for now')
   })
+
+  const checked = () => screen.getAllByRole('radio').filter((radio) => radio.getAttribute('aria-checked') === 'true').map((radio) => radio.getAttribute('aria-label'))
+
+  it('marks the account’s current default picture when it opens, by its URL', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    const lagoon = (await plus.avatarDefaults!()).find((option) => option.id === 'lagoon')!
+    render(<MousseIdProfileScreen api={plus} profile={{ username: 'alex', avatarUrl: lagoon.url, revision: 2 }} mode="edit" onDone={vi.fn()} onLeave={vi.fn()} />)
+    await screen.findByRole('radio', { name: 'Picture lagoon' })
+    expect(checked()).toEqual(['Picture lagoon'])
+    // Marked is not a change: nothing to save yet, and tapping it again changes nothing.
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('radio', { name: 'Picture cosmos' }))
+    expect(checked()).toEqual(['Picture cosmos'])
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('radio', { name: 'Picture lagoon' }))
+    expect(checked()).toEqual(['Picture lagoon'])
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
+  it('marks lilac for an account with no picture of its own', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    render(<MousseIdProfileScreen api={plus} profile={await plus.profile!()} mode="edit" onDone={vi.fn()} onLeave={vi.fn()} />)
+    await screen.findByRole('radio', { name: 'Picture lilac' })
+    expect(checked()).toEqual(['Picture lilac'])
+  })
+
+  it('marks no default for an uploaded picture, and the preview shows the upload', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    const view = render(<MousseIdProfileScreen api={plus} profile={{ username: 'alex', avatarUrl: 'https://avatars.example/me.png', revision: 3 }} mode="edit" onDone={vi.fn()} onLeave={vi.fn()} />)
+    await screen.findByRole('radio', { name: 'Picture lilac' })
+    expect(checked()).toEqual([])
+    expect(view.container.querySelector('.m-profile__preview img')).toHaveAttribute('src', 'https://avatars.example/me.png')
+  })
 })
 
 describe('saving a profile', () => {
