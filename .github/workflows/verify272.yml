@@ -1,0 +1,83 @@
+name: Synthetic Android route check
+on:
+  push:
+    branches: [verify/relay-272]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify APK provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -c /dev/kvm
+          test "$(gh api repos/mousse-agent/mousse-client/actions/runs/50626061834 --jq .head_sha)" = a9ab12861a1460d77a9d1ddab73ac9d0e9fd6b46
+          for attempt in {1..40}; do
+            if gh api repos/mousse-agent/mousse-client/actions/runs/50626061834/artifacts --jq '.artifacts[].name' | awk '$0=="android-debug-apk"{ok=1} END{exit !ok}'; then break; fi
+            sleep 15
+          done
+          gh run download 50626061834 -n android-debug-apk -D /tmp/build
+          test "$(gh api repos/mousse-agent/mousse-client/pulls/272 --jq .head.sha)" = a9ab12861a1460d77a9d1ddab73ac9d0e9fd6b46
+          sha256sum /tmp/build/app-debug.apk
+      - run: |
+          sudo chmod 666 /dev/kvm
+          pip install playwright cbor2 cryptography pillow
+          mkdir evidence
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+      - run: |
+          command -v rg || sudo apt-get install -y ripgrep
+          sdkmanager "system-images;android-34;google_apis;x86_64" "emulator"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android272"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          device="$ANDROID_AVD_HOME/isolated.avd"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -f -n isolated -p "$device" -k "system-images;android-34;google_apis;x86_64" -d pixel_5
+          test -s "$device/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$device" > "$ANDROID_AVD_HOME/isolated.ini"
+          test -s "$ANDROID_AVD_HOME/isolated.ini"
+          df -h /home
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -list-avds
+          "$ANDROID_HOME/emulator/emulator" -avd isolated -port 5554 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim -no-metrics -memory 2048 -cores 2 -partition-size 2048 > evidence/emulator.log 2>&1 &
+          pid=$!
+          set -o pipefail
+          trap 'tail -60 evidence/emulator.log' EXIT
+          for attempt in {1..120}; do
+            kill -0 "$pid" || exit 1
+            if adb shell getprop sys.boot_completed 2>/dev/null | rg -q 1; then break; fi
+            sleep 2
+          done
+          adb shell getprop sys.boot_completed | rg -q 1
+          adb shell wm size 720x1280
+          adb shell wm density 300
+          adb shell input keyevent 82
+          adb install /tmp/build/app-debug.apk
+          adb reverse tcp:19301 tcp:19301
+          adb reverse tcp:19302 tcp:19302
+          sleep 2
+          adb shell monkey -p com.ryspa.mousse.client 1
+          sleep 6
+          adb logcat -c
+          adb logcat -b crash > evidence/crash.txt &
+          python -u check272.py | tee evidence/flow.txt
+          if rg "FATAL EXCEPTION|Fatal signal" evidence/crash.txt; then exit 1; fi
+      - if: always()
+        run: |
+          sleep 3
+          adb exec-out screencap -p > evidence/end.png
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-flow
+          path: evidence
+          retention-days: 2
