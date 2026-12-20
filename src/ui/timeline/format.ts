@@ -1,7 +1,7 @@
 // Pure helpers for the thread timeline. Labels, truncation and grouping follow the desktop's
 // agent-elements (mousse/src/renderer/chat/components/agent-elements): tool-registry.ts,
 // utils/format-tool.ts, utils/assistant-blocks.ts, turn-edit-summary.tsx and message-list.tsx.
-import type { ChatItem, ChatToolCall } from '../../connection/types'
+import type { ChatItem, ChatToolCall, TurnSetupStep } from '../../connection/types'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject } from './mousseTools'
 import { isNoticeText } from './mousseContent'
 import { isUsageLimitError } from '../lib/usageLimit'
@@ -31,8 +31,15 @@ function stripInlineMarkdown(line: string): string {
 /** Fewer visible characters than this, and a live thought's newest paragraph has only begun (`thoughtHeadline`). */
 const STUB_MIN = 4
 
+function paragraphBody(block: string): string {
+  const lines = block.split('\n').map((line) => line.trim()).filter(Boolean)
+  // List markers and quote marks are not words of the sentence.
+  return lines.map((line) => line.replace(/^>\s?/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '')).join(' ')
+}
+
 function isStub(paragraph: string): boolean {
-  return paragraph.replace(/\s/g, '').length < STUB_MIN
+  const visible = plainLine(paragraphBody(paragraph)).replace(/^#{1,6}(?=\s|$)/, '').replace(/\s/g, '')
+  return visible.length < STUB_MIN
 }
 
 /** Longest headline, in code points: a row cuts it at its width well before this. */
@@ -160,9 +167,7 @@ export function thoughtHeadline(content: string | undefined, options: { live?: b
   let newest = paragraphs[paragraphs.length - 1]
   if (!newest) return ''
   if (options.live && isStub(newest)) newest = [...paragraphs].reverse().find((block) => !isStub(block)) ?? newest
-  const lines = newest.split('\n').map((line) => line.trim()).filter(Boolean)
-  // List markers and quote marks are not words of the sentence.
-  const body = lines.map((line) => line.replace(/^>\s?/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '')).join(' ')
+  const body = paragraphBody(newest)
   const end = firstSentenceEnd(body)
   return cutCodePoints(plainLine(end === -1 ? body : body.slice(0, end)), HEADLINE_MAX)
 }
@@ -1073,12 +1078,28 @@ function toolProgress(item: ChatItem): TurnProgress {
   return { kind: 'running-tool', label: `Running ${name}…`, detail, tool: tool.name }
 }
 
+/** The desktop's words for each step of a turn's setup (turn-progress.tsx `PREPARING`). */
+export const SETUP_LABELS: Record<TurnSetupStep, string> = {
+  check: 'Checking worktree…',
+  worktree: 'Creating worktree…',
+  restore: 'Restoring worktree…',
+  snapshot: 'Taking snapshot…',
+}
+
+/** A new thread's first turn before the agent starts: "Starting…", or what the computer's setup does. */
+export function startingLabel(setup: TurnSetupStep | undefined): string {
+  return setup ? SETUP_LABELS[setup] : 'Starting…'
+}
+
 /**
  * What a running turn does now, in a few words, for the line under its work. Null where something else already
- * says it: a question waiting, a compaction running, or a thought being written (its row is the live line).
+ * says it: a question waiting, a compaction running, or a thought being written (its row is the live line). A turn not
+ * started yet says what the computer's setup does once that takes a moment (`setup`, as the desktop); a new thread's
+ * first turn (`starting`) reads "Starting…" until then.
  */
-export function describeTurnProgress(replies: ChatItem[], phase: string | undefined, waiting: boolean): TurnProgress | null {
+export function describeTurnProgress(replies: ChatItem[], phase: string | undefined, waiting: boolean, start: { setup?: TurnSetupStep; starting?: boolean } = {}): TurnProgress | null {
   if (waiting || phase === 'awaiting_input') return null
+  if (!replies.length && (phase === undefined || phase === 'queued') && (start.setup || start.starting)) return { kind: 'starting', label: startingLabel(start.setup) }
   const last = replies[replies.length - 1]
   if (last?.kind === 'compaction' && last.status === 'streaming') return null
   // Subagents still starting have no row yet: the line stands for them until each has a name.

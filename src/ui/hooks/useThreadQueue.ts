@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
 import type { ChatItem, ComputerSession, QueuedMessage } from '../../connection/types'
 import { isSteerNotReady } from '../../connection/types'
@@ -38,7 +38,7 @@ export interface ThreadQueue {
   refresh(): void
   /** Queues through `work`, with the text shown last in the queue until the computer lists it. */
   /** `handled` answers true for a failure the caller shows itself; it is then not the queue's error. */
-  enqueue(text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean): Promise<boolean>
+  enqueue(text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean, key?: string): Promise<boolean>
   /** Sends the message into the running reply now (or starts it when nothing runs); it leaves the list at once. */
   steer(itemId: string): void
   /**
@@ -90,7 +90,7 @@ const NO_THREAD: QueueThread = { items: [], takesSteer: false }
  * The thread's message queue on the computer, as the desktop's useThreadQueue: read on open, when a
  * turn starts or ends, and every few seconds while a turn runs or messages wait.
  */
-export function useThreadQueue(session: ComputerSession, threadId: string, active: boolean, hold: QueueHold | null = null, thread: QueueThread = NO_THREAD): ThreadQueue {
+export function useThreadQueue(session: ComputerSession, threadId: string, active: boolean, hold: QueueHold | null = null, thread: QueueThread = NO_THREAD, signal?: AbortSignal): ThreadQueue {
   const editKey = `${session.nodeId}.${threadId}`
   const [listed, setListed] = useState<QueuedMessage[]>([])
   const [optimistic, setOptimistic] = useState<QueuedMessage[]>([])
@@ -99,6 +99,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const [error, setError] = useState<string>()
   const [editDraft, setEditDraft] = useState<QueueEditDraft | undefined>(() => openEdits.get(editKey))
   const alive = useRef(true)
+  const owner = useMemo(() => ({ session, threadId, signal }), [session, threadId, signal])
+  const currentOwner = useRef(owner)
   const steersWaiting = useSteersWaiting(session.nodeId, threadId)
   const generation = useRef(0)
   // Steers sent from here on their way into the running reply, drawn there until their copy arrives.
@@ -109,7 +111,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const latestThread = useRef(thread)
   latestThread.current = thread
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    currentOwner.current = owner
     alive.current = true
     setListed([])
     setOptimistic([])
@@ -125,18 +128,19 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       timers.clear()
       setOnTheWay([])
     }
-  }, [session, threadId, editKey])
+  }, [owner, editKey])
 
   const refresh = useCallback(() => {
+    if (signal?.aborted || !alive.current || currentOwner.current !== owner) return
     const asked = generation.current
     session.listQueue(threadId).then((items) => {
-      if (!alive.current || asked !== generation.current) return
+      if (signal?.aborted || !alive.current || asked !== generation.current) return
       // A poll that finds the queue as it was changes nothing, so the thread does not render again every few seconds.
       setListed((current) => sameQueue(current, items) ? current : items)
       // A message sent now that the computer still lists stays hidden only while that call runs.
       setHidden((current) => current.size ? new Set([...current].filter((id) => items.some((item) => item.id === id))) : current)
     }, () => undefined)
-  }, [session, threadId])
+  }, [owner, session, threadId, signal])
 
   const waiting = listed.length > 0 || optimistic.length > 0
   useEffect(() => {
@@ -166,7 +170,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
 
   // Whether the thread an action started on is still the one shown: another thread's screen keeps this hook, so a late
   // outcome of the first must not touch (or refresh into) the second.
-  const shown = (asked: number) => alive.current && asked === generation.current
+  const shown = (asked: number) => !signal?.aborted && alive.current && asked === generation.current
 
   const run = async (work: () => Promise<unknown>, handled?: (cause: unknown) => boolean, asked = generation.current): Promise<boolean> => {
     if (shown(asked)) setError(undefined)
@@ -182,19 +186,19 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     }
   }
 
-  const enqueue = async (text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean) => {
-    const item: QueuedMessage = { id: `optimistic:${crypto.randomUUID()}`, content: text, imageCount: 0, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
+  const enqueue = async (text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean, key = crypto.randomUUID()) => {
+    const asked = generation.current
+    const item: QueuedMessage = { id: `optimistic:${key}`, content: text, imageCount: 0, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
     setOptimistic((current) => [...current, item])
     try {
-      return await run(work, handled)
+      return await run(work, handled, asked)
     } finally {
       // Dropped once the list that has the message is read (a moment later), never before.
-      const asked = generation.current
-      session.listQueue(threadId).then((items) => {
-        if (!alive.current || asked !== generation.current) return
+      if (shown(asked)) void session.listQueue(threadId).then((items) => {
+        if (!shown(asked)) return
         setListed(items)
         setOptimistic((current) => current.filter((entry) => entry.id !== item.id))
-      }, () => { if (alive.current) setOptimistic((current) => current.filter((entry) => entry.id !== item.id)) })
+      }, () => { if (shown(asked)) setOptimistic((current) => current.filter((entry) => entry.id !== item.id)) })
     }
   }
 

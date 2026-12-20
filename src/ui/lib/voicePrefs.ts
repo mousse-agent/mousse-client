@@ -1,36 +1,11 @@
 import { resetSpeechRouting } from '../../connection/routedSpeech'
-// Voice chat choices kept on this phone, set in Settings › Voice. Voice chats running now follow a
-// change at once.
-
-const INTERRUPT_KEY = 'mousse.voice.interruptByVoice'
+// Voice choices kept on this phone, set in Settings › Voice. What uses them follows a change at once.
+//
+// Interrupt by voice is always on now (speaking over a reply pauses it until the words decide). An
+// older app kept that choice under `mousse.voice.interruptByVoice`; a value still saved there is left
+// alone and never read.
 
 const listeners = new Set<() => void>()
-let cached: boolean | undefined
-
-function read(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(INTERRUPT_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-/** Speaking over a spoken reply cuts it short. Off by default, as on the desktop. */
-export function interruptByVoice(): boolean {
-  cached ??= read()
-  return cached
-}
-
-export function setInterruptByVoice(on: boolean): void {
-  cached = on
-  try {
-    if (on) globalThis.localStorage?.setItem(INTERRUPT_KEY, '1')
-    else globalThis.localStorage?.removeItem(INTERRUPT_KEY)
-  } catch {
-    // Storage can be unavailable (private mode, tests); the choice still holds until the app closes.
-  }
-  for (const listener of listeners) listener()
-}
 
 export function subscribeVoicePrefs(listener: () => void): () => void {
   listeners.add(listener)
@@ -60,7 +35,7 @@ export function setSpeechComputer(nodeId: string | null): void {
     if (nodeId) globalThis.localStorage?.setItem(SPEECH_COMPUTER_KEY, nodeId)
     else globalThis.localStorage?.removeItem(SPEECH_COMPUTER_KEY)
   } catch {
-    // As above: the choice holds until the app closes.
+    // Storage can be unavailable (private mode, tests); the choice still holds until the app closes.
   }
   for (const listener of listeners) listener()
 }

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { ComputerSpeech } from '../../connection/speech'
-import { interruptByVoice, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { ArrowUp, Loader2, Mic, MicOff, Stop, X } from '../components/icons'
 import { ClipPlayer, readAloud } from './readAloud'
 import { SpeechModelSheet } from './SpeechModelSheet'
@@ -10,7 +9,7 @@ import { VoiceModeController, type VoiceConversation, type VoiceState } from './
 import { showToast } from '../toast/toastStore'
 import './speech.css'
 
-const OFF_STATE: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null, interruptByVoice: false }
+const OFF_STATE: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null }
 const noSubscribe = () => () => undefined
 const offState = () => OFF_STATE
 
@@ -35,7 +34,6 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
           speech,
           openMic: (onError) => openVoiceMic(speech, { onError }),
           createPlayer: (events) => new ClipPlayer(events),
-          interruptByVoice: interruptByVoice(),
         })
       : null,
     [speech],
@@ -43,12 +41,6 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
   const state = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.get ?? offState)
 
   useEffect(() => { controller?.update(conversation) })
-  // Interrupt by voice lives in Settings: a change there applies to a voice chat already running.
-  useEffect(() => {
-    if (!controller) return undefined
-    controller.setInterruptByVoice(interruptByVoice())
-    return subscribeVoicePrefs(() => controller.setInterruptByVoice(interruptByVoice()))
-  }, [controller])
   useEffect(() => () => controller?.exit(), [controller, conversationKey])
   // Read aloud and voice chat never speak together: read aloud is off for the whole session.
   const voiceOn = state.phase !== 'off'

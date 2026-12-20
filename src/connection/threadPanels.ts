@@ -232,7 +232,7 @@ export const BROWSER_PICTURE_CAP = { relay: 1080, direct: 1440 } as const
 
 /**
  * The page's size for a box of `box` CSS pixels on a screen of `pixelRatio`: as wide as the box (`layout` 1) or twice
- * (`layout` 2, the "Wider page"), the box's shape, and a scale of the pixel ratio up to 2 in quarters, lowered so the
+ * (`layout` 2, "Desktop site"), the box's shape, and a scale of the pixel ratio up to 2 in quarters, lowered so the
  * picture (width × scale) stays within `cap`. Kept within the desktop's bounds, and the scale never below 1, as it does.
  */
 export function browserPageSize(box: { width: number; height: number }, pixelRatio: number, layout: 1 | 2, cap: number = BROWSER_PICTURE_CAP.relay): BrowserPageSize {
@@ -249,9 +249,12 @@ export function keyboardShown(visibleHeight: number, tallestHeight: number): boo
   return tallestHeight > 0 && visibleHeight < tallestHeight * 0.75
 }
 
-/** The page size to ask: the last one asked while the soft keyboard is open, so the page does not lay out again under it. */
+/**
+ * The page size to ask: the last one asked while the soft keyboard is open, so the page does not lay out again under it.
+ * A new width (the phone turned) is asked all the same.
+ */
 export function pageWhileTyping(asked: BrowserPageSize | undefined, next: BrowserPageSize, keyboard: boolean): BrowserPageSize {
-  return keyboard && asked ? asked : next
+  return keyboard && asked && asked.width === next.width ? asked : next
 }
 
 export const samePageSize = (a: BrowserPageSize | undefined, b: BrowserPageSize | undefined): boolean =>
@@ -674,13 +677,19 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   readonly answersClosePrompts = true
 
   private access?: Promise<BrowserAccess>
+  invalidateAccess(): void {
+    this.access = undefined
+  }
+
   browserAccess(): Promise<BrowserAccess> {
-    this.access ??= this.link.rpc('bridge.access.mine', {}).then(
+    if (this.access) return this.access
+    const read = this.link.rpc('bridge.access.mine', {}).then(
       (mine) => (isObject(mine) && typeof mine.work === 'boolean' ? (mine.work ? 'use' : 'view') : 'unknown'),
       // No answer is not a refusal: asked again next time.
-      () => { this.access = undefined; return 'unknown' as const },
+      () => { if (this.access === read) this.access = undefined; return 'unknown' as const },
     )
-    return this.access
+    this.access = read
+    return read
   }
 
   async browserResume(): Promise<boolean> {

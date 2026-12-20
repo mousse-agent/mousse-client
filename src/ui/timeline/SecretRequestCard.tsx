@@ -104,14 +104,10 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
     setOpen(false)
     clear()
   }, [done])
-  // Leaving the thread while a Decline waits sends it now: it was chosen, only Undo takes it back.
-  const answerRef = useRef(onAnswer)
-  answerRef.current = onAnswer
+  // Leaving the thread (or the card going off screen) while a Decline waits sends nothing: the request stays open.
   useEffect(() => () => {
-    if (declineTimer.current === undefined) return
     clearTimeout(declineTimer.current)
     declineTimer.current = undefined
-    answerRef.current({ kind: 'decline' })
   }, [])
   // The request went away while a Decline waited (answered elsewhere): nothing to send.
   useEffect(() => {

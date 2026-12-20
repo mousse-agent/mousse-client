@@ -82,3 +82,48 @@ it('hides Groups without a compatible session', async () => {
   await waitFor(() => expect(source.session).toHaveBeenCalledOnce())
   expect(result.current).toBeUndefined()
 })
+
+it('lets manage commands through without the edit flag, but not other edits', async () => {
+  const request = vi.fn().mockResolvedValueOnce({ groups: [group] }).mockResolvedValue({ revision: '1' })
+  const source: GroupsSource = {
+    session: async () => ({ profileId: 'p', sessionId: 's', writable: false, manage: true, request: request as Request }),
+    listen: async () => () => {},
+  }
+  const { result } = renderHook(() => useGroups(true, source))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const { session } = result.current!
+  await expect(session.request('groups.leave', { groupId: 'a', opId: 'o', expectedRevision: '1' })).resolves.toEqual({ revision: '1' })
+  await expect(session.request('groups.permissions', {
+    groupId: 'a', opId: 'o', expectedRevision: '1', membersCanAddChannels: true, membersCanInvite: true,
+  })).rejects.toEqual({ code: 'offline' })
+})
+
+it('revalidates a hosted creation through all 60 one-Group pages', async () => {
+  const request = vi.fn(async (_method: string, { cursor }: { cursor?: string }) => {
+    const index = Number(cursor ?? 0)
+    return {
+      groups: [{ ...group, groupId: String(index) }],
+      ...(index < 59 && { next: String(index + 1) }),
+    }
+  })
+  const source: GroupsSource = {
+    async session() {
+      return {
+        profileId: 'p', sessionId: 's', writable: false, request: request as unknown as Request,
+        creation: { port: {
+          kind: 'hosted', usage: async () => ({ used: 60, limit: 60 }),
+          'groups.create': vi.fn(), 'groups.cancel': vi.fn(),
+        } },
+      }
+    },
+    listen: async () => () => {},
+  }
+  const { result } = renderHook(() => useGroups(true, source))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  await act(async () => {
+    const fresh = await result.current!.revalidate()
+    expect(fresh?.groups).toHaveLength(60)
+    expect(fresh?.groups.at(-1)?.groupId).toBe('59')
+  })
+  expect(request).toHaveBeenCalledTimes(120)
+})

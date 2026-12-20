@@ -27,6 +27,8 @@ export interface PanelBar {
   /** The page's own buttons for the title bar: Back, and Switch panel. */
   leading: ReactNode
   trailing: ReactNode
+  /** Shows the list of panels (the Browser screen offers it in its ⋮ menu, as it has no title bar of its own). */
+  onPanels?: () => void
 }
 
 /** A read that shows loading, its result, or why it failed with Try again; `reload` reads it again. */
@@ -490,22 +492,26 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const livePage = liveOpen && live?.live === true && !live.state?.windowed
   useAutoPip(pipSupported, livePage, pageShape)
   const onPip = pipSupported && livePage ? () => { void enterPip(pageShape) } : undefined
+  // The Browser screen draws its own one bar (Back, the address, tabs and ⋮): the panel's title bar steps aside for it.
+  const browserBar = { leading: bar.leading, ...(bar.onPanels ? { onPanels: bar.onPanels } : {}) }
   let body: ReactNode
   if (reading) {
     if (error && !value) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={error} onRetry={reload} />
     else if (!value) body = loading('Loading the browser')
     else if (!value.open) body = closed
-    else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} />
+    else body = <BrowserView state={value} note={live.unsupported} {...(error ? { error } : {})} {...browserBar} onRestart={reload} />
   } else if (live?.state) {
     body = live.state.open
-      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} tabs={tabOps} {...(resume ? { resume } : {})} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} />
+      ? <BrowserView state={live.state} live={live.live} stale={live.stale === true} layout={layout} onLayout={setLayout} fullscreen={fullscreen} onFullscreen={setFullscreen} onBox={boxChanged} control={takeControl} tabs={tabOps} {...(resume ? { resume } : {})} pip={pip} {...(onPip ? { onPip } : {})} {...(viewOnly ? { viewOnly } : {})} {...(live.picture ? { picture: live.picture } : {})} {...browserBar} onRestart={restart} />
       : closed
   } else if (live?.error) body = <Failed icon={<Globe size={28} aria-hidden="true" />} message={live.error} onRetry={restart} />
   else body = loading('Loading the browser')
   const full = fullscreen || pip
+  // The page shows (live, or read on an older computer): the Browser screen's own bar replaces the title bar.
+  const ownBar = reading ? Boolean(value?.open) : live?.state?.open === true
   return (
     <div className="m-screen m-panel m-browser-panel" data-fullscreen={full || undefined} data-pip={pip || undefined}>
-      {!full && <TopBar leading={bar.leading} title="Browser" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={reading ? reload : restart}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />}
+      {!full && !ownBar && <TopBar leading={bar.leading} title="Browser" subtitle={threadTitle} trailing={<><IconButton label="Refresh" onClick={reading ? reload : restart}><RefreshCw size={18} /></IconButton>{bar.trailing}</>} />}
       <div ref={box} className="m-files__body m-browser__body" data-live-page={liveOpen || undefined}>{body}</div>
     </div>
   )

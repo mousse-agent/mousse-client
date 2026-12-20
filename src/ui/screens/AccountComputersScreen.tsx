@@ -4,8 +4,8 @@
 // with the one on the computer's prompt.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AccountDevice } from '../../net/engine/contract'
+import { accountComputerLabel } from '../../connection/engineConnection'
 import {
-  accountComputerName,
   accountConnectState,
   groupedShortId,
   type AccountComputersApi,
@@ -30,14 +30,22 @@ function rowDetail(device: AccountDevice, state: AccountConnectState | undefined
   return [platform, where].filter(Boolean).join(' · ')
 }
 
-/** Follows the account's computers and their states, read again whenever the engine says something changed. */
-function useAccountComputers(accounts: AccountComputersApi) {
+/**
+ * Follows the account's computers and their states, read again whenever the engine says something changed. Without
+ * `accounts` (not signed in to Mousse ID) there are none to follow.
+ */
+export function useAccountComputers(accounts: AccountComputersApi | undefined) {
   const [devices, setDevices] = useState<AccountDevice[]>()
   const [error, setError] = useState<string>()
   const [, setTick] = useState(0)
   const read = useRef(0)
   const load = useCallback(async () => {
     const mine = ++read.current
+    if (!accounts) {
+      setDevices(undefined)
+      setError(undefined)
+      return
+    }
     try {
       const next = await accounts.devices()
       if (mine !== read.current) return
@@ -49,6 +57,7 @@ function useAccountComputers(accounts: AccountComputersApi) {
   }, [accounts])
   useEffect(() => {
     void load()
+    if (!accounts) return
     return accounts.onChange(() => {
       setTick((n) => n + 1)
       void load()
@@ -108,7 +117,7 @@ export function AccountComputerList({ accounts, account, onConnect, onPair }: Ac
         {devices.map((device) => {
           const kept = accounts.has(device.identity)
           const state = kept ? accountConnectState(accounts.status(device.identity)) : undefined
-          const name = accountComputerName(device)
+          const name = accountComputerLabel(device)
           return (
             <li key={device.identity} className="m-account-computers__row">
               <span className="m-row__icon"><Monitor size={22} />{state && <StatusDot state={state === 'connected' ? 'online' : state === 'waiting' || state === 'connecting' ? 'waiting' : 'offline'} />}</span>

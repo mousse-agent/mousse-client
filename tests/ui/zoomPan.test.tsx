@@ -63,3 +63,38 @@ describe('zoomed-in one-finger pan', () => {
     pointer('pointerup', 280)
   })
 })
+
+describe('the box getting shorter or taller', () => {
+  it('keeps the page in place and the touch going when the keyboard opens, and fits it again when the phone turns', () => {
+    const element = document.createElement('div')
+    let height = 640
+    let width = 360
+    Object.defineProperty(element, 'clientWidth', { get: () => width })
+    Object.defineProperty(element, 'clientHeight', { get: () => height })
+    element.getBoundingClientRect = () => ({ left: 0, top: 0, width, height, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) })
+    element.setPointerCapture = () => undefined
+    document.body.append(element)
+    let observed: (() => void) | undefined
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { observed = callback } observe() {} disconnect() {} })
+    const cancel = vi.fn()
+    const hooks: TouchHooks = { down: () => undefined, move: () => undefined, up: () => undefined, cancel }
+    const { result } = renderHook(() => useZoomPan({ current: element }, { width: 360, height: 640 }, () => undefined, undefined, { current: hooks }))
+    cancel.mockClear()
+    // A tap on a field low on the page, then the keyboard leaves 340 px.
+    act(() => { element.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { pointerId: 1, clientX: 100, clientY: 500, button: 0, pointerType: 'touch' })) })
+    height = 340
+    act(() => observed!())
+    expect(cancel).not.toHaveBeenCalled()
+    const view = result.current.view.current
+    // Drawn at the same size; moved up just enough that the field shows above the keyboard.
+    expect(view.z).toBeCloseTo(640 / 340)
+    expect(500 + view.panY).toBe(340 - 56)
+    // Turned sideways: a new width fits the page whole again, ending the touch.
+    width = 640
+    height = 360
+    act(() => observed!())
+    expect(cancel).toHaveBeenCalled()
+    expect(result.current.view.current.z).toBe(1)
+    vi.unstubAllGlobals()
+  })
+})

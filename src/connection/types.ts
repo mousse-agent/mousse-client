@@ -73,6 +73,11 @@ export interface ListProject {
   pinned: boolean
 }
 
+export type ThreadHide =
+  | { mode: 'until'; until: string }
+  | { mode: 'until_reply' }
+  | { mode: 'forever' }
+
 export interface ListThread {
   id: string
   title: string
@@ -105,6 +110,10 @@ export interface ListThread {
   expiryStopsRun?: boolean
   /** Kept out of the sidebar by the agent or bot that started it (`Thread.hidden`). */
   hidden?: boolean
+  /** Notifications muted for this thread by the user (`Thread.muted`). */
+  muted?: boolean
+  /** Kept out of the sidebar by the user (`Thread.hide`). */
+  hide?: ThreadHide
   /** The personal bot that started it; `botId` is `''` when the computer redacted an unshared bot. */
   startedByBot?: { botId: string; name: string; node?: string }
   /** The bot the thread is answered as (`Thread.answeredAs`). */
@@ -282,6 +291,8 @@ export interface ChatItem {
    * running reply, in a quiet "Steering" state (`steersOnTheWay.ts`).
    */
   steering?: boolean
+  /** Drawn here for a message of the person's on its way that the computer has not taken yet (`sendsOnTheWay.ts`). */
+  sending?: boolean
   /** Mousse's notice to the agent (a subagent's result, a note, a wake-up): shown as quiet rows, not as your message. */
   notice?: import('./mousseNotices').ChatNotice
   /** Another thread's agent (or a bot) sent this message: its words only, under who sent it. */
@@ -296,6 +307,12 @@ export interface TurnEnd {
   cause: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'crash'
   tools?: string[]
 }
+
+/**
+ * A step of a turn's setup that can take a while, before the agent starts (the desktop's TurnSetupStep): checking the
+ * thread's worktree, making it, making it again from its snapshot, or recording its files before the turn.
+ */
+export type TurnSetupStep = 'check' | 'worktree' | 'restore' | 'snapshot'
 
 /** The desktop's turn phase (shared/types.ts TurnPhase). */
 export type TurnPhase =
@@ -390,6 +407,11 @@ export interface ThreadDisplayState {
   turnError?: string
   /** The running turn's run, as the computer names it (`turn.state`'s `turnId`), while one runs. */
   runId?: string
+  /**
+   * What the computer does before the turn's agent starts, once that has taken a moment (`turn.state`'s step
+   * `preparing`, with phase `queued`), such as making a new thread's worktree.
+   */
+  setup?: TurnSetupStep
   questions: PendingQuestions[]
   /** The computer could not reach its model provider. */
   connectionFailed?: string
@@ -399,6 +421,12 @@ export interface ThreadDisplayState {
   earlier?: { count: number; loadable: boolean }
   /** The computer turned the open away for now (`rate_limited`): what shows stays, and the phone tries again quietly. */
   catchingUp?: boolean
+  /** While catching up: tries again now instead of waiting for the next quiet retry. */
+  retry?: () => void
+  /** A saved projection, still waiting for a current snapshot or the end of replay. */
+  fromCache?: boolean
+  /** The computer withdrew access to this thread. All saved and live rows are gone. */
+  accessError?: string
 }
 
 /**
@@ -411,7 +439,10 @@ export type ThreadOpening = Promise<() => void> & { release(): void }
 export interface ModelSelection {
   instanceId?: string
   llmProvider: string
+  /** The model id, with its reasoning level as a `:<effort>` suffix as the composer reads it. */
   model: string
+  /** The reasoning level the desktop stores apart from the model (`{ model, effort }`), when it does. */
+  effort?: string
 }
 
 export interface LlmModelOption {
@@ -487,11 +518,15 @@ export interface SendOptions {
   accepted?(receipt: SendReceipt): void
   /** Hears how far the message's pictures and files have gone up, in bytes, as they go. */
   onProgress?(sent: number, total: number): void
+  /** The originating access grant can end while the phone is preparing or sending the message. */
+  signal?: AbortSignal
   /**
    * The message's idempotency key, the same on every attempt: a send tried again with it goes on from the bytes the
    * computer already holds, and is never taken twice. A fresh one when absent.
    */
   clientRequestId?: string
+  /** On a routed link, wait until the computer admits the send so the outbox can retry a lost answer. */
+  waitForAcceptance?: boolean
 }
 
 /** How a steer is sent: `spoken` as in {@link SendOptions}. */
@@ -584,6 +619,11 @@ export type SessionState = 'connecting' | 'open' | 'closed'
  */
 export type SessionEndReason = 'removed' | 'lost' | 'ended'
 
+/** A definitive refusal when opening or following the computer's session. */
+export function isComputerAccessLoss(code: unknown): boolean {
+  return code === 'revoked' || code === 'not_member' || code === 'not_enrolled' || code === 'disabled'
+}
+
 /** Codes of failures that say only that the computer or its relay could not be reached just now. */
 const UNREACHABLE = new Set(['peer_offline', 'route_unreachable', 'deadline_exceeded', 'unavailable', 'offline', 'rate_limited'])
 
@@ -606,6 +646,8 @@ export interface ComputerSession {
   readonly nodeId: string
   state(): SessionState
   onStateChange(listener: (state: SessionState) => void): () => void
+  /** The computer definitively withdrew read access to a thread on this session. */
+  onThreadAccessEnd?(listener: (threadId: string) => void): () => void
   /** Set when the session closed; read it from an onStateChange listener. */
   endReason(): SessionEndReason | undefined
   /** A short, plain-text description of why the session closed, when one is known. */
@@ -620,7 +662,8 @@ export interface ComputerSession {
   projectIcon?(projectId: string): Promise<string | null>
   listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]>
   /** `baseBranch`: the branch a new worktree starts from; none means the project folder's own branch. */
-  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary>
+  /** `clientRequestId`: the call's idempotency key, the same on every attempt, so a call tried again makes one thread. */
+  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary>
   /**
    * A Git project's local branches and the one its folder is on (`git.branches`), as the desktop's new-thread branch
    * picker lists them: remote and Mousse's own `mousse/` branches left out. Null when the project has no Git, or
@@ -686,7 +729,7 @@ export interface ComputerSession {
    * Moves a queued message into the running turn. With `expectedRunId`, only into that run: once it has ended the
    * computer refuses (`run_not_active`) and the message stays queued.
    */
-  steerQueued(threadId: string, itemId: string, expectedRunId?: string): Promise<void>
+  steerQueued(threadId: string, itemId: string, expectedRunId?: string, signal?: AbortSignal): Promise<void>
   contextUsage(threadId: string): Promise<ContextUsage | undefined>
   /**
    * A picture file the reply `messageId` names by its path on the computer (`![…](/tmp/shot.png)`), read there
@@ -763,6 +806,8 @@ export interface MousseConnection {
    * removed this phone before may be reached again.
    */
   onComputerPaired?(listener: (nodeId: string) => void): () => void
+  /** Access ended or a computer can be reached again under a new grant. */
+  onComputerAccessChange?(listener: (nodeId: string, state: 'ended' | 'available') => void): () => void
   openComputer(nodeId: string): Promise<ComputerSession>
   /** The Mousse Plus account's computers, reached with no pairing; absent where the app has none. */
   readonly accounts?: AccountComputersApi

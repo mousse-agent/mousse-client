@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { clampPan, clampZoom, drawnRect, fitScale, fitted, pageAt, panned, pictureShape, pinched } from '../../src/ui/browser/viewTransform'
+import { clampPan, clampZoom, drawnRect, fitScale, fitted, heightChanged, pageAt, panned, pictureShape, pinched } from '../../src/ui/browser/viewTransform'
 
 const box = { width: 360, height: 640 }
 const rect = (left = 0, top = 0, size = box) => ({ left, top, ...size })
@@ -89,5 +89,39 @@ describe('the Browser screen’s draw matrix', () => {
   it('takes a picture’s page size from its viewport, else from its own pixels', () => {
     expect(pictureShape({ width: 1440, height: 2560, viewport: { width: 360, height: 640 } })).toEqual({ width: 360, height: 640 })
     expect(pictureShape({ width: 640, height: 400 })).toEqual({ width: 640, height: 400 })
+  })
+})
+
+describe('the page as the box changes height only (the soft keyboard)', () => {
+  const page = { width: 360, height: 640 }
+  const tall = { width: 360, height: 640 }
+  const short = { width: 360, height: 340 }
+
+  it('keeps the page the size it was drawn, its top where it was, and fits it again once the keyboard goes', () => {
+    const open = heightChanged(tall, short, page, fitted(tall, page))
+    // Drawn as wide and as tall as before: nothing shrinks or jumps under the person's finger.
+    expect(drawnRect(short, page, open)).toEqual({ left: 0, top: 0, width: 360, height: 640 })
+    expect(pageAt(rect(0, 0, short), page, open, 100, 200)).toEqual({ x: 100, y: 200 })
+    const closed = heightChanged(short, tall, page, open)
+    expect(closed).toEqual(fitted(tall, page))
+  })
+
+  it('moves just enough to keep the field last touched in view above the keyboard', () => {
+    // A field at page y 500 would end up under a keyboard that leaves 340 px.
+    const open = heightChanged(tall, short, page, fitted(tall, page), { x: 100, y: 500 }, 56)
+    const drawn = drawnRect(short, page, open)
+    expect(drawn.width).toBe(360)
+    expect(drawn.top + 500).toBe(340 - 56)
+    // A field already in view keeps the page where it is.
+    expect(heightChanged(tall, short, page, fitted(tall, page), { x: 100, y: 120 }, 56).panY).toBe(0)
+  })
+
+  it('keeps a zoom the person chose, within 4', () => {
+    const zoomed = clampPan(tall, page, { z: 2, panX: -100, panY: -200 })
+    const open = heightChanged(tall, short, page, zoomed)
+    expect(drawnRect(short, page, open).width).toBe(720)
+    expect(open.panX).toBe(-100)
+    expect(open.panY).toBe(-200)
+    expect(heightChanged(tall, { width: 360, height: 100 }, page, clampPan(tall, page, { z: 4, panX: 0, panY: 0 })).z).toBe(4)
   })
 })

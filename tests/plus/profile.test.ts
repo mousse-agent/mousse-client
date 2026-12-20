@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { avatarProblem, cleanUsername, profileErrorText, suggestUsername, usernameProblem } from '../../src/plus/profile'
+import { avatarProblem, cleanUsername, maskEmail, profileErrorText, suggestUsername, usernameProblem } from '../../src/plus/profile'
 
 describe('Mousse ID usernames', () => {
   it('follows the rule: 3–24 lowercase letters, numbers, _ . -, starting with a letter', () => {
@@ -37,5 +37,17 @@ describe('pictures and refusals', () => {
     expect(profileErrorText(coded('reserved'))).toMatch(/reserved/)
     expect(profileErrorText(coded('invalid'))).toMatch(/isn’t allowed/)
     expect(profileErrorText(coded('rate_limited'))).toMatch(/Too many changes/)
+  })
+})
+
+describe('maskEmail', () => {
+  it('keeps the first letters of the name and the domain, and the ending', () => {
+    expect(maskEmail('alex.morgan@gmail.com')).toBe('al•••@g•••.com')
+    expect(maskEmail('alex.morgan@example.com')).toBe('al•••@e•••.com')
+    expect(maskEmail('sam@mail.example.co.uk')).toBe('s•••@m•••.uk')
+    expect(maskEmail('jo@localhost')).toBe('j•••@l•••')
+    expect(maskEmail('not-an-email')).toBe('no•••')
+    // Never the whole name, however short.
+    expect(maskEmail('a@b.io')).toBe('a•••@b•••.io')
   })
 })

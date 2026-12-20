@@ -24,6 +24,7 @@ import {
   type BotChipIcon,
   type BotDetail,
   type BotError,
+  type BotSendOptions,
   type BotSnoozeChoice,
   type BotWatcherItem,
   type BotWorkItem,
@@ -37,7 +38,8 @@ import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
 import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
-import type { Outbox, OutboxItem } from '../../connection/outbox'
+import { SendingClock } from '../components/SendingClock'
+import { failedOnItsWay, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
   AlertTriangle,
@@ -67,7 +69,10 @@ import { Button } from '../components/primitives'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
-import { ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
+import { replyLabel, ShowQuotedContext, WithSentQuotes } from '../components/SentQuotes'
+import { leadingReply, quoteSource } from '../lib/composerQuotes'
+import { findQuoted, ownWords, type QuoteRef } from '../lib/quoteMatch'
+import { lightUp } from '../lib/lightUp'
 import { QUOTE_SOURCE_ATTRIBUTE, SelectionActions } from '../components/SelectionReplyButton'
 import { ReadAloudBar, ReadAloudButton, SpeechProvider } from '../speech/readAloud'
 import { AppletCard } from '../timeline/AppletCard'
@@ -85,7 +90,7 @@ import { fileAskTitle } from './botAsks'
 import { BotCards, galleryIndices } from './BotCards'
 import { BotReactButton, BotReactionBadge, BotReactionPicker } from './BotReactions'
 import { announcementText, nextAnnouncement, reactionJournal, type PendingPhase } from './reactionJournal'
-import { keepSentBotFiles } from './saveBotFile'
+import { forgetSentBotFiles, keepSentBotFiles } from './saveBotFile'
 import { BotFilesComputer, BotImageFiles, BotImageMessage, BotLocalImages, BotOtherFiles, isImageAttachment, isLocalMediaFile, isMediaAttachment, keepSentBotImages, useBotImageRenderer, type UploadState } from './BotImages'
 import { botWorkJobs } from './botWorkJobs'
 import { SameFileLinks } from './BotFilePreviews'
@@ -123,10 +128,10 @@ import { LazyBotFace } from './face/LazyBotFace'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from './look'
 import { botFullTime, botGroupTime, botMessageLabel, placeMessages } from './messageGroups'
 import { useMotionScale } from './motion'
-import { useBotChatFind } from './useBotChatFind'
+import { botFindText, useBotChatFind } from './useBotChatFind'
 import './bots.css'
 import { Collapse } from '../components/Collapse'
-import { showToast } from '../toast/toastStore'
+import { dismissToast, showToast } from '../toast/toastStore'
 import { useToastFloor } from '../toast/ToastHost'
 
 /**
@@ -186,7 +191,9 @@ export function botFaceState(bot: ListBot): BotFaceState {
 
 /** A message as a reply quote: who wrote it and its first line. */
 export function quoteOf(message: BotChatMessage): BotChatQuote {
-  const own = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
+  const shown = message.plainFrom === undefined ? message.text : message.text.slice(0, message.plainFrom).trimEnd()
+  // A reply of yours is quoted by its own words, not the quote it opens with.
+  const own = message.author === 'owner' ? ownWords(shown).trim() || shown : shown
   const line = (own || message.error?.text || plainCards(message.cards) || message.attachments?.map((file) => file.name).join(', ') || '').trim().split('\n').find((part) => part.trim())?.trim() ?? ''
   return { id: message.id, author: message.author, text: line.length > 160 ? `${line.slice(0, 159)}…` : line }
 }
@@ -235,6 +242,8 @@ const messageElement = (id: string) => {
   return element instanceof HTMLElement ? element : null
 }
 const nextFrame = () => new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()) })
+/** A search for a quoted message shorter than this shows nothing. */
+const QUOTE_FINDING_HINT_MS = 300
 
 const quoteOwner = (quote: BotChatQuote, botName: string) => (quote.author === 'owner' ? 'your message' : `${botName}'s message`)
 const quoteLine = (quote: BotChatQuote) => (quote.gone ? 'This message was removed.' : quote.text || 'Files')
@@ -249,13 +258,31 @@ function QuoteLine({ quote, botName }: { quote: BotChatQuote; botName: string })
   )
 }
 
-function ReplyQuote({ quote, botName, onShow }: { quote: BotChatQuote; botName: string; onShow(id: string): void }) {
+/**
+ * What a message replies to, one line above it: the message the reply carried (`replyTo`), or the quote its text opens
+ * with (`words`, from another app or an older phone), or both: then the quoted words, shown from that message. Tapping
+ * it shows the message it came from.
+ */
+function ReplyQuote({ quote, words, from, botName, onShow }: { quote?: BotChatQuote; words?: string; from: string; botName: string; onShow(quote: QuoteRef): void }) {
+  const text = words?.replace(/\s+/g, ' ').trim()
+  if (!quote) {
+    return (
+      <button type="button" className="bot-quote bot-reply-quote" onClick={() => onShow({ text: words!, from, ...(quoteSource(words!) ? { id: quoteSource(words!)! } : {}) })} aria-label={replyLabel(text!)}>
+        <Reply size={14} className="bot-quote-mark" aria-hidden />
+        <span>{text}</span>
+      </button>
+    )
+  }
+  const shown = text ? { ...quote, text } : quote
   return (
-    <button type="button" className="bot-quote bot-reply-quote" data-author={quote.author} disabled={quote.gone} onClick={() => onShow(quote.id)} aria-label={`Replying to ${quoteOwner(quote, botName)}: ${quoteLine(quote)}`}>
-      <QuoteLine quote={quote} botName={botName} />
+    <button type="button" className="bot-quote bot-reply-quote" data-author={quote.author} disabled={quote.gone} onClick={() => onShow({ id: quote.id, text: words ?? quote.text, from })} aria-label={`Replying to ${quoteOwner(shown, botName)}: ${quoteLine(shown)}`}>
+      <QuoteLine quote={shown} botName={botName} />
     </button>
   )
 }
+
+/** A bot chat message's words a quote is looked for in: a person's without the quotes they replied with. */
+const quotableWords = (message: BotChatMessage) => (message.author === 'owner' ? ownWords(message.text) : botFindText(message))
 
 export function ErrorLine({ error, settled, onResume, onRetry }: { error: BotError; settled?: boolean; onResume(): void; onRetry?: () => void }) {
   // Sign in, provider set-up and pick_model happen on the computer; Resume and Retry work from here.
@@ -413,6 +440,8 @@ interface MessageProps {
   found?: boolean
   onReply?(message: BotChatMessage): void
   onShow(id: string): void
+  /** Shows the message a reply's quote came from, or says it is not found. */
+  onShowQuote(quote: QuoteRef): void
   onAnswer(askId: string, answer: BotAskAnswer): Promise<string | undefined>
   /** A memory export ask's Allow: saves the memory in `dir` on the bot's computer, then allows the ask. */
   onExportMemory?(askId: string, dir: string): Promise<string | undefined>
@@ -490,6 +519,7 @@ const Message = memo(function Message({
   found,
   onReply,
   onShow,
+  onShowQuote,
   onAnswer,
   onExportMemory,
   onRefresh,
@@ -526,6 +556,9 @@ const Message = memo(function Message({
   }, [question, cards, applets, row])
 
   const quoted = quote && message.replyTo
+  // Your message that opens with a quote replies to it: the quote shows above, and the bubble has the rest.
+  const reply = useMemo(() => (message.author === 'owner' && message.text ? leadingReply(message.text) : undefined), [message.author, message.text])
+  const ownText = reply ? reply.body : message.text
   const selectable = useMessageRow(row.id)
   const endSelection = useSoleSelection(row.id)
   const files = message.attachments ?? []
@@ -558,7 +591,7 @@ const Message = memo(function Message({
         title={pending ? undefined : botFullTime(message.at)}
       >
         <SwipeReplyMark />
-        {quoted && <ReplyQuote quote={message.replyTo!} botName={bot.name} onShow={onShow} />}
+        {(quoted || reply) && <ReplyQuote quote={message.replyTo} words={reply?.quote} from={message.id} botName={bot.name} onShow={onShowQuote} />}
         <div className="bot-you-line">
           {/* Shown only on focus (keyboard, screen reader) or a mouse's hover; a long press selects instead. */}
           {!pending && onReply && (
@@ -574,8 +607,8 @@ const Message = memo(function Message({
             {message.text && (
               <div className="bot-you-bubble">
                 <BotImageMessage.Provider value={message.id}>
-                  <FoldedText text={message.text} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
-                    <WithSentQuotes text={message.text} render={(part) => <PersonMarkdown text={part} />} />
+                  <FoldedText text={ownText} shape={PERSON_FOLD} reveal={found || selectable.picking} renderTail={personTail}>
+                    <WithSentQuotes text={ownText} messageId={message.id} render={(part) => <PersonMarkdown text={part} />} />
                   </FoldedText>
                 </BotImageMessage.Provider>
                 {marks?.reaction && (
@@ -650,7 +683,7 @@ const Message = memo(function Message({
             <SelectMessageButton id={row.id} className="bot-reply-button" />
           </span>
         )}
-        {quoted && <ReplyQuote quote={message.replyTo!} botName={bot.name} onShow={onShow} />}
+        {quoted && <ReplyQuote quote={message.replyTo} from={message.id} botName={bot.name} onShow={onShowQuote} />}
         {/* Bot reply pictures sit above the words, like a messenger image message. */}
         {images && (
           <div className="bot-message-media">
@@ -803,21 +836,29 @@ const Message = memo(function Message({
   )
 }, sameMessage)
 
-/** `media`: the message on its way shows pictures or videos, whose ring is its only sign of sending: its time shows. */
+/**
+ * The time under a group. A message on its way shows its time with a small clock beside it, gone once it is sent; one
+ * with pictures or videos (`media`) has the ring on them as its sign instead.
+ */
 function GroupTime({ message, pending, waiting, media }: { message: BotChatMessage; pending: boolean; waiting?: boolean; media?: boolean }) {
   return (
     <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
-      {pending && !media ? <span>{waiting ? 'Waiting to send…' : 'Sending…'}</span> : <time dateTime={message.at}>{botGroupTime(message.at)}</time>}
+      <time dateTime={message.at}>{botGroupTime(message.at)}</time>
+      {pending && !media && <SendingClock label={waiting ? 'Waiting to send' : 'Sending'} />}
     </div>
   )
 }
 
-/** Under a message the outbox could not send: why, and Retry or Delete. Calm, like the connection notice. */
-function FailedSendLine({ error, onRetry, onDelete }: { error: string; onRetry(): void; onDelete(): void }) {
+/**
+ * Under a message the outbox could not send, after its quiet retries: "Not sent · Retry · Delete", calm like the
+ * connection notice. `error` is said only when it tells the owner something (a refusal); a computer out of reach is
+ * already said by the connection notice.
+ */
+function FailedSendLine({ error, onRetry, onDelete }: { error?: string; onRetry(): void; onDelete(): void }) {
   return (
     <p className="bot-group-time bot-failed-send" data-author="owner" role="status">
-      <span>Not sent: {error.replace(/\.$/, '')}.</span>{' '}
-      <button type="button" onClick={onRetry}>Retry</button>{' '}
+      <span>{error ? `Not sent: ${error.replace(/\.$/, '')}` : 'Not sent'}</span>{' · '}
+      <button type="button" onClick={onRetry}>Retry</button>{' · '}
       <button type="button" onClick={onDelete}>Delete</button>
     </p>
   )
@@ -1011,8 +1052,13 @@ export function BotChat({
   )
   const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
   const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
-  /** The bot whose chat the computer answered in this view: only such a chat is saved. */
-  const [liveFor, setLiveFor] = useState<string>()
+  /** Only the session that answered this page can save it or receive its read receipt. */
+  const [liveFor, setLiveFor] = useState<{
+    botId: string
+    valid?: () => boolean
+    request?: number
+    lastAt?: string
+  }>()
   /** The chat turn the newest page read said runs, and what it said it is doing. */
   const [pageLive, setPageLive] = useState<BotChatPage['live']>()
   /** Whether that page was read since the link last dropped: one read before says nothing about the turn now. */
@@ -1031,9 +1077,11 @@ export function BotChat({
     const confirmed = confirmedKeysOf(chat?.messages)
     for (const item of queued) {
       const meta = sendMetaOf(item, bot.id)
-      // The computer already shows it (an answer lost on the way, then read): it is no longer pending.
-      if (!meta || confirmed.has(item.key)) continue
       const id = `pending:${item.key}`
+      // The computer already shows it (an answer lost on the way, then read): it is no longer pending, nor is this
+      // view's own copy of it.
+      if (meta && confirmed.has(item.key)) local.delete(id)
+      if (!meta || confirmed.has(item.key)) continue
       const own = local.get(id)
       local.delete(id)
       const quoted = meta.replyTo ? chat?.messages.find((message) => message.id === meta.replyTo) : undefined
@@ -1050,13 +1098,16 @@ export function BotChat({
    * (same key, files and reply) or deletes it. The composer and its draft are left alone.
    */
   const failedSends = useMemo(() => {
-    const failed = new Map<string, { key: string; error: string }>()
+    const failed = new Map<string, { key: string; error?: string }>()
     const confirmed = confirmedKeysOf(chat?.messages)
     for (const item of queued) {
       const meta = item.state === 'failed' ? sendMetaOf(item, bot.id) : undefined
       if (!meta || confirmed.has(item.key)) continue
       const unsupported = Boolean(meta.files?.length) && isBotsUnsupported(item.cause)
-      failed.set(`pending:${item.key}`, { key: item.key, error: unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : item.error ?? 'Not sent.' })
+      // Out of reach after the quiet retries: the connection notice says so, so the line says only "Not sent".
+      const reachable = !isLinkDown(item.cause) && !failedOnItsWay(item.cause)
+      const error = unsupported ? 'Update Mousse on the computer to send files to bots from this phone.' : reachable ? item.error : undefined
+      failed.set(`pending:${item.key}`, { key: item.key, ...(error ? { error } : {}) })
     }
     return failed
   }, [queued, bot.id, chat])
@@ -1113,19 +1164,29 @@ export function BotChat({
   }, [bots, live])
   const composerFiles = useMemo(() => botComposerFiles(fileLimit), [fileLimit])
 
-  // A failed message the chat shows as sent after all is given up: there is nothing left to retry.
+  // A message the chat shows reached the computer, whatever its send says: one that failed is given up (there is nothing
+  // left to retry), and one still on its way is done, also when the answer to its send never comes back, so the
+  // messages queued behind it go on.
   useEffect(() => {
     const confirmed = confirmedKeysOf(chat?.messages)
-    for (const item of queued) if (item.state === 'failed' && sendMetaOf(item, bot.id) && confirmed.has(item.key)) outbox?.forget(item.kind, item.key)
+    for (const item of queued) {
+      if (!sendMetaOf(item, bot.id) || !confirmed.has(item.key)) continue
+      if (item.state === 'failed') outbox?.forget(item.kind, item.key)
+      else outbox?.confirm(item.kind, item.key, chat?.messages.find((message) => message.author === 'owner' && message.clientRequestId === item.key))
+    }
   }, [queued, chat, bot.id, outbox])
-  // One of those reached the computer (it left the outbox without failing): read the chat for the message it became.
+  // A message to this bot left the outbox without failing: read the chat for the message it became.
   const waitingKeys = useRef(new Set<string>())
   const putRef = useRef<(incoming: BotChatMessage[]) => void>(undefined)
   useEffect(() => {
     const now = new Set(queued.flatMap((item) => (sendMetaOf(item, bot.id) && item.state !== 'failed' ? [item.key] : [])))
     const failed = new Set(queued.flatMap((item) => (item.state === 'failed' ? [item.key] : [])))
     const delivered = [...waitingKeys.current].filter((key) => !now.has(key) && !failed.has(key))
+    // One that failed may still have reached the computer (its answer was what got lost): the chat read below shows it
+    // as sent then, instead of not sent.
+    const missed = [...waitingKeys.current].some((key) => failed.has(key))
     waitingKeys.current = now
+    if (missed && !delivered.length) void loadLatestRef.current?.()
     if (!delivered.length) return
     // What each one became, from its own answer, so the chat has it even if the read below fails.
     const sent = delivered.flatMap((key) => {
@@ -1163,8 +1224,6 @@ export function BotChat({
   viewRef.current = { bots, botId: bot.id }
   const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
   const older = useRef<Promise<boolean>>()
-  /** Whether the access the shown chat was read under still holds (no removal or clear since): saves check it. */
-  const access = useRef<{ valid?: () => boolean; request?: number; lastAt?: string }>()
   const lastAtRef = useRef(bot.last?.at)
   lastAtRef.current = bot.last?.at
   /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
@@ -1232,8 +1291,7 @@ export function BotChat({
       reactionJournal.settleFromChat(bot.id, page.messages, readAt)
       if (page.messages.length === 0) setLiveFor(undefined)
       else if (!valid || valid()) {
-        access.current = { valid, request, lastAt: askedAt }
-        setLiveFor(bot.id)
+        setLiveFor({ botId: bot.id, valid, request, lastAt: askedAt })
       }
     } catch (failure) {
       const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
@@ -1268,20 +1326,17 @@ export function BotChat({
     }
   }, [bot.id, bots, put])
   loadLatestRef.current = loadLatest
-  useEffect(() => { void loadLatest() }, [loadLatest, changeKey])
-  // Back after the link was down: only what changed meanwhile is read (the newest page, merged into what shows).
+  // One refresh even when the link and the bot's last message change together.
   const wasLive = useRef(live)
   useEffect(() => {
-    const back = live && !wasLive.current
+    if (live && !wasLive.current) quietReads.current = 0
     wasLive.current = live
-    // A page read before the link dropped says nothing about the turn now: Stop and the bubble wait for a fresh read,
-    // while its turn still keeps the reads going until one succeeds.
-    if (!live) setPageFresh(false)
-    if (back) {
-      quietReads.current = 0
-      void loadLatestRef.current?.()
+    if (!live) {
+      setPageFresh(false)
+      if (chatRef.current) return
     }
-  }, [live])
+    void loadLatest()
+  }, [live, loadLatest, changeKey])
   // A closed view's latest-page answers no longer change the screen (purges still run).
   useEffect(() => () => { reads.current += 1 }, [])
 
@@ -1414,16 +1469,52 @@ export function BotChat({
     return element
   }, [loadOlder])
 
-  const showMessage = useCallback(async (id: string) => {
+  const showMessage = useCallback(async (id: string): Promise<boolean> => {
     const element = await revealMessage(id)
-    if (!element) return
-    element.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
-    element.classList.remove('is-shown')
-    void element.offsetWidth
-    element.classList.add('is-shown')
-    window.setTimeout(() => element.classList.remove('is-shown'), 1400)
+    if (!element) return false
+    // At once, as in a thread: a long smooth scroll would sweep pages of messages past the reader first.
+    element.scrollIntoView?.({ block: 'center' })
+    lightUp(element)
+    return true
   }, [revealMessage])
 
+  /**
+   * A reply's quote goes to the message it came from: by its id when the reply carried one, else by its words, nearest
+   * before the reply, reading older pages until it is found or the chat's start. Not there: a quiet "Original not
+   * found". A search that takes a moment says "Finding it…" meanwhile.
+   */
+  const seekingQuote = useRef(false)
+  const showQuoted = useCallback(async (quote: QuoteRef) => {
+    if (seekingQuote.current) return
+    seekingQuote.current = true
+    const botId = bot.id
+    let finding: number | undefined
+    const timer = window.setTimeout(() => { finding = showToast({ key: 'quote-seek', message: 'Finding it…', durationMs: 20_000 }) }, QUOTE_FINDING_HINT_MS)
+    let shown = false
+    try {
+      if (quote.id) shown = await showMessage(quote.id)
+      for (let pages = 0; !shown && pages < 40 && viewRef.current.botId === botId; pages += 1) {
+        const held = chatRef.current?.messages ?? []
+        const at = quote.from ? held.findIndex((message) => message.id === quote.from) : -1
+        const index = findQuoted(held, quotableWords, quote.text, at < 0 ? held.length : at)
+        if (index >= 0) {
+          shown = await showMessage(held[index]!.id)
+          break
+        }
+        const oldest = held[0]?.seq
+        if (!chatRef.current?.hasMore || !(await loadOlder())) break
+        // The page is held once the chat draws it.
+        for (let frame = 0; frame < 10 && chatRef.current?.messages[0]?.seq === oldest; frame += 1) await nextFrame()
+      }
+    } finally {
+      window.clearTimeout(timer)
+      if (finding !== undefined) dismissToast(finding)
+      seekingQuote.current = false
+    }
+    if (!shown && viewRef.current.botId === botId) showToast({ key: 'quote-seek', message: 'Original not found' })
+  }, [bot.id, showMessage, loadOlder])
+
+  const flushSave = useRef<() => void>()
   useEffect(() => {
     setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined); setSecform(null)
     failedSend.current = undefined
@@ -1437,23 +1528,32 @@ export function BotChat({
         if (live && shown) setChat((current) => current ?? shown)
       })
     }
-    return () => { live = false }
+    return () => {
+      live = false
+      flushSave.current?.()
+      flushSave.current = undefined
+    }
   }, [bot.id, bots])
 
-
-  // Save the chat the computer answered, a moment after it last changed, so it opens at once next time.
+  const confirmed = liveFor?.botId === bot.id
+  // A reconnect can replace this session before the save timer runs. Keep the first page immediately,
+  // then group subsequent changes to avoid rewriting storage on every update.
   useEffect(() => {
     const saved = bots.saved
-    if (!saved || !chat || liveFor !== bot.id || chat.loadingOlder) return
-    const botId = bot.id
-    const since = access.current?.valid
-    const under = access.current?.request
-    const lastAt = access.current?.lastAt
+    // Paging leaves the last complete page available to save if the view closes meanwhile.
+    if (chat?.loadingOlder) return
+    flushSave.current = undefined
+    if (!saved || !chat?.messages.length || !confirmed) return
+    const { botId, valid, request, lastAt } = liveFor
+    const save = () => saved.write(botId, savedChat(chat, lastAt), valid, request)
+    if (!saved.peek(botId)) return save()
+    flushSave.current = save
     const timer = window.setTimeout(() => {
-      if (chat.messages.length) saved.write(botId, savedChat(chat, lastAt), since, under)
+      flushSave.current = undefined
+      save()
     }, CHAT_SAVE_DELAY_MS)
     return () => window.clearTimeout(timer)
-  }, [chat, liveFor, bot.id, bots])
+  }, [chat, liveFor, confirmed, bots])
 
   const messages = chat?.messages ?? NO_MESSAGES
   // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
@@ -1465,7 +1565,6 @@ export function BotChat({
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
   // Read receipts follow only messages the computer confirmed in this view, never a saved copy.
-  const confirmed = liveFor === bot.id
   useEffect(() => {
     if (confirmed && lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
   }, [bot.id, bot.unread, bots, lastSeq, confirmed])
@@ -1536,6 +1635,14 @@ export function BotChat({
     [shown],
   )
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
+  // A message on its way shows its time with the clock under it whenever the next row is not also on its way (one not
+  // sent, say), so the group's last row never hides how it stands.
+  const onItsWayEnds = (index: number): boolean => {
+    const row = shown[index]
+    if (index < rows.length || row?.kind !== 'message' || failedSends.has(row.message.id)) return false
+    const next = shown[index + 1]
+    return !next || next.kind !== 'message' || failedSends.has(next.message.id)
+  }
 
   // Runs of messages from the owner's other bots, each folded behind one quiet line until the owner opens it
   // (`botExchanges`), as on the computer. A run is open while any of its messages was open: it stays open as it grows,
@@ -1686,7 +1793,7 @@ export function BotChat({
   const needs = useMemo(() => botPageNeeds(bot, messages, onOpenBrowser), [bot, messages, onOpenBrowser])
   const pinnedOff = pinned.filter((item) => !onScreen.split(' ').includes(item.kind))
 
-  const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = []) => {
+  const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = [], options?: BotSendOptions) => {
     const previous = failedSend.current
     const admission = previous?.text === content && sameFiles(previous.files, files) ? previous : { text: content, files, clientRequestId: crypto.randomUUID() }
     failedSend.current = undefined
@@ -1709,9 +1816,11 @@ export function BotChat({
     setReplying(undefined)
     setError(undefined)
     anchor.current.atEnd = true
-    const sending = files.length
-      ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
-      : bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
+    const sending = options
+      ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files, options)
+      : files.length
+        ? bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId, files)
+        : bots.send(bot.id, content, replyTarget?.id, admission.clientRequestId)
     const unsent = (failure: unknown) => {
       failedSend.current = admission
       setReplying((current) => current ?? replyTarget)
@@ -1761,6 +1870,18 @@ export function BotChat({
     // The sent message goes into the chat at once, as a first send's does; a failure marks it not sent again.
     if (again) again.then((sent) => { if (isView(bots, botId)) put([sent as BotChatMessage]) }, () => undefined)
   }, [outbox, bot.id, bots, put])
+
+  /**
+   * Gives a failed message up: it leaves the outbox, and its files leave this phone, the ones in memory and the copies in
+   * the media cache (after any copy still being written).
+   */
+  const deleteSend = useCallback((key: string) => {
+    const item = outbox?.items().find((entry) => entry.kind === 'bot.send' && entry.key === key)
+    const count = (item && sendMetaOf(item, bot.id)?.attachments?.length) ?? 0
+    outbox?.forget('bot.send', key)
+    forgetFiles(key)
+    if (nodeId) void forgetSentBotFiles(nodeId, bot.id, key, count)
+  }, [outbox, bot.id, forgetFiles, nodeId])
 
   const runCommand = useCallback(async (text: string): Promise<boolean> => {
     const command = parseBotCommand(text)
@@ -1816,7 +1937,7 @@ export function BotChat({
     }
   }, [addNote, bot, bots, onOpenMemory])
 
-  const send = useCallback(async (text: string, extras: SendExtras = {}) => {
+  const send = useCallback(async (text: string, extras: SendExtras & BotSendOptions = {}) => {
     const content = text.trim()
     const files = extras.files ?? []
     if (!content && !files.length) return false
@@ -1826,7 +1947,7 @@ export function BotChat({
     }
     // A bot chat this phone sends to shows in other apps' share sheets (Android direct share).
     if (nodeId) noteSentTo({ kind: 'bot', nodeId, botId: bot.id }, bot.name)
-    return sendDirect(content, replying, files)
+    return sendDirect(content, replying, files, extras.spoken ? { spoken: true } : undefined)
   }, [replying, runCommand, sendDirect, nodeId, bot.id, bot.name])
 
   // `/secform`: a share the computer kept shows as its chip at once, closes the form that sent it (not one opened since)
@@ -2018,6 +2139,7 @@ export function BotChat({
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-chat .m-composer__input')?.focus())
   }, [])
   const show = useCallback((id: string) => { void showMessage(id) }, [showMessage])
+  const showQuote = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
   const eligible = useMemo(() => selectableBotIds(rows), [rows])
   const selection = useMessageSelection(bot.id, eligible)
   const replyById = useCallback((id: string) => {
@@ -2041,12 +2163,13 @@ export function BotChat({
     void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
 
-  // Voice chat reads the bot's text replies to its message aloud, not its notices, reports or errors.
+  // Voice chat reads the bot's text replies to its message aloud, not its notices, reports or errors. What it sends is
+  // marked spoken, so the bot answers in a way that reads well aloud.
   const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
     if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
     return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.text }] : []
   }), [messages, pending])
-  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text), stop }, `bot:${bot.id}`)
+  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop }, `bot:${bot.id}`)
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const lastRow = shown.at(-1)
@@ -2058,7 +2181,7 @@ export function BotChat({
     <SpeechProvider speech={speech} scope={`bot:${bot.id}`}>
     <BotFilesComputer.Provider value={nodeId}>
     <MarkdownImageRenderer.Provider value={renderImage}>
-      <ShowQuotedContext.Provider value={show}>
+      <ShowQuotedContext.Provider value={showQuote}>
       <TimelineActionsContext.Provider value={appletActions}>
       <MessageSelectionContext.Provider value={selectionContext}>
         <div className="m-thread bot-chat" style={style}>
@@ -2108,7 +2231,7 @@ export function BotChat({
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
             <div className="bot-transcript" data-tasks-pill={tasksPill || undefined} role="log" aria-label={`${bot.name} messages`}>
-              {!chat && load !== 'failed' && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
+              {!chat && !shown.length && load !== 'failed' && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
               {!chat && load === 'failed' && (
                 <div className="bot-load-state is-failed" role="status">
                   <span>Couldn’t load messages.</span>
@@ -2146,6 +2269,7 @@ export function BotChat({
                               starts={true}
                               onReply={reply}
                               onShow={show}
+                              onShowQuote={showQuote}
                               onAnswer={answer}
                               onExportMemory={exportMemory}
                               onRefresh={refresh}
@@ -2209,6 +2333,7 @@ export function BotChat({
                       starts={place.starts}
                       onReply={sending ? undefined : reply}
                       onShow={show}
+                      onShowQuote={showQuote}
                       onAnswer={answer}
                       onExportMemory={exportMemory}
                       onRefresh={refresh}
@@ -2228,8 +2353,8 @@ export function BotChat({
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
                     {failedSends.has(message.id)
-                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => { const key = failedSends.get(message.id)!.key; outbox?.forget('bot.send', key); forgetFiles(key) }} />
-                      : place.ends && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
+                      ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => deleteSend(failedSends.get(message.id)!.key)} />
+                      : (place.ends || onItsWayEnds(index)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
                   </Fragment>
                 )
               })}

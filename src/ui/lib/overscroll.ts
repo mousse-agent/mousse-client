@@ -21,8 +21,13 @@ const PULL_SCALE = 0.4
 /** The stretch settling back once let go: quick, no overshoot, as EdgeEffect's release. */
 export const RELEASE_MS = 300
 const RELEASE_EASE = 'cubic-bezier(0.2, 0, 0, 1)'
-/** A fling hitting an end: how long its pulse lasts, and how much stretch each px/ms of speed gives. */
-export const PULSE_MS = 340
+/**
+ * A fling hitting an end: how long its pulse lasts, and how much stretch each px/ms of speed gives. The stretch eases
+ * out to its most over the first third, then settles back, so it gives like the system's edge rather than snapping.
+ */
+export const PULSE_MS = 420
+const PULSE_PEAK = 0.35
+const PULSE_RISE_EASE = 'cubic-bezier(0.25, 0.1, 0.25, 1)'
 const PULSE_PER_SPEED = 0.012
 /** Below this speed (px/ms) at the lift, a list coasting to an end is not a fling. */
 const FLING_MIN_SPEED = 0.6
@@ -102,10 +107,10 @@ function setStretch(parts: readonly Part[], amount: number): void {
 
 const ANIMATION_ID = 'm-stretch'
 
-function animate(parts: readonly Part[], frames: (origin: string) => Keyframe[], ms: number): void {
+function animate(parts: readonly Part[], frames: (origin: string) => Keyframe[], ms: number, easing = RELEASE_EASE): void {
   for (const { element, origin } of parts) {
     if (typeof element.animate !== 'function') continue
-    element.animate(frames(origin), { duration: ms, easing: RELEASE_EASE }).id = ANIMATION_ID
+    element.animate(frames(origin), { duration: ms, easing }).id = ANIMATION_ID
   }
 }
 
@@ -252,11 +257,12 @@ export function attachOverscrollStretch(root: Document | HTMLElement, options: O
     if (prefersReducedMotion()) return
     const pulse = pulseFor(current.speed, now() - current.at)
     if (!pulse) return
+    // Each half eases on its own; one easing over the whole pulse reached the most in its first few frames, a snap.
     animate(partsOf(current.box, hit), (origin) => [
+      { transformOrigin: origin, transform: 'scaleY(1)', easing: PULSE_RISE_EASE },
+      { transformOrigin: origin, transform: `scaleY(${1 + pulse})`, offset: PULSE_PEAK, easing: RELEASE_EASE },
       { transformOrigin: origin, transform: 'scaleY(1)' },
-      { transformOrigin: origin, transform: `scaleY(${1 + pulse})`, offset: 0.3 },
-      { transformOrigin: origin, transform: 'scaleY(1)' },
-    ], PULSE_MS)
+    ], PULSE_MS, 'linear')
   }
 
   const passive = { passive: true } as const

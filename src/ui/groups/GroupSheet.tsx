@@ -2,7 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import { ChannelChat } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
+import { JoinRequests } from './JoinRequests'
+import { LeaveGroup } from './LeaveGroup'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
@@ -48,6 +51,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   reload(target?: Target, message?: string): void
 }) {
   const { request } = directory.session
+  const hosted = directory.session.creation?.port.kind === 'hosted'
   const writable = directory.canWrite()
   const [data, setData] = useState<Details>()
   const [editing, setEditing] = useState(false)
@@ -160,7 +164,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           <Portrait name={group.name} group>{limited ? <Lock /> : '#'}</Portrait>
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
-          {!channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
+          {!hosted && !channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
           {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
           {channel?.isGeneral && (
             <>
@@ -169,6 +173,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             </>
           )}
         </div>
+        {channel && directory.session.chat && (
+          <ChannelChat group={group} channel={channel} request={request} writable={directory.status === 'ready'} />
+        )}
+        {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
           <>
             <div className="mg-card">
@@ -186,6 +194,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             {limited && <p>Only these people and bots have access.</p>}
           </>
         )}
+        {!channel && !editing && directory.session.manage && (
+          <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
+        )}
       </>
     )
   }
@@ -193,7 +204,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   return (
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
-        {!writable && <Notice tone="info">Reconnect to make changes.</Notice>}
+        {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
         {error && (
           <div tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>

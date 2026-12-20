@@ -42,6 +42,8 @@ function saveLaptopLists(updatedAt: number): void {
 }
 
 const cards = () => [...document.querySelectorAll('.m-sb-card')] as HTMLElement[]
+/** The new thread is open and shows the message as the computer's copy, not only as it goes. */
+const shownInThread = (text: string) => waitFor(() => expect(screen.getAllByTestId('chat-item').some((row) => row.textContent?.includes(text))).toBe(true))
 const titles = () => cards().map((card) => card.querySelector('.m-sb-card__title')?.textContent)
 
 describe('one thread list', () => {
@@ -105,7 +107,7 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Write the launch post' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Write the launch post')).toBeInTheDocument()
+    await shownInThread('Write the launch post')
     const sent = (connection as FakeMousseConnection).lastSession!.sent
     expect(sent).toContainEqual(expect.objectContaining({ kind: 'send', threadId: expect.stringMatching(/^t-new-/), text: 'Write the launch post' }))
 
@@ -144,7 +146,7 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Tidy the build script' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Tidy the build script')).toBeInTheDocument()
+    await shownInThread('Tidy the build script')
     const session = (connection as FakeMousseConnection).lastSession!
     expect(session.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true }])
     const threadId = session.sent[0].threadId
@@ -164,7 +166,7 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'On the work account' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('On the work account')).toBeInTheDocument()
+    await shownInThread('On the work account')
     const session = (connection as FakeMousseConnection).lastSession!
     expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-sonnet-4-6:high' })
   })
@@ -179,7 +181,7 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Same again' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Same again')).toBeInTheDocument()
+    await shownInThread('Same again')
     const session = (connection as FakeMousseConnection).lastSession!
     expect(session.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true }])
     expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
@@ -207,7 +209,7 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Remember this' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Remember this')).toBeInTheDocument()
+    await shownInThread('Remember this')
     expect(loadProjectChoice('node-studio', 'p-mousse')).toEqual({ worktree: false, baseBranch: '', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' } })
 
     expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(true)
@@ -296,7 +298,7 @@ describe('New thread worktree picker', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Branch off' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Branch off')).toBeInTheDocument()
+    await shownInThread('Branch off')
     expect((connection as FakeMousseConnection).lastSession!.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true, baseBranch: 'feature/login' }])
   })
 })
@@ -335,7 +337,7 @@ describe('New thread project picker', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Outside any project' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Outside any project')).toBeInTheDocument()
+    await shownInThread('Outside any project')
     expect((connection as FakeMousseConnection).lastSession!.created).toEqual([{ projectId: '' }])
   })
 
@@ -404,7 +406,7 @@ describe('New thread Quick chat', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Quick question' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Quick question')).toBeInTheDocument()
+    await shownInThread('Quick question')
     const session = (connection as FakeMousseConnection).lastSession!
     expect(session.nodeId).toBe('node-studio')
     expect(session.created).toEqual([{ projectId: '' }])
@@ -450,7 +452,7 @@ describe('New thread Quick chat', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Which model?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Which model?')).toBeInTheDocument()
+    await shownInThread('Which model?')
     expect(loadProjectChoice('node-studio', '').model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
     first.unmount()
 

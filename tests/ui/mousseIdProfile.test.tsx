@@ -90,7 +90,7 @@ describe('Choose your Mousse ID after sign-in', () => {
     await signIn(plus)
     expect(await screen.findByRole('button', { name: 'Settings' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
     const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
     expect(within(account).getByText('Mousse ID')).toBeInTheDocument()
     expect(screen.queryByTestId('plus-profile')).not.toBeInTheDocument()

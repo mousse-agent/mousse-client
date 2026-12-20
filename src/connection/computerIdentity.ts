@@ -1,8 +1,8 @@
 // This phone's own computer key and id (desktop `docs/plans/computer-ids.md`, "Three things, each with one owner": "A
 // phone makes its own computer key in app-private storage and proves it the same way"). An Ed25519 key in secure
 // storage, made once; its id `cmp_…` is derived as the desktop derives it (`computerIdOf`) and recorded apart from the
-// key, so a key that goes missing is noticed instead of being replaced. A missing key means plain hellos: computers
-// that proved this phone before refuse them, and the phone is added to them again.
+// key, so a key that goes missing is noticed instead of being replaced. An unreadable key delays hello. An absent or
+// mismatched key means plain hellos. Computers that proved this phone before refuse them and require pairing again.
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { b64url, equalBytes, fromB64url } from '../net/bytes'
 import { computerIdOf, type ProofSelf } from '../net/computerProof'

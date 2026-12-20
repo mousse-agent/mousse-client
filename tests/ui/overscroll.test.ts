@@ -153,6 +153,11 @@ describe('the stretch on Android', () => {
     expect(pulse.frames).toHaveLength(3)
     expect(Number(/scaleY\(([\d.]+)\)/.exec(String(pulse.frames[1]!.transform))![1])).toBeGreaterThan(1)
     expect(pulse.frames[0]!.transformOrigin).toBe('50% 2000px')
+    // It gives rather than snaps: it eases out to its most a third of the way in, then settles back.
+    expect(pulse.ms).toBeGreaterThanOrEqual(400)
+    expect(pulse.frames[1]!.offset).toBeGreaterThanOrEqual(0.3)
+    expect(pulse.frames[0]!.easing).toBeTruthy()
+    expect(pulse.frames[1]!.easing).toBeTruthy()
   })
 
   it('leaves sideways swipes, picked text, inner scrollers and content that fits alone', () => {

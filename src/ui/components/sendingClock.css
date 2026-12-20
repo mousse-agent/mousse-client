@@ -1,0 +1,3 @@
+/* A message on its way: a small clock beside its time, in the time's colour. It never moves (so reduced motion needs
+   nothing more) and never draws the eye. */
+.m-sending-clock { display: inline-block; flex: none; margin-left: 3px; vertical-align: -1px; color: inherit; opacity: .85; }

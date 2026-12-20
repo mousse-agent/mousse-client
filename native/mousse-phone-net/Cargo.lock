@@ -1358,7 +1358,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-core"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621#85b9e040f6021f976a81499d856b073d9cf74621"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=c07db0b8ea3e1937a46f0399d89b787b93463af0#c07db0b8ea3e1937a46f0399d89b787b93463af0"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -1374,7 +1374,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-io"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621#85b9e040f6021f976a81499d856b073d9cf74621"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=c07db0b8ea3e1937a46f0399d89b787b93463af0#c07db0b8ea3e1937a46f0399d89b787b93463af0"
 dependencies = [
  "core-foundation",
  "dbus-secret-service",
@@ -1388,7 +1388,7 @@ dependencies = [
  "keyring",
  "libc",
  "mdns-sd",
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=c07db0b8ea3e1937a46f0399d89b787b93463af0)",
  "quinn",
  "rand_core 0.10.1",
  "rustls",
@@ -1413,7 +1413,7 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
  "jni",
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=c07db0b8ea3e1937a46f0399d89b787b93463af0)",
  "mousse-net-io",
  "mousse-plus-client",
  "mousse-spaces-client",
@@ -1432,9 +1432,9 @@ dependencies = [
 [[package]]
 name = "mousse-plus-client"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621#85b9e040f6021f976a81499d856b073d9cf74621"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=c07db0b8ea3e1937a46f0399d89b787b93463af0#c07db0b8ea3e1937a46f0399d89b787b93463af0"
 dependencies = [
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=85b9e040f6021f976a81499d856b073d9cf74621)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=c07db0b8ea3e1937a46f0399d89b787b93463af0)",
  "mousse-net-io",
  "rustls",
  "rustls-platform-verifier",
@@ -2335,6 +2335,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2342,7 +2343,11 @@ name = "spaces-core"
 version = "0.1.0"
 dependencies = [
  "data-encoding",
+ "getrandom 0.4.3",
+ "hex",
  "mousse-net-core 0.1.0",
+ "rand_core 0.10.1",
+ "serde_json",
  "sha2 0.11.1",
  "thiserror",
  "unicode-normalization",
@@ -2890,6 +2895,15 @@ name = "webpki-root-certs"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]

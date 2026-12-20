@@ -153,6 +153,10 @@ impl MobileIdentity {
         &self.enrollments
     }
 
+    pub(crate) fn short_fingerprint(&self) -> String {
+        mousse_net_io::store::hex(&self.signer.public_key().fingerprint()[..3])
+    }
+
     pub fn fingerprint(&self) -> String {
         self.signer
             .public_key
@@ -252,6 +256,290 @@ mod tests {
             sandbox.open(pin, other).issue_session(now),
             Err(IdentityError::InvalidCertificate)
         ));
+    }
+
+    #[test]
+    fn disabled_route_is_listed_and_excluded_after_restart() {
+        use crate::session_routes::{configured, edit, RouteEdit};
+
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let pin = SoftwareKey::generate(&mut os_rng()).public_key();
+        let tunnel = "wss://studio.example.test:443/phone/mousse-net/1".to_owned();
+        let custom = "tcp://192.0.2.10:47100".to_owned();
+        let peer = PeerRecord {
+            name: "Studio".into(),
+            identity: hex(pin.as_bytes()),
+            role: "owner".into(),
+            routes: vec![tunnel.clone(), custom.clone()],
+            last_route: Some(tunnel.clone()),
+            addresses: Vec::new(),
+            offered: Vec::new(),
+            paired_at: 1,
+        };
+        let id = {
+            let phone = sandbox.open(key.public_key(), key.clone());
+            phone.peers().upsert(peer.clone()).unwrap();
+            let routes = configured(&phone, &mut peer.clone()).unwrap();
+            let id = routes
+                .listed
+                .iter()
+                .find(|route| route.kind == "tunnel")
+                .unwrap()
+                .id
+                .clone();
+            edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
+            id
+        };
+
+        let phone = sandbox.open(key.public_key(), key);
+        let mut available = phone.peers().load().unwrap().remove(0);
+        let routes = configured(&phone, &mut available).unwrap();
+        assert!(routes
+            .listed
+            .iter()
+            .any(|route| route.id == id && !route.enabled));
+        // A ticket's routes beyond the LAN wait for the person to add them.
+        assert!(available.routes.is_empty());
+        assert_eq!(available.last_route, None);
+        edit(&phone, &peer.identity, id.clone(), RouteEdit::Enable).unwrap();
+        let mut available = phone.peers().load().unwrap().remove(0);
+        let listed = configured(&phone, &mut available).unwrap().listed;
+        assert!(listed.iter().any(|route| route.id == id && route.enabled));
+        assert!(listed
+            .iter()
+            .any(|route| route.host == "192.0.2.10:47100" && !route.enabled));
+        assert_eq!(available.routes, [tunnel]);
+        let _ = custom;
+    }
+
+    #[test]
+    fn add_route_requires_a_relay_for_quic_and_keeps_manual_routes() {
+        use crate::session_routes::{add, configured, edit, AddRouteKind, RouteEdit};
+
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let phone = sandbox.open(key.public_key(), key.clone());
+        let pin = SoftwareKey::generate(&mut os_rng()).public_key();
+        let peer = PeerRecord {
+            name: "Studio".into(),
+            identity: hex(pin.as_bytes()),
+            role: "owner".into(),
+            routes: Vec::new(),
+            last_route: None,
+            addresses: Vec::new(),
+            offered: Vec::new(),
+            paired_at: 1,
+        };
+        phone.peers().upsert(peer.clone()).unwrap();
+        assert_eq!(
+            add(&phone, &peer, false, AddRouteKind::Quic, "").unwrap_err(),
+            "Direct QUIC needs a relay route to find public addresses; add a relay route too"
+        );
+        add(
+            &phone,
+            &peer,
+            false,
+            AddRouteKind::Address,
+            "studio.example:47100",
+        )
+        .unwrap();
+
+        let phone = sandbox.open(key.public_key(), key);
+        let routes = configured(&phone, &mut peer.clone()).unwrap();
+        let row = &routes.listed[0];
+        assert!(row.enabled);
+        assert_eq!(row.host, "studio.example:47100");
+        edit(&phone, &peer.identity, row.id.clone(), RouteEdit::Disable).unwrap();
+        let routes = configured(&phone, &mut peer.clone()).unwrap();
+        assert!(!routes.listed[0].enabled);
+        edit(&phone, &peer.identity, row.id.clone(), RouteEdit::Remove).unwrap();
+        assert!(configured(&phone, &mut peer.clone())
+            .unwrap()
+            .listed
+            .is_empty());
+        add(
+            &phone,
+            &peer,
+            false,
+            AddRouteKind::Address,
+            "studio.example:47100",
+        )
+        .unwrap();
+        assert!(configured(&phone, &mut peer.clone()).unwrap().listed[0].enabled);
+    }
+
+    #[test]
+    fn add_quic_requires_an_enabled_relay() {
+        use crate::session_routes::{add, edit, route_id, AddRouteKind, RouteEdit};
+        use mousse_net_core::{manifest::ManifestRoute, relay_endpoint::RelayEndpoint};
+
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let phone = sandbox.open(key.public_key(), key);
+        let pin = SoftwareKey::generate(&mut os_rng()).public_key();
+        let relay = ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![RelayEndpoint::parse("relay.example:443").unwrap()],
+            handle: [3; 32],
+            region: String::new(),
+        }
+        .routes()[0]
+            .to_hint();
+        let mut peer = PeerRecord {
+            name: "Studio".into(),
+            identity: hex(pin.as_bytes()),
+            role: "owner".into(),
+            routes: vec![relay.clone()],
+            last_route: None,
+            addresses: Vec::new(),
+            offered: Vec::new(),
+            paired_at: 1,
+        };
+        phone.peers().upsert(peer.clone()).unwrap();
+        let id = route_id(&relay);
+        let add_quic = |peer: &PeerRecord| add(&phone, peer, false, AddRouteKind::Quic, "");
+        let needs_relay =
+            "Direct QUIC needs a relay route to find public addresses; add a relay route too";
+
+        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
+        edit(&phone, &peer.identity, id.clone(), RouteEdit::Enable).unwrap();
+        add_quic(&peer).unwrap();
+
+        edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
+        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
+        add(&phone, &peer, false, AddRouteKind::Relay, &relay).unwrap();
+        add_quic(&peer).unwrap();
+
+        edit(&phone, &peer.identity, id, RouteEdit::Remove).unwrap();
+        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
+
+        let typed = ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![RelayEndpoint::parse("typed.example:443").unwrap()],
+            handle: [4; 32],
+            region: String::new(),
+        }
+        .routes()[0]
+            .to_hint();
+        peer.addresses.push(typed);
+        add_quic(&peer).unwrap();
+    }
+
+    #[test]
+    fn removed_relay_stays_out_of_reconnect_after_a_new_host_manifest() {
+        use crate::{
+            routes::RelayState,
+            session_routes::{configured, edit, RouteEdit},
+        };
+        use mousse_net_core::{
+            identity::{IdentityRecord, IdentitySigner},
+            manifest::{Manifest, ManifestRoute},
+            relay_endpoint::RelayEndpoint,
+        };
+
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let phone = sandbox.open(key.public_key(), key.clone());
+        let host = SoftwareKey::generate(&mut os_rng());
+        let pin = host.public_key();
+        let relay = ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![RelayEndpoint::parse("relay.example:443").unwrap()],
+            handle: [3; 32],
+            region: String::new(),
+        };
+        let relay_hint = relay.routes()[0].to_hint();
+        let tunnel = "wss://studio.example.test:443/phone/mousse-net/1".to_owned();
+        let mut peer = PeerRecord {
+            name: "Studio".into(),
+            identity: hex(pin.as_bytes()),
+            role: "owner".into(),
+            routes: vec![relay_hint.clone(), tunnel.clone()],
+            last_route: Some(relay_hint.clone()),
+            addresses: vec![relay_hint],
+            offered: Vec::new(),
+            paired_at: 1,
+        };
+        phone.peers().upsert(peer.clone()).unwrap();
+        let keep_manifest = |sequence, route: ManifestRoute| {
+            let record = IdentityRecord::manifest(&Manifest {
+                host: pin,
+                sequence,
+                issued_at: 10,
+                expires_at: 20,
+                routes: vec![route],
+            })
+            .unwrap();
+            let envelope = Manifest::seal(&record, host.sign(&record).unwrap());
+            phone.relay().keep_manifest(&pin, &envelope.encode());
+        };
+
+        // The first advertisement must leave the explicitly saved relay editable.
+        keep_manifest(1, relay.clone());
+        let id = configured(&phone, &mut peer.clone())
+            .unwrap()
+            .listed
+            .into_iter()
+            .find(|route| route.kind == "relay")
+            .unwrap()
+            .id;
+        edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
+        let reopened = sandbox.open(key.public_key(), key.clone());
+        let mut available = reopened.peers().load().unwrap().remove(0);
+        let disabled = configured(&reopened, &mut available).unwrap();
+        assert!(disabled
+            .listed
+            .iter()
+            .any(|route| route.id == id && !route.enabled));
+        assert!(reopened
+            .relay()
+            .dial_routes(
+                &pin,
+                RelayState::ticket_routes(&available.routes),
+                None,
+                &disabled.blocked,
+            )
+            .unwrap()
+            .is_empty());
+
+        edit(&phone, &peer.identity, id, RouteEdit::Remove).unwrap();
+
+        // A fresh signature and a rotated handle still cannot authorize a dial.
+        let mut rotated = relay;
+        rotated.handle = [4; 32];
+        keep_manifest(2, rotated);
+        let phone = sandbox.open(key.public_key(), key);
+        let mut available = phone.peers().load().unwrap().remove(0);
+        let configured = configured(&phone, &mut available).unwrap();
+        assert_eq!(configured.listed.len(), 1);
+        assert_eq!(configured.listed[0].kind, "tunnel");
+        // Listed, but a ticket's tunnel waits for the person to add it.
+        assert!(available.routes.is_empty());
+        let _ = tunnel;
+        assert!(available.addresses.is_empty());
+        assert!(crate::session_routes::kept_addresses(&phone, &peer)
+            .unwrap()
+            .is_empty());
+        assert_eq!(available.last_route, None);
+        let dials = phone
+            .relay()
+            .dial_routes(
+                &pin,
+                RelayState::ticket_routes(&available.routes),
+                None,
+                &configured.blocked,
+            )
+            .unwrap();
+        assert!(dials.is_empty());
+
+        // A new pairing of the same computer, offering the relay again, still
+        // cannot bring it back: removed stays removed.
+        peer.paired_at += 1;
+        phone.peers().upsert(peer.clone()).unwrap();
+        let again = crate::session_routes::configured(&phone, &mut peer).unwrap();
+        assert!(again.listed.iter().all(|route| route.kind != "relay"));
+        assert!(peer.routes.iter().all(|hint| !hint.starts_with("relay")));
     }
 
     #[test]

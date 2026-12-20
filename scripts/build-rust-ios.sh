@@ -18,6 +18,8 @@ export IPHONEOS_DEPLOYMENT_TARGET=15.0
 
 [[ "$(uname)" == "Darwin" ]] || { echo "iOS builds need macOS and Xcode" >&2; exit 1; }
 command -v cargo >/dev/null || { echo "cargo is not installed" >&2; exit 1; }
+# Resolve the same pinned toolchain as cargo below.
+cd "$CRATE"
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim >/dev/null
 
 profile_flag=()
@@ -28,7 +30,6 @@ if [[ "$PROFILE" == "release" ]]; then
 fi
 
 node "$ROOT/scripts/prepare-spaces.mjs"
-cd "$CRATE"
 for target in aarch64-apple-ios aarch64-apple-ios-sim; do
   cargo build --locked --lib "${profile_flag[@]}" --target "$target"
 done

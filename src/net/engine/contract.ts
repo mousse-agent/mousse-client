@@ -15,6 +15,11 @@ export const PIPE_OP = {
   CONN_STATE: 0x06,
   PING: 0x07,
   PONG: 0x08,
+  PEER_SNAPSHOT: 0x09,
+  CONTROL: 0x0a,
+  CONTROL_RESULT: 0x0b,
+  OPEN_STREAM_AT: 0x0c,
+  WATCH_PEERS: 0x0d,
 } as const
 
 export type PipeOp = (typeof PIPE_OP)[keyof typeof PIPE_OP]
@@ -81,6 +86,39 @@ export interface EngineComputerStatus {
   reason?: EngineComputerReason
 }
 
+export interface AlternateRoute {
+  readonly id: string
+  readonly kind: 'network' | 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'quic'
+  readonly host: string
+  readonly enabled: boolean
+  readonly cost?: number
+  readonly automatic?: boolean
+  readonly active?: boolean
+  readonly failure?: string
+}
+
+export type AddRouteKind = 'address' | 'tunnel' | 'tailscale' | 'relay' | 'quic'
+export type RouteEdit = 'enable' | 'disable' | 'remove'
+
+export interface PeerConnectionState {
+  readonly identity: string
+  readonly name: string
+  readonly generation: string | null
+  readonly state: EngineComputerStatusKind
+  readonly reason: EngineComputerReason | null
+  readonly path: EngineDirectKind | 'relay' | null
+  readonly routes: readonly AlternateRoute[]
+  readonly appReady: boolean
+  readonly deadline: number | null
+  readonly candidate: string | null
+  readonly companion: string | null
+}
+
+export interface PeerSnapshot {
+  readonly revision: number
+  readonly computers: readonly PeerConnectionState[]
+}
+
 export type EngineConnectionPath = 'direct' | 'relay'
 /** `quic`: a punched UDP path from the relay (direct QUIC). */
 export type EngineDirectKind = 'lan' | 'tailnet' | 'public' | 'tunnel' | 'quic'
@@ -102,6 +140,12 @@ export interface EngineReach {
   kind: 'network' | 'tunnel' | 'relay'
   host: string
   last: boolean
+  /**
+   * A relay the computer's owner set up: one of its pairing-ticket hints, which name only relays added on the computer
+   * with a `mousse-relay://` link. Hosted relays never have it, nor does a ticket relay on the same host as a hosted
+   * relay in the computer's manifest. Absent from engines older than this field.
+   */
+  own?: boolean
 }
 
 export type PairingInputKind = 'qr' | 'link' | 'ip' | 'invalid'
@@ -301,6 +345,9 @@ export interface AccountStatus {
 
 /** Another device on the account, as the last verified device list named it. */
 export interface AccountDevice {
+  declaredName?: string | null
+  nameSource?: 'label' | 'platform'
+
   /** Identity key (hex, SEC1). */
   identity: string
   /** Plus endpoint id (hex). */
@@ -437,6 +484,8 @@ export interface EngineStream {
   end(): void
   reset(reason?: string): void
   ready?(): Promise<void>
+  /** Resolves once the native side has read every byte written so far (at once when the pipe is gone). */
+  drained?(): Promise<void>
   onData(listener: (bytes: Uint8Array) => void): void
   onEnd(listener: (reason?: string) => void): void
 }
@@ -449,4 +498,5 @@ export interface EngineConnection {
   onClose(listener: (reason: string) => void): void
   close(reason: string): void
   isOpen(): boolean
+  markAppReady?(): void
 }

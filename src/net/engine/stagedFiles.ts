@@ -3,6 +3,7 @@
 // whole or turned into base64 at once, so a 2 GB video costs a few megabytes of memory, not gigabytes.
 import { utf8 } from '../bytes'
 import { sha256Hasher } from '../crypto'
+import { checkCancelled } from '../errors'
 import type { StagedValue } from './routedSession'
 
 /** How much of a file is read at once. A multiple of 3, so each piece's base64 joins the next with no padding. */
@@ -26,6 +27,7 @@ export async function blobBytes(part: Blob): Promise<Uint8Array> {
 }
 
 export interface FilePieceOptions {
+  signal?: AbortSignal
   /** The error when the file is no longer what was picked (shorter, gone). */
   changed: () => Error
   /**
@@ -43,6 +45,7 @@ export interface FilePieceOptions {
 async function* filePieces(file: PieceSource, from: number, options: FilePieceOptions): AsyncGenerator<Uint8Array> {
   let at = Math.floor(from / FILE_PIECE_BYTES) * FILE_PIECE_BYTES
   while (at < file.size) {
+    checkCancelled(options.signal)
     const end = Math.min(file.size, at + FILE_PIECE_BYTES)
     let bytes: Uint8Array
     try {
@@ -50,6 +53,7 @@ async function* filePieces(file: PieceSource, from: number, options: FilePieceOp
     } catch {
       throw options.changed()
     }
+    checkCancelled(options.signal)
     if (bytes.byteLength !== end - at) throw options.changed()
     for (const [start, stop] of options.blank ?? []) {
       if (start < end && stop > at) bytes.fill(0, Math.max(start, at) - at, Math.min(stop, end) - at)
@@ -61,28 +65,56 @@ async function* filePieces(file: PieceSource, from: number, options: FilePieceOp
 
 const hexOf = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
-/** The `blb_` digest of the bytes `pieces` yields, hashed as they come. */
+/**
+ * How much of a piece is hashed before the page gets a turn. A whole piece took about 70 ms on an emulator with a 4x
+ * CPU slowdown, a held frame each time; this much takes about 12 ms there.
+ */
+export const HASH_STEP_BYTES = 256 * 1024
+
+/**
+ * Lets the page run (draw a frame, take a tap) before going on. A message to itself, not a timer: the app's timers wait
+ * while it is in the background, and a send goes on there.
+ */
+export function nextTask(): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      channel.port1.close()
+      resolve()
+    }
+    channel.port2.postMessage(null)
+  })
+}
+
+/** The `blb_` digest of the bytes `pieces` yields, hashed as they come, a step at a time. */
 async function hashOf(pieces: AsyncIterable<Uint8Array>): Promise<string> {
   const hash = sha256Hasher()
-  for await (const piece of pieces) hash.update(piece)
+  for await (const piece of pieces) {
+    for (let at = 0; at < piece.byteLength; at += HASH_STEP_BYTES) {
+      if (at) await nextTask()
+      hash.update(piece.subarray(at, at + HASH_STEP_BYTES))
+    }
+  }
   return `blb_${hexOf(hash.digest())}`
 }
 
 /** Digests read so far, by file and the edit made to it: a send tried again does not read a large file twice more. */
-const digests = new WeakMap<object, Map<string, Promise<string>>>()
+const digests = new WeakMap<object, Map<string, string | { signal?: AbortSignal; reading: Promise<string> }>>()
 
 /** The `blb_` digest of what `pieces` yields, read once and kept for `file` under `variant`. */
-function digestOf(file: object, variant: string, pieces: () => AsyncIterable<Uint8Array>): Promise<string> {
+function digestOf(file: object, variant: string, pieces: () => AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<string> {
   let kept = digests.get(file)
   if (!kept) digests.set(file, (kept = new Map()))
   const known = kept.get(variant)
-  if (known) return known
+  if (typeof known === 'string') return Promise.resolve(known)
+  if (known && known.signal === signal) return known.reading
   const reading = hashOf(pieces())
-  kept.set(variant, reading)
-  // A read that failed (the file gone, a read refused) is tried again next time.
-  reading.catch(() => {
-    if (kept.get(variant) === reading) kept.delete(variant)
-  })
+  const entry = { signal, reading }
+  kept.set(variant, entry)
+  void reading.then(
+    (digest) => { if (kept.get(variant) === entry) kept.set(variant, digest) },
+    () => { if (kept.get(variant) === entry) kept.delete(variant) },
+  )
   return reading
 }
 
@@ -91,7 +123,7 @@ function digestOf(file: object, variant: string, pieces: () => AsyncIterable<Uin
  * read from the phone's storage only while they go up. `variant` names the edit `blank` makes, for the kept digest.
  */
 export async function stagedFileOf(file: PieceSource, options: FilePieceOptions & { variant?: string }): Promise<StagedValue> {
-  const blob = await digestOf(file, options.variant ?? 'raw', () => filePieces(file, 0, options))
+  const blob = await digestOf(file, options.variant ?? 'raw', () => filePieces(file, 0, options), options.signal)
   return { size: file.size, blob, chunks: (from) => filePieces(file, from, options) }
 }
 
@@ -154,7 +186,7 @@ type JsonPart = { text: Uint8Array } | { file: PieceSource; length: number; inde
  * and sent, so neither the files nor their base64 are ever in memory whole. Its bytes are the same as
  * `JSON.stringify` of that value.
  */
-export async function stagedFilesJsonOf(files: readonly NamedFile[], changed: (index: number) => Error): Promise<StagedValue> {
+export async function stagedFilesJsonOf(files: readonly NamedFile[], changed: (index: number) => Error, signal?: AbortSignal): Promise<StagedValue> {
   const parts: JsonPart[] = []
   files.forEach(({ file, name }, index) => {
     parts.push({ text: utf8(`${index ? ',' : '['}{"name":${JSON.stringify(name)},"data":"`) })
@@ -166,12 +198,13 @@ export async function stagedFilesJsonOf(files: readonly NamedFile[], changed: (i
   async function* chunks(from: number): AsyncGenerator<Uint8Array> {
     let start = 0
     for (const part of parts) {
+      checkCancelled(signal)
       const length = 'text' in part ? part.text.byteLength : part.length
       const end = start + length
       if (end > from) {
         const skip = Math.max(0, from - start)
         if ('text' in part) yield part.text.subarray(skip)
-        else yield* base64Pieces(part.file, skip, { changed: () => changed(part.index) })
+        else yield* base64Pieces(part.file, skip, { changed: () => changed(part.index), signal })
       }
       start = end
     }
@@ -179,6 +212,6 @@ export async function stagedFilesJsonOf(files: readonly NamedFile[], changed: (i
   // One file's digest is kept by the file, under its name (a send tried again carries the same file); several files'
   // is read each time, since a digest kept by one of them could not tell the others apart.
   const blob =
-    files.length === 1 ? await digestOf(files[0]!.file, `json:${files[0]!.name}`, () => chunks(0)) : await hashOf(chunks(0))
+    files.length === 1 ? await digestOf(files[0]!.file, `json:${files[0]!.name}`, () => chunks(0), signal) : await hashOf(chunks(0))
   return { size, blob, chunks }
 }

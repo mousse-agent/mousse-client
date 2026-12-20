@@ -4,156 +4,35 @@
 //! This follows the desktop helper (`mousse-helper` `app/quic.rs`), on the
 //! phone's own sessions:
 //!
-//! - **On.** Not a user setting: the engine turns it on at start whenever the
-//!   `quic` feature is built in ([`DirectQuic::set_on`]); leaving the feature out
-//!   is the kill switch. On: one [`Puncher`] for the app, caller side only (the
-//!   phone never serves a host). Off: no [`Puncher`], no UDP socket, relay dials
-//!   offer relay version 1 only, no attempts; turning it off closes the socket
-//!   and with it any QUIC path, and the session goes back through the relay.
-//! - **When.** Only on a live relayed session to a computer where this phone has
-//!   an owner grant, only in the foreground, on mousse-net's [`PunchSchedule`]
-//!   with [`PUNCH_LIMITS`]: the first attempt goes at once, then after waits
-//!   that double from 10 s to 60 s, each within a fifth either way, for as long
-//!   as the app stays in the foreground on the relay, with no cap. A busy answer
-//!   waits as the computer asks and is not counted ([`after_miss`]). A network
-//!   change or a return to the foreground starts them over at once.
-//! - **Which path.** A path on the same network (found by the session's TCP
-//!   probes) wins outright, also over a QUIC path. A QUIC path takes over from
-//!   the relay unless the relay answers faster by more than
-//!   [`PUNCH_SWITCH_MARGIN`].
-//! - **Flaps.** A QUIC path that ends by itself within the session's stable
-//!   window holds attempts off, doubling, apart from the TCP direct paths
-//!   ([`PathKind::Quic`]).
+//! - **On.** Not a user setting: the engine starts the [`Puncher`] whenever the
+//!   `quic` feature is built in ([`DirectQuic::start`]); leaving the feature out
+//!   is the kill switch. One puncher for the app, caller side only (the phone
+//!   never serves a host).
+//! - **When.** Direct QUIC is one way of the route selector's ranked list
+//!   (`mousse_net_core::route_select`, cost 2): automatic for a Plus computer,
+//!   otherwise only once the person added it. The session's one loop punches
+//!   while the computer is on a dearer way and QUIC is due, only in the
+//!   foreground, only through a live relayed session ([`NEEDS_RELAY`]); a failure
+//!   backs QUIC off there, as any way.
 //! - **Mobile lifecycle.** A network change rebinds the socket and cancels
 //!   attempts ([`Puncher::network_changed`]); the background suspends it (QUIC
 //!   paths close, sockets drop) and the foreground resumes it.
 //! - **Never stored.** A punched address is not noted as a route.
-
-pub(crate) use mousse_net_io::upgrade::PunchSchedule;
-use mousse_net_io::upgrade::{FlapLimits, PathFlaps, PathKind, PunchLimits};
-use std::time::Duration;
-use tokio::time::Instant;
 
 #[cfg(not(feature = "quic"))]
 pub(crate) use disabled::DirectQuic;
 #[cfg(feature = "quic")]
 pub(crate) use enabled::DirectQuic;
 
-/// How attempts to one computer are spaced: waits double from 10 s to 60 s and
-/// never run out while the app is in the foreground. The relay carries the
-/// session meanwhile, and an attempt is at most 70 small datagrams and one relay
-/// observation. The first wait stays above the computer's own 10 s between
-/// attempts for one grant (an attempt ends 4 s after its offer).
-pub(crate) const PUNCH_LIMITS: PunchLimits = PunchLimits {
-    first: Duration::from_secs(10),
-    longest: Duration::from_secs(60),
-    per_network: u64::MAX,
-};
-
-/// How long a punch that could not go waits before looking again.
-pub(crate) const LATER: Duration = Duration::from_millis(500);
-
-/// What an attempt that gave no path does to the computer's schedule, at `now`.
-/// Failed: counted, and the next wait doubles up to the longest. Busy: the
-/// computer still holds an earlier attempt, so this one never ran; wait as it
-/// asks, not counted and with the backoff where it was. Later: nothing went
-/// out; look again shortly. Stop: the schedule is not used again on this
-/// session.
-pub(crate) fn after_miss(schedule: &mut PunchSchedule, miss: &PunchMiss, now: Instant) {
-    match miss {
-        PunchMiss::Failed(_) => schedule.failed(now),
-        PunchMiss::Busy(secs) => schedule.later(now, mousse_net_io::upgrade::busy_wait(*secs)),
-        PunchMiss::Later(_) => schedule.later(now, mousse_net_io::upgrade::jitter(LATER)),
-        PunchMiss::Stop(_) => {}
-    }
-}
-/// A QUIC path must not be slower than the relay by more than this.
-pub(crate) const PUNCH_SWITCH_MARGIN: Duration = Duration::from_millis(30);
 /// The longest one attempt may take, round trips included. A blocked UDP path
 /// ends the punch itself well inside this; it is only a guard.
-pub(crate) const PUNCH_WITHIN: Duration = Duration::from_secs(10);
-/// Whether this phone punches to a computer where its grant has `role` (as
-/// stored). Until a per-computer "connect directly" setting exists, only the
-/// owner's own computers: addresses go to no one else.
-pub(crate) fn punches_for(role: &str) -> bool {
-    let role = role
-        .strip_prefix("Role(\"")
-        .and_then(|role| role.strip_suffix("\")"))
-        .unwrap_or(role);
-    role == "owner"
-}
+pub(crate) const PUNCH_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// A fresh schedule for one computer's worker. The worker keeps it across relay
-/// reconnects and starts it over itself (`rearm`), so the network generation
-/// (which only [`mousse_net_io::upgrade::PunchBudgets`] reads) stays 0.
-pub(crate) fn punch_schedule() -> PunchSchedule {
-    PunchSchedule::new(PUNCH_LIMITS, 0)
-}
-
-/// Each computer's QUIC flaps, with the session's direct-path limits. A network
-/// change clears them all, as it clears the TCP direct holds. Also which
-/// computers direct QUIC worked to on this network, for a fast return.
-#[derive(Default)]
-pub(crate) struct QuicFlaps(
-    std::sync::Mutex<PathFlaps>,
-    std::sync::Mutex<std::collections::HashSet<mousse_net_core::identity::PublicKey>>,
-);
-
-impl QuicFlaps {
-    fn limits() -> FlapLimits {
-        FlapLimits {
-            stable: crate::direct::DIRECT_STABLE,
-            first: crate::direct::FLAP_HOLD_FIRST,
-            longest: crate::direct::FLAP_HOLD_MAX,
-        }
-    }
-
-    /// A QUIC path to `pin` ended by itself after `lasted`: the hold-off it set.
-    pub fn down(
-        &self,
-        pin: mousse_net_core::identity::PublicKey,
-        lasted: Duration,
-    ) -> Option<Duration> {
-        self.lock()
-            .down(pin, PathKind::Quic, lasted, Self::limits(), Instant::now)
-    }
-
-    /// Until when attempts to `pin` are held off, if they are at `now`.
-    pub fn held_off(
-        &self,
-        pin: &mousse_net_core::identity::PublicKey,
-        now: Instant,
-    ) -> Option<Instant> {
-        self.lock().held_off(pin, PathKind::Quic, now)
-    }
-
-    /// The network changed: a hold earned on the old one does not carry over.
-    pub fn clear(&self) {
-        *self.lock() = PathFlaps::default();
-        self.worked().clear();
-    }
-
-    /// Direct QUIC to `pin` worked on this network.
-    pub fn worked_now(&self, pin: mousse_net_core::identity::PublicKey) {
-        self.worked().insert(pin);
-    }
-
-    /// Whether direct QUIC to `pin` worked on this network.
-    pub fn has_worked(&self, pin: &mousse_net_core::identity::PublicKey) -> bool {
-        self.worked().contains(pin)
-    }
-
-    fn worked(
-        &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashSet<mousse_net_core::identity::PublicKey>>
-    {
-        self.1.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, PathFlaps> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
+/// Why a QUIC way fails on any path but a relayed one: a punch learns this
+/// phone's and the computer's public addresses through the relayed session. An
+/// added QUIC route needs a relay route too.
+pub(crate) const NEEDS_RELAY: &str =
+    "Direct QUIC needs a relay route to find public addresses; add a relay route too";
 
 /// Why one attempt gave no QUIC path.
 #[derive(Debug)]
@@ -173,7 +52,7 @@ pub(crate) enum PunchMiss {
 
 #[cfg(feature = "quic")]
 mod enabled {
-    use super::{PunchMiss, QuicFlaps};
+    use super::PunchMiss;
     use mousse_net_core::{
         identity::PublicKey,
         punch::{classify, AddrClass, Candidate, LanInterface, LanScope},
@@ -218,7 +97,6 @@ mod enabled {
         /// Observe tokens of relayed connections that came up in the background,
         /// handed to the puncher on return (observing sends over UDP).
         pending: Mutex<Vec<(Weak<Connection>, ObserveToken)>>,
-        pub(crate) flaps: QuicFlaps,
         /// Tests: the punch view to use instead of this device's interfaces.
         #[cfg(test)]
         test_view: Mutex<Option<ViewFn>>,
@@ -252,23 +130,18 @@ mod enabled {
             self.pending.lock().unwrap().len()
         }
 
-        /// Whether direct QUIC is on.
-        pub fn on(&self) -> bool {
+        /// Whether the puncher was made.
+        fn on(&self) -> bool {
             self.on.load(Ordering::SeqCst)
         }
 
-        /// Whether direct QUIC is built in.
-        pub fn built() -> bool {
-            true
-        }
-
-        /// Turn direct QUIC on or off. The first "on" makes the puncher (its socket
-        /// binds on first use, in the foreground only); "off" cancels attempts,
-        /// closes QUIC paths and drops the socket.
-        pub fn set_on(&self, on: bool) {
+        /// Make the puncher (its socket binds on first use, in the foreground
+        /// only). Which computer may use it is the route selector's: direct QUIC is
+        /// a way like any other, not a switch.
+        pub fn start(&self) {
             let mut puncher = self.puncher.lock().unwrap();
-            self.on.store(on, Ordering::SeqCst);
-            if on && puncher.is_none() {
+            self.on.store(true, Ordering::SeqCst);
+            if puncher.is_none() {
                 let Ok(runtime) = crate::pairing::runtime() else {
                     self.on.store(false, Ordering::SeqCst);
                     return;
@@ -301,9 +174,6 @@ mod enabled {
                     );
                 })));
                 *puncher = Some(made);
-            }
-            if !on {
-                self.pending.lock().unwrap().clear();
             }
             if let Some(puncher) = puncher.as_ref() {
                 self.apply(puncher);
@@ -387,7 +257,6 @@ mod enabled {
         /// phone is on a local network is learned again from the next browse.
         pub fn network_changed(&self) {
             self.lan.store(true, Ordering::SeqCst);
-            self.flaps.clear();
             if let Some(puncher) = self.puncher() {
                 if self.awake.load(Ordering::SeqCst) {
                     puncher.network_changed();
@@ -526,32 +395,22 @@ mod enabled {
 
 #[cfg(not(feature = "quic"))]
 mod disabled {
-    use super::{PunchMiss, QuicFlaps};
+    use super::PunchMiss;
     use mousse_net_core::identity::PublicKey;
     use mousse_net_io::{relay::ObserveToken, Caller, Connection};
     use std::{net::SocketAddr, sync::Arc};
 
     /// Direct QUIC is not built in: always off.
     #[derive(Default)]
-    pub(crate) struct DirectQuic {
-        pub(crate) flaps: QuicFlaps,
-    }
+    pub(crate) struct DirectQuic;
 
     impl DirectQuic {
-        pub fn on(&self) -> bool {
-            false
-        }
-        pub fn built() -> bool {
-            false
-        }
-        pub fn set_on(&self, _on: bool) {}
+        pub fn start(&self) {}
         pub fn observe(&self) -> bool {
             false
         }
         pub fn set_token(&self, _conn: &Arc<Connection>, _token: Option<ObserveToken>) {}
-        pub fn network_changed(&self) {
-            self.flaps.clear();
-        }
+        pub fn network_changed(&self) {}
         pub fn set_on_lan(&self, _lan: bool) {}
         pub fn set_foreground(&self, _foreground: bool) {}
         pub fn sleep(&self) {}
@@ -569,129 +428,6 @@ mod disabled {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mousse_net_core::identity::SoftwareKey;
-
-    fn pin() -> mousse_net_core::identity::PublicKey {
-        SoftwareKey::generate(&mut mousse_net_io::rng::os_rng()).public_key()
-    }
-
-    #[test]
-    fn only_owner_grants_punch() {
-        assert!(punches_for("owner"));
-        assert!(punches_for("Role(\"owner\")"));
-        assert!(!punches_for("member"));
-        assert!(!punches_for("viewer"));
-        assert!(!punches_for(""));
-    }
-
-    fn wait(s: &PunchSchedule, now: Instant) -> Duration {
-        s.due(now).expect("attempts never run out") - now
-    }
-
-    fn between(d: Duration, lo: u64, hi: u64) -> bool {
-        d >= Duration::from_secs(lo) && d <= Duration::from_secs(hi)
-    }
-
-    /// The phone's limits on mousse-net's schedule: at once, then 10 s within a
-    /// fifth, doubling to 60 s, and on at 60 s with no cap; `rearm` (a network
-    /// change, the foreground) starts over at once.
-    #[tokio::test(start_paused = true)]
-    async fn attempts_go_at_once_then_back_off_to_a_minute_and_keep_going() {
-        let now = Instant::now();
-        let mut s = punch_schedule();
-        assert_eq!(s.due(now), Some(now));
-        let mut waits = Vec::new();
-        for _ in 0..40 {
-            after_miss(&mut s, &PunchMiss::Failed("unanswered".into()), now);
-            waits.push(wait(&s, now));
-        }
-        assert!(between(waits[0], 8, 12), "{waits:?}");
-        assert!(between(waits[1], 16, 24), "{waits:?}");
-        assert!(between(waits[2], 32, 48), "{waits:?}");
-        assert!(waits[3..].iter().all(|w| between(*w, 48, 72)), "{waits:?}");
-        assert_eq!(s.tries(), 40);
-        s.rearm(0);
-        assert_eq!(s.due(now), Some(now));
-    }
-
-    /// A busy answer waits as the computer asks and is not an attempt: the count
-    /// and the backoff stay where they were. A turn held by another path change
-    /// looks again within a second, also uncounted.
-    #[tokio::test(start_paused = true)]
-    async fn busy_and_later_are_not_counted() {
-        let now = Instant::now();
-        let mut s = punch_schedule();
-        after_miss(&mut s, &PunchMiss::Failed("unanswered".into()), now);
-        assert_eq!(s.tries(), 1);
-        after_miss(&mut s, &PunchMiss::Busy(7), now);
-        assert_eq!(wait(&s, now), Duration::from_secs(7));
-        after_miss(&mut s, &PunchMiss::Busy(0), now);
-        assert_eq!(wait(&s, now), Duration::from_secs(1), "at least a second");
-        after_miss(&mut s, &PunchMiss::Later("turn".into()), now);
-        assert!(wait(&s, now) <= Duration::from_millis(600));
-        assert_eq!(s.tries(), 1, "busy or later counted as an attempt");
-        // The next failure takes the second wait (16-24 s), as if busy never came.
-        after_miss(&mut s, &PunchMiss::Failed("unanswered".into()), now);
-        assert!(between(wait(&s, now), 16, 24), "{:?}", wait(&s, now));
-        assert_eq!(s.tries(), 2);
-        after_miss(&mut s, &PunchMiss::Stop("off".into()), now);
-        assert_eq!(s.tries(), 2);
-    }
-
-    /// A QUIC path that flaps holds attempts off, doubling, apart from the LAN;
-    /// one that lasts clears it.
-    #[tokio::test(start_paused = true)]
-    async fn a_flapping_quic_path_is_held_off() {
-        let flaps = QuicFlaps::default();
-        let pin = pin();
-        let now = Instant::now();
-        assert_eq!(flaps.held_off(&pin, now), None);
-        assert_eq!(
-            flaps.down(pin, Duration::from_secs(5)),
-            Some(crate::direct::FLAP_HOLD_FIRST)
-        );
-        assert_eq!(
-            flaps.held_off(&pin, now),
-            Some(now + crate::direct::FLAP_HOLD_FIRST)
-        );
-        assert_eq!(
-            flaps.lock().held_off(&pin, PathKind::Lan, now),
-            None,
-            "a QUIC flap held the LAN off"
-        );
-        assert_eq!(
-            flaps.down(pin, Duration::from_secs(5)),
-            Some(crate::direct::FLAP_HOLD_FIRST * 2)
-        );
-        assert_eq!(flaps.down(pin, crate::direct::DIRECT_STABLE), None);
-        assert_eq!(flaps.held_off(&pin, now), None);
-    }
-
-    /// A network change clears QUIC holds, as it clears the TCP direct holds.
-    #[tokio::test(start_paused = true)]
-    async fn a_network_change_clears_quic_holds() {
-        let quic = DirectQuic::default();
-        let pin = pin();
-        assert!(quic.flaps.down(pin, Duration::from_secs(5)).is_some());
-        assert!(quic.flaps.held_off(&pin, Instant::now()).is_some());
-        quic.network_changed();
-        assert_eq!(quic.flaps.held_off(&pin, Instant::now()), None);
-    }
-
-    #[test]
-    fn off_by_default() {
-        assert!(!DirectQuic::default().on());
-        assert!(!DirectQuic::default().observe());
-        assert!(!DirectQuic::default().may_punch());
-    }
-}
-
-/// The phone's direct QUIC against a real mousse-net host on loopback: a live
-/// "relayed" connection (accepted as a relay leg) to a paired computer, and the
-/// host's own puncher. Loopback stands in for the LAN on both sides.
 #[cfg(all(test, feature = "quic"))]
 mod loopback_tests {
     use super::*;
@@ -716,6 +452,7 @@ mod loopback_tests {
     };
     use tokio::net::TcpListener;
 
+    use std::time::Duration;
     const WAIT: Duration = Duration::from_secs(8);
 
     async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
@@ -911,11 +648,11 @@ mod loopback_tests {
         }
     }
 
-    /// Off (the feature left out, or turned off inside) the phone makes no UDP
-    /// socket at all, whatever the session does: the lifecycle calls, a relayed
-    /// connection, a punch asked for.
+    /// Before the engine starts it, the phone makes no UDP socket at all,
+    /// whatever the session does: the lifecycle calls, a relayed connection, a
+    /// punch asked for.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn with_the_switch_off_nothing_touches_udp() {
+    async fn before_start_nothing_touches_udp() {
         let c = computer().await;
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(true);
@@ -952,7 +689,7 @@ mod loopback_tests {
         let c = computer().await;
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(true);
-        quic.set_on(true);
+        quic.start();
         assert!(quic.observe() && quic.may_punch());
         let (conn, addr) = within("punch", quic.punch(&c.caller, &c.relayed, c.pin()))
             .await
@@ -965,19 +702,16 @@ mod loopback_tests {
         c.host.close_all(ErrorCode::NoError);
     }
 
-    /// Turning the switch on, or off and on again, in the background never binds
-    /// the socket: the puncher stays disabled until the app is back, so no queued
+    /// Starting in the background never binds the socket: the puncher stays disabled until the app is back, so no queued
     /// resume can reopen it. Back, it binds on the next punch.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_switch_in_the_background_keeps_the_socket_closed() {
+    async fn starting_in_the_background_keeps_the_socket_closed() {
         let c = computer().await;
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(false);
-        for on in [true, false, true] {
-            quic.set_on(on);
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            assert!(!quic.socket_state().1, "bound in the background");
-        }
+        quic.start();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!quic.socket_state().1, "bound in the background");
         assert!(!quic.may_punch());
         quic.set_foreground(true);
         within(
@@ -987,7 +721,6 @@ mod loopback_tests {
         .await
         .unwrap();
         assert_eq!(quic.socket_state(), (true, true));
-        quic.set_on(false);
         c.host.close_all(ErrorCode::NoError);
     }
 
@@ -997,7 +730,7 @@ mod loopback_tests {
     async fn a_token_from_the_background_is_handed_over_on_return() {
         let c = computer().await;
         let quic = Arc::new(DirectQuic::with_view(loopback_view()));
-        quic.set_on(true);
+        quic.start();
         quic.set_foreground(false);
         let token = mousse_net_io::relay::ObserveToken::new(
             mousse_net_core::relay::ObserveSecret::from_bytes([7; 32]),
@@ -1019,20 +752,19 @@ mod loopback_tests {
             .join()
             .expect("the return panicked outside the runtime");
         assert_eq!(quic.pending_tokens(), 0);
-        quic.set_on(false);
         c.host.close_all(ErrorCode::NoError);
     }
 
     /// Leaving the app keeps the socket and the QUIC path (a quick switch to
     /// another app stays connected) but starts no punch; the end of the background
-    /// grace (`sleep`) and the switch going off close them. Back in the foreground
+    /// grace (`sleep`) closes them. Back in the foreground
     /// it punches again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_background_and_the_switch_close_the_socket() {
+    async fn the_background_closes_the_socket() {
         let c = computer().await;
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(true);
-        quic.set_on(true);
+        quic.start();
         let (conn, _) = within("punch", quic.punch(&c.caller, &c.relayed, c.pin()))
             .await
             .unwrap();
@@ -1079,9 +811,6 @@ mod loopback_tests {
         let (again, _) = again.unwrap_or_else(|miss| panic!("no QUIC path on return: {miss:?}"));
         echo(&again).await;
         assert_eq!(quic.socket_state(), (true, true));
-        quic.set_on(false);
-        assert_eq!(quic.socket_state(), (true, false), "bound while off");
-        assert!(!quic.observe());
         c.host.close_all(ErrorCode::NoError);
     }
 
@@ -1092,7 +821,7 @@ mod loopback_tests {
         c.puncher.set_enabled(false);
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(true);
-        quic.set_on(true);
+        quic.start();
         let refused = within("punch", quic.punch(&c.caller, &c.relayed, c.pin())).await;
         assert!(matches!(refused, Err(PunchMiss::Stop(_))), "{refused:?}");
         echo(&c.relayed).await;
@@ -1107,7 +836,7 @@ mod loopback_tests {
         let c = computer().await;
         let quic = DirectQuic::with_view(nothing_view());
         quic.set_foreground(true);
-        quic.set_on(true);
+        quic.start();
         let started = tokio::time::Instant::now();
         let failed = within("punch", quic.punch(&c.caller, &c.relayed, c.pin())).await;
         assert!(matches!(failed, Err(PunchMiss::Failed(_))), "{failed:?}");
@@ -1130,7 +859,7 @@ mod loopback_tests {
         let b = computer().await;
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(true);
-        quic.set_on(true);
+        quic.start();
         b.puncher.set_enabled(false);
         let (ra, rb) = tokio::join!(
             within("a", quic.punch(&a.caller, &a.relayed, a.pin())),

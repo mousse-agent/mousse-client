@@ -223,7 +223,9 @@ pub(crate) fn event_of(event: &Json) -> Option<PlusEvent> {
         },
         reachable: event["reachable"].as_bool(),
         since: event["since"].as_u64(),
-        already_unlinked: event["already_unlinked"].as_bool().filter(|_| kind == "link"),
+        already_unlinked: event["already_unlinked"]
+            .as_bool()
+            .filter(|_| kind == "link"),
     })
 }
 
@@ -305,7 +307,10 @@ fn forget_link_in(dir: &Path) -> Result<(), PlusFailure> {
         map.remove("linked_account");
         map.insert("fetched_at".into(), Json::from(0));
         map.insert("lease_requests".into(), Json::Object(Default::default()));
-        map.insert("admission_requests".into(), Json::Object(Default::default()));
+        map.insert(
+            "admission_requests".into(),
+            Json::Object(Default::default()),
+        );
     }
     let bytes = serde_json::to_vec(&file).map_err(|e| failed(e.to_string()))?;
     write_atomic_checked(&path, &bytes).map_err(|f| failed(f.error.to_string()))?;
@@ -349,6 +354,13 @@ pub(crate) struct PhonePlus {
     /// from finding its URL to handing the code in, so an `open` from the
     /// app can't switch URLs in between.
     selecting: Mutex<()>,
+}
+
+// All entry points, including saved accounts, validate the origin before make().
+fn hosted_front(origin: &str) -> Option<&'static str> {
+    (origin.eq_ignore_ascii_case("https://api.mousse.work")
+        || origin.eq_ignore_ascii_case("https://api.mousse.work:443"))
+    .then_some(mousse_plus_client::DEFAULT_PLUS_FRONT_URL)
 }
 
 fn log() -> mousse_plus_client::Log {
@@ -505,8 +517,9 @@ impl PhonePlus {
             let _ = write_atomic_checked(&dir.join(FOLDER_URL_FILE), url.as_bytes());
         }
         let (tx, mut rx) = mpsc::unbounded_channel::<Json>();
-        let plus = Plus::open(
+        let plus = Plus::open_with_front(
             Some(url),
+            hosted_front(url),
             &dir,
             Arc::new(SystemClock::new()),
             Box::new(FilePlusKeys::new(&dir)),
@@ -808,11 +821,41 @@ impl PhonePlus {
             }
         }
     }
+
+    pub(crate) fn group_link(&self) -> Option<(Arc<Plus>, [u8; 16], PathBuf)> {
+        let (plus, _) = self.current().ok()?;
+        let endpoint = plus.endpoint_id()?;
+        let url = PlusStatus::of(&plus.status()).url?;
+        let root = self
+            .dir
+            .join(url_folder(&url))
+            .join(format!("groups-{}", hex(&endpoint)));
+        Some((plus, endpoint, root))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_hosted_plus_origin_uses_the_worker() {
+        for url in ["https://api.mousse.work/", "https://API.MOUSSE.WORK:443"] {
+            let origin = mousse_plus_client::check_plus_url(url).unwrap();
+            assert_eq!(
+                hosted_front(&origin),
+                Some(mousse_plus_client::DEFAULT_PLUS_FRONT_URL)
+            );
+        }
+        for url in [
+            "https://api.mousse.work:8443",
+            "https://api.mousse.work.example",
+            "https://private.example",
+            "http://api.mousse.work",
+        ] {
+            assert_eq!(hosted_front(url), None);
+        }
+    }
 
     #[test]
     fn local_failures_report_their_reason_code() {

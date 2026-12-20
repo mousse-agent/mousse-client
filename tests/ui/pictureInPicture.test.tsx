@@ -3,7 +3,7 @@ import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/re
 import { Capacitor } from '@capacitor/core'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { enterPip, followForeground, inPictureInPicture, onPipChange, pictureInPictureForTests, pipSupported, setAutoPip, setImmersive, useInPictureInPicture } from '../../src/ui/lib/pictureInPicture'
-import { installMatchMedia, renderApp } from './helpers'
+import { browserMenuHas, browserMenuItem, installMatchMedia, renderApp } from './helpers'
 
 const browserPage = [
   { name: 'home' as const },
@@ -85,10 +85,10 @@ describe('the Browser screen in picture-in-picture', () => {
     pictureInPictureForTests.usePlugin(plugin)
     renderApp({ signedIn: true, routes: browserPage })
     await screen.findByRole('img', { name: /The page/ })
-    const button = await screen.findByRole('button', { name: 'Picture in picture' })
-    // Beside Full screen in the page's head, not in the top bar.
-    expect(button.closest('.m-browser__head')).not.toBeNull()
     await waitFor(() => expect(plugin.calls.filter((call) => call.method === 'auto').at(-1)?.options).toMatchObject({ enabled: true }))
+    // In the ⋮ menu's row of icons, beside Full screen.
+    const button = await waitFor(() => browserMenuItem('Picture in picture'))
+    expect(button.closest('.m-browser__menu-row')).not.toBeNull()
     fireEvent.click(button)
     await waitFor(() => expect(plugin.calls.some((call) => call.method === 'enter')).toBe(true))
     const asked = plugin.calls.find((call) => call.method === 'enter')!.options as { aspectWidth: number; aspectHeight: number }
@@ -102,7 +102,7 @@ describe('the Browser screen in picture-in-picture', () => {
     pictureInPictureForTests.usePlugin()
     renderApp({ signedIn: true, routes: browserPage })
     await screen.findByRole('img', { name: /The page/ })
-    expect(screen.queryByRole('button', { name: 'Picture in picture' })).not.toBeInTheDocument()
+    expect(browserMenuHas('Picture in picture')).toBe(false)
   })
 
   it('shows only the page in PiP, and keeps watching while the page counts as shown', async () => {
@@ -114,8 +114,9 @@ describe('the Browser screen in picture-in-picture', () => {
     const before = sizes()
     act(() => pictureInPictureForTests.change(true))
     expect(document.querySelector('.m-panel[data-pip]')).not.toBeNull()
-    expect(screen.queryByRole('heading', { level: 1, name: 'Browser' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { level: 2 })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Address/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+    expect(document.querySelector('.m-browser__dock')).toBeNull()
     expect(screen.getByRole('img', { name: /The page/ })).toBeInTheDocument()
     // Nothing is aimed at the page in PiP: no input, no touch marks or hints, no sheets.
     expect(document.querySelector('.m-browser__frame[data-input-ready]')).toBeNull()
@@ -132,7 +133,7 @@ describe('the Browser screen in picture-in-picture', () => {
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
     fireEvent(document, new Event('visibilitychange'))
     await waitFor(() => expect(panels.watches.size).toBe(1))
-    expect(await screen.findByRole('heading', { level: 1, name: 'Browser' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Address/ })).toBeInTheDocument()
   })
 
   it('hides both system bars on Android while the page is full screen', async () => {
@@ -142,7 +143,7 @@ describe('the Browser screen in picture-in-picture', () => {
     await screen.findByRole('img', { name: /The page/ })
     // Android from here on only: the app's start-up asks other plugins that tests don't have.
     vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('android')
-    fireEvent.click(await screen.findByRole('button', { name: 'Full screen' }))
+    fireEvent.click(await waitFor(() => browserMenuItem('Full screen')))
     await waitFor(() => expect(plugin.setImmersive).toHaveBeenLastCalledWith({ on: true }))
     fireEvent.click(screen.getByRole('button', { name: 'Leave full screen' }))
     await waitFor(() => expect(plugin.setImmersive).toHaveBeenLastCalledWith({ on: false }))

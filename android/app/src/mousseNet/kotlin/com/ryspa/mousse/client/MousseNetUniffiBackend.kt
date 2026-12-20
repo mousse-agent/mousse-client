@@ -87,6 +87,8 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
 
     override suspend fun call(method: String, options: JSONObject): String? = try {
         dispatch(method, options)
+    } catch (error: uniffi.mousse_phone_net.SpacesException.Failed) {
+        throw MousseNetFailure(error.code, error.code)
     } catch (error: EngineException.Plus) {
         // Mousse Plus failures reject with their contract code (`PlusErrorCode`).
         throw MousseNetFailure(error.code, error.detail)
@@ -141,6 +143,8 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 JSONArray(engine.perfSpans().map(EnginePerfSpan::toJson)),
             ).toString()
             "plusOpen" -> engine.plusOpen(text("url")).toJson().toString()
+            "hostedSession" -> engine.hostedSession()
+            "hostedRequest" -> engine.hostedRequest(text("sessionId"), text("method"), text("inputJson"))
             "plusStatus" -> engine.plusStatus().toJson().toString()
             "plusLinkStart" -> engine.plusLinkStart(optional("url")).toJson().toString()
             "plusLinkCode" -> { engine.plusLinkCode(text("code"), optional("url")); null }
@@ -212,6 +216,7 @@ private fun MobileReach.toJson() = JSONObject()
     .put("kind", kind)
     .put("host", host)
     .put("last", last)
+    .put("own", own)
 
 private fun ParsedPairingInput.toJson() = JSONObject()
     .put("kind", kind)

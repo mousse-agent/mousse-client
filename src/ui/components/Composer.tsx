@@ -7,7 +7,7 @@ import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { loadBotTokens, loadDraft, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
+import { holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
 import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
@@ -300,7 +300,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   pausedSaves.current = keepSaved
   // Opened while the draft's message is on its way, the box starts empty: the message comes back if it is not taken.
   const startEmpty = !!sending
-  const [text, setText] = useState(() => (draftKey && !startEmpty ? loadDraft(draftKey) : ''))
+  const [text, setText] = useState(() => (draftKey && !startEmpty ? recoverUnsent(draftKey) : ''))
   // The caret, so `@` and mid-message `/` words are read where they are typed, not only at the end.
   const [caret, setCaret] = useState(() => text.length)
   // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
@@ -683,7 +683,15 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setSkill(undefined)
     setError(undefined)
     // Like the desktop, an image-only message still needs words for the agent; files alone are a message to a bot.
-    const sent = await onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload)
+    // Held on the phone until the send settles: words cut off by a force-kill come back to the draft, never sent alone.
+    const held = draftKey ? `held-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : undefined
+    if (draftKey && held) holdUnsent(draftKey, held, typed.trim())
+    let sent: SendResult
+    try {
+      sent = await onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload)
+    } finally {
+      if (draftKey && held) releaseUnsent(draftKey, held)
+    }
     if (sent !== true) {
       // The words come back unless new ones were written meanwhile; the picked bots come back with them.
       if (!latestText.current) {

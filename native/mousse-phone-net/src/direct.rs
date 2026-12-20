@@ -1,7 +1,7 @@
 //! Moving a computer reached through a relay onto a direct path, and back.
 //!
 //! This follows what the desktop helper does for a relayed host
-//! (`mousse-helper` `app/paths.rs` `upgrade` and `app/lan.rs`), on the phone's own
+//! (`mousse-helper` `app/select.rs`), on the phone's own
 //! sessions:
 //!
 //! - **Where direct addresses come from.** The saved record (the last direct route
@@ -12,51 +12,26 @@
 //!   paired identity, be allowed by it and answer the app hello, exactly as through
 //!   the relay. A desktop never sends its direct addresses inside the session: the
 //!   protocol has no message for it (the signed manifest carries relay routes only).
-//! - **When.** Once a computer is reached through the relay, the first probe comes
-//!   [`PROBE_FIRST`] later, then after waits that double up to [`PROBE_MAX`], each
-//!   within a fifth either way. Coming back to the foreground, a network change and
-//!   the person asking start the waits over. Nothing probes while the app is in the
-//!   background.
-//! - **Which path wins.** A path to the same network (a LAN address) that passed
-//!   all of that replaces the relay at once, and a punched QUIC path too
-//!   (`crate::quic`). Any other direct path (a tailnet, a public address, a tunnel)
-//!   replaces the relay unless the relay answers pings faster by more than
-//!   [`RELAY_SWITCH_MARGIN`] (best of three each). The rule and the backoff are
-//!   mousse-net's shared upgrade policy (`mousse_net_io::upgrade`).
-//! - **No flapping.** A direct path that ends by itself within [`DIRECT_STABLE`] of
-//!   coming up holds probes off for [`FLAP_HOLD_FIRST`], doubling with each such end
-//!   up to [`FLAP_HOLD_MAX`]; one that lasts resets it. A network change is not a
-//!   flap.
+//! - **When and which.** The route selector decides
+//!   (`mousse_net_core::route_select`, shared with the desktop): while a computer
+//!   is on a dearer way, its cheaper ways are tried as their backoff ends, and the
+//!   first proven takes over. Nothing probes while the app is in the background.
 //! - **Battery and data.** A browse listens for [`BROWSE_WAIT`] at most and its
 //!   answer is reused for [`BROWSE_KEEP`]. Off Wi-Fi nothing is browsed and saved LAN
 //!   addresses are not dialled.
 
 use mousse_net_io::{
     pipe::{AddrPolicy, LocalRoute},
-    upgrade, LaterCandidates, RouteClass, Search,
+    LaterCandidates, RouteClass, Search,
 };
 use std::{
+    collections::BTreeSet,
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{sync::watch, time::Instant};
 
-/// The first probe after a computer is reached through the relay.
-pub(crate) const PROBE_FIRST: Duration = Duration::from_secs(1);
-/// The longest wait between probes.
-pub(crate) const PROBE_MAX: Duration = Duration::from_secs(300);
-/// A direct path that ends sooner than this after coming up counts as a flap.
-pub(crate) const DIRECT_STABLE: Duration = Duration::from_secs(60);
-pub(crate) const FLAP_HOLD_FIRST: Duration = Duration::from_secs(60);
-pub(crate) const FLAP_HOLD_MAX: Duration = Duration::from_secs(30 * 60);
-/// A direct path that is not on the same network must not be slower than the relay
-/// by more than this.
-pub(crate) const RELAY_SWITCH_MARGIN: Duration = Duration::from_millis(20);
-/// The shortest wait after a probe that had no address to try at all.
-pub(crate) const NO_ADDRESS_WAIT: Duration = Duration::from_secs(60);
-/// The retry after a probe found another path change in progress.
-pub(crate) const BUSY_RETRY: Duration = Duration::from_secs(2);
 /// How long one probe may search.
 pub(crate) const PROBE_WITHIN: Duration = Duration::from_secs(10);
 /// How long a browse listens.
@@ -208,6 +183,16 @@ impl LanFinder {
             .map(|kept| kept.found.outcome)
     }
 
+    /// Whether a fresh answer on this network (at most [`BROWSE_KEEP`] old) says
+    /// the phone is off a local network. No answer yet, or only an older one,
+    /// does not: one answer from a moment the app could not see its network
+    /// (just back from the background) must not keep LAN paths off until the
+    /// network changes.
+    pub fn off_local_network(&self) -> bool {
+        self.cached()
+            .is_some_and(|found| found.outcome == LocalNetworkOutcome::NoLocalNetwork)
+    }
+
     /// The fresh answer, or a browse now (sharing one already running). `None` when
     /// the app has no browser.
     pub async fn find(self: &Arc<Self>) -> Option<Found> {
@@ -322,21 +307,44 @@ impl Seen {
 }
 
 /// The search for a computer's direct paths: its saved candidates, the last
-/// browse's LAN addresses, and a browse's as they arrive. Off Wi-Fi, LAN candidates
-/// are left out; nothing is browsed then either.
+/// browse's LAN addresses, and a browse's as they arrive. While a fresh browse
+/// says the phone is off Wi-Fi, saved LAN candidates are left out. When only an
+/// older browse said so, they wait for the new browse and are dialled if it finds
+/// the phone on a local network.
 pub(crate) fn direct_search(
     saved: Vec<LocalRoute>,
     policy: &AddrPolicy,
     finder: &Arc<LanFinder>,
+    blocked: Arc<BTreeSet<String>>,
 ) -> (Search, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
-    let off_lan = finder.last_outcome() == Some(LocalNetworkOutcome::NoLocalNetwork);
-    let mut candidates: Vec<LocalRoute> = saved
-        .into_iter()
-        .filter(|route| !(off_lan && mousse_net_io::is_lan_route(policy, route)))
-        .collect();
-    if let Some(found) = finder.cached() {
-        let routes = lan_routes(policy, &found.addresses);
+    let fresh = finder.cached();
+    let off_lan = fresh
+        .as_ref()
+        .is_some_and(|found| found.outcome == LocalNetworkOutcome::NoLocalNetwork);
+    let held_back =
+        fresh.is_none() && finder.last_outcome() == Some(LocalNetworkOutcome::NoLocalNetwork);
+    let mut candidates = Vec::new();
+    let mut held = Vec::new();
+    for route in saved {
+        if mousse_net_io::is_lan_route(policy, &route) {
+            if off_lan {
+                continue;
+            }
+            if held_back {
+                held.push(route);
+                continue;
+            }
+        }
+        candidates.push(route);
+    }
+    let discovered = move |policy: &AddrPolicy, found: &Found| {
+        let mut routes = lan_routes(policy, &found.addresses);
+        routes.retain(|route| !crate::session_routes::blocked(&route.uri(), &blocked));
+        routes
+    };
+    if let Some(found) = fresh {
+        let routes = discovered(policy, &found);
         seen.note(&found, !routes.is_empty());
         for route in routes {
             if !candidates.contains(&route) {
@@ -349,17 +357,29 @@ pub(crate) fn direct_search(
     let later: LaterCandidates = Box::pin(async move {
         match finder.find().await {
             Some(found) => {
-                let routes = lan_routes(&policy, &found.addresses);
+                let routes = discovered(&policy, &found);
                 noted.note(&found, !routes.is_empty());
-                routes
+                // Saved LAN addresses held back by an older "off Wi-Fi" answer,
+                // now that this browse says where the phone is.
+                let mut later = if found.outcome == LocalNetworkOutcome::NoLocalNetwork {
+                    Vec::new()
+                } else {
+                    held
+                };
+                for route in routes {
+                    if !later.contains(&route) {
+                        later.push(route);
+                    }
+                }
+                later
             }
-            None => Vec::new(),
+            // No browser: nothing says the phone is off Wi-Fi now.
+            None => held,
         }
     });
     let search = Search {
         candidates,
         later: Some(later),
-        lan_demoted: false,
     };
     (search, seen)
 }
@@ -412,16 +432,7 @@ pub enum MobileDirectProblem {
     Unstable,
 }
 
-/// What a failed probe says about the direct path.
-/// What an empty search shows the person, and whether nothing was tried at all
-/// (then probes back off as for no address, whatever the reason shown).
-pub(crate) fn search_miss(
-    browse: Option<LocalNetworkOutcome>,
-    had_candidates: bool,
-) -> (MobileDirectProblem, bool) {
-    (problem_of(browse, had_candidates), !had_candidates)
-}
-
+/// What a failed probe shows the person.
 pub(crate) fn problem_of(
     browse: Option<LocalNetworkOutcome>,
     had_candidates: bool,
@@ -437,381 +448,9 @@ pub(crate) fn problem_of(
     }
 }
 
-/// When the next probe of one computer's direct paths is due, and the hold-off
-/// after a direct path that kept dropping.
-#[derive(Clone, Debug)]
-pub(crate) struct Probes {
-    wait: Duration,
-    due: Instant,
-    hold_until: Option<Instant>,
-    hold_next: Duration,
-    /// On direct QUIC: no probe runs unless one is asked for (`once`).
-    quiet: bool,
-    once: bool,
-    /// The last probe found nothing to try: a foreground return keeps its wait.
-    empty: bool,
-    /// How many times the person asked, as last seen.
-    asks: u64,
-}
-
-impl Probes {
-    pub fn new(now: Instant) -> Self {
-        Self {
-            wait: PROBE_FIRST,
-            due: now + PROBE_FIRST,
-            hold_until: None,
-            hold_next: FLAP_HOLD_FIRST,
-            quiet: false,
-            once: false,
-            empty: false,
-            asks: 0,
-        }
-    }
-
-    /// Reached through the relay (again): the first probe comes soon.
-    pub fn start(&mut self, now: Instant) {
-        self.quiet = false;
-        self.once = false;
-        self.wait = PROBE_FIRST;
-        self.due = now + PROBE_FIRST;
-    }
-
-    /// Moved to direct QUIC: probes stop, as the desktop helper stops upgrading
-    /// once QUIC replaces the relay. Only a network change or the person asking
-    /// starts one search.
-    pub fn on_quic(&mut self) {
-        self.quiet = true;
-        self.once = false;
-    }
-
-    /// The network changed: probe now, once if on direct QUIC.
-    pub fn network_changed(&mut self, now: Instant) {
-        self.kick(now, true);
-    }
-
-    /// Foreground (`asked` false), or the person asking (`asked`): probe now. On
-    /// direct QUIC, only an ask starts a search, and only one.
-    pub fn kick(&mut self, now: Instant, asked: bool) {
-        if self.quiet {
-            if !asked {
-                return;
-            }
-            self.once = true;
-        }
-        // A foreground return does not cut short the wait after an empty search.
-        if !asked && self.empty {
-            return;
-        }
-        self.wait = PROBE_FIRST;
-        self.due = now;
-    }
-
-    /// A probe found nothing to move to: wait longer, within a fifth either way
-    /// (`random` picks where). With no address to try at all (`no_address`), the
-    /// wait is at least [`NO_ADDRESS_WAIT`]. On direct QUIC, probes stop again.
-    pub fn failed(&mut self, now: Instant, random: u64, no_address: bool) {
-        self.once = false;
-        self.empty = no_address;
-        if no_address {
-            self.wait = self.wait.max(NO_ADDRESS_WAIT);
-        }
-        let mut delay = upgrade::jitter_with(self.wait, random);
-        if no_address {
-            delay = delay.max(NO_ADDRESS_WAIT);
-        }
-        self.due = now + delay;
-        self.wait = upgrade::next_wait(self.wait, PROBE_MAX);
-    }
-
-    /// A kick arrived with the person's ask count at `asks`: an ask not seen yet
-    /// is served (and clears a flap hold), even when foreground notices came after
-    /// it; otherwise it is a foreground notice. Returns whether it was an ask.
-    pub fn notice(&mut self, now: Instant, asks: u64) -> bool {
-        let asked = asks != self.asks;
-        self.asks = asks;
-        if asked {
-            self.clear_hold();
-        }
-        self.kick(now, asked);
-        asked
-    }
-
-    /// A probe could not run (another path change holds the turn): try again
-    /// shortly, keeping a search the person asked for.
-    pub fn busy(&mut self, now: Instant) {
-        self.due = now + BUSY_RETRY;
-    }
-
-    /// When the next probe may run; `None` on direct QUIC with none asked for.
-    pub fn due(&self) -> Option<Instant> {
-        if self.quiet && !self.once {
-            return None;
-        }
-        Some(match self.hold_until {
-            Some(hold) => hold.max(self.due),
-            None => self.due,
-        })
-    }
-
-    /// The person asked, or the network changed: a hold earned on a direct path
-    /// that kept dropping no longer stops probes. The next one still doubles it.
-    pub fn clear_hold(&mut self) {
-        self.hold_until = None;
-    }
-
-    /// Whether a flap hold-off is running at `now`.
-    pub fn holding(&self, now: Instant) -> bool {
-        self.hold_until.is_some_and(|hold| now < hold)
-    }
-
-    /// A direct path ended by itself after `lasted`.
-    pub fn direct_ended(&mut self, now: Instant, lasted: Duration) {
-        if lasted < DIRECT_STABLE {
-            self.hold_until = Some(now + self.hold_next);
-            self.hold_next = upgrade::next_wait(self.hold_next, FLAP_HOLD_MAX);
-        } else {
-            self.hold_until = None;
-            self.hold_next = FLAP_HOLD_FIRST;
-        }
-    }
-}
-
-/// A random number for a backoff's spread.
-pub(crate) fn random() -> u64 {
-    let mut bytes = [0u8; 8];
-    let _ = getrandom::fill(&mut bytes);
-    u64::from_le_bytes(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn probes_back_off_to_five_minutes_and_a_kick_starts_over() {
-        let start = Instant::now();
-        let mut probes = Probes::new(start);
-        assert_eq!(probes.due().unwrap(), start + PROBE_FIRST);
-        let mut now = start;
-        let mut waits = Vec::new();
-        for _ in 0..12 {
-            // 20 of 0..=40 picks the middle of the spread.
-            probes.failed(now, 20, false);
-            waits.push((probes.due().unwrap() - now).as_secs());
-            now = probes.due().unwrap();
-        }
-        assert_eq!(waits[..10], [1, 2, 4, 8, 16, 32, 64, 128, 256, 300]);
-        assert_eq!(waits[11], 300);
-        // Within a fifth either way.
-        probes.failed(now, 0, false);
-        assert_eq!(probes.due().unwrap() - now, PROBE_MAX * 4 / 5);
-        probes.failed(now, 40, false);
-        assert_eq!(probes.due().unwrap() - now, PROBE_MAX * 6 / 5);
-        probes.kick(now, false);
-        assert_eq!(probes.due().unwrap(), now);
-        probes.failed(now, 20, false);
-        assert_eq!(probes.due().unwrap() - now, PROBE_FIRST);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn on_direct_quic_no_probe_runs_until_the_network_changes() {
-        let start = Instant::now();
-        let mut probes = Probes::new(start);
-        probes.on_quic();
-        // A long window, with the app coming back to the foreground now and then.
-        for minute in 0..120u64 {
-            let now = start + Duration::from_secs(60 * minute);
-            probes.kick(now, false);
-            assert_eq!(probes.due(), None);
-        }
-        // A network change starts one search, then probes stop again.
-        let now = start + Duration::from_secs(7200);
-        probes.network_changed(now);
-        assert_eq!(probes.due(), Some(now));
-        probes.failed(now, 20, false);
-        assert_eq!(probes.due(), None);
-        // The person asking also starts one.
-        probes.kick(now, true);
-        assert_eq!(probes.due(), Some(now));
-        probes.failed(now, 20, true);
-        assert_eq!(probes.due(), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn no_address_never_waits_under_the_minimum_at_the_low_jitter_end() {
-        let now = Instant::now();
-        let mut probes = Probes::new(now);
-        probes.failed(now, 0, true);
-        assert_eq!(probes.due().unwrap() - now, NO_ADDRESS_WAIT);
-        // The base still doubles from the minimum.
-        probes.failed(now, 0, true);
-        assert_eq!(probes.due().unwrap() - now, Duration::from_secs(96));
-    }
-
-    #[test]
-    fn any_empty_search_backs_off_but_shows_its_own_reason() {
-        use LocalNetworkOutcome::*;
-        use MobileDirectProblem as P;
-        assert_eq!(
-            search_miss(Some(NoLocalNetwork), false),
-            (P::NoLocalNetwork, true)
-        );
-        assert_eq!(
-            search_miss(Some(Denied), false),
-            (P::PermissionDenied, true)
-        );
-        assert_eq!(
-            search_miss(Some(NotAsked), false),
-            (P::PermissionNeeded, true)
-        );
-        assert_eq!(search_miss(None, false), (P::NoAddress, true));
-        assert_eq!(search_miss(Some(Done), true), (P::NoAnswer, false));
-        assert!(!search_miss(Some(NoLocalNetwork), true).1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_ask_on_quic_survives_a_busy_turn() {
-        let now = Instant::now();
-        let mut probes = Probes::new(now);
-        probes.on_quic();
-        probes.kick(now, true);
-        probes.busy(now);
-        assert_eq!(probes.due(), Some(now + BUSY_RETRY));
-        probes.busy(now + BUSY_RETRY);
-        assert_eq!(probes.due(), Some(now + 2 * BUSY_RETRY));
-        // Once it runs and misses, probes stop again.
-        probes.failed(now + 2 * BUSY_RETRY, 20, false);
-        assert_eq!(probes.due(), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_ask_survives_a_foreground_notice_that_came_after_it() {
-        let now = Instant::now();
-        let mut probes = Probes::new(now);
-        probes.on_quic();
-        // Asked once, then the app came back before the kick was read: one read,
-        // the count still says asked.
-        assert!(probes.notice(now, 1));
-        assert_eq!(probes.due(), Some(now));
-        // A later foreground notice with the same count is not an ask.
-        probes.failed(now, 20, false);
-        assert!(!probes.notice(now, 1));
-        assert_eq!(probes.due(), None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_foreground_return_keeps_the_empty_search_minimum() {
-        let now = Instant::now();
-        let mut probes = Probes::new(now);
-        probes.failed(now, 0, true);
-        let due = probes.due().unwrap();
-        assert_eq!(due - now, NO_ADDRESS_WAIT);
-        // Back on screen 5 s later: still waits.
-        let later = now + Duration::from_secs(5);
-        assert!(!probes.notice(later, 0));
-        assert_eq!(probes.due(), Some(due));
-        // The person asking searches at once, and so does a network change.
-        assert!(probes.notice(later, 1));
-        assert_eq!(probes.due(), Some(later));
-        probes.failed(later, 0, true);
-        probes.network_changed(later);
-        assert_eq!(probes.due(), Some(later));
-        // After a search that had something to try, a return probes now.
-        probes.failed(later, 20, false);
-        probes.kick(later, false);
-        assert_eq!(probes.due(), Some(later));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn when_quic_drops_probes_go_on_with_their_backoff() {
-        let now = Instant::now();
-        let mut probes = Probes::new(now);
-        probes.on_quic();
-        assert_eq!(probes.due(), None);
-        // Back through the relay.
-        probes.start(now);
-        assert_eq!(probes.due(), Some(now + PROBE_FIRST));
-        probes.failed(now, 20, false);
-        assert_eq!(probes.due(), Some(now + PROBE_FIRST));
-        probes.failed(now, 20, false);
-        assert_eq!(probes.due(), Some(now + 2 * PROBE_FIRST));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn no_address_backs_off() {
-        let start = Instant::now();
-        let mut probes = Probes::new(start);
-        let mut now = start;
-        let mut waits = Vec::new();
-        for _ in 0..4 {
-            probes.failed(now, 20, true);
-            let due = probes.due().unwrap();
-            waits.push((due - now).as_secs());
-            now = due;
-        }
-        assert_eq!(waits, [60, 120, 240, 300]);
-        // The app coming back keeps the backoff: the next one still waits as long.
-        probes.kick(now, false);
-        probes.failed(now, 20, true);
-        assert_eq!(probes.due().unwrap() - now, PROBE_MAX);
-        // 300 s in an hour's window at most: well under one a minute.
-        let mut count = 0;
-        let end = now + Duration::from_secs(3600);
-        while now < end {
-            now = probes.due().unwrap();
-            probes.failed(now, 20, true);
-            count += 1;
-        }
-        assert!(count <= 15, "{count} probes in an hour");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_direct_path_that_keeps_dropping_holds_probes_off_longer_each_time() {
-        let now = Instant::now();
-        let mut probes = Probes::new(now);
-        probes.direct_ended(now, Duration::from_secs(5));
-        assert!(probes.holding(now));
-        assert_eq!(probes.due().unwrap(), now + FLAP_HOLD_FIRST);
-        // A kick (foreground, network change) does not cut the hold short.
-        probes.kick(now, false);
-        assert_eq!(probes.due().unwrap(), now + FLAP_HOLD_FIRST);
-        let mut holds = Vec::new();
-        for _ in 0..7 {
-            probes.direct_ended(now, Duration::from_secs(5));
-            holds.push((probes.due().unwrap() - now).as_secs() / 60);
-        }
-        assert_eq!(holds, [2, 4, 8, 16, 30, 30, 30]);
-        // The person asking clears it, but the next flap still holds longer.
-        probes.clear_hold();
-        assert!(!probes.holding(now));
-        probes.direct_ended(now, Duration::from_secs(5));
-        assert_eq!(probes.due().unwrap() - now, FLAP_HOLD_MAX);
-        // One that lasts clears it.
-        probes.direct_ended(now, DIRECT_STABLE);
-        assert!(!probes.holding(now));
-        assert_eq!(probes.due().unwrap(), now);
-        probes.direct_ended(now, Duration::from_secs(1));
-        assert_eq!(probes.due().unwrap(), now + FLAP_HOLD_FIRST);
-    }
-
-    #[test]
-    fn the_relay_keeps_its_lead_only_past_the_margin() {
-        use mousse_net_io::upgrade::direct_wins;
-        let ms = Duration::from_millis;
-        assert!(direct_wins(Some(ms(80)), Some(ms(70)), RELAY_SWITCH_MARGIN));
-        assert!(direct_wins(Some(ms(90)), Some(ms(70)), RELAY_SWITCH_MARGIN));
-        assert!(!direct_wins(
-            Some(ms(91)),
-            Some(ms(70)),
-            RELAY_SWITCH_MARGIN
-        ));
-        assert!(direct_wins(Some(ms(500)), None, RELAY_SWITCH_MARGIN));
-        assert!(!direct_wins(None, Some(ms(70)), RELAY_SWITCH_MARGIN));
-        // A QUIC path gets the wider margin.
-        let quic = crate::quic::PUNCH_SWITCH_MARGIN;
-        assert!(direct_wins(Some(ms(100)), Some(ms(70)), quic));
-        assert!(!direct_wins(Some(ms(101)), Some(ms(70)), quic));
-    }
 
     #[test]
     fn a_problem_says_why_direct_is_not_used() {
@@ -887,6 +526,33 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_blocked_lan_route_cannot_return_through_discovery() {
+        let finder = Arc::new(LanFinder::default());
+        let blocked_lan = LocalRoute::tcp("192.168.1.20:47100".parse().unwrap());
+        let allowed_lan = LocalRoute::tcp("192.168.1.21:47100".parse().unwrap());
+        finder.set_browser(Some(Arc::new(Answering(
+            vec!["192.168.1.20:47100".into(), "192.168.1.21:47100".into()],
+            Some(LocalNetworkOutcome::Done),
+            Default::default(),
+        ))));
+        let policy = AddrPolicy::release();
+        let blocked = Arc::new(BTreeSet::from([crate::session_routes::route_id(
+            &blocked_lan.uri(),
+        )]));
+        let (fresh, _) = direct_search(Vec::new(), &policy, &finder, blocked.clone());
+        assert!(fresh.candidates.is_empty());
+        assert_eq!(
+            fresh.later.unwrap().await,
+            std::slice::from_ref(&allowed_lan)
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        let (cached, _) = direct_search(Vec::new(), &policy, &finder, blocked);
+        assert_eq!(cached.candidates, [allowed_lan]);
+        assert!(cached.later.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn off_wifi_saved_lan_addresses_are_not_dialled() {
         let finder = Arc::new(LanFinder::default());
         finder.set_browser(Some(Arc::new(Answering(
@@ -901,7 +567,78 @@ mod tests {
         let policy = AddrPolicy::release();
         let lan = LocalRoute::tcp("192.168.1.20:47100".parse().unwrap());
         let tailnet = LocalRoute::tcp("100.101.102.103:47100".parse().unwrap());
-        let (search, _) = direct_search(vec![lan, tailnet.clone()], &policy, &finder);
+        let (search, _) =
+            direct_search(vec![lan, tailnet.clone()], &policy, &finder, Arc::default());
         assert_eq!(search.candidates, vec![tailnet]);
+    }
+
+    /// Answers each browse with the outcome set now.
+    struct Switching(Mutex<LocalNetworkOutcome>);
+
+    impl LocalNetworkBrowser for Switching {
+        fn browse(&self, _wait_ms: u32, results: Arc<LocalNetworkBrowse>) {
+            results.finish(*self.0.lock().unwrap());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_answer_yet_keeps_lan_on() {
+        let finder = Arc::new(LanFinder::default());
+        assert!(!finder.off_local_network(), "no browser");
+        finder.set_browser(Some(Arc::new(Switching(Mutex::new(
+            LocalNetworkOutcome::NoLocalNetwork,
+        )))));
+        assert!(!finder.off_local_network(), "not browsed yet");
+        finder.find().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(finder.off_local_network());
+        finder.forget();
+        assert!(!finder.off_local_network(), "the network changed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_off_wifi_answer_no_longer_keeps_lan_off() {
+        let finder = Arc::new(LanFinder::default());
+        let browser = Arc::new(Switching(Mutex::new(LocalNetworkOutcome::NoLocalNetwork)));
+        finder.set_browser(Some(browser.clone()));
+        let policy = AddrPolicy::release();
+        let lan = LocalRoute::tcp("192.168.1.20:47100".parse().unwrap());
+        let tailnet = LocalRoute::tcp("100.101.102.103:47100".parse().unwrap());
+        let saved = vec![lan.clone(), tailnet.clone()];
+
+        // A browse just after the app came back could not see the Wi-Fi.
+        finder.find().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(finder.off_local_network());
+
+        // A minute later that answer no longer counts: LAN candidates go into
+        // the QUIC offer again.
+        tokio::time::sleep(BROWSE_KEEP).await;
+        assert!(!finder.off_local_network());
+        assert_eq!(
+            finder.last_outcome(),
+            Some(LocalNetworkOutcome::NoLocalNetwork),
+            "still the reason shown"
+        );
+
+        // Saved LAN addresses wait for the new browse; it finds the phone on
+        // Wi-Fi, so they are dialled.
+        *browser.0.lock().unwrap() = LocalNetworkOutcome::Done;
+        let (search, _) = direct_search(saved.clone(), &policy, &finder, Arc::default());
+        assert_eq!(search.candidates, std::slice::from_ref(&tailnet));
+        assert_eq!(search.later.unwrap().await, std::slice::from_ref(&lan));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(!finder.off_local_network());
+        let (search, _) = direct_search(saved.clone(), &policy, &finder, Arc::default());
+        assert_eq!(search.candidates, [lan.clone(), tailnet.clone()]);
+
+        // Really off Wi-Fi: once that answer is old, the new browse keeps them out.
+        *browser.0.lock().unwrap() = LocalNetworkOutcome::NoLocalNetwork;
+        finder.forget();
+        finder.find().await.unwrap();
+        tokio::time::sleep(BROWSE_KEEP + Duration::from_millis(1)).await;
+        let (search, _) = direct_search(saved, &policy, &finder, Arc::default());
+        assert_eq!(search.candidates, [tailnet]);
+        assert!(search.later.unwrap().await.is_empty());
     }
 }

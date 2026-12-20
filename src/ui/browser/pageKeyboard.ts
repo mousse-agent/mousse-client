@@ -1,13 +1,17 @@
 // The phone's soft keyboard, typing into the agent's page (plan decision 10 and section 1.4). Text is read from a hidden
 // field the keyboard types into, never from `keydown` (Gboard sends `key: "Unidentified"`, keyCode 229, for most
-// letters):
+// letters).
 //
-// - Composition (Gboard composes word by word): `compose` while it changes, then `type` once at its end. The field's
-//   value is never touched while composing; it goes back to the sentinel (one zero-width space, caret after it) only
-//   after `compositionend`, or after a plain `input`. The sentinel lets Backspace on an "empty" field still fire.
-// - `insertText` and paste: `type` / `paste` at once. `deleteContentBackward`: Backspace. `insertReplacementText`
-//   (autocorrect): Backspace once per replaced character, then the new text. Enter, from `keydown` or as a line break,
-//   goes once.
+// The field is the record of what was typed: the keyboard edits it as it likes (composing a word, autocorrecting it,
+// taking a word it already typed back into a composition, as Gboard does after Backspace or a tap on a suggestion), and
+// after each edit the page gets the difference from what it had: Backspace once per character gone, then the new text.
+// So a word the keyboard composes again goes nowhere, and nothing reaches the page twice. Edits are never cancelled
+// (Android's WebView applies some anyway), the field is never touched while the keyboard is composing, and it is only
+// cleared back to the sentinel (one zero-width space, caret after it) when the field on the page changes or the hold ends.
+//
+// - Backspace past what was typed deletes the sentinel: one Backspace for the page's own text, and the sentinel comes
+//   back. Delete goes as a key (the caret is always at the end). Enter, from `keydown` or as a line break, goes once, as
+//   a key. Paste goes as `paste`.
 // - Keys go as the desktop's own view sends them: `keys` down then up, with the key, its code and keyCode.
 //
 // Typed text is never logged, kept or shown: it goes straight to the hold's input channel, and what is said of a
@@ -50,8 +54,33 @@ type Field = HTMLTextAreaElement | HTMLInputElement
 /** Typed text sent but never confirmed: it may be in the field already. */
 export const NOT_CONFIRMED_TYPING = 'Not confirmed: check the field before typing again.'
 
-/** What a refusal of typed text says: why, never what. */
-export function notTypedText(ack: BrowserAck): string {
+/** The longest part of the computer's own words a refusal line shows. */
+export const REFUSAL_TEXT_MAX = 80
+
+/**
+ * The computer's own words for a refusal, as a line can show them: on one line, cut at a word to `REFUSAL_TEXT_MAX`,
+ * a plain first word lowercased to follow "Not typed:". Undefined when there are none, or when they hold `typed` (what
+ * was typed is never shown, whatever the computer sends back).
+ */
+function computerWords(text: string | undefined, typed: string | undefined): string | undefined {
+  let words = text?.replace(/\s+/g, ' ').trim().replace(/[.:;,\s]+$/, '')
+  if (!words) return undefined
+  const sent = typed?.trim()
+  if (sent && sent.length >= 3 && words.toLowerCase().includes(sent.toLowerCase())) return undefined
+  if (words.length > REFUSAL_TEXT_MAX) {
+    const cut = words.slice(0, REFUSAL_TEXT_MAX)
+    const space = cut.lastIndexOf(' ')
+    words = `${(space > REFUSAL_TEXT_MAX / 2 ? cut.slice(0, space) : cut).replace(/[.:;,\s]+$/, '')}…`
+  }
+  // "The browser did not answer" reads "the browser did not answer"; "CDP" or "iPhone" stay as they are.
+  return /^[A-Z][a-z]/.test(words) ? words[0]!.toLowerCase() + words.slice(1) : words
+}
+
+/**
+ * What a refusal of typed text says: why, never what. A reason the phone has no words for says the computer's own
+ * (`ack.text`); `typed`, the text that was refused, only keeps those words off the screen if they hold it.
+ */
+export function notTypedText(ack: BrowserAck, typed?: string): string {
   switch (ack.reason) {
     case 'focus-changed': return 'Not typed: the focused field changed. Check it, then type again.'
     case 'not-held': return 'Not typed: you don’t have control now.'
@@ -59,18 +88,28 @@ export function notTypedText(ack: BrowserAck): string {
     // Sent but never answered: it may have been typed. Saying "Not typed" would invite typing it twice.
     case 'dropped': return ack.text === NOT_CONFIRMED_TEXT ? NOT_CONFIRMED_TYPING : 'Not typed: the page didn’t answer in time.'
     case 'busy': return 'Not typed: the page isn’t taking input now.'
-    default: return 'Not typed.'
+    // Refused on the phone while it holds the page: never "you don't have control", which it has.
+    case 'not-ready': return 'Not typed: the page is updating. Type again in a moment.'
+    case 'focus-pending': return 'Not typed: the page hasn’t said where the cursor is yet. Type again in a moment.'
+    case 'no-field': return 'Not typed: tap a text field on the page first.'
+    default: {
+      const words = computerWords(ack.text, typed)
+      if (!words) return 'Not typed.'
+      return words.endsWith('…') ? `Not typed: ${words}` : `Not typed: ${words}.`
+    }
   }
 }
 
 export class PageKeyboard {
   private field?: Field
+  /** What the field holds after the sentinel, as the page has it from this field: each change of it goes to the page. */
+  private mirror = ''
   private composing = false
   /** The focus generation the composition began on: all of it goes with that one, never with a later field's. */
   private compositionFocus?: number
   /** The tab epoch the composition began on. */
   private compositionEpoch?: number
-  /** The composition was cancelled (focus moved during it): its remaining events are ignored until it ends. */
+  /** The composition was cancelled (focus moved during it): its remaining edits are ignored until it ends. */
   private cancelled = false
   /** An Enter went from its `keydown`: the line break the same press makes is not sent again. */
   private enterKeyDown = false
@@ -92,8 +131,8 @@ export class PageKeyboard {
     on('beforeinput', (event: InputEvent) => this.beforeInput(event))
     on('input', (event: InputEvent) => this.input(event))
     on('compositionstart', () => this.compositionStart())
-    on('compositionupdate', (event: CompositionEvent) => this.compositionUpdate(event))
-    on('compositionend', (event: CompositionEvent) => this.compositionEnd(event))
+    on('compositionupdate', () => { if (!this.composing) this.compositionStart() })
+    on('compositionend', () => this.compositionEnd())
     on('keydown', (event: KeyboardEvent) => this.keyDown(event))
     on('keyup', (event: KeyboardEvent) => { if (event.key === 'Enter') this.enterKeyDown = false })
     on('paste', (event: ClipboardEvent) => this.paste(event))
@@ -118,13 +157,16 @@ export class PageKeyboard {
   }
 
   /**
-   * Focus moved (a new report with another generation): a composition under way belonged to the field before, so it is
-   * cancelled on the page and dropped here; what the keyboard still sends of it is ignored.
+   * Focus moved (a new report with another generation): what the field holds belonged to the field before. A composition
+   * under way is dropped (what the keyboard still makes of it goes nowhere), and the field starts afresh once it ends.
    */
   focusMoved(): void {
-    if (!this.composing || this.cancelled) return
-    if (this.sameField()) return
-    this.cancelComposition()
+    if (this.composing) {
+      if (!this.cancelled && !this.sameField()) this.cancelled = true
+      return
+    }
+    clearTimeout(this.resetTimer)
+    this.toSentinel()
   }
 
   private compositionStart(): void {
@@ -134,57 +176,33 @@ export class PageKeyboard {
     this.compositionEpoch = this.sink.epoch?.()
   }
 
-  private cancelComposition(): void {
-    this.cancelled = true
-    this.sink.send({ kind: 'compose', text: '', selectionStart: 0, selectionEnd: 0 }, this.compositionFocus)
-  }
-
-  /** Whether the composition still belongs to the field it began in; if not, it is cancelled now. */
   /** The field the composition began in still has focus: the same tab epoch and the same generation. */
   private sameField(): boolean {
     return this.sink.epoch?.() === this.compositionEpoch && this.sink.generation?.() === this.compositionFocus
   }
 
+  /** Whether the composition still belongs to the field it began in; if not, it is cancelled now. */
   private stillSameField(): boolean {
     if (this.cancelled) return false
     if (!this.sameField()) {
-      this.cancelComposition()
+      this.cancelled = true
       return false
     }
     return true
   }
 
+  /**
+   * Edits are left to the field, and go to the page as it changes: Android's WebView doesn't always let a keyboard's
+   * edit be cancelled (a Backspace still deletes after `preventDefault`), so cancelling them would send some twice.
+   * Only what the field can't show goes from here: Delete (the caret is always at the end) and a paste (its own event).
+   */
   private beforeInput(event: InputEvent): void {
-    // The keyboard is composing: it owns the field until the composition ends.
     if (this.composing || event.isComposing || event.inputType === 'insertCompositionText') return
     switch (event.inputType) {
-      case 'deleteContentBackward':
-        event.preventDefault()
-        this.key('Backspace')
-        return
       case 'deleteContentForward':
+      case 'deleteWordForward':
         event.preventDefault()
         this.key('Delete')
-        return
-      case 'insertLineBreak':
-      case 'insertParagraph':
-        event.preventDefault()
-        if (this.enterKeyDown) this.enterKeyDown = false
-        else this.key('Enter')
-        return
-      case 'insertReplacementText': {
-        event.preventDefault()
-        const text = event.data ?? event.dataTransfer?.getData('text/plain') ?? ''
-        const replaced = replacedLength(event, this.field)
-        for (let i = 0; i < replaced; i++) this.key('Backspace')
-        if (text) this.text({ kind: 'type', text })
-        return
-      }
-      case 'insertText':
-        if (event.data) {
-          event.preventDefault()
-          this.text({ kind: 'type', text: event.data })
-        }
         return
       case 'insertFromPaste':
         // The paste event says the text.
@@ -194,37 +212,75 @@ export class PageKeyboard {
     }
   }
 
-  /** An `input` the field took on its own (an emoji picker, an event that couldn't be cancelled): what it added goes. */
   private input(event: InputEvent): void {
-    if (this.composing || event.isComposing || event.inputType === 'insertCompositionText') return
-    const field = this.field
-    if (!field) return
-    const added = field.value.split(SENTINEL).join('')
-    if (added) this.text({ kind: 'type', text: added })
-    this.toSentinel()
+    if (this.composing || event.isComposing) {
+      // A composition's edits go with the field it began in; once that moved on, none of it goes.
+      if (this.stillSameField()) this.sync(this.compositionFocus)
+      return
+    }
+    this.sync()
+    this.keepSentinel()
   }
 
-  private compositionUpdate(event: CompositionEvent): void {
-    if (!this.composing) this.compositionStart()
-    if (!this.stillSameField()) return
-    const text = event.data ?? ''
-    this.text({ kind: 'compose', text, selectionStart: text.length, selectionEnd: text.length }, this.compositionFocus)
-  }
-
-  private compositionEnd(event: CompositionEvent): void {
+  private compositionEnd(): void {
     const focus = this.compositionFocus
     const keep = this.composing && this.stillSameField()
     this.composing = false
     this.cancelled = false
     this.compositionFocus = undefined
     this.compositionEpoch = undefined
-    if (keep) {
-      if (event.data) this.text({ kind: 'type', text: event.data }, focus)
-      else this.text({ kind: 'compose', text: '', selectionStart: 0, selectionEnd: 0 }, focus)
-    }
-    // Back to the sentinel once the keyboard is done with this event, never during the composition.
     clearTimeout(this.resetTimer)
+    if (keep) {
+      // The end may change the word once more (a commit that differs from the last update).
+      this.sync(focus)
+      this.keepSentinel()
+      return
+    }
+    // Typed for a field that has gone: once the keyboard is done with this event, the field starts afresh.
     this.resetTimer = setTimeout(() => { if (!this.composing) this.toSentinel() }, 0)
+  }
+
+  /** What the field holds now against what the page has from it: Backspace for each character gone, then the new text. */
+  private sync(focus?: number): void {
+    const field = this.field
+    if (!field) return
+    const value = field.value
+    const now = value.split(SENTINEL).join('')
+    const before = [...this.mirror]
+    const after = [...now]
+    let same = 0
+    while (same < before.length && same < after.length && before[same] === after[same]) same++
+    // The keyboard deleted the sentinel too: one more character of the page's own goes.
+    const gone = before.length - same + (value.includes(SENTINEL) ? 0 : 1)
+    const added = after.slice(same).join('')
+    this.mirror = now
+    for (let i = 0; i < gone; i++) this.key('Backspace')
+    // A line break the field took is Enter on the page (once, if its keydown went already).
+    added.split('\n').forEach((part, index) => {
+      if (index > 0) {
+        if (this.enterKeyDown) this.enterKeyDown = false
+        else this.key('Enter')
+      }
+      if (part) this.text({ kind: 'type', text: part }, focus)
+    })
+  }
+
+  /** The keyboard deleted the sentinel: put it back in front, once it is done with this event, keeping what is after. */
+  private keepSentinel(): void {
+    const field = this.field
+    if (!field || field.value.startsWith(SENTINEL)) return
+    clearTimeout(this.resetTimer)
+    this.resetTimer = setTimeout(() => {
+      const now = this.field
+      if (!now || this.composing || now.value.startsWith(SENTINEL)) return
+      now.value = SENTINEL + now.value.split(SENTINEL).join('')
+      const end = now.value.length
+      try {
+        now.setSelectionRange(end, end)
+      } catch {
+        // A field type without a selection (none here): its caret stays where it is.
+      }
+    }, 0)
   }
 
   private keyDown(event: KeyboardEvent): void {
@@ -236,6 +292,9 @@ export class PageKeyboard {
       this.key('Enter')
       return
     }
+    // Backspace is the field's to delete (the sentinel too, when nothing of ours is left): the page gets it as the field
+    // changes.
+    if (event.key === 'Backspace') return
     if (event.key in KEYS) {
       event.preventDefault()
       this.key(event.key)
@@ -256,17 +315,19 @@ export class PageKeyboard {
   }
 
   private text(input: BrowserInput, focus?: number): void {
-    this.watch(this.sink.send(input, focus))
+    this.watch(this.sink.send(input, focus), typeof input.text === 'string' ? input.text : undefined)
   }
 
-  /** A refusal is said in a short line: why it wasn't typed, never what. */
-  private watch(sent: { done: Promise<BrowserAck> }): void {
+  /** A refusal is said in a short line: why it wasn't typed, never what (`typed` only keeps it out of the line). */
+  private watch(sent: { done: Promise<BrowserAck> }, typed?: string): void {
     void sent.done.then((ack) => {
-      if (ack.status === 'refused' && ack.reason !== 'skipped') this.sink.note(notTypedText(ack))
+      if (ack.status === 'refused' && ack.reason !== 'skipped') this.sink.note(notTypedText(ack, typed))
     })
   }
 
+  /** The field back to the sentinel alone: the page has nothing from it now. */
   private toSentinel(): void {
+    this.mirror = ''
     const field = this.field
     if (!field) return
     field.value = SENTINEL
@@ -276,15 +337,4 @@ export class PageKeyboard {
       // A field type without a selection (none here): its caret stays where it is.
     }
   }
-}
-
-/** How many characters an autocorrection replaces: its target range, else the field's selection. */
-function replacedLength(event: InputEvent, field: Field | undefined): number {
-  const range = typeof event.getTargetRanges === 'function' ? event.getTargetRanges()[0] : undefined
-  if (range && range.startContainer === range.endContainer) return Math.max(0, range.endOffset - range.startOffset)
-  if (field && field.selectionStart !== null && field.selectionEnd !== null) {
-    const selected = field.value.slice(field.selectionStart, field.selectionEnd).split(SENTINEL).join('')
-    return [...selected].length
-  }
-  return 0
 }

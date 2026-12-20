@@ -129,7 +129,7 @@ describe('pressing and holding a thread', () => {
     fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Options for Landing page copy' }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByRole('heading', { name: 'Landing page copy' })).toBeInTheDocument()
-    expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Archive', 'Regenerate title', 'SelectPick more threads to change together', 'Rename', 'Delete after'])
+    expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Mute', 'Hide', 'Archive', 'Regenerate title', 'SelectPick more threads to change together', 'Rename', 'Delete after'])
     expect(bar()).toBeNull()
     fireEvent.keyDown(document, { key: 'Escape' })
     await waitFor(() => expect(sheet()).toBeNull())
@@ -327,13 +327,86 @@ describe('each option', () => {
     expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.setExpiry', threadId: 't-landing', value: null })
   })
 
-  it('leaves out Regenerate title and Delete after on a computer that does not offer them', async () => {
+  it('leaves out Regenerate title, Delete after, Mute and Hide on a computer that does not offer them', async () => {
     const connection = renderFake()
-    connection.setThreadMenuSupport('node-studio', { regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: true })
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: true, mute: false, hide: false })
     await screen.findByText('Landing page copy')
     await options(card('Landing page copy'))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Pin', 'Archive', 'SelectPick more threads to change together', 'Rename'])
+  })
+
+  it('mutes and unmutes on the computer, showing the muted icon on the row', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    await options(card('Landing page copy'))
+    fireEvent.click(option('Mute'))
+    expect(sheet()).toBeNull()
+    await waitFor(() => expect(within(card('Landing page copy')).getByLabelText('Muted')).toBeInTheDocument())
+    expect(session.threadMenu.calls).toEqual([{ method: 'threads.setMute', threadId: 't-landing', value: true }])
+
+    await options(card('Landing page copy'))
+    fireEvent.click(option('Unmute'))
+    await waitFor(() => expect(within(card('Landing page copy')).queryByLabelText('Muted')).not.toBeInTheDocument())
+    expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.setMute', threadId: 't-landing', value: false })
+  })
+
+  it('hides through the Hide submenu with Undo, and unhides from Hidden', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    await options(card('Landing page copy'))
+    fireEvent.click(option('Hide'))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getAllByRole('menuitem').map((item) => item.querySelector('.m-option__title')?.textContent)).toEqual([
+      'Hide',
+      'For 1 hour',
+      'For 4 hours',
+      'For 1 day',
+      'For 1 week',
+      'Until reply',
+      'Forever',
+    ])
+    expect(within(dialog).getByRole('separator')).toBeInTheDocument()
+
+    // Duration preset closes optimistically with Undo toast.
+    const before = Date.now()
+    fireEvent.click(option('For 4 hours'))
+    expect(await screen.findByText(/Hid “Landing page copy” for 4 hours\./)).toBeInTheDocument()
+    expect(within(document.querySelector('.m-sb-feed')!).queryByText('Landing page copy')).toBeNull()
+    const call = session.threadMenu.calls[0]!
+    expect(call).toMatchObject({ method: 'threads.setHide', threadId: 't-landing' })
+    const until = Date.parse((call.value as { mode: 'until'; until: string }).until)
+    expect(until - before).toBeGreaterThanOrEqual(4 * 3_600_000 - 1000)
+    expect(until - before).toBeLessThan(4 * 3_600_000 + 5000)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(within(document.querySelector('.m-sb-feed')!).getByText('Landing page copy')).toBeInTheDocument())
+    expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.setHide', threadId: 't-landing', value: null })
+
+    // Until reply moves into Hidden, where Unhide brings it back.
+    await options(card('Landing page copy'))
+    fireEvent.click(option('Hide'))
+    fireEvent.click(option('Until reply'))
+    expect(await screen.findByText('Hid “Landing page copy” until reply.')).toBeInTheDocument()
+    expect(within(document.querySelector('.m-sb-feed')!).queryByText('Landing page copy')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Hidden/ }))
+    const hiddenCard = card('Landing page copy')
+    expect(within(hiddenCard).getByText('Hidden until reply')).toBeInTheDocument()
+    await options(hiddenCard)
+    expect(option(/Hide/)).toHaveTextContent('Hidden until reply')
+    fireEvent.click(option('Unhide'))
+    await waitFor(() => expect(within(document.querySelector('.m-sb-feed')!).getByText('Landing page copy')).toBeInTheDocument())
+    expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.setHide', threadId: 't-landing', value: null })
+
+    // Forever sends { mode: 'forever' }.
+    await options(card('Landing page copy'))
+    fireEvent.click(option('Hide'))
+    fireEvent.click(option('Forever'))
+    expect(await screen.findByText('Hid “Landing page copy”.')).toBeInTheDocument()
+    expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.setHide', threadId: 't-landing', value: { mode: 'forever' } })
   })
 })
 

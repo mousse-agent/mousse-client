@@ -8,6 +8,23 @@ import { computerKeyStorage, computerPinStorage } from '../storage'
 import { PhoneComputerIdentity } from './computerIdentity'
 import { ComputerPins } from './computerPins'
 
+/** Only a native proofContext lookup with no pairing permits an account-only hello. */
+export function withoutPairing(proof: HelloProofPort): HelloProofPort {
+  return {
+    ...proof,
+    async prepare(peer) {
+      try {
+        return await proof.prepare(peer)
+      } catch (error) {
+        // Android reports the UniFFI exception name and iOS maps it to snake case.
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+        if (code === 'NotFound' || code === 'not_found') return undefined
+        throw error
+      }
+    },
+  }
+}
+
 export function phoneProofPort(options: {
   plugin: Pick<MousseNetPluginInterface, 'proofContext' | 'listComputers'>
   identity: PhoneComputerIdentity
@@ -20,10 +37,14 @@ export function phoneProofPort(options: {
   return {
     async prepare(peer) {
       await pins.load()
+      if (!pins.ready) throw new NetError('route_unreachable', 'This phone could not read its saved computer ids.')
       if (!plugin.proofContext) return undefined
       const context = await plugin.proofContext({ identity: peer })
       enrollments.set(peer, context.enrollment)
       const state = await identity.load()
+      if (state.state === 'missing' && state.reason === 'unreadable') {
+        throw new NetError('route_unreachable', 'This phone could not read its computer key.')
+      }
       const self = identity.self()
       if (state.state !== 'ready' || !self) {
         options.log?.(`computer key ${state.state === 'missing' ? state.reason : 'missing'}: plain hello`)

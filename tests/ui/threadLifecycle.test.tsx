@@ -2,12 +2,12 @@ import { withRelease } from '../../src/connection/threadOpening'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
-import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
+import { createFakeConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { ThreadView } from '../../src/ui/screens/ThreadView'
 import { RouterProvider } from '../../src/ui/state/router'
 import { installMatchMedia, renderApp } from './helpers'
 import { NetError } from '../../src/net/errors'
-import { act, renderHook, waitFor, render, screen, fireEvent } from '@testing-library/react'
+import { act, renderHook, waitFor, render, screen, fireEvent, within } from '@testing-library/react'
 import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 import { useThread } from '../../src/ui/hooks/useThread'
 import { ThreadWelcome } from '../../src/ui/components/ThreadWelcome'
@@ -170,6 +170,26 @@ describe('threadQueuePoll', () => {
   afterEach(() => vi.useRealTimers())
 
   describe('the queue poll while a reply runs', () => {
+    it('discards an enqueue completion after switching the session or thread', async () => {
+      const oldQueue = vi.fn(async () => waiting())
+      const newQueue = vi.fn(async () => [{ ...waiting()[0]!, id: 'q2', content: 'Another thread' }])
+      const studio = { nodeId: 'studio', listQueue: oldQueue } as unknown as ComputerSession
+      const attic = { nodeId: 'attic', listQueue: newQueue } as unknown as ComputerSession
+      let finish!: () => void
+      const send = new Promise<void>((resolve) => { finish = resolve })
+      const { result, rerender } = renderHook(({ session, threadId }) => useThreadQueue(session, threadId, false), {
+        initialProps: { session: studio, threadId: 't1' },
+      })
+      await act(async () => undefined)
+      act(() => { void result.current.enqueue('Old submission', () => send) })
+      rerender({ session: attic, threadId: 't2' })
+      await act(async () => undefined)
+      const oldCalls = oldQueue.mock.calls.length
+      await act(async () => finish())
+      expect(oldQueue).toHaveBeenCalledTimes(oldCalls)
+      expect(result.current.items.map((item) => item.id)).toEqual(['q2'])
+    })
+
     it('renders again only when the queue changed', async () => {
       vi.useFakeTimers()
       let listed = waiting()
@@ -265,7 +285,9 @@ describe('chat', () => {
       renderApp({ signedIn: true, routes: thread('t-voices') })
       await sendMessage('Add a voice picker')
 
-      expect(await screen.findByText('Add a voice picker')).toBeInTheDocument()
+      // The message shows at once; the computer's copy takes its place.
+      await waitFor(() => expect(document.querySelector('[data-role="user"]:not([data-item-id^="pending:"])')).toBeTruthy())
+      expect(screen.getByText('Add a voice picker')).toBeInTheDocument()
       // While the reply streams, the send button turns into Stop.
       expect(await screen.findByRole('button', { name: 'Stop' })).toBeInTheDocument()
       // A small fixed gap keeps the newest text just above the composer while the reply is in progress.
@@ -285,6 +307,61 @@ describe('chat', () => {
       expect(await screen.findByRole('button', { name: 'Voice input' })).toBeInTheDocument()
       // The finished reply's toolbar takes the gap's place.
       expect(document.querySelector('[data-reply-gap]')).not.toBeInTheDocument()
+    })
+
+    it('shows a sent message at once, with the reply’s Thinking under it, while the computer takes it', async () => {
+      renderApp({ signedIn: true, routes: thread('t-voices'), sendMs: 400 })
+      await sendMessage('Add a voice picker')
+      // Before the computer has the message: it is the newest message, and the reply's live row is under it, in its turn,
+      // not under the reply before it.
+      const message = await screen.findByText('Add a voice picker')
+      const row = message.closest('[data-role="user"]')!
+      expect(row.getAttribute('data-item-id')).toMatch(/^pending:send:/)
+      const live = await screen.findByTestId('turn-live')
+      expect(live).toHaveTextContent('Thinking')
+      expect(row.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(live.closest('.m-tl-turn')).toBe(row.closest('.m-tl-turn'))
+      const turns = document.querySelectorAll('.m-tl-turn')
+      expect(turns[turns.length - 1]).toBe(row.closest('.m-tl-turn'))
+      // Once the computer has it, its copy stands in its place, once.
+      await waitFor(() => expect(document.querySelector('[data-item-id^="pending:send:"]')).toBeNull())
+      expect(screen.getAllByText('Add a voice picker')).toHaveLength(1)
+      const copy = screen.getByText('Add a voice picker').closest('[data-role="user"]')!
+      expect(copy.compareDocumentPosition(screen.getByTestId('turn-live')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('shows a small clock by the time of a message on its way, with no words, gone once the computer has it', async () => {
+      let take: () => void = () => undefined
+      const taken = vi.spyOn(FakeSession.prototype, 'send').mockImplementationOnce(() => new Promise<void>((resolve) => { take = resolve }))
+      try {
+        renderApp({ signedIn: true, routes: thread('t-voices') })
+        await sendMessage('Add a voice picker')
+        const row = (await screen.findByText('Add a voice picker')).closest<HTMLElement>('[data-role="user"]')!
+        expect(row.getAttribute('data-item-id')).toMatch(/^pending:send:/)
+        const clock = within(row).getByRole('img', { name: 'Sending' })
+        expect(clock).toHaveAttribute('width', '10')
+        expect(clock.closest('.m-tl-toolbar')?.querySelector('time')).toBeTruthy()
+        expect(within(row).queryByText(/Sending/)).toBeNull()
+        // The computer took it; its copy has not arrived yet. The row stays, at full strength, without the clock.
+        await act(async () => take())
+        await waitFor(() => expect(within(row).queryByRole('img', { name: 'Sending' })).toBeNull())
+        expect(row.getAttribute('data-item-id')).toMatch(/^pending:send:/)
+      } finally {
+        taken.mockRestore()
+      }
+    })
+
+    it('takes a message that did not send out of the thread, and gives its words back', async () => {
+      const refused = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(new Error('The computer refused it.'))
+      try {
+        renderApp({ signedIn: true, routes: thread('t-voices') })
+        await sendMessage('Add a voice picker')
+        expect(await screen.findByText('The computer refused it.')).toBeInTheDocument()
+        expect(document.querySelector('[data-item-id^="pending:send:"]')).toBeNull()
+        expect(screen.getByLabelText('Message')).toHaveValue('Add a voice picker')
+      } finally {
+        refused.mockRestore()
+      }
     })
 
     it('stops a running turn', async () => {

@@ -406,6 +406,16 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(presenceOf(stubBot({ state: 'idle' }), { typing: false, offline: false }).kind).toBe('free')
   })
 
+  it('never says the phone waits for internet when only the computer is out of reach', () => {
+    // Saved lists still carry the computer's last "waiting for internet".
+    const stale = stubBot({ state: 'working', waiting: 'internet' })
+    expect(botRowLine(stale, true).text).toBe('Computer offline')
+    expect(presenceOf(stale, { typing: false, offline: true, computerOffline: true })).toEqual({ kind: 'offline', text: 'computer offline' })
+    expect(botHeaderStatus(stale, { typing: false, offline: true }, 'lost')).toEqual({ kind: 'disconnected', label: 'Computer offline' })
+    // The computer reached and saying it waits for internet still shows.
+    expect(botRowLine(stale).text).toBe('Waiting for internet')
+  })
+
   it('gives the chat header a status icon and label for every state', () => {
     const quiet = { typing: false, offline: false }
     const running = [{ id: 'wk-1', title: 'Audit inbox', status: 'running' as const, startedAt: '2026-11-12T09:50:00.000Z' }]
@@ -1109,6 +1119,35 @@ describe('BotChat saved copy', () => {
 
 describe('BotChat saved copy follows the shown bot and the computer', () => {
   fakeSaveClock()
+
+  it('reopens on the newest shown message when the chat closes during a delayed save', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    const bot = stubBot()
+    const before = stubMessage()
+    saved.write(bot.id, { messages: [before], hasMore: false, savedAt: 1 })
+    const first = { ...stubBots({ chat: async () => ({ messages: [before, stubMessage({ id: 'm2', seq: 2, text: 'Just arrived' })] }) }), saved }
+    const { unmount } = render(<BotChat nodeId="studio" bot={bot} bots={first} />)
+    expect(await screen.findByText('Just arrived')).toBeInTheDocument()
+    unmount()
+    const next = { ...stubBots({ chat: () => new Promise<never>(() => {}) }), saved }
+    render(<BotChat nodeId="studio" bot={bot} bots={next} />)
+    expect(screen.getByText('Just arrived')).toBeInTheDocument()
+    expect(screen.queryByText('Loading messages…')).not.toBeInTheDocument()
+  })
+
+  it('drops an open page and its pending save when access ends before the chat reopens', async () => {
+    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    const bot = stubBot()
+    saved.write(bot.id, { messages: [stubMessage()], hasMore: false, savedAt: 1 })
+    const first = { ...stubBots({ chat: async () => ({ messages: [stubMessage({ text: 'Before removal' })] }) }), saved }
+    const { unmount } = render(<BotChat nodeId="studio" bot={bot} bots={first} />)
+    expect(await screen.findByText('Before removal')).toBeInTheDocument()
+    await saved.refused(saved.begin())
+    unmount()
+    render(<BotChat nodeId="studio" bot={bot} bots={{ ...stubBots({ chat: () => new Promise<never>(() => {}) }), saved }} />)
+    expect(screen.queryByText('Before removal')).not.toBeInTheDocument()
+    expect(await saved.read(bot.id)).toBeUndefined()
+  })
 
   it('drops a late page of the previous bot instead of saving it under the next one', async () => {
     const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')

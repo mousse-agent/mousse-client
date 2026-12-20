@@ -100,9 +100,40 @@ button.m-sent-quote:active { background: var(--accent-tint-strong); }
 .m-sent-quote__mark { flex: none; margin-top: 0.2em; color: var(--accent-text); }
 .m-sent-quote__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; opacity: 0.9; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* The message a quote was tapped to, lit briefly (as the bot chat's). */
-.m-tl-user.is-shown, .m-tl-assistant.is-shown { animation: m-quoted-shown 1.4s ease-out; border-radius: 12px; }
-@keyframes m-quoted-shown { from { background: rgba(var(--accent-rgb), 0.16); } to { background: transparent; } }
-@media (prefers-reduced-motion: reduce) {
-  .m-tl-user.is-shown, .m-tl-assistant.is-shown { animation: none; }
+/* A message that opens with a quote is a reply: the quote is one line above it, the reply mark and the quoted words'
+   start, cut with an ellipsis (a bot chat's reply quote, bots.css). Tapping it shows the message it came from. */
+.m-reply-chip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: min(100%, 520px);
+  padding: 5px 10px 5px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--accent-tint);
+  color: color-mix(in srgb, var(--text-primary) 78%, transparent);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
 }
+button.m-reply-chip:active { background: var(--accent-tint-strong); }
+button.m-reply-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.m-reply-chip__mark { flex: none; color: var(--accent-text); }
+.m-reply-chip__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The message a quote was tapped to (lib/lightUp.ts): a soft tint behind it that holds a moment and fades out. Only
+   the background changes: the text, its opacity and the rows around it stay as they are. With reduced motion it is
+   lit, still, for that time. */
+[data-quote-shown] { border-radius: 12px; animation: m-quote-shown 1.5s ease-in-out both; }
+@keyframes m-quote-shown {
+  0%, 20% { background-color: rgba(var(--accent-rgb), 0.18); }
+  100% { background-color: rgba(var(--accent-rgb), 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-quote-shown] { animation: none; background-color: rgba(var(--accent-rgb), 0.12); }
+}
+/* In a thread, the chip sits over your bubble, as wide as it may be, a little closer to it than to the row above. */
+.m-tl-user__reply { max-width: min(86%, 520px); margin-bottom: -2px; }

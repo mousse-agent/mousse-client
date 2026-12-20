@@ -1,6 +1,6 @@
 // A message with pictures shows them at once while it goes up, in bot chats and threads: the real thumbnails in the
 // boxes the sent message has, with how far the upload has come, a clock while it waits, and Retry when it was not sent.
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia, renderApp } from './helpers'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
@@ -64,6 +64,22 @@ describe('a bot message with pictures on its way', () => {
     expect(row.querySelector('.bot-file-pill')).toBeNull()
   })
 
+  it('keeps the ring moving during preparation and shows the first acknowledged part below one percent', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    void outbox.enqueue('bot.send', 'large', meta([photo()]), () => new Promise(() => undefined))
+    render(<BotChat bot={bot} bots={stubBots()} outbox={outbox} />)
+    const ring = await screen.findByRole('progressbar', { name: 'Sending photo.png' })
+    act(() => reportUpload('large', 0, 43_916_369))
+    expect(ring).not.toHaveAttribute('aria-valuenow')
+    expect(screen.queryByText('0%')).not.toBeInTheDocument()
+    act(() => reportUpload('large', 32_768, 43_916_369))
+    expect(screen.getByText('<1%')).toBeInTheDocument()
+    expect(ring).toHaveAttribute('aria-valuetext', 'Less than 1%')
+    act(() => reportUpload('large', 2_097_152, 43_916_369))
+    expect(screen.getByText('4%')).toBeInTheDocument()
+    expect(ring).not.toHaveAttribute('aria-valuetext')
+  })
+
   it('shows how far its files have gone up while it sends', async () => {
     const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
     void outbox.enqueue('bot.send', 'k1', meta([photo(), photo()]), () => new Promise(() => undefined))
@@ -120,6 +136,26 @@ describe('a bot message with pictures on its way', () => {
     await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"] .bot-images[data-count="1"] .bot-image img')).not.toBeNull())
     expect(bots.attachment).not.toHaveBeenCalled()
     expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+})
+
+describe('a bot picture the computer refuses', () => {
+  it('stops the ring at once on a final refusal and shows Not sent with Retry and Delete', async () => {
+    const outbox = new Outbox({ whenOpen: () => Promise.resolve() })
+    const bots = stubBots()
+    bots.send = (botId, text, replyTo, key, files) => outbox.enqueue('bot.send', key!, { botId, text, files, attachments: files!.map((file) => ({ name: file.name })) }, async () => {
+      throw new NetError('forbidden', 'Not allowed')
+    })
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} />)
+    await screen.findByPlaceholderText('Message Pip')
+    fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [photo()] } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByText(/^Not sent/)
+    const row = document.querySelector('[data-message-id^="pending:"]')!
+    expect(row.querySelector('.m-upload[data-phase="failed"]')).not.toBeNull()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(row.querySelector('.m-upload[data-phase="sending"], .m-upload[data-phase="waiting"]')).toBeNull()
   })
 })
 
@@ -276,10 +312,10 @@ describe('a thread message with pictures on its way', () => {
   })
 
   async function open() {
-    const { connection, unmount } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-voices' }] })
     await screen.findByRole('button', { name: /^Thread settings: / })
     await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
-    return Object.assign(() => (connection as FakeMousseConnection).lastSession!, { unmount })
+    return () => (connection as FakeMousseConnection).lastSession!
   }
   const pick = (...files: File[]) => fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files } })
 
@@ -306,6 +342,46 @@ describe('a thread message with pictures on its way', () => {
     const sent = [...document.querySelectorAll('[data-role="user"]')].at(-1)!
     expect(sent).toHaveTextContent('The view')
     expect(sent.querySelector('.m-tile--picture img')).toHaveAttribute('src', expect.stringMatching(/^data:image\//))
+  })
+
+  it('shows the reply’s Thinking under a message with pictures still going up, never above it', async () => {
+    let finish: () => void = () => undefined
+    const real = FakeSession.prototype.send
+    vi.spyOn(FakeSession.prototype, 'send').mockImplementation(function (this: FakeSession, threadId, text, options) {
+      return new Promise<void>((resolve) => { finish = () => resolve(real.call(this, threadId, text, options)) })
+    })
+    await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'The view' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const outgoing = await screen.findByTestId('outgoing-message')
+    const live = await screen.findByTestId('turn-live')
+    expect(outgoing.compareDocumentPosition(live) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(live.closest('.m-tl-turn')).toBe(outgoing.closest('.m-tl-turn'))
+    await act(async () => finish())
+    await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
+  })
+
+  it('shows a small clock by its time while it goes up, with no words, and none once the computer has it', async () => {
+    let finish: () => void = () => undefined
+    const real = FakeSession.prototype.send
+    vi.spyOn(FakeSession.prototype, 'send').mockImplementation(function (this: FakeSession, threadId, text, options) {
+      return new Promise<void>((resolve) => { finish = () => resolve(real.call(this, threadId, text, options)) })
+    })
+    await open()
+    pick(photo())
+    await screen.findByRole('img', { name: 'photo.png' })
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'The view' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const outgoing = await screen.findByTestId('outgoing-message')
+    const status = outgoing.querySelector<HTMLElement>('.m-tl-outgoing__status')!
+    const clock = within(status).getByRole('img', { name: 'Sending' })
+    expect(clock).toHaveAttribute('width', '10')
+    expect(status.querySelector('time')).toBeTruthy()
+    expect(status).not.toHaveTextContent(/Sending/)
+    await act(async () => finish())
+    await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
   })
 
   it('keeps a message that was not sent in the thread with why, and Retry sends it again', async () => {
@@ -344,19 +420,21 @@ describe('a thread message with pictures on its way', () => {
   })
 
   it('sends a Retry through the thread as it is when pressed, after its screen opened again', async () => {
-    vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(new Error('The computer is not connected.'))
-    const first = await open()
+    const send = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValueOnce(new Error('The computer is not connected.'))
+    const session = await open()
     pick(photo())
     await screen.findByRole('img', { name: 'photo.png' })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByRole('button', { name: 'Retry sending photo.png' })
-    const before = first()
-    first.unmount()
-    // The app opens again on a new connection: the message is still there, and Retry goes through the new one.
-    const second = await open()
-    expect(second()).not.toBe(before)
+    const before = session()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    act(() => before.close('Synthetic link drop.', 'lost'))
+    fireEvent.click(await screen.findByText('Fetch extra Kokoro voices on first use'))
+    await waitFor(() => expect(session()).not.toBe(before))
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(second().sent).toHaveLength(1))
+    await waitFor(() => expect(session().sent).toHaveLength(1))
+    const keys = send.mock.calls.map(([, , options]) => options?.clientRequestId)
+    expect(keys).toEqual([expect.any(String), keys[0]])
     expect(before.sent).toHaveLength(0)
   })
 })

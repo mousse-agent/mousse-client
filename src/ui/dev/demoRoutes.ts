@@ -6,13 +6,22 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
 /**
  * Dev-only deep links for the fake connection, used for screenshots:
  *   ?signedIn&screen=thread:node-studio:t-redesign
+ *   &sendMs=3000  (the computer takes that long to take a thread's message, to see it on its way)
  *   ?signedIn&screen=new:node-studio
  *   ?signedIn&screen=settings
  *   ?signedIn&screen=speed:node-studio  (Settings › a computer's Connection and speed, over made-up data)
  *   ?signedIn&screen=bot:node-studio:bot-inbox
+ *   &botSendMs=3000  (the computer takes that long to answer a message to a bot, to see it on its way)
+ *   &botSendDownMs=75000  (for that long after the first message to a bot the computer can't be reached, to see Not sent and Retry)
+ *   &lostBotAnswers  (the computer keeps each message to a bot, but the answer to its send never comes back)
  *   ?signedIn&screen=bot:node-studio:bot-release:now  (a tab of the bot's page: now, checklist, models, settings)
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
+ *   &startMs=8000  (a new thread's first turn takes that long to set up on the computer, as making a worktree does)
+ *   &latencyMs=600  (each call to the computer takes that long; 250 by default)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
+ *   ?signedIn&screen=browser:node-studio:t-redesign&browserControl  (the thread's Browser screen, which this phone may use;
+ *     &browserAsks: the agent needs a person, &browserTabs: shared pages with Show, New and Close, &browserViewOnly: watch
+ *     only, &browserDrop=8000: the view's stream is lost a few seconds in and comes back after that long)
  *   ?plus  (the first screen signs in with a fake Mousse Plus; see fakePlus.ts for its other switches)
  *   ?signedIn&plusLinked&screen=settings  (Settings with the Mousse Plus account card)
  */

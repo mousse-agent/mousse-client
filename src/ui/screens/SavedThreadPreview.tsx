@@ -12,24 +12,23 @@ const NO_DISPLAY: ThreadDisplayState = { questions: [] }
  * held in memory is there on the first render, so the thread draws on the first frame.
  */
 export function useSavedThread(connection: MousseConnection, nodeId: string, threadId: string, wanted: boolean): ChatItem[] | undefined {
-  const key = `${nodeId}\n${threadId}`
   const saved = useMemo(() => (wanted ? connection.savedThread?.(nodeId, threadId) : undefined), [connection, nodeId, threadId, wanted])
-  const [read, setRead] = useState<{ key: string; items?: ChatItem[] }>({ key })
+  const [read, setRead] = useState<{ source: Promise<ChatItem[] | undefined>; items?: ChatItem[] }>()
   useEffect(() => {
     if (!saved || Array.isArray(saved)) return undefined
     let live = true
-    void saved.then((items) => { if (live) setRead({ key, ...(items ? { items } : {}) }) })
+    void saved.then((items) => { if (live) setRead({ source: saved, items }) })
     return () => { live = false }
-  }, [saved, key])
+  }, [saved])
   if (Array.isArray(saved)) return saved
-  return read.key === key ? read.items : undefined
+  return saved && read?.source === saved ? read.items : undefined
 }
 
 /**
  * A thread's saved copy, read-only, while its computer connects; the live thread replaces it in place. It opens on the
  * end and stays there while the turns near it are drawn at their real heights, until the reader moves.
  */
-export function SavedThreadPreview({ threadId, items, computerName }: { threadId: string; items: ChatItem[]; computerName: string }) {
+export function SavedThreadPreview({ threadId, items, computerName, connecting = true }: { threadId: string; items: ChatItem[]; computerName: string; connecting?: boolean }) {
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const { land, toEnd } = useFollowEnd(scroller, transcript)
@@ -47,9 +46,9 @@ export function SavedThreadPreview({ threadId, items, computerName }: { threadId
           <Timeline items={items} display={NO_DISPLAY} active={false} selectionKey={threadId} />
         </div>
       </div>
-      <div className="m-thread__composer">
+      {connecting && <div className="m-thread__composer">
         <div className="m-loading" role="status"><Spinner label={`Connecting to ${computerName}`} /><span>Connecting to {computerName}…</span></div>
-      </div>
+      </div>}
     </div>
   )
 }

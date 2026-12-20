@@ -6,6 +6,29 @@ import { PhoneComputerIdentity } from '../../src/connection/computerIdentity'
 import { computerIdOf } from '../../src/net/computerProof'
 
 describe('phoneProofPort', () => {
+  it('waits for readable pins and key before preparing a hello', async () => {
+    let locked = true
+    const read = async () => {
+      if (locked) throw new Error('storage locked')
+      return null
+    }
+    const pins = new ComputerPins({ read, write: async () => undefined })
+    const identity = new PhoneComputerIdentity(
+      { readKey: read, writeKey: async () => undefined, readRecord: read, writeRecord: async () => undefined },
+      { hasPairings: async () => true },
+    )
+    const port = phoneProofPort({
+      plugin: { proofContext: async () => ({ endpoint: 'ab', enrollment: 'current' }), listComputers: async () => ({ revision: 0, computers: [] }) },
+      identity,
+      pins,
+    })
+    await expect(port.prepare('desk')).rejects.toMatchObject({ code: 'route_unreachable' })
+    locked = false
+    await pins.load()
+    locked = true
+    await expect(port.prepare('desk')).rejects.toMatchObject({ code: 'route_unreachable' })
+  })
+
   it('never lets a hello prepared under a replaced enrollment move the pin back', async () => {
     let enrollment = 'old'
     let key: string | null = null

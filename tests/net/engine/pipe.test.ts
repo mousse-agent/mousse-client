@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { PIPE_CONN_STATE, PIPE_OP, PIPE_PATH_KIND, PIPE_PRIORITY } from '../../../src/net/engine/contract'
+import { PIPE_CONN_STATE, PIPE_OP, PIPE_PATH_KIND, PIPE_PRIORITY, type PeerConnectionState } from '../../../src/net/engine/contract'
 import { decodePipeFrame, encodePipeFrame, LoopbackPipeClient, type PipeFrame, type PipeSocket } from '../../../src/net/engine/pipe'
+import { EngineClient } from '../../../src/net/engine/client'
 import { encodeMessage, MessageReader } from '../../../src/net/engine/frame'
 
 class FakeSocket implements PipeSocket {
@@ -29,11 +30,11 @@ class FakeSocket implements PipeSocket {
   }
 }
 
-async function setup() {
+async function setup(supervise = false) {
   let socket!: FakeSocket
   const pipe = new LoopbackPipeClient(
     { url: 'ws://127.0.0.1:4000/bytes', token: 'ab'.repeat(32), port: 4000 },
-    { webSocketFactory: (url) => (socket = new FakeSocket(url)) },
+    { supervise, webSocketFactory: (url) => (socket = new FakeSocket(url)) },
   )
   const connecting = pipe.connect()
   socket.accept()
@@ -90,6 +91,68 @@ describe('engine message frames', () => {
 })
 
 describe('LoopbackPipeClient', () => {
+  it('sends HELLO again after a failed session closes without a new native snapshot', async () => {
+    const { pipe, socket } = await setup(true)
+    const peer: PeerConnectionState = {
+      identity: 'peer-a', name: 'Studio', generation: '1', state: 'connected',
+      reason: null, path: 'relay', routes: [], appReady: true, deadline: 200,
+      candidate: null, companion: null,
+    }
+    socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [peer] } })
+    for (const streamId of [1, 2]) {
+      const client = new EngineClient(pipe.connectionAt(peer.identity, '1'))
+      const hello = client.hello('Phone')
+      const failed = expect(hello).rejects.toThrow()
+      await vi.waitFor(() => expect(socket.sent).toContainEqual(expect.objectContaining({
+        op: PIPE_OP.OPEN_STREAM_AT, streamId, generation: '1', label: 'mousse.hello',
+      })))
+      socket.push({ op: PIPE_OP.STREAM_OPENED, streamId, ok: true, error: '' })
+      await vi.waitFor(() => expect(socket.sent).toContainEqual(expect.objectContaining({
+        op: PIPE_OP.STREAM_DATA, streamId,
+      })))
+      socket.push({ op: PIPE_OP.STREAM_RESET, streamId, reason: 'path_replaced' })
+      await failed
+      client.close()
+      expect(client.connection.isOpen()).toBe(false)
+    }
+    pipe.close()
+  })
+
+  it('keeps the old generation when a candidate is discarded and binds opens to the committed generation', async () => {
+    const { pipe, socket } = await setup(true)
+    expect(socket.sent[0]).toEqual({ op: PIPE_OP.WATCH_PEERS })
+    const peer: PeerConnectionState = {
+      identity: 'peer-a', name: 'Studio', generation: '1', state: 'connected',
+      reason: null, path: 'relay', routes: [], appReady: true, deadline: 200,
+      candidate: null, companion: null,
+    }
+    const snapshot = (revision: number, state: PeerConnectionState) =>
+      socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision, computers: [state] } })
+    snapshot(1, peer)
+    const old = pipe.connectionAt(peer.identity, '1')
+    snapshot(2, { ...peer, candidate: '2' })
+    const candidate = pipe.candidate(peer.identity, '2')
+    candidate.open('mousse.hello')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM_AT, generation: '2', label: 'mousse.hello' })
+    candidate.markAppReady?.()
+    const ready = socket.sent.at(-1)
+    expect(ready?.op).toBe(PIPE_OP.CONTROL)
+    if (ready?.op === PIPE_OP.CONTROL) {
+      expect(JSON.parse(ready.command)).toEqual({ op: 'ready', identity: peer.identity, generation: '2' })
+    }
+    snapshot(3, peer)
+    expect(old.isOpen()).toBe(true)
+    expect(pipe.connectionAt(peer.identity, '1')).toBe(old)
+    old.open('mousse.rpc')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM_AT, generation: '1' })
+    snapshot(4, { ...peer, generation: '3', path: 'quic' })
+    expect(old.isOpen()).toBe(false)
+    expect(() => pipe.connectionAt(peer.identity, '1')).toThrow()
+    pipe.connectionAt(peer.identity, '3').open('mousse.rpc')
+    expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM_AT, generation: '3' })
+    pipe.close()
+  })
+
   it('appends the token and uses arraybuffer', async () => {
     const { socket } = await setup()
     expect(socket.url).toBe(`ws://127.0.0.1:4000/bytes?t=${'ab'.repeat(32)}`)
@@ -197,6 +260,36 @@ describe('LoopbackPipeClient', () => {
     const sent = socket.sent.at(-1) as { seq: bigint }
     socket.push({ op: PIPE_OP.PONG, seq: sent.seq })
     expect(await rtt).toBeGreaterThanOrEqual(0)
+  })
+
+  it('says a stream is drained only once the native side answers a ping sent after its writes, or the pipe closes', async () => {
+    const { pipe, socket } = await setup()
+    socket.push(connected('c1'))
+    const stream = pipe.connection('peer-a')!.open('mousse.put', { priority: PIPE_PRIORITY.BULK })
+    socket.push({ op: PIPE_OP.STREAM_OPENED, streamId: 1, ok: true, error: '' })
+    await stream.ready!()
+    stream.write(new Uint8Array([1, 2, 3]))
+    let drained = false
+    void stream.drained!().then(() => (drained = true))
+    // The ping goes after the data: the native side reads it only once it has read the data.
+    expect(socket.sent.slice(-2).map((frame) => frame.op)).toEqual([PIPE_OP.STREAM_DATA, PIPE_OP.PING])
+    const ping = socket.sent.at(-1) as { seq: bigint }
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    // A pong to another ping is not this one.
+    socket.push({ op: PIPE_OP.PONG, seq: ping.seq + 100n })
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    socket.push({ op: PIPE_OP.PONG, seq: ping.seq })
+    await Promise.resolve()
+    expect(drained).toBe(true)
+
+    // A wait never outlives the pipe: closing lets it go, and a closed pipe has nothing to wait for.
+    stream.write(new Uint8Array([4]))
+    const waiting = stream.drained!()
+    socket.close()
+    await expect(waiting).resolves.toBeUndefined()
+    await expect(pipe.drained()).resolves.toBeUndefined()
   })
 
   it('tears everything down when the socket closes', async () => {

@@ -60,6 +60,8 @@ export class FakeComputerSpeech implements ComputerSpeech {
   readonly spoken: string[] = []
   /** Bytes of each recording transcribed, for tests. */
   readonly recordings: number[] = []
+  /** How many times voice chat asked to warm the models, for tests. */
+  warmed = 0
 
   constructor(private readonly delayMs = 5) {}
 
@@ -125,6 +127,10 @@ export class FakeComputerSpeech implements ComputerSpeech {
         return FAKE_TRANSCRIPT
       },
     }
+  }
+
+  warm(): void {
+    this.warmed++
   }
 
   async speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void> {

@@ -3,9 +3,9 @@
 import { fromB64url, fromUtf8, equalBytes, utf8 } from '../bytes'
 import { newId } from '../canonical'
 import { sha256 } from '../crypto'
-import { NetError } from '../errors'
+import { checkCancelled, NetError } from '../errors'
 import type {
-  LeafSessionState,
+  SessionState,
   RpcOptions,
   SessionLink,
   StreamHead,
@@ -272,6 +272,7 @@ const after = (record: { epoch: number; seq: number }, head: StreamHead): boolea
 
 export interface RoutedSessionOptions {
   warmLeaseMs?: number
+  accessChanges?: boolean
   /**
    * The computer's held thread streams, kept by the connection across sessions. Given, thread streams have no warm
    * period: leaving unsubscribes at once and the list decides when the stream is closed.
@@ -282,9 +283,9 @@ export interface RoutedSessionOptions {
 }
 
 export class RoutedSessionLink implements SessionLink {
-  private stateValue: LeafSessionState
+  private stateValue: SessionState
   private closeError?: Error
-  private readonly stateListeners = new Set<(state: LeafSessionState) => void>()
+  private readonly stateListeners = new Set<(state: SessionState) => void>()
   private readonly closeListeners = new Set<(error?: Error) => void>()
   private readonly leases = new Map<string, Lease>()
   /** Streams a bot open named: they ride the bot lane. */
@@ -296,6 +297,8 @@ export class RoutedSessionLink implements SessionLink {
   private info?: Promise<Record<string, unknown>>
   /** `info` once it has answered. */
   private infoKnown?: Record<string, unknown>
+  private readonly accessChanges: boolean
+  private access?: Promise<unknown>
   private readonly held?: HeldThreads
   private detachHeld?: () => void
   /** Pages of paged replies being fetched, over every reply. */
@@ -312,6 +315,7 @@ export class RoutedSessionLink implements SessionLink {
     options: RoutedSessionOptions = {},
   ) {
     if (options.computer) this.computer = options.computer
+    this.accessChanges = options.accessChanges === true
     this.warmLeaseMs = options.warmLeaseMs ?? WARM_LEASE_MS
     this.stateValue = client.state() === 'open' ? 'open' : 'closed'
     this.held = options.held
@@ -319,7 +323,11 @@ export class RoutedSessionLink implements SessionLink {
     client.onClosed((error) => this.fail(error ?? new NetError('peer_offline')))
   }
 
-  get state(): LeafSessionState {
+  get generation(): string {
+    return this.client.connection.id
+  }
+
+  get state(): SessionState {
     return this.stateValue
   }
 
@@ -327,7 +335,7 @@ export class RoutedSessionLink implements SessionLink {
     return this.stateValue === 'closed' ? this.closeError : undefined
   }
 
-  onStateChange(listener: (state: LeafSessionState) => void): () => void {
+  onStateChange(listener: (state: SessionState) => void): () => void {
     this.stateListeners.add(listener)
     return () => this.stateListeners.delete(listener)
   }
@@ -338,8 +346,29 @@ export class RoutedSessionLink implements SessionLink {
     return () => this.closeListeners.delete(listener)
   }
 
+  onAccessChange(listener: (mine: unknown) => void): () => void {
+    if (!this.accessChanges || this.stateValue !== 'open') return () => undefined
+    try {
+      const stop = this.client.watchAccessChanges(() => {
+        const read = this.call('bridge.access.mine', {}, {})
+        this.access = read
+        void read.then(
+          (mine) => { if (this.access === read && this.stateValue === 'open') listener(mine) },
+          () => { if (this.access === read) this.access = undefined },
+        )
+      }, () => { this.access = undefined })
+      return () => {
+        this.access = undefined
+        stop()
+      }
+    } catch {
+      return () => undefined
+    }
+  }
+
   async rpc(method: string, params: unknown, options: RpcOptions = {}): Promise<unknown> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    if (method === 'bridge.access.mine' && this.access) return this.access
     const threadId = obj(params).threadId
     const held = this.held
     if (method === 'bridge.thread.open' && held && typeof threadId === 'string' && threadId)
@@ -411,8 +440,8 @@ export class RoutedSessionLink implements SessionLink {
    * a retry of the same request finds the bytes already there. A value is sent as its JSON text, or as it is when it
    * is a value of a send already (`isStagedValue`: a file's value, read a piece at a time).
    */
-  async stageValues(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void): Promise<Record<string, string>> {
-    return (await this.sendValues(method, values, [], idem, onProgress)).named
+  async stageValues(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void, signal?: AbortSignal): Promise<Record<string, string>> {
+    return (await this.sendValues(method, values, [], idem, onProgress, signal)).named
   }
 
   /**
@@ -425,11 +454,13 @@ export class RoutedSessionLink implements SessionLink {
     raw: readonly StagedValue[],
     idem: string,
     onProgress?: (sent: number, total: number) => void,
+    signal?: AbortSignal,
   ): Promise<{ named: Record<string, string>; raw: string[] }> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
     const keys = Object.keys(values)
     if ((!keys.length && !raw.length) || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
     await this.requireStaging(method)
+    checkCancelled(signal)
     // Pictures alone keep their own words; a message with files says attachments.
     const what = keys.includes('files') || raw.length ? { all: 'attachments', one: 'attachment' } : { all: 'images', one: 'image' }
     const staged = keys.map((key) => {
@@ -444,9 +475,10 @@ export class RoutedSessionLink implements SessionLink {
     const send = sendIdOf(method, idem)
     const stages = await this.sendStaged(
       [...staged, ...raw],
-      (items) => this.client.rpc('routed.send.open', { send, method, items }, { id: newId('rpc'), idem: `${send}:open:${newId('rpc')}` }).then((value) => this.unwrap(value)),
+      (items) => this.client.rpc('routed.send.open', { send, method, items }, { id: newId('rpc'), idem: `${send}:open:${newId('rpc')}`, signal }).then((value) => this.unwrap(value, signal)),
       what.one,
       onProgress,
+      signal,
     )
     return { named: Object.fromEntries(keys.map((key, index) => [key, stages[index]!])), raw: stages.slice(keys.length) }
   }
@@ -461,12 +493,15 @@ export class RoutedSessionLink implements SessionLink {
     open: (items: Array<{ size: number; blob: string }>) => Promise<unknown>,
     one: string,
     onProgress?: (sent: number, total: number) => void,
+    signal?: AbortSignal,
   ): Promise<string[]> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
     const items = values.map(({ size, blob }) => ({ size, blob }))
     for (let round = 1; ; round++) {
+      checkCancelled(signal)
       // Each opening is a request of its own: its answer is where the send stands now.
       const opened = obj(await open(items))
+      checkCancelled(signal)
       const answered = Array.isArray(opened.items) ? opened.items.map(obj) : []
       if (
         (opened.state !== 'receiving' && opened.state !== 'complete' && opened.state !== 'accepted') ||
@@ -494,6 +529,7 @@ export class RoutedSessionLink implements SessionLink {
             if (from >= value.size) continue
             // The bytes from where the computer stands, read a piece at a time as they go: never the whole value.
             const held = await this.client.putStaged(stages[index]!, from, { byteLength: value.size - from, chunks: () => value.chunks(from) }, {
+              signal,
               // Only what the computer says it holds counts: bytes written out of this phone may still be on their way.
               // A resumed value starts from what the computer already had (`from`).
               onHeld: (received) => { holds[index] = Math.max(from, Math.min(value.size, received)); report() },

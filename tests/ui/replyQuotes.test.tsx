@@ -2,8 +2,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
-import { expandQuotes, quotesOfMessage, registerQuote, resetQuoteRegistry, splitSentQuotes } from '../../src/ui/lib/composerQuotes'
+import { expandQuotes, leadingReply, quotesOfMessage, registerQuote, resetQuoteRegistry, splitSentQuotes } from '../../src/ui/lib/composerQuotes'
 import { placeReplyButton } from '../../src/ui/components/SelectionReplyButton'
+import { currentToasts } from '../../src/ui/toast/toastStore'
 
 function memoryStorage(): Storage {
   const entries = new Map<string, string>()
@@ -61,12 +62,28 @@ async function replyToSelection() {
 }
 
 describe('reply quotes in messages', () => {
-  it('sends quotes as the desktop does: each in double quotes, alone in its paragraph, before the words', () => {
-    expect(expandQuotes([{ text: 'first part' }, { text: 'second\npart' }], '  why?  ')).toBe('"first part"\n\n"second\npart"\n\nwhy?')
-    expect(expandQuotes([{ text: 'only a quote' }], '')).toBe('"only a quote"')
+  it('sends quotes as the desktop does: each a Markdown quote, alone in its paragraph, before the words', () => {
+    expect(expandQuotes([{ text: 'first part' }, { text: 'second\npart' }], '  why?  ')).toBe('> first part\n\n> second\n> part\n\nwhy?')
+    expect(expandQuotes([{ text: 'only a quote' }], '')).toBe('> only a quote')
   })
 
-  it('shows only quotes replied with here as pills, and gives a moved-back message its quotes again', () => {
+  it('reads Markdown quotes from any app as quotes, and a message opening with one as a reply', () => {
+    // As the desktop sends a reply to a passage of several lines.
+    const sent = '> Here is the plan:\n> 1. Sketch the screen\n>\n> 2. Build it\n\nshow me mocks'
+    expect(splitSentQuotes(sent)).toEqual([{ kind: 'quote', text: 'Here is the plan:\n1. Sketch the screen\n\n2. Build it' }, { kind: 'text', text: 'show me mocks' }])
+    expect(leadingReply(sent)).toEqual({ quote: 'Here is the plan:\n1. Sketch the screen\n\n2. Build it', body: 'show me mocks' })
+    // A quote after the words stays in its place; a message that is only a quote, or has none, is no reply.
+    expect(splitSentQuotes('why?\n\n> that part\n\nand this')).toEqual([{ kind: 'text', text: 'why?' }, { kind: 'quote', text: 'that part' }, { kind: 'text', text: 'and this' }])
+    expect(leadingReply('why?\n\n> that part')).toBeUndefined()
+    expect(leadingReply('> only a quote')).toBeUndefined()
+    expect(leadingReply('no quote > here')).toBeUndefined()
+    // A paragraph with a line that is not quoted is text, Markdown and all.
+    expect(splitSentQuotes('> quoted\nnot quoted\n\nwords')).toEqual([{ kind: 'text', text: '> quoted\nnot quoted\n\nwords' }])
+    // A reply's later quotes stay in its words.
+    expect(leadingReply('> first\n\n> second\n\nboth')).toEqual({ quote: 'first', body: '> second\n\nboth' })
+  })
+
+  it('shows only quotes in double quotes replied with here as pills, and gives a moved-back message its quotes again', () => {
     const sent = '"first part"\n\nwhy?'
     expect(splitSentQuotes(sent, ['first part'])).toEqual([{ kind: 'quote', text: 'first part' }, { kind: 'text', text: 'why?' }])
     // Words in quotes that were never replied to stay text.
@@ -75,6 +92,8 @@ describe('reply quotes in messages', () => {
     expect(quotesOfMessage(sent)).toEqual({ quotes: [{ text: 'first part', sourceId: 'i3' }], text: 'why?' })
     // A quote after the words can't sit in the strip above them: the message stays plain text.
     expect(quotesOfMessage('why?\n\n"first part"')).toEqual({ quotes: [], text: 'why?\n\n"first part"' })
+    expect(leadingReply(sent)).toEqual({ quote: 'first part', body: 'why?' })
+    expect(quotesOfMessage('> first part\n\nwhy?')).toEqual({ quotes: [{ text: 'first part', sourceId: 'i3' }], text: 'why?' })
   })
 })
 
@@ -120,15 +139,17 @@ describe('replying to selected text in a thread', () => {
 
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Which branch is that?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ kind: 'send', threadId: 't-voices', text: '"this starts from main"\n\nWhich branch is that?' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ kind: 'send', threadId: 't-voices', text: '> this starts from main\n\nWhich branch is that?' }))
     expect(screen.queryByRole('list', { name: 'Replying to' })).not.toBeInTheDocument()
 
-    // The sent message shows the quote as a pill, and tapping it goes back to the quoted reply.
-    const pill = await screen.findByRole('button', { name: 'Replying to: this starts from main. Show the quoted message' })
-    expect(pill.closest('[data-role="user"]')).toHaveTextContent('Which branch is that?')
-    fireEvent.click(pill)
+    // The sent message shows the quote as a reply chip over its words, and tapping it goes back to the quoted reply.
+    const chip = await screen.findByRole('button', { name: 'Replying to: this starts from main. Show the quoted message' })
+    const row = chip.closest('[data-role="user"]')!
+    expect(row.querySelector('.m-tl-user__bubble')).toHaveTextContent(/^Which branch is that\?$/)
+    expect(row.querySelector('.m-tl-user__bubble')!.contains(chip)).toBe(false)
+    fireEvent.click(chip)
     const quoted = document.querySelector('[data-item-id="i3"]')!
-    await waitFor(() => expect(quoted.classList.contains('is-shown')).toBe(true))
+    await waitFor(() => expect(quoted.hasAttribute('data-quote-shown')).toBe(true))
     expect(quoted.scrollIntoView).toHaveBeenCalled()
   })
 
@@ -153,7 +174,7 @@ describe('replying to selected text in a thread', () => {
     select(await screen.findByText(/The working tree is clean/), 'working tree')
     await replyToSelection()
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
-    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ kind: 'queue', text: '"working tree"' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ kind: 'queue', text: '> working tree' }))
   })
 })
 
@@ -181,7 +202,41 @@ describe('replying to selected text in a bot chat', () => {
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Tell me more' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     const bots = (connection as FakeMousseConnection).lastSession!.bots
-    await waitFor(() => expect(bots.sent.at(-1)).toMatchObject({ botId: 'bot-inbox', text: `"${passage}"\n\nTell me more` }))
+    await waitFor(() => expect(bots.sent.at(-1)).toMatchObject({ botId: 'bot-inbox', text: `> ${passage}\n\nTell me more` }))
     expect(await within(log).findByRole('button', { name: `Replying to: ${passage}. Show the quoted message` })).toBeInTheDocument()
+  })
+})
+
+describe('replies in a bot chat', () => {
+  beforeAll(() => import('../../src/ui/bots/BotChat'))
+  // The demo chat with replies (src/ui/dev/replyDemo.ts): Pip's plan is two pages back, then three replies at the end.
+  beforeEach(() => { window.history.replaceState(null, '', '/?replies') })
+  afterEach(() => { window.history.replaceState(null, '', '/') })
+
+  async function open() {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-inbox' }] })
+    const log = await screen.findByRole('log', { name: /messages$/ })
+    await waitFor(() => expect(log.querySelector('[data-message-id="r-parcel"]')).not.toBeNull())
+    return log
+  }
+
+  it('shows a reply sent as a Markdown quote as one line over its words, and a tap reads back to the message it quotes', async () => {
+    const log = await open()
+    const chip = within(log).getByRole('button', { name: /^Replying to: Here’s how I’ll sort your inbox each morning: 1\. Read the mail/ })
+    const row = chip.closest('[data-message-id="r-mocks"]')!
+    expect(row.querySelector('.bot-you-bubble')).toHaveTextContent(/^show me mocks$/)
+    expect(row.querySelector('.bot-you-bubble blockquote')).toBeNull()
+    expect(log.querySelector('[data-message-id="r-plan"]')).toBeNull()
+    fireEvent.click(chip)
+    await waitFor(() => expect(log.querySelector('[data-message-id="r-plan"]')?.hasAttribute('data-quote-shown')).toBe(true), { timeout: 4000 })
+    expect(log.querySelector('[data-message-id="r-plan"]')!.scrollIntoView).toHaveBeenCalled()
+  })
+
+  it('goes to the message a reply carries by its id, and says "Original not found" for a quote no message has', async () => {
+    const log = await open()
+    fireEvent.click(within(log).getByRole('button', { name: /^Replying to Pip's message: Here’s how I’ll sort/ }))
+    await waitFor(() => expect(log.querySelector('[data-message-id="r-plan"]')?.hasAttribute('data-quote-shown')).toBe(true), { timeout: 4000 })
+    fireEvent.click(within(log).getByRole('button', { name: 'Replying to: Your parcel from the post office is waiting at the front desk. Show the quoted message' }))
+    await waitFor(() => expect(currentToasts()[0]?.message).toBe('Original not found'), { timeout: 4000 })
   })
 })

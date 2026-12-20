@@ -26,7 +26,6 @@ export function GroupSettings({ group, manage, write, request, writable }: {
   const permissions = (membersCanAddChannels: boolean, membersCanInvite: boolean) =>
     write(edit => request('groups.permissions', { ...edit, membersCanAddChannels, membersCanInvite }))
   const close = () => { setMember(undefined); setBot(undefined) }
-  const leave = member?.memberId === group.myMemberId
 
   return (
     <>
@@ -64,12 +63,9 @@ export function GroupSettings({ group, manage, write, request, writable }: {
         return <IconButton label={`Manage ${entry.name}`} onClick={() => setBot(entry)}><MoreHorizontal /></IconButton>
       }} />
       <p>Everyone in this Group joins #general, including bots.</p>
-      {manage && group.role !== 'owner' && (
-        <Button variant="danger" onClick={() => setMember(group.members.find(m => m.memberId === group.myMemberId))}>Leave Group</Button>
-      )}
       {member && (
-        <Sheet open title={leave ? `Leave ${group.name}?` : member.name} onClose={close}>
-          {!leave && group.role === 'owner' && (
+        <Sheet open title={member.name} onClose={close}>
+          {group.role === 'owner' && (
             <Button disabled={!writable} onClick={() => {
               close()
               write(edit => request('groups.moderate', {
@@ -77,12 +73,12 @@ export function GroupSettings({ group, manage, write, request, writable }: {
               }))
             }}>{member.role === 'admin' ? 'Make member' : 'Make admin'}</Button>
           )}
-          <p>{leave ? 'You' : member.name} will lose access to {group.name} and all its channels on every device.
-            Bots {leave ? 'you run' : 'they run'} will lose access too.</p>
+          <p>{member.name} will lose access to {group.name} and all its channels on every device.
+            Bots they run will lose access too.</p>
           <Button variant="danger" disabled={!writable} onClick={() => {
             close()
             write(edit => request('groups.moderate', { ...edit, action: 'member.remove', memberId: member.memberId }))
-          }}>{leave ? 'Confirm leave' : `Remove ${member.name} from Group`}</Button>
+          }}>{`Remove ${member.name} from Group`}</Button>
           <Button onClick={close}>Cancel</Button>
         </Sheet>
       )}

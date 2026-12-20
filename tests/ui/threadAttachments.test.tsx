@@ -22,12 +22,22 @@ const takes = (support: Partial<ThreadFilesSupport>) =>
   vi.spyOn(FakeSession.prototype, 'threadFiles').mockResolvedValue({ files: true, videos: true, maxFiles: 10, maxBytes: 18 * MB, ...support })
 
 async function open(threadId = 't-voices', options: { tickMs?: number } = {}) {
-  const { connection, unmount } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId }], ...options })
+  const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId }], ...options })
   await screen.findByRole('button', { name: /^Thread settings: / })
   const session = () => (connection as FakeMousseConnection).lastSession!
   // What the computer takes arrives as the thread opens.
   await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
-  return { session, unmount }
+  const studio = () => (connection as FakeMousseConnection).sessions.get('node-studio')!
+  const leave = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await screen.findByPlaceholderText('Search threads')
+  }
+  const returnToThread = async () => {
+    fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: 'Kokoro voices' } })
+    fireEvent.click(await screen.findByText('Fetch extra Kokoro voices on first use'))
+    await screen.findByLabelText('Message')
+  }
+  return { session, studio, leave, returnToThread }
 }
 
 /** A promise settled from outside, for a send that is still uploading. */
@@ -317,15 +327,21 @@ describe('a thread’s attachments', () => {
     type('Keep me')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
-    // The connection drops: the thread's screen goes, and a new one opens while the upload is still on its way.
-    first.unmount()
-    await open()
+    const previous = first.studio()
+    await first.leave()
+    act(() => previous.close('The computer went offline.', 'lost'))
+    await waitFor(() => expect(first.studio()).not.toBe(previous), { timeout: 3_000 })
+    await first.returnToThread()
+    // The link came back while the old attempt was still winding down. It must not start a second upload yet.
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]?.[2]?.signal?.aborted).toBe(false)
     upload.reject(new NetError('peer_offline', 'The computer went offline.'))
     // Tried again quietly, as the same send: the computer goes on from the bytes it holds.
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
     const keys = send.mock.calls.map((call) => call[2]?.clientRequestId)
     expect(keys[0]).toEqual(expect.any(String))
     expect(keys[1]).toBe(keys[0])
+    expect(send.mock.calls[1]?.[2]?.signal).toBe(send.mock.calls[0]?.[2]?.signal)
     await waitFor(() => expect(localStorage.getItem(DRAFT)).toBeNull())
     expect(screen.getByLabelText('Message')).toHaveValue('')
     expect(screen.queryByText(/may have been sent/)).toBeNull()
@@ -340,10 +356,36 @@ describe('a thread’s attachments', () => {
     type('Keep going')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
-    first.unmount()
+    const previous = first.studio()
+    await first.leave()
+    act(() => previous.close('The computer went offline.', 'lost'))
     upload.reject(new NetError('peer_offline', 'The computer went offline.'))
-    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2), { timeout: 3_000 })
     expect(send.mock.calls[1]![2]?.clientRequestId).toBe(send.mock.calls[0]![2]?.clientRequestId)
+  })
+
+  it('resumes a queued attachment under the same grant only after the old upload ends', async () => {
+    const thread = await open('t-voices', { tickMs: 200 })
+    type('Start a reply')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    const upload = deferred<string>()
+    const enqueue = vi.spyOn(FakeSession.prototype, 'enqueue').mockReturnValueOnce(upload.promise).mockResolvedValue('q1')
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    type('Queue this file')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    await waitFor(() => expect(enqueue).toHaveBeenCalledTimes(1))
+    const previous = thread.studio()
+    act(() => previous.close('The computer went offline.', 'lost'))
+    await waitFor(() => expect(thread.studio()).not.toBe(previous), { timeout: 3_000 })
+    expect(enqueue).toHaveBeenCalledTimes(1)
+    upload.reject(new NetError('peer_offline'))
+    await waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2))
+    expect(enqueue.mock.contexts[1]).toBe(thread.studio())
+    expect(enqueue.mock.calls[1]?.[2]?.clientRequestId).toBe(enqueue.mock.calls[0]?.[2]?.clientRequestId)
+    expect(enqueue.mock.calls[1]?.[2]?.signal).toBe(enqueue.mock.calls[0]?.[2]?.signal)
+    expect(enqueue.mock.calls[1]?.[2]?.signal?.aborted).toBe(false)
   })
 
   it('forgets a message once the computer took it, even when its composer went meanwhile', async () => {
@@ -355,9 +397,9 @@ describe('a thread’s attachments', () => {
     type('Sent once')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
-    first.unmount()
+    await first.leave()
     upload.resolve()
-    await open()
+    await first.returnToThread()
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(screen.getByLabelText('Message')).toHaveValue('')
     expect(document.querySelector('.m-composer__attachments')).toBeNull()
@@ -417,7 +459,7 @@ describe('a thread’s attachments', () => {
   })
 
   it('keeps the refused file’s mark on a queued message refused after its screen went', async () => {
-    const { session, unmount } = await open('t-voices', { tickMs: 200 })
+    const { session, leave, returnToThread } = await open('t-voices', { tickMs: 200 })
     type('Long job')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByRole('button', { name: 'Stop' })
@@ -429,9 +471,9 @@ describe('a thread’s attachments', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(''))
     expect(session()).toBeDefined()
-    unmount()
+    await leave()
     upload.reject(new NetError('file_unsupported', 'Q4 report.pdf doesn’t hold what its name says.', { details: { file: 'Q4 report.pdf' } }))
-    await open()
+    await returnToThread()
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('Read this after'))
     expect(screen.getByRole('group', { name: 'Q4 report.pdf, not sent' })).toHaveAttribute('data-refused')
     expect(screen.getByRole('alert')).toHaveTextContent('Q4 report.pdf wasn’t sent. Q4 report.pdf doesn’t hold what its name says.')
