@@ -1775,6 +1775,18 @@ fn reset_after_handoff(selector: &mut Selector, attempts: &mut usize) -> MobileP
     MobilePathChange::NetworkChanged
 }
 
+// A refresh may arrive after the retry timer wins but before the next dial.
+fn pending_handoff(
+    signal: &mut watch::Receiver<()>,
+    selector: &mut Selector,
+    attempts: &mut usize,
+) -> Option<MobilePathChange> {
+    signal
+        .borrow_and_update()
+        .has_changed()
+        .then(|| reset_after_handoff(selector, attempts))
+}
+
 /// Back off `ways` after a try on them failed and publish their status.
 fn failed(peer: &Peer, selector: &mut Selector, ways: &[Way]) {
     let now = now_ms();
@@ -1817,7 +1829,11 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         if signal.has_changed().is_err() {
             return;
         }
-        signal.borrow_and_update();
+        if let Some(change) = pending_handoff(&mut signal, &mut selector, &mut attempts) {
+            retry = Duration::from_secs(1);
+            trying_since = time::Instant::now();
+            why = change;
+        }
         // Nothing dials in the background; on return, a fresh attempt.
         if !peer.foreground() {
             match until_foreground(|| peer.foreground(), &mut kick, &mut signal).await {
@@ -3006,8 +3022,13 @@ mod route_select_tests {
         let mut selector = Selector::new(ways(true, &[]), Backoff::DEFAULT);
         selector.failed(Way::Lan, 0);
         let mut attempts = 1;
-        reset_after_handoff(&mut selector, &mut attempts);
+        let (refresh, mut signal) = watch::channel(());
+        refresh.send_replace(());
+        assert!(pending_handoff(&mut signal, &mut selector, &mut attempts).is_some());
         assert_eq!(attempts, 0);
+        attempts = 1;
+        assert!(pending_handoff(&mut signal, &mut selector, &mut attempts).is_none());
+        assert_eq!(attempts, 1);
         assert_eq!(selector.step(1), Step::Dial(vec![Way::Lan, Way::Relay]));
     }
 
