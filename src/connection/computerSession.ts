@@ -1516,8 +1516,9 @@ export class RealComputerSession implements ComputerSession {
     return this.lists.add({ lists: handlers.lists, state: (state, error) => handlers.state?.(state, error) })
   }
 
-  async composerOptions(threadId?: string): Promise<ComposerOptions> {
-    return composerOptionsOf(await this.leaf.rpc('composer.options', threadId ? { threadId } : {}))
+  async composerOptions(scope: { threadId?: string; projectId?: string } = {}): Promise<ComposerOptions> {
+    const params = scope.threadId ? { threadId: scope.threadId } : scope.projectId ? { projectId: scope.projectId } : {}
+    return composerOptionsOf(await this.leaf.rpc('composer.options', params))
   }
 
   async getThread(threadId: string): Promise<ThreadDetails> {

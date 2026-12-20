@@ -1443,18 +1443,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             {top}
             <div className="m-composer__row">
               {input}
-              {!controls && (
-                <>
-                  <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
-                  {fileOptions && !dictating && (
-                    <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
-                      <Paperclip size={18} />
-                    </button>
-                  )}
-                  {dictateShown && <DictateButton voice={voice} />}
-                  <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
-                </>
+              <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
+              {fileOptions && !dictating && (
+                <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
+                  <Paperclip size={18} />
+                </button>
               )}
+              {dictateShown && <DictateButton voice={voice} />}
+              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
             {recorder}
             {voiceError}

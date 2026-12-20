@@ -39,7 +39,8 @@ export function describeChoice(providers: readonly LlmProviderOption[], choice: 
   const variant = parseModelVariant(model)
   const toggle = fastToggle(account.id, models, model.id)
   const levels = levelsOf(model)
-  const level = levels.length ? choice.effort ?? model.defaultEffort : undefined
+  // A stored level the model no longer takes reads as the model's default, as it runs.
+  const level = levels.length ? (choice.effort && levels.includes(choice.effort) ? choice.effort : model.defaultEffort) : undefined
   return {
     account,
     model,
@@ -87,9 +88,13 @@ export function pickSpeed(providers: readonly LlmProviderOption[], current: Mode
   return choice(current.instanceId, model, target, current.effort)
 }
 
-/** Whether the computer still lists the choice's model on its account (a remembered choice is used only then). */
-export function offersChoice(providers: readonly LlmProviderOption[], value: ModelChoice): boolean {
-  return !!accountOf(providers, value.instanceId)?.models.some((entry) => entry.id === value.model)
+/**
+ * A remembered choice as the catalog takes it now: undefined when the account no longer lists the model, and without a
+ * level the model no longer takes.
+ */
+export function listedChoice(providers: readonly LlmProviderOption[], value: ModelChoice): ModelChoice | undefined {
+  const model = accountOf(providers, value.instanceId)?.models.find((entry) => entry.id === value.model)
+  return model ? choice(value.instanceId, model, value.model, value.effort) : undefined
 }
 
 export function sameChoice(a: ModelChoice | undefined, b: ModelChoice | undefined): boolean {

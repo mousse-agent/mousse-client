@@ -714,8 +714,11 @@ export interface ComputerSession {
    * current lists right away when known, then after every change. Returns an unsubscribe.
    */
   watchLists(handlers: ListsHandlers): () => void
-  /** Models, modes, skills and commands for the composer; skills follow the thread's project. */
-  composerOptions(threadId?: string): Promise<ComposerOptions>
+  /**
+   * Models, modes, skills and commands for the composer, in the scope the computer checks a pick in: the thread's
+   * project (`threadId`), a new thread's project (`projectId`), or the computer's own (neither).
+   */
+  composerOptions(scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions>
   getThread(threadId: string): Promise<ThreadDetails>
   /** Stores the thread's model and reasoning level on the computer. */
   setThreadModel(threadId: string, choice: ModelChoice): Promise<void>

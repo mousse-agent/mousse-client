@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { Computer, ComputerLists } from '../../src/connection/types'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { defaultComputer, defaultProject, quickChatComputer } from '../../src/ui/lib/newThread'
-import { offersChoice } from '../../src/ui/lib/modelChoice'
+import { listedChoice } from '../../src/ui/lib/modelChoice'
 import { loadProjectChoice } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
 import { welcomeLine } from '../../src/ui/lib/composerText'
@@ -214,10 +214,12 @@ describe('new thread', () => {
     expect(loadProjectChoice('node-studio', 'p-mousse')).toEqual({ worktree: false, baseBranch: '', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' } })
 
     const openai = { id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5', efforts: ['high'] }] }
-    expect(offersChoice([openai], { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })).toBe(true)
-    expect(offersChoice([{ ...openai, models: [{ id: 'gpt-5.4', label: 'GPT 5.4', efforts: [] }] }], { instanceId: 'pi:openai', model: 'gpt-5.5' })).toBe(false)
+    expect(listedChoice([openai], { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
+    // A level the model no longer takes is dropped, so it is never sent.
+    expect(listedChoice([openai], { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'max' })).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5' })
+    expect(listedChoice([{ ...openai, models: [{ id: 'gpt-5.4', label: 'GPT 5.4', efforts: [] }] }], { instanceId: 'pi:openai', model: 'gpt-5.5' })).toBeUndefined()
     // A remembered account is checked on that account alone.
-    expect(offersChoice([{ ...openai, instanceId: 'pi:other' }], { instanceId: 'pi:openai', model: 'gpt-5.5' })).toBe(false)
+    expect(listedChoice([{ ...openai, instanceId: 'pi:other' }], { instanceId: 'pi:openai', model: 'gpt-5.5' })).toBeUndefined()
   })
 
   it('offers the user’s computers in its computer menu', async () => {

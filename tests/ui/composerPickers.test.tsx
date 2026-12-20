@@ -89,6 +89,9 @@ describe('reasoningLevel', () => {
     ] }]
     expect(describeChoice(providers, { instanceId: 'pi:openai', model: 'gpt-5.5' })).toMatchObject({ levels: ['off', 'low', 'high'], level: 'low' })
     expect(describeChoice(providers, { instanceId: 'pi:openai', model: 'o9', effort: 'high' })).toMatchObject({ levels: ['low', 'high'], level: 'high' })
+    // A stored level the model no longer takes reads as its default.
+    expect(describeChoice(providers, { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'max' })).toMatchObject({ level: 'low' })
+    expect(describeChoice(providers, { instanceId: 'pi:openai', model: 'o9', effort: 'off' }).level).toBeUndefined()
   })
 
   it('switches speed between listed variants and keeps the level', () => {

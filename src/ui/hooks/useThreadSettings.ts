@@ -14,15 +14,21 @@ export function accessChoicesOf(permission: ComposerOptions['permission']): Perm
   return ACCESS_ORDER.slice(0, permission.limit ? ACCESS_ORDER.indexOf(permission.limit) + 1 : ACCESS_ORDER.length)
 }
 
-/** The catalog is per computer: threads of one session share one read. */
-const catalogs = new WeakMap<ComputerSession, Promise<ComposerOptions>>()
+/**
+ * The catalog in each thread's scope (the computer checks a pick in the thread's project), kept per session so a thread
+ * opened again shows its models at once.
+ */
+const catalogs = new WeakMap<ComputerSession, Map<string, Promise<ComposerOptions>>>()
 
 function catalogOf(session: ComputerSession, threadId: string, fresh: boolean): Promise<ComposerOptions> {
-  let pending = fresh ? undefined : catalogs.get(session)
+  let byThread = catalogs.get(session)
+  if (!byThread) catalogs.set(session, (byThread = new Map()))
+  const threads = byThread
+  let pending = fresh ? undefined : threads.get(threadId)
   if (!pending) {
-    pending = session.composerOptions(threadId)
-    catalogs.set(session, pending)
-    pending.catch(() => { if (catalogs.get(session) === pending) catalogs.delete(session) })
+    pending = session.composerOptions({ threadId })
+    threads.set(threadId, pending)
+    pending.catch(() => { if (threads.get(threadId) === pending) threads.delete(threadId) })
   }
   return pending
 }

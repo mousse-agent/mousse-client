@@ -3,7 +3,7 @@ import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelChoi
 import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
 import { accessChoicesOf } from '../hooks/useThreadSettings'
-import { describeChoice, offersChoice } from '../lib/modelChoice'
+import { describeChoice, listedChoice } from '../lib/modelChoice'
 import { useRouter } from '../state/router'
 import { Composer, type ComposerControls, type SendExtras } from '../components/Composer'
 import { ModelSheet, PERMISSION_META, SelectionMark, SheetOption, shownPermission, type PermissionView } from '../components/ComposerSheets'
@@ -255,7 +255,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const chosen = lists ? defaultProject(projects, askedProject ?? byName, loadLastProject(computer.nodeId)) : askedProject ?? ''
   // What this project's last new thread started with. Picking another project drops the picks made for this one.
   const remembered = useMemo(() => loadProjectChoice(computer.nodeId, chosen), [computer.nodeId, chosen])
-  const settings = useNewThreadSettings(session, computer.name, remembered.model)
+  const settings = useNewThreadSettings(session, computer.name, chosen, remembered.model)
   const [open, setOpen] = useState<'model' | 'access' | 'worktree'>()
   // A new project choice drops the worktree and model picked for the last one.
   const firstPick = useRef(pick)
@@ -509,7 +509,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
  * while the computer still offers it, else the computer's default. A pick or remembered model, and a picked access
  * mode, are set on the thread when it is created (the desktop keeps a new chat's pick the same way).
  */
-function useNewThreadSettings(session: ComputerSession | undefined, computerName: string, remembered: ModelChoice | undefined): {
+function useNewThreadSettings(session: ComputerSession | undefined, computerName: string, projectId: string, remembered: ModelChoice | undefined): {
   options?: ComposerOptions
   /** The choice shown: the pick, else the computer's default. */
   choice?: ModelChoice
@@ -533,7 +533,7 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
   const [options, setOptions] = useState<ComposerOptions>()
   const [userPick, setPicked] = useState<ModelChoice>()
   const [accessPick, setAccessPick] = useState<PermissionMode>()
-  const rememberedOffered = remembered && options && offersChoice(options.providers, remembered) ? remembered : undefined
+  const rememberedOffered = useMemo(() => remembered && options ? listedChoice(options.providers, remembered) : undefined, [remembered, options])
   const picked = userPick ?? rememberedOffered
   const [favorites, setFavorites] = useState(() => (session ? loadFavorites(session.nodeId) : new Set<string>()))
 
@@ -541,9 +541,10 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
     if (!session) return undefined
     let cancelled = false
     setFavorites(loadFavorites(session.nodeId))
-    session.composerOptions().then((value) => { if (!cancelled) setOptions(value) }, () => undefined)
+    // The models the project offers: the computer checks the pick in the new thread's project.
+    session.composerOptions(projectId ? { projectId } : {}).then((value) => { if (!cancelled) setOptions(value) }, () => undefined)
     return () => { cancelled = true }
-  }, [session])
+  }, [session, projectId])
 
   const choice = picked ?? options?.defaultModel
   const controls: ComposerControls | undefined = session && options ? {

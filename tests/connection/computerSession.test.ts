@@ -793,7 +793,7 @@ describe('computer session', () => {
 describe('composer controls', () => {
   it('reads the computer options and the thread model, and stores a new model on the thread', async () => {
     const { session, remote } = await setup()
-    const options = session.composerOptions('t1')
+    const options = session.composerOptions({ threadId: 't1' })
     const optionsCall = await remote.answer('composer.options', {
       providers: [
         {
@@ -831,6 +831,11 @@ describe('composer controls', () => {
       skills: [{ id: 's1', name: 'Review', description: 'Look' }],
       commands: [{ name: 'new', description: 'New', aliases: ['reset'], argsHint: '[title]' }],
     })
+
+    // A new thread's catalog is read in its project's scope.
+    const forProject = session.composerOptions({ projectId: 'p2' })
+    expect((await remote.answer('composer.options', { providers: [] })).params).toEqual({ projectId: 'p2' })
+    await forProject
 
     // The thread's choice comes as the computer stores it: the level apart from the model.
     const details = session.getThread('t1')

@@ -563,7 +563,7 @@ export class FakeSession implements ComputerSession {
     return this.isActive(threadId)
   }
 
-  async composerOptions(): Promise<ComposerOptions> {
+  async composerOptions(_scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions> {
     await sleep(this.opts.latencyMs)
     return structuredClone(FAKE_COMPOSER_OPTIONS)
   }
