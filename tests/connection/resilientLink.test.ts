@@ -3,6 +3,8 @@
 // reconnect, including a return from the background.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ComputerStore, memoryListsCache, QUIET_RECONNECT_MS, RECONNECTING_HINT_MS } from '../../src/connection/computerStore'
+import { publishPeerStates } from '../../src/net/engine/peerState'
+import type { PeerConnectionState } from '../../src/net/engine/contract'
 import { NOT_CONNECTED } from '../../src/connection/liveApi'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
@@ -86,6 +88,44 @@ function setup(reachable: () => boolean = () => true, opened: (session: Session)
 
 beforeEach(() => { vi.useFakeTimers() })
 afterEach(() => { vi.useRealTimers() })
+
+describe('native session recovery', () => {
+  const peer: PeerConnectionState = {
+    identity: 'node', name: 'Computer', generation: 'g1', state: 'connected', path: 'relay',
+    reason: null, routes: [], appReady: true, deadline: null, candidate: null, companion: null,
+  }
+
+  it.each(['lost', 'unreachable', 'refused'])('handles %s across same-route updates', async (failure) => {
+    const session = new Session()
+    const open = vi.fn(async () => new Session() as unknown as ComputerSession)
+    if (failure === 'lost') open.mockResolvedValueOnce(session as unknown as ComputerSession)
+    else open.mockRejectedValueOnce(failure === 'unreachable' ? offline() : new Error('Refused'))
+    const publish = (state: PeerConnectionState) =>
+      publishPeerStates(new Map([['node', state]]), { open, retry: vi.fn() })
+    publish(peer)
+    const { store, links } = setup()
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      if (failure === 'lost') session.close('lost')
+      await vi.advanceTimersByTimeAsync(500)
+      publish({ ...peer, candidate: 'g2' })
+      await vi.advanceTimersByTimeAsync(500)
+      if (failure === 'refused') {
+        expect(store.view()).toMatchObject({ link: 'closed', error: 'Refused' })
+        expect(open).toHaveBeenCalledTimes(1)
+        publish({ ...peer, generation: 'g2' })
+        await vi.advanceTimersByTimeAsync(0)
+      } else {
+        expect(links).not.toContain('closed')
+      }
+      expect(store.view().link).toBe('open')
+      expect(open).toHaveBeenCalledTimes(2)
+    } finally {
+      store.dispose()
+      publishPeerStates(undefined)
+    }
+  })
+})
 
 describe('quiet reconnect', () => {
   it('keeps a short blip off the screen: no hint, no error', async () => {

@@ -386,6 +386,9 @@ export class ComputerStore {
     if (!supervised && !this.supervised) return
     this.supervised = supervised
     this.peer = peer
+    // Route metadata can change while the same session is opening, backing off or refused.
+    // Preserve its timer and failure state until the supervisor actually changes the connection.
+    if (peer?.state === 'connected' && before?.state === 'connected' && before.generation === peer.generation) return
     clearTimeout(this.retryTimer)
     this.retryTimer = undefined
     if (before?.generation !== peer?.generation || peer?.state !== 'connected') {
@@ -469,7 +472,6 @@ export class ComputerStore {
     if (this.supervised) {
       const generation = this.peer?.generation
       if (this.peer?.state !== 'connected' || !generation || generation === this.triedGeneration) return
-      this.triedGeneration = generation
     }
     // The relay refused a connection for the account's budget: no automatic attempt starts before the
     // wait is over, also when the refusal came while no screen showed the computer.
@@ -485,6 +487,7 @@ export class ComputerStore {
     }
     clearTimeout(this.retryTimer)
     this.retryTimer = undefined
+    if (this.supervised) this.triedGeneration = this.peer?.generation ?? undefined
     const attempt = ++this.opening
     this.inFlight = true
     this.set({ link: 'connecting', error: undefined })
@@ -500,10 +503,11 @@ export class ComputerStore {
         if (this.disposed || attempt !== this.opening) return
         this.inFlight = false
         if (isComputerAccessLoss((error as { code?: unknown } | null)?.code)) return this.endAccess()
-        if (this.supervised) {
-          this.set({ link: 'closed', unreachable: isUnreachable(error) ? true : undefined, error: error instanceof Error ? error.message : undefined })
+        if (this.supervised && !isUnreachable(error)) {
+          this.set({ link: 'closed', unreachable: undefined, error: error instanceof Error ? error.message : undefined })
           return
         }
+        this.triedGeneration = undefined
         // A computer out of reach is tried again quietly first, also on the first attempt (a return from the
         // background often finds the path still waking up). The window starts once, and is not renewed here.
         if (isUnreachable(error)) {
@@ -860,7 +864,7 @@ export class ComputerStore {
     this.lastSession = session
     // The waits and the quiet window start over only once the link has proven it stays up: one that
     // drops right after opening (a relay or computer closing it again) would otherwise loop every second.
-    if (!this.supervised) this.stableTimer = setTimeout(() => {
+    this.stableTimer = setTimeout(() => {
       this.stableTimer = undefined
       this.attempts = 0
       this.quietUntil = undefined
@@ -884,10 +888,11 @@ export class ComputerStore {
     this.detach()
     if (reason === 'removed' || isComputerAccessLoss(code)) return this.endAccess()
     const listsState = this.current.lists ? 'saved' : 'none'
-    if (this.supervised) {
-      this.set({ link: 'closed', session: undefined, error: message, listsState, unreachable: reason === 'lost' ? true : undefined })
+    if (this.supervised && reason !== 'lost') {
+      this.set({ link: 'closed', session: undefined, error: message, listsState, unreachable: undefined })
       return
     }
+    this.triedGeneration = undefined
     // A link that was up and only lost its path reconnects without a banner: the lists stay on
     // screen and the computer reads "Connectingâ€¦" until it is back.
     // A link that keeps dropping right after it opens stays inside the window its first drop started,
