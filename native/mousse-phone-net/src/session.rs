@@ -1,8 +1,5 @@
 use crate::{
-    direct::{
-        self, LanFinder, LocalNetworkBrowser, LocalNetworkOutcome, MobileDirectKind,
-        MobileDirectProblem,
-    },
+    direct::{self, LanFinder, LocalNetworkBrowser, MobileDirectKind, MobileDirectProblem},
     pairing::{hello, runtime},
     quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
     routes::{self, RelayDial},
@@ -2500,9 +2497,9 @@ async fn punch_once(
     let Some(_turn) = peer.caller.try_path_turn(&pin) else {
         return Err(PunchMiss::Later("path turn taken".into()));
     };
-    // LAN candidates only while the phone is on a local network.
-    peer.quic
-        .set_on_lan(peer.finder.last_outcome() != Some(LocalNetworkOutcome::NoLocalNetwork));
+    // LAN candidates unless a fresh browse found the phone off a local network.
+    // Mobile data interfaces are never offered (`quic.rs` `view`).
+    peer.quic.set_on_lan(!peer.finder.off_local_network());
     let (connection, _addr) =
         time::timeout(PUNCH_WITHIN, peer.quic.punch(&peer.caller, relayed, pin))
             .await
