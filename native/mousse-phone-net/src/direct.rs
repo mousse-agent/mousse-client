@@ -183,6 +183,16 @@ impl LanFinder {
             .map(|kept| kept.found.outcome)
     }
 
+    /// Whether a fresh answer on this network (at most [`BROWSE_KEEP`] old) says
+    /// the phone is off a local network. No answer yet, or only an older one,
+    /// does not: one answer from a moment the app could not see its network
+    /// (just back from the background) must not keep LAN paths off until the
+    /// network changes.
+    pub fn off_local_network(&self) -> bool {
+        self.cached()
+            .is_some_and(|found| found.outcome == LocalNetworkOutcome::NoLocalNetwork)
+    }
+
     /// The fresh answer, or a browse now (sharing one already running). `None` when
     /// the app has no browser.
     pub async fn find(self: &Arc<Self>) -> Option<Found> {
@@ -297,8 +307,10 @@ impl Seen {
 }
 
 /// The search for a computer's direct paths: its saved candidates, the last
-/// browse's LAN addresses, and a browse's as they arrive. Off Wi-Fi, LAN candidates
-/// are left out; nothing is browsed then either.
+/// browse's LAN addresses, and a browse's as they arrive. While a fresh browse
+/// says the phone is off Wi-Fi, saved LAN candidates are left out. When only an
+/// older browse said so, they wait for the new browse and are dialled if it finds
+/// the phone on a local network.
 pub(crate) fn direct_search(
     saved: Vec<LocalRoute>,
     policy: &AddrPolicy,
@@ -306,17 +318,32 @@ pub(crate) fn direct_search(
     blocked: Arc<BTreeSet<String>>,
 ) -> (Search, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
-    let off_lan = finder.last_outcome() == Some(LocalNetworkOutcome::NoLocalNetwork);
-    let mut candidates: Vec<LocalRoute> = saved
-        .into_iter()
-        .filter(|route| !(off_lan && mousse_net_io::is_lan_route(policy, route)))
-        .collect();
+    let fresh = finder.cached();
+    let off_lan = fresh
+        .as_ref()
+        .is_some_and(|found| found.outcome == LocalNetworkOutcome::NoLocalNetwork);
+    let held_back =
+        fresh.is_none() && finder.last_outcome() == Some(LocalNetworkOutcome::NoLocalNetwork);
+    let mut candidates = Vec::new();
+    let mut held = Vec::new();
+    for route in saved {
+        if mousse_net_io::is_lan_route(policy, &route) {
+            if off_lan {
+                continue;
+            }
+            if held_back {
+                held.push(route);
+                continue;
+            }
+        }
+        candidates.push(route);
+    }
     let discovered = move |policy: &AddrPolicy, found: &Found| {
         let mut routes = lan_routes(policy, &found.addresses);
         routes.retain(|route| !crate::session_routes::blocked(&route.uri(), &blocked));
         routes
     };
-    if let Some(found) = finder.cached() {
+    if let Some(found) = fresh {
         let routes = discovered(policy, &found);
         seen.note(&found, !routes.is_empty());
         for route in routes {
@@ -332,9 +359,22 @@ pub(crate) fn direct_search(
             Some(found) => {
                 let routes = discovered(&policy, &found);
                 noted.note(&found, !routes.is_empty());
-                routes
+                // Saved LAN addresses held back by an older "off Wi-Fi" answer,
+                // now that this browse says where the phone is.
+                let mut later = if found.outcome == LocalNetworkOutcome::NoLocalNetwork {
+                    Vec::new()
+                } else {
+                    held
+                };
+                for route in routes {
+                    if !later.contains(&route) {
+                        later.push(route);
+                    }
+                }
+                later
             }
-            None => Vec::new(),
+            // No browser: nothing says the phone is off Wi-Fi now.
+            None => held,
         }
     });
     let search = Search {
@@ -530,5 +570,75 @@ mod tests {
         let (search, _) =
             direct_search(vec![lan, tailnet.clone()], &policy, &finder, Arc::default());
         assert_eq!(search.candidates, vec![tailnet]);
+    }
+
+    /// Answers each browse with the outcome set now.
+    struct Switching(Mutex<LocalNetworkOutcome>);
+
+    impl LocalNetworkBrowser for Switching {
+        fn browse(&self, _wait_ms: u32, results: Arc<LocalNetworkBrowse>) {
+            results.finish(*self.0.lock().unwrap());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_answer_yet_keeps_lan_on() {
+        let finder = Arc::new(LanFinder::default());
+        assert!(!finder.off_local_network(), "no browser");
+        finder.set_browser(Some(Arc::new(Switching(Mutex::new(
+            LocalNetworkOutcome::NoLocalNetwork,
+        )))));
+        assert!(!finder.off_local_network(), "not browsed yet");
+        finder.find().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(finder.off_local_network());
+        finder.forget();
+        assert!(!finder.off_local_network(), "the network changed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_off_wifi_answer_no_longer_keeps_lan_off() {
+        let finder = Arc::new(LanFinder::default());
+        let browser = Arc::new(Switching(Mutex::new(LocalNetworkOutcome::NoLocalNetwork)));
+        finder.set_browser(Some(browser.clone()));
+        let policy = AddrPolicy::release();
+        let lan = LocalRoute::tcp("192.168.1.20:47100".parse().unwrap());
+        let tailnet = LocalRoute::tcp("100.101.102.103:47100".parse().unwrap());
+        let saved = vec![lan.clone(), tailnet.clone()];
+
+        // A browse just after the app came back could not see the Wi-Fi.
+        finder.find().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(finder.off_local_network());
+
+        // A minute later that answer no longer counts: LAN candidates go into
+        // the QUIC offer again.
+        tokio::time::sleep(BROWSE_KEEP).await;
+        assert!(!finder.off_local_network());
+        assert_eq!(
+            finder.last_outcome(),
+            Some(LocalNetworkOutcome::NoLocalNetwork),
+            "still the reason shown"
+        );
+
+        // Saved LAN addresses wait for the new browse; it finds the phone on
+        // Wi-Fi, so they are dialled.
+        *browser.0.lock().unwrap() = LocalNetworkOutcome::Done;
+        let (search, _) = direct_search(saved.clone(), &policy, &finder, Arc::default());
+        assert_eq!(search.candidates, std::slice::from_ref(&tailnet));
+        assert_eq!(search.later.unwrap().await, std::slice::from_ref(&lan));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(!finder.off_local_network());
+        let (search, _) = direct_search(saved.clone(), &policy, &finder, Arc::default());
+        assert_eq!(search.candidates, [lan.clone(), tailnet.clone()]);
+
+        // Really off Wi-Fi: once that answer is old, the new browse keeps them out.
+        *browser.0.lock().unwrap() = LocalNetworkOutcome::NoLocalNetwork;
+        finder.forget();
+        finder.find().await.unwrap();
+        tokio::time::sleep(BROWSE_KEEP + Duration::from_millis(1)).await;
+        let (search, _) = direct_search(saved, &policy, &finder, Arc::default());
+        assert_eq!(search.candidates, [tailnet]);
+        assert!(search.later.unwrap().await.is_empty());
     }
 }
