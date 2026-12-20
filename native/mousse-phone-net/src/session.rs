@@ -1767,6 +1767,14 @@ fn route_failures(selector: &Selector) -> BTreeSet<Way> {
         .collect()
 }
 
+// A dial cancelled on the old network says nothing about the preferred relay on the new one.
+// Reset once per notification, so later failures on the same network still rotate routes.
+fn network_changed(selector: &mut Selector, attempts: &mut usize) -> MobilePathChange {
+    selector.network_changed();
+    *attempts = 0;
+    MobilePathChange::NetworkChanged
+}
+
 /// Back off `ways` after a try on them failed and publish their status.
 fn failed(peer: &Peer, selector: &mut Selector, ways: &[Way]) {
     let now = now_ms();
@@ -1810,9 +1818,6 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             return;
         }
         signal.borrow_and_update();
-        if why == MobilePathChange::NetworkChanged {
-            selector.network_changed();
-        }
         // Nothing dials in the background; on return, a fresh attempt.
         if !peer.foreground() {
             match until_foreground(|| peer.foreground(), &mut kick, &mut signal).await {
@@ -1821,8 +1826,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     retry = Duration::from_secs(1);
                     trying_since = time::Instant::now();
                     if network_changed {
-                        why = MobilePathChange::NetworkChanged;
-                        selector.network_changed();
+                        why = network_changed(&mut selector, &mut attempts);
                     } else {
                         selector.retry_now();
                     }
@@ -1851,7 +1855,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 if wake.is_err() { return; }
                 retry = Duration::from_secs(1);
                 trying_since = time::Instant::now();
-                why = MobilePathChange::NetworkChanged;
+                why = network_changed(&mut selector, &mut attempts);
                 continue;
             }
             result = async {
@@ -1974,7 +1978,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         if stopped {
                             return;
                         }
-                        why = MobilePathChange::NetworkChanged;
+                        why = network_changed(&mut selector, &mut attempts);
                         continue;
                     }
                     Ended::Closed(reason) => {
@@ -2052,7 +2056,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 if wake.is_err() { return; }
                 retry = Duration::from_secs(1);
                 trying_since = time::Instant::now();
-                why = MobilePathChange::NetworkChanged;
+                why = network_changed(&mut selector, &mut attempts);
             }
             changed = kick.changed() => {
                 if changed.is_err() { return; }
@@ -2995,6 +2999,16 @@ mod route_select_tests {
             ways(false, &[route_select::QUIC_ROUTE]),
             [Way::Lan, Way::Quic]
         );
+    }
+
+    #[test]
+    fn handoff_clears_both_route_backoff_and_cancelled_relay_turn() {
+        let mut selector = Selector::new(ways(true, &[]), Backoff::DEFAULT);
+        selector.failed(Way::Lan, 0);
+        let mut attempts = 1;
+        network_changed(&mut selector, &mut attempts);
+        assert_eq!(attempts, 0);
+        assert_eq!(selector.step(1), Step::Dial(vec![Way::Lan, Way::Relay]));
     }
 
     /// Plus relay only: the session comes up on the relay, then moves to QUIC
