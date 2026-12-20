@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PIPE_CONN_STATE, PIPE_OP, PIPE_PATH_KIND, PIPE_PRIORITY, type PeerConnectionState } from '../../../src/net/engine/contract'
 import { decodePipeFrame, encodePipeFrame, LoopbackPipeClient, type PipeFrame, type PipeSocket } from '../../../src/net/engine/pipe'
+import { EngineClient } from '../../../src/net/engine/client'
 import { encodeMessage, MessageReader } from '../../../src/net/engine/frame'
 
 class FakeSocket implements PipeSocket {
@@ -90,6 +91,33 @@ describe('engine message frames', () => {
 })
 
 describe('LoopbackPipeClient', () => {
+  it('sends HELLO again after a failed session closes without a new native snapshot', async () => {
+    const { pipe, socket } = await setup(true)
+    const peer: PeerConnectionState = {
+      identity: 'peer-a', name: 'Studio', generation: '1', state: 'connected',
+      reason: null, path: 'relay', routes: [], appReady: true, deadline: 200,
+      candidate: null, companion: null,
+    }
+    socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [peer] } })
+    for (const streamId of [1, 2]) {
+      const client = new EngineClient(pipe.connectionAt(peer.identity, '1'))
+      const hello = client.hello('Phone')
+      const failed = expect(hello).rejects.toThrow()
+      await vi.waitFor(() => expect(socket.sent).toContainEqual(expect.objectContaining({
+        op: PIPE_OP.OPEN_STREAM_AT, streamId, generation: '1', label: 'mousse.hello',
+      })))
+      socket.push({ op: PIPE_OP.STREAM_OPENED, streamId, ok: true, error: '' })
+      await vi.waitFor(() => expect(socket.sent).toContainEqual(expect.objectContaining({
+        op: PIPE_OP.STREAM_DATA, streamId,
+      })))
+      socket.push({ op: PIPE_OP.STREAM_RESET, streamId, reason: 'path_replaced' })
+      await failed
+      client.close()
+      expect(client.connection.isOpen()).toBe(false)
+    }
+    pipe.close()
+  })
+
   it('keeps the old generation when a candidate is discarded and binds opens to the committed generation', async () => {
     const { pipe, socket } = await setup(true)
     expect(socket.sent[0]).toEqual({ op: PIPE_OP.WATCH_PEERS })
