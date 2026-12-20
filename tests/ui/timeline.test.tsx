@@ -415,6 +415,73 @@ describe('timeline', () => {
     expect(within(row).getAllByTestId('tool-bash')).toHaveLength(2)
   })
 
+  it('keeps the live thought headline mounted when a new empty or markdown-only thought arrives', () => {
+    const firstThought: ChatItem = { id: 't1', role: 'assistant', kind: 'thinking', text: 'Checking the store', createdAt: at + 1000, status: 'done' }
+    const { rerender } = render(<Timeline items={[items[0], firstThought]} display={{ questions: [], phase: 'streaming' }} active />)
+    const live = screen.getByTestId('turn-live')
+    const line = live.querySelector('.m-tl-live__thought')!
+    expect(line).toHaveTextContent('Checking the store')
+
+    // A second thought starts empty: the line stays mounted with the previous headline.
+    rerender(
+      <Timeline
+        items={[items[0], firstThought, { id: 't2', role: 'assistant', kind: 'thinking', text: '', createdAt: at + 1100, status: 'streaming' }]}
+        display={{ questions: [], phase: 'streaming' }}
+        active
+      />,
+    )
+    expect(live.querySelector('.m-tl-live__thought')).toBe(line)
+    expect(line).toHaveTextContent('Checking the store')
+
+    // Transient markdown-only stub on the new thought keeps the previous headline too.
+    rerender(
+      <Timeline
+        items={[items[0], firstThought, { id: 't2', role: 'assistant', kind: 'thinking', text: '** **', createdAt: at + 1100, status: 'streaming' }]}
+        display={{ questions: [], phase: 'streaming' }}
+        active
+      />,
+    )
+    expect(live.querySelector('.m-tl-live__thought')).toBe(line)
+    expect(line).toHaveTextContent('Checking the store')
+
+    // Once real text lands, the same mounted element swaps to the new headline.
+    rerender(
+      <Timeline
+        items={[items[0], firstThought, { id: 't2', role: 'assistant', kind: 'thinking', text: 'Reading the tests', createdAt: at + 1100, status: 'streaming' }]}
+        display={{ questions: [], phase: 'streaming' }}
+        active
+      />,
+    )
+    expect(live.querySelector('.m-tl-live__thought')).toBe(line)
+    expect(line).toHaveTextContent('Reading the tests')
+
+    // Even if that single active thought transiently becomes empty, the ref keeps the line mounted mid-run.
+    rerender(
+      <Timeline
+        items={[items[0], { id: 't1', role: 'assistant', kind: 'thinking', text: '** **', createdAt: at + 1000, status: 'streaming' }]}
+        display={{ questions: [], phase: 'streaming' }}
+        active
+      />,
+    )
+    expect(live.querySelector('.m-tl-live__thought')).toBe(line)
+    expect(line).toHaveTextContent('Reading the tests')
+
+    // When a new run begins with no thinking items, the remembered headline is cleared.
+    rerender(
+      <Timeline
+        items={[
+          items[0],
+          firstThought,
+          { id: 'm1', role: 'assistant', kind: 'message', text: 'Done.', createdAt: at + 1200, status: 'done' },
+          { id: 'c1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1300, status: 'streaming', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'npm test' }, output: '' } },
+        ]}
+        display={{ questions: [], phase: 'tool_running' }}
+        active
+      />,
+    )
+    expect(screen.getByTestId('turn-live').querySelector('.m-tl-live__thought')).toBeNull()
+  })
+
   it('keeps the work before an approval as a group line while the turn waits on the person', () => {
     const live: ChatItem[] = [
       items[0],
