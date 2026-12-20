@@ -20,10 +20,14 @@ export function phoneProofPort(options: {
   return {
     async prepare(peer) {
       await pins.load()
+      if (!pins.ready) throw new NetError('route_unreachable', 'This phone could not read its saved computer ids.')
       if (!plugin.proofContext) return undefined
       const context = await plugin.proofContext({ identity: peer })
       enrollments.set(peer, context.enrollment)
       const state = await identity.load()
+      if (state.state === 'missing' && state.reason === 'unreadable') {
+        throw new NetError('route_unreachable', 'This phone could not read its computer key.')
+      }
       const self = identity.self()
       if (state.state !== 'ready' || !self) {
         options.log?.(`computer key ${state.state === 'missing' ? state.reason : 'missing'}: plain hello`)

@@ -165,7 +165,9 @@ describe('hello computer proof', () => {
 
   it('fails when the computer refuses the phone’s proof instead of answering hello.ok', async () => {
     const computer = desk({ refuseProof: true })
-    await expect(new EngineClient(new FakeConnection(computer.handler)).hello('Phone', undefined, undefined, phone().port)).rejects.toMatchObject({ code: 'peer_key_mismatch' })
+    const candidate = Object.assign(new FakeConnection(computer.handler), { markAppReady: vi.fn() })
+    await expect(new EngineClient(candidate).hello('Phone', undefined, undefined, phone().port)).rejects.toMatchObject({ code: 'peer_key_mismatch' })
+    expect(candidate.markAppReady).not.toHaveBeenCalled()
   })
 
   it('says a plain hello when it has nothing to prove with', async () => {
@@ -173,9 +175,22 @@ describe('hello computer proof', () => {
     const port: HelloProofPort = { prepare: async () => undefined, requiresProof: () => false, proven: vi.fn() }
     await expect(new EngineClient(connection).hello('Phone', undefined, undefined, port)).resolves.toEqual({ name: 'Desk', features: ['one-way'] })
     expect(connection.opened[0]!.server.received[0]!.header.computer).toBeUndefined()
-    // A port that fails to prepare (an engine without enrollments) also says a plain hello.
-    const failing: HelloProofPort = { prepare: async () => { throw new Error('not implemented') }, requiresProof: () => false, proven: vi.fn() }
-    await expect(new EngineClient(new FakeConnection(desk().handler)).hello('Phone', undefined, undefined, failing)).resolves.toMatchObject({ name: 'Desk' })
+  })
+
+  it('sends no plain hello on local preparation failure and proves on retry', async () => {
+    const computer = desk()
+    const me = phone()
+    const prepare = vi.fn(me.port.prepare).mockRejectedValueOnce(new Error('bridge unavailable'))
+    const port = { ...me.port, prepare }
+    const failed = Object.assign(new FakeConnection(computer.handler), { markAppReady: vi.fn() })
+    await expect(new EngineClient(failed).hello('Phone', undefined, undefined, port)).rejects.toMatchObject({ code: 'route_unreachable' })
+    expect(failed.opened).toHaveLength(0)
+    expect(failed.markAppReady).not.toHaveBeenCalled()
+    expect(me.port.refusals).toEqual([])
+
+    const retry = Object.assign(new FakeConnection(computer.handler), { markAppReady: vi.fn() })
+    await expect(new EngineClient(retry).hello('Phone', undefined, undefined, port)).resolves.toMatchObject({ computer: computer.key.computer })
+    expect(retry.markAppReady).toHaveBeenCalledTimes(1)
   })
 })
 

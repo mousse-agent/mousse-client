@@ -106,6 +106,12 @@ describe('LoopbackPipeClient', () => {
     const candidate = pipe.candidate(peer.identity, '2')
     candidate.open('mousse.hello')
     expect(socket.sent.at(-1)).toMatchObject({ op: PIPE_OP.OPEN_STREAM_AT, generation: '2', label: 'mousse.hello' })
+    candidate.markAppReady?.()
+    const ready = socket.sent.at(-1)
+    expect(ready?.op).toBe(PIPE_OP.CONTROL)
+    if (ready?.op === PIPE_OP.CONTROL) {
+      expect(JSON.parse(ready.command)).toEqual({ op: 'ready', identity: peer.identity, generation: '2' })
+    }
     snapshot(3, peer)
     expect(old.isOpen()).toBe(true)
     expect(pipe.connectionAt(peer.identity, '1')).toBe(old)
