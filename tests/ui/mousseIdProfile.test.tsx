@@ -207,6 +207,42 @@ describe('the profile screen on its own', () => {
     expect(checked()).toEqual(['Picture lilac'])
   })
 
+  it('shows the picture busy and holds Save while a picked photo is made small', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    const setProfile = vi.fn(plus.setProfile!)
+    let finish!: (small: Blob) => void
+    avatarImage.prepare.mockImplementationOnce(() => new Promise<Blob>((resolve) => { finish = resolve }))
+    render(<MousseIdProfileScreen api={{ ...plus, setProfile }} profile={{ username: 'alex', avatarUrl: null, revision: 1 }} mode="edit" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
+    fireEvent.change(field(), { target: { value: 'alexandra' } })
+    await screen.findByText('Available')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [new File(['x'], 'me.jpg', { type: 'image/jpeg' })] } })
+    expect(await screen.findByRole('status', { name: 'Preparing the photo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    // Save now would send the name alone and lose the photo.
+    fireEvent.submit(screen.getByRole('button', { name: 'Save' }).closest('form')!)
+    expect(setProfile).not.toHaveBeenCalled()
+    await act(async () => finish(new Blob([new Uint8Array(3)], { type: 'image/webp' })))
+    expect(screen.queryByRole('status', { name: 'Preparing the photo' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Choose another photo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+  })
+
+  it('lets Continue go again once a photo the phone can’t open is refused', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5, username: null })
+    let refuse!: (cause: Error) => void
+    avatarImage.prepare.mockImplementationOnce(() => new Promise<Blob>((_resolve, reject) => { refuse = reject }))
+    render(<MousseIdProfileScreen api={plus} profile={{ username: null, avatarUrl: null, revision: 1 }} mode="choose" suggestion="ada" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
+    await screen.findByText('Available')
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [new File(['x'], 'me.jpg', { type: 'image/jpeg' })] } })
+    await screen.findByRole('status', { name: 'Preparing the photo' })
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    await act(async () => refuse(Object.assign(new Error('undecodable'), { code: 'avatar_decode' })))
+    expect(screen.getByRole('alert')).toHaveTextContent('That picture couldn’t be opened.')
+    expect(screen.queryByRole('status', { name: 'Preparing the photo' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled()
+  })
+
   it('un-marks the current default once a photo is picked', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
     render(<MousseIdProfileScreen api={plus} profile={await plus.profile!()} mode="edit" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
@@ -595,6 +631,26 @@ describe('the account outside Settings', () => {
     expect(within(badge).getByRole('presentation', { hidden: true })).toHaveAttribute('src', expect.stringMatching(/^https:\/\/api\.mousse\.work\//))
     expect(screen.queryByText('alex.morgan@example.com')).not.toBeInTheDocument()
     expect(screen.queryByTestId('account-email')).not.toBeInTheDocument()
+  })
+
+  it('shows neither the email nor the Mousse ID over Your computers until the profile is read', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    renderApp({ plus: { ...plus, profile: async (url) => { await held; return plus.profile!(url) } }, accounts: createFakeAccounts() })
+    await screen.findByText('Your computers')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByTestId('account-email')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('account-badge')).not.toBeInTheDocument()
+    await act(async () => release())
+    expect(await screen.findByTestId('account-badge')).toHaveTextContent('alex')
+    expect(screen.queryByTestId('account-email')).not.toBeInTheDocument()
+  })
+
+  it('shows the hidden email over Your computers once a profile read fails', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    renderApp({ plus: { ...plus, profile: async () => { throw Object.assign(new Error('offline'), { code: 'unreachable' }) } }, accounts: createFakeAccounts() })
+    expect(await screen.findByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
   })
 
   it('shows the hidden email over Your computers when Plus has no profiles yet', async () => {

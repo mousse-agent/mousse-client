@@ -123,7 +123,13 @@
 .m-account-badge { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-weight: 600; }
 .m-account-badge__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-profile { gap: 18px; }
-.m-profile__preview { display: flex; justify-content: center; }
+.m-profile__preview { position: relative; display: flex; justify-content: center; }
+/* Over the 88 px picture while a picked photo is made small. */
+.m-profile__preparing {
+  position: absolute; top: 0; left: 50%; width: 88px; height: 88px; transform: translateX(-50%);
+  display: flex; align-items: center; justify-content: center; border-radius: 50%;
+  background: color-mix(in srgb, var(--app-window-bg, #000) 60%, transparent); color: var(--text-primary, #fff);
+}
 .m-profile__name { font-size: 17px; }
 .m-profile__check { display: inline-flex; align-items: center; gap: 6px; min-height: 20px; font-size: 13px; color: var(--text-secondary); }
 .m-profile__check--good { color: var(--success, var(--accent)); }

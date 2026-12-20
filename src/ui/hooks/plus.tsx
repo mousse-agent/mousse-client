@@ -42,6 +42,11 @@ export interface PlusState {
    */
   refreshProfile(): Promise<PlusProfile | null | undefined>
   /**
+   * Whether the first profile read for the current link has ended, read or failed: until then `profile` is undefined
+   * because it is still on its way, so the account shows neither its email nor its Mousse ID yet.
+   */
+  profileSettled?: boolean
+  /**
    * A profile Plus answered to a save made for `link`: shown at once, with no read needed, if that is still the link
    * held (a save that lands after a switch to another link shows nothing) and it is no older than the one shown (a
    * lower revision is dropped).
@@ -152,6 +157,8 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
     setShownProfile(safe)
   }, [])
   const profileRead = useRef(0)
+  // The link whose last profile read failed: its read has ended too, with nothing to show.
+  const [settledFor, setSettledFor] = useState<string | undefined>(undefined)
   const profileFailed = useRef(false)
   const link = linkOf(status)
   const refreshProfile = useCallback(async (): Promise<PlusProfile | null | undefined> => {
@@ -167,7 +174,10 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
       next = await profileOf(api, urlOf(reading))
     } catch {
       // Not read now: read again on the next status read.
-      if (mine === profileRead.current) profileFailed.current = true
+      if (mine === profileRead.current) {
+        profileFailed.current = true
+        setSettledFor(reading)
+      }
       return undefined
     }
     // Another link meanwhile: this answer is not the current link's.
@@ -200,9 +210,10 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
   }, [status, link, profile, refreshProfile, setProfile])
 
   const shownProfile = link && profile?.link === link ? profile.value : undefined
+  const profileSettled = !!link && (profile?.link === link || settledFor === link)
   const value = useMemo<PlusState>(
-    () => ({ ...(api ? { api } : {}), status, refresh, profile: shownProfile, refreshProfile, acceptProfile, ...(link ? { link } : {}), currentLink }),
-    [api, status, refresh, shownProfile, refreshProfile, acceptProfile, link, currentLink],
+    () => ({ ...(api ? { api } : {}), status, refresh, profile: shownProfile, refreshProfile, profileSettled, acceptProfile, ...(link ? { link } : {}), currentLink }),
+    [api, status, refresh, shownProfile, refreshProfile, profileSettled, acceptProfile, link, currentLink],
   )
   return <PlusContext.Provider value={value}>{children}</PlusContext.Provider>
 }

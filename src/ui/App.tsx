@@ -171,7 +171,7 @@ function AccountComputersRoute() {
   return (
     <AccountComputersScreen
       accounts={connection.accounts}
-      account={<AccountLine profile={plus.profile} email={plus.status?.linkedAccount} />}
+      account={<AccountLine profile={plus.profile} email={plus.status?.linkedAccount} settled={plus.profileSettled} />}
       onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
       onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
       onBack={router.pop}
