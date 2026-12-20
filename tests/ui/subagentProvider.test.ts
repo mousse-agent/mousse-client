@@ -3,7 +3,7 @@ import type { ChatItem } from '../../src/connection/types'
 import { subagentProviderId, turnProviders } from '../../src/ui/lib/subagentProvider'
 
 describe('the provider a subagent’s logo shows', () => {
-  const providers = [{ id: 'claude', instanceId: 'claude-work' }, { id: 'openai', instanceId: 'pi:openai' }, { id: 'anthropic' }]
+  const providers = [{ id: 'claude', instanceId: 'claude-work' }, { id: 'openai', instanceId: 'pi:openai' }, { id: 'anthropic', instanceId: 'pi:anthropic' }]
 
   it('is the provider it runs on: an account shows its provider’s logo, an unknown one its own id', () => {
     expect(subagentProviderId('claude-work', { inherited: 'openai', providers })).toBe('claude')

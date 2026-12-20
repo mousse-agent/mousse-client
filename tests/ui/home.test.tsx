@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { Computer, ComputerLists } from '../../src/connection/types'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
-import { defaultComputer, defaultProject, offersModel, quickChatComputer } from '../../src/ui/lib/newThread'
+import { defaultComputer, defaultProject, quickChatComputer } from '../../src/ui/lib/newThread'
+import { offersChoice } from '../../src/ui/lib/modelChoice'
 import { loadProjectChoice } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
 import { welcomeLine } from '../../src/ui/lib/composerText'
@@ -150,7 +151,7 @@ describe('new thread', () => {
     const session = (connection as FakeMousseConnection).lastSession!
     expect(session.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true }])
     const threadId = session.sent[0].threadId
-    expect(await session.getThread(threadId)).toMatchObject({ model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }, permissionMode: 'full' })
+    expect(await session.getThread(threadId)).toMatchObject({ model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }, permissionMode: 'full' })
   })
 
   it('starts a new thread on the account its model was picked under', async () => {
@@ -168,11 +169,11 @@ describe('new thread', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await shownInThread('On the work account')
     const session = (connection as FakeMousseConnection).lastSession!
-    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-sonnet-4-6:high' })
+    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'claude:work', model: 'claude-sonnet-4-6', effort: 'high' })
   })
 
   it('starts the next new thread in a project with the model and worktree last picked there', async () => {
-    localStorage.setItem('mousse.newThread.choice.node-studio.p-mousse', JSON.stringify({ model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }, worktree: true }))
+    localStorage.setItem('mousse.newThread.choice.node-studio.p-mousse', JSON.stringify({ model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }, worktree: true }))
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
     expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Worktree, main (new)' })).toBeInTheDocument()
@@ -184,7 +185,7 @@ describe('new thread', () => {
     await shownInThread('Same again')
     const session = (connection as FakeMousseConnection).lastSession!
     expect(session.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true }])
-    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
   })
 
   it('keeps the model and worktree picked for a new thread when the screen opens again before the thread is made', async () => {
@@ -210,20 +211,13 @@ describe('new thread', () => {
     fireEvent.change(field, { target: { value: 'Remember this' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await shownInThread('Remember this')
-    expect(loadProjectChoice('node-studio', 'p-mousse')).toEqual({ worktree: false, baseBranch: '', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' } })
+    expect(loadProjectChoice('node-studio', 'p-mousse')).toEqual({ worktree: false, baseBranch: '', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' } })
 
-    expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(true)
-    expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.4', label: 'GPT 5.4' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(false)
-    expect(offersModel([{ id: 'openai', instanceId: 'pi:other', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5' })).toBe(false)
-    // A remembered account is checked on that account, wherever it is listed.
-    const unnamed = { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }] }
-    const work = { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] }
-    expect(offersModel([unnamed, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:high' })).toBe(true)
-    expect(offersModel([{ ...unnamed, models: work.models }, { ...work, instanceId: 'claude:other' }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
-    // A computer that lists no accounts cannot confirm a remembered one; a repeated row of the account still counts.
-    expect(offersModel([{ ...unnamed, models: work.models }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
-    expect(offersModel([{ ...work, models: unnamed.models }, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(true)
-    expect(offersModel([unnamed, work], { llmProvider: 'claude', model: 'claude-haiku-4-5' })).toBe(true)
+    const openai = { id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5', efforts: ['high'] }] }
+    expect(offersChoice([openai], { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })).toBe(true)
+    expect(offersChoice([{ ...openai, models: [{ id: 'gpt-5.4', label: 'GPT 5.4', efforts: [] }] }], { instanceId: 'pi:openai', model: 'gpt-5.5' })).toBe(false)
+    // A remembered account is checked on that account alone.
+    expect(offersChoice([{ ...openai, instanceId: 'pi:other' }], { instanceId: 'pi:openai', model: 'gpt-5.5' })).toBe(false)
   })
 
   it('offers the user’s computers in its computer menu', async () => {
@@ -453,7 +447,7 @@ describe('New thread Quick chat', () => {
     fireEvent.change(field, { target: { value: 'Which model?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await shownInThread('Which model?')
-    expect(loadProjectChoice('node-studio', '').model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    expect(loadProjectChoice('node-studio', '').model).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
     first.unmount()
 
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })

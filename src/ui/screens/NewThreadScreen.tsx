@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelSelection, PermissionMode, ProjectBranches, ThreadSummary } from '../../connection/types'
+import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelChoice, PermissionMode, ProjectBranches, ThreadSummary } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
 import { errorMessage } from '../hooks/useAsync'
-import { ACCESS_ORDER, modelSelection } from '../hooks/useThreadSettings'
+import { accessChoicesOf } from '../hooks/useThreadSettings'
+import { describeChoice, offersChoice } from '../lib/modelChoice'
 import { useRouter } from '../state/router'
 import { Composer, type ComposerControls, type SendExtras } from '../components/Composer'
-import { ModelSheet, PERMISSION_META, SelectionMark, SheetOption, effortsOf, modelLabel, modelWithEffort, reasoningLevelLabel, shownPermission, type PermissionView } from '../components/ComposerSheets'
-import { ACCESS_DETAIL, AccessIcon, EffortIcon, SettingRow } from '../components/ThreadTitleBar'
+import { ModelSheet, PERMISSION_META, SelectionMark, SheetOption, shownPermission, type PermissionView } from '../components/ComposerSheets'
+import { ACCESS_DETAIL, AccessIcon, SettingRow, choiceName } from '../components/ThreadTitleBar'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { EmptyState } from '../components/EmptyState'
-import { Check, ChevronLeft, Folder, GitBranch, Monitor, Sparkles, Zap } from '../components/icons'
+import { Check, ChevronLeft, Folder, GitBranch, Monitor, Zap } from '../components/icons'
 import { IconButton, ListRow, Notice, StatusDot, TopBar } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { ProjectAvatar } from '../sidebar/Sidebar'
 import { mergedKey } from '../sidebar/model'
 import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, loadQuickChat, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer, saveQuickChat } from '../lib/composerPrefs'
-import { defaultComputer, defaultProject, offersModel, placeFor, projectGroupKey, projectGroups, quickChatComputer, sortedProjects, threadComputers, type ProjectGroup, type QuickChatReason } from '../lib/newThread'
+import { defaultComputer, defaultProject, placeFor, projectGroupKey, projectGroups, quickChatComputer, sortedProjects, threadComputers, type ProjectGroup, type QuickChatReason } from '../lib/newThread'
 import { pictureTiles, startFirstMessage, type StartLink } from '../lib/startThread'
 import { sendQuietly } from '../lib/sendQuietly'
 import { Outgoing } from '../timeline/OutgoingMessages'
@@ -370,11 +371,9 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     : !computer.online ? `${computer.name} is offline. Open Mousse on it to start a thread there.`
     : undefined
 
-  const { options, providerId, instanceId, modelId } = settings
+  const { options, choice } = settings
   const providers = options?.providers ?? []
-  const label = options ? modelLabel(providers, providerId, modelId, instanceId) : undefined
-  const modelName = label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Default'
-  const efforts = effortsOf(providers, providerId, modelId, instanceId)
+  const modelName = choiceName(describeChoice(providers, choice))
   const access = settings.permission?.mode
   const close = () => setOpen(undefined)
 
@@ -431,7 +430,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
             )}
             {options && (
               <>
-                <SettingRow label="Model" value={modelName} icon={providerId ? <SelectionMark providers={providers} providerId={providerId} instanceId={instanceId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
+                <SettingRow label="Model" value={modelName} icon={<SelectionMark providers={providers} instanceId={choice?.instanceId} size={24} />} onClick={() => setOpen('model')} />
                 <SettingRow label="Access" value={access ? PERMISSION_META[access].label : 'Default'} icon={<AccessIcon mode={access} />} warning={access === 'full'} onClick={() => setOpen('access')} />
               </>
             )}
@@ -475,9 +474,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
             open={open === 'model'}
             onClose={close}
             providers={providers}
-            providerId={providerId}
-            instanceId={instanceId}
-            modelId={modelId}
+            choice={choice}
             favorites={settings.favorites}
             onToggleFavorite={settings.toggleFavorite}
             onSelect={settings.selectModel}
@@ -512,19 +509,17 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
  * while the computer still offers it, else the computer's default. A pick or remembered model, and a picked access
  * mode, are set on the thread when it is created (the desktop keeps a new chat's pick the same way).
  */
-function useNewThreadSettings(session: ComputerSession | undefined, computerName: string, remembered: ModelSelection | undefined): {
+function useNewThreadSettings(session: ComputerSession | undefined, computerName: string, remembered: ModelChoice | undefined): {
   options?: ComposerOptions
-  providerId?: string
-  modelId?: string
+  /** The choice shown: the pick, else the computer's default. */
+  choice?: ModelChoice
   /** Skills and the skill picker for the composer; the model lives in the settings above it. */
   controls?: ComposerControls
-  /** The model to set on the new thread; none means the computer's default. */
-  picked?: ModelSelection
-  /** The model the user picked on this page, to remember for the project. */
-  userPick?: ModelSelection
-  /** The account the model runs on, where the selection names one. */
-  instanceId?: string
-  selectModel(providerId: string, modelId: string, instanceId?: string): void
+  /** The choice to set on the new thread; none means the computer's default. */
+  picked?: ModelChoice
+  /** The choice the person made on this page, to remember for the project. */
+  userPick?: ModelChoice
+  selectModel(choice: ModelChoice): void
   permission?: PermissionView
   accessChoices: PermissionMode[]
   /** The access mode picked on this page, set on the thread once it exists. */
@@ -536,9 +531,9 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
   clearPick(): void
 } {
   const [options, setOptions] = useState<ComposerOptions>()
-  const [userPick, setPicked] = useState<ModelSelection>()
+  const [userPick, setPicked] = useState<ModelChoice>()
   const [accessPick, setAccessPick] = useState<PermissionMode>()
-  const rememberedOffered = remembered && options && offersModel(options.providers, remembered) ? remembered : undefined
+  const rememberedOffered = remembered && options && offersChoice(options.providers, remembered) ? remembered : undefined
   const picked = userPick ?? rememberedOffered
   const [favorites, setFavorites] = useState(() => (session ? loadFavorites(session.nodeId) : new Set<string>()))
 
@@ -550,14 +545,7 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
     return () => { cancelled = true }
   }, [session])
 
-  const selection = picked ?? options?.defaultModel
-  const providerId = options && selection
-    ? options.providers.find((provider) => selection.instanceId && provider.instanceId === selection.instanceId)?.id ?? selection.llmProvider
-    : selection?.llmProvider
-  const limit = options?.permission?.limit
-  const accessChoices = session?.setThreadPermissionMode && options?.permission
-    ? ACCESS_ORDER.slice(0, limit ? ACCESS_ORDER.indexOf(limit) + 1 : ACCESS_ORDER.length)
-    : []
+  const choice = picked ?? options?.defaultModel
   const controls: ComposerControls | undefined = session && options ? {
     skills: options.skills,
     // A new thread has nothing to stop, steer or start again: only the skill picker applies.
@@ -565,15 +553,13 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
   } : undefined
   return {
     ...(options ? { options } : {}),
-    ...(providerId ? { providerId } : {}),
-    ...(selection?.model ? { modelId: selection.model } : {}),
+    ...(choice ? { choice } : {}),
     ...(controls ? { controls } : {}),
     ...(picked ? { picked } : {}),
     ...(userPick ? { userPick } : {}),
-    ...(selection?.instanceId ? { instanceId: selection.instanceId } : {}),
-    selectModel: (nextProvider, modelId, instanceId) => setPicked(modelSelection(nextProvider, modelId, instanceId)),
+    selectModel: setPicked,
     ...(options ? { permission: shownPermission(options.permission, accessPick, computerName) } : {}),
-    accessChoices,
+    accessChoices: session ? accessChoicesOf(options?.permission) : [],
     ...(accessPick ? { accessPick } : {}),
     selectAccess: setAccessPick,
     favorites,

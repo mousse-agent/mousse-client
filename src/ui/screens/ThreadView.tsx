@@ -19,6 +19,7 @@ import { planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
 import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
 import { useThreadSettings } from '../hooks/useThreadSettings'
+import { useContextUsage } from '../hooks/useContextUsage'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
 import { Outgoing, OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
@@ -140,18 +141,20 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
-  const settings = useThreadSettings(session, threadId, computerName, wide && !!header, thread.active)
+  const settings = useThreadSettings(session, threadId, computerName)
+  const shownModel = settings.choice ? `${settings.choice.instanceId}\u0000${settings.choice.model}` : undefined
+  const usage = useContextUsage(session, threadId, wide && !!header && !!settings.options, thread.active, shownModel)
   // The thread's provider, for the logo of a subagent that inherited it, the computer's providers, to name an account's,
   // and the thread's subagents, for the logo of a notice about one.
   const providers = settings.options?.providers
   const listed = background.subagents
   const subagentProviders = useMemo<SubagentProviders>(
     () => ({
-      ...(settings.providerId ? { inherited: settings.providerId } : {}),
+      ...(settings.choice ? { inherited: settings.choice.instanceId } : {}),
       ...(providers ? { providers } : {}),
       ...(listed.length ? { subagents: new Map(listed.map((subagent) => [subagent.childThreadId, subagent])) } : {}),
     }),
-    [settings.providerId, providers, listed],
+    [settings.choice?.instanceId, providers, listed],
   )
   // The title bar's state: a running reply; else a question or approval waiting (here, or in the computer's lists); else
   // a failed last turn as the lists say it.
@@ -444,7 +447,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <ShowQuotedContext.Provider value={onShowQuoted}>
     <SubagentProvidersContext.Provider value={subagentProviders}>
     <div className="m-thread m-thread--timeline">
-      {header && <ThreadTitleBar header={header} settings={settings} state={liveState} wide={wide} />}
+      {header && <ThreadTitleBar header={header} settings={settings} usage={usage} state={liveState} wide={wide} />}
       <div
         ref={scroller}
         className="m-thread__scroll"

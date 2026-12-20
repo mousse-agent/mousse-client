@@ -38,7 +38,7 @@ import type {
   ListsHandlers,
   LlmModelOption,
   LlmProviderOption,
-  ModelSelection,
+  ModelChoice,
   OpenProjectResult,
   PermissionMode,
   Project,
@@ -154,22 +154,12 @@ function threadsOf(value: unknown, method: string): ThreadSummary[] {
   return value.threads.map(threadSummary).filter((thread): thread is ThreadSummary => !!thread)
 }
 
-function selection(value: unknown): ModelSelection | undefined {
-  if (!isObject(value) || typeof value.model !== 'string' || !value.model) return undefined
-  const llmProvider = typeof value.llmProvider === 'string' ? value.llmProvider : ''
-  const instanceId = typeof value.instanceId === 'string' && value.instanceId ? value.instanceId : undefined
-  if (!llmProvider && !instanceId) return undefined
-  // The desktop keeps the level apart (`{ model, effort }`); the composer reads it as the id's `:<effort>` suffix.
-  const effort = typeof value.effort === 'string' && value.effort ? value.effort : undefined
-  const model = effort && !value.model.endsWith(`:${effort}`) ? `${value.model}:${effort}` : value.model
-  return { ...(instanceId ? { instanceId } : {}), llmProvider, model, ...(effort ? { effort } : {}) }
-}
-
-/** A level given apart goes back apart, so the desktop keeps the shape it stored. */
-function modelAndEffort(model: ModelSelection): { model: string; effort?: string } {
-  const suffix = model.effort ? `:${model.effort}` : ''
-  if (!suffix || !model.model.endsWith(suffix)) return { model: model.model }
-  return { model: model.model.slice(0, -suffix.length), effort: model.effort! }
+/** A model choice as the computer stores it (`modelOverride`, `defaultModel`): `{ instanceId, model, effort? }`. */
+function choiceOf(value: unknown): ModelChoice | undefined {
+  if (!isObject(value)) return undefined
+  const { instanceId, model, effort } = value
+  if (typeof instanceId !== 'string' || !instanceId || typeof model !== 'string' || !model) return undefined
+  return { instanceId, model, ...(typeof effort === 'string' && effort ? { effort } : {}) }
 }
 
 function chatMode(value: unknown): ChatMode | undefined {
@@ -245,28 +235,30 @@ function stringList(value: unknown): string[] | undefined {
 
 function composerOptionsOf(value: unknown): ComposerOptions {
   if (!isObject(value) || !Array.isArray(value.providers)) return badAnswer('composer.options')
+  // An account is known by its instance alone: a row that names none can't be chosen.
   const providers = value.providers.flatMap((provider): LlmProviderOption[] => {
-    if (!isObject(provider) || typeof provider.id !== 'string' || !Array.isArray(provider.models)) return []
+    if (!isObject(provider) || typeof provider.id !== 'string' || typeof provider.instanceId !== 'string' || !provider.instanceId || !Array.isArray(provider.models)) return []
     const models = provider.models.flatMap((model): LlmModelOption[] => {
       if (!isObject(model) || typeof model.id !== 'string' || !model.id) return []
-      const efforts = stringList(model.efforts)
       return [{
         id: model.id,
         label: typeof model.label === 'string' && model.label ? model.label : model.id,
-        ...(efforts ? { efforts } : {}),
+        efforts: (stringList(model.efforts) ?? []).filter((effort) => effort && effort !== 'off'),
+        ...(typeof model.defaultEffort === 'string' && model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+        ...(model.thinkingOff === false ? { thinkingOff: false as const } : {}),
         ...(model.speed === 'fast' || model.speed === 'slow' ? { speed: model.speed } : {}),
       }]
     })
     return [{
       id: provider.id,
-      ...(typeof provider.instanceId === 'string' && provider.instanceId ? { instanceId: provider.instanceId } : {}),
+      instanceId: provider.instanceId,
       label: typeof provider.label === 'string' && provider.label ? provider.label : provider.id,
       models,
     }]
   })
   const named = <T extends { name: string }>(rows: unknown, map: (row: Record<string, unknown>) => T | undefined): T[] =>
     Array.isArray(rows) ? rows.flatMap((row) => (isObject(row) && typeof row.name === 'string' ? [map(row)].filter((entry): entry is T => !!entry) : [])) : []
-  const defaultModel = selection(value.defaultModel)
+  const defaultModel = choiceOf(value.defaultModel)
   const permission = isObject(value.permission) && isPermissionMode(value.permission.defaultMode)
     ? { defaultMode: value.permission.defaultMode, ...(isPermissionMode(value.permission.limit) ? { limit: value.permission.limit } : {}) }
     : undefined
@@ -1532,7 +1524,7 @@ export class RealComputerSession implements ComputerSession {
     const value = await this.leaf.rpc('threads.get', { threadId })
     const thread = isObject(value) && isObject(value.thread) ? value.thread : undefined
     if (!thread || thread.id !== threadId) return badAnswer('threads.get')
-    const model = selection(thread.modelOverride)
+    const model = choiceOf(thread.modelOverride)
     return {
       id: threadId,
       ...(typeof thread.projectId === 'string' && thread.projectId ? { projectId: thread.projectId } : {}),
@@ -1541,12 +1533,10 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
-  async setThreadModel(threadId: string, model: ModelSelection): Promise<void> {
-    const params = {
-      threadId,
-      model: { ...(model.instanceId ? { instanceId: model.instanceId } : {}), ...(model.llmProvider ? { llmProvider: model.llmProvider } : {}), ...modelAndEffort(model) },
-    }
-    refusal(await this.leaf.rpc('threads.setModel', params, { idem: crypto.randomUUID() }))
+  /** `threads.setModel`: the choice as the computer stores it, with its level apart from the model id. */
+  async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
+    const model = { instanceId: choice.instanceId, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) }
+    refusal(await this.leaf.rpc('threads.setModel', { threadId, model }, { idem: crypto.randomUUID() }))
   }
 
   /** The thread's access, as the desktop's `threads.setPermissionMode` (its param is `mode`). */
