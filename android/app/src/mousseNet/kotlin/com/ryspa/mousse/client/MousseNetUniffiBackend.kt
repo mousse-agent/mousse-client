@@ -20,11 +20,14 @@ import uniffi.mousse_phone_net.ParsedPairingInput
 import uniffi.mousse_phone_net.ProofContext
 import uniffi.mousse_phone_net.PhoneNetEngine
 import uniffi.mousse_phone_net.PhoneNetEvents
+import uniffi.mousse_phone_net.PlusAvatarDefault
 import uniffi.mousse_phone_net.PlusEvent
 import uniffi.mousse_phone_net.PlusEvents
 import uniffi.mousse_phone_net.PlusLinkStart
 import uniffi.mousse_phone_net.PlusPendingLink
+import uniffi.mousse_phone_net.PlusProfile
 import uniffi.mousse_phone_net.PlusStatus
+import uniffi.mousse_phone_net.PlusUsernameCheck
 
 /** Loads the Rust library and hands rustls-platform-verifier the Android context it needs. */
 internal object MousseNetTls {
