@@ -31,8 +31,15 @@ function stripInlineMarkdown(line: string): string {
 /** Fewer visible characters than this, and a live thought's newest paragraph has only begun (`thoughtHeadline`). */
 const STUB_MIN = 4
 
+function paragraphBody(block: string): string {
+  const lines = block.split('\n').map((line) => line.trim()).filter(Boolean)
+  // List markers and quote marks are not words of the sentence.
+  return lines.map((line) => line.replace(/^>\s?/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '')).join(' ')
+}
+
 function isStub(paragraph: string): boolean {
-  return paragraph.replace(/\s/g, '').length < STUB_MIN
+  const visible = plainLine(paragraphBody(paragraph)).replace(/^#{1,6}(?=\s|$)/, '').replace(/\s/g, '')
+  return visible.length < STUB_MIN
 }
 
 /** Longest headline, in code points: a row cuts it at its width well before this. */
@@ -160,9 +167,7 @@ export function thoughtHeadline(content: string | undefined, options: { live?: b
   let newest = paragraphs[paragraphs.length - 1]
   if (!newest) return ''
   if (options.live && isStub(newest)) newest = [...paragraphs].reverse().find((block) => !isStub(block)) ?? newest
-  const lines = newest.split('\n').map((line) => line.trim()).filter(Boolean)
-  // List markers and quote marks are not words of the sentence.
-  const body = lines.map((line) => line.replace(/^>\s?/, '').replace(/^(?:[-*+]|\d+[.)])\s+/, '')).join(' ')
+  const body = paragraphBody(newest)
   const end = firstSentenceEnd(body)
   return cutCodePoints(plainLine(end === -1 ? body : body.slice(0, end)), HEADLINE_MAX)
 }
