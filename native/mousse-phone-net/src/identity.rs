@@ -9,7 +9,7 @@ use mousse_net_core::{
     session_cert::{self, CertError, SessionCertificate, ValidityWindow},
     time::UnixTime,
 };
-use mousse_net_io::{rng::os_rng, store::PeerStore, DirectRecordStore};
+use mousse_net_io::{pipe::AddrPolicy, rng::os_rng, store::PeerStore, DirectRecordStore};
 
 #[derive(Debug, uniffi::Error)]
 pub enum IdentityError {
@@ -136,7 +136,11 @@ impl MobileIdentity {
                 platform,
             }),
             peers: PeerStore::in_dir(dir),
-            relay: Arc::new(crate::routes::RelayState::new(dir)),
+            // Only a debug build's malformed test class map fails: then the strict policy.
+            relay: Arc::new(crate::routes::RelayState::new(
+                dir,
+                AddrPolicy::for_build().unwrap_or_else(|_| AddrPolicy::release()),
+            )),
             direct: DirectRecordStore::in_dir(dir),
             enrollments: crate::enrollments::Enrollments::in_dir(dir),
             sandbox: dir.into(),

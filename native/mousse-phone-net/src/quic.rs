@@ -208,11 +208,6 @@ mod enabled {
             self.puncher.lock().unwrap().clone()
         }
 
-        /// Whether relay dials should ask for an observe token (relay version 2).
-        pub fn observe(&self) -> bool {
-            self.on()
-        }
-
         /// The relayed connection `conn` came with `token`: the puncher observes
         /// this phone's public address through it, and forgets it when `conn`
         /// closes.
@@ -406,9 +401,6 @@ mod disabled {
 
     impl DirectQuic {
         pub fn start(&self) {}
-        pub fn observe(&self) -> bool {
-            false
-        }
         pub fn set_token(&self, _conn: &Arc<Connection>, _token: Option<ObserveToken>) {}
         pub fn network_changed(&self) {}
         pub fn set_on_lan(&self, _lan: bool) {}
@@ -670,7 +662,6 @@ mod loopback_tests {
             ),
             None,
         );
-        assert!(!quic.observe(), "relay dials would offer version 2");
         assert!(!quic.may_punch());
         let refused = quic.punch(&c.caller, &c.relayed, c.pin()).await;
         assert!(matches!(refused, Err(PunchMiss::Later(_))), "{refused:?}");
@@ -690,7 +681,7 @@ mod loopback_tests {
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(true);
         quic.start();
-        assert!(quic.observe() && quic.may_punch());
+        assert!(quic.may_punch());
         let (conn, addr) = within("punch", quic.punch(&c.caller, &c.relayed, c.pin()))
             .await
             .unwrap();

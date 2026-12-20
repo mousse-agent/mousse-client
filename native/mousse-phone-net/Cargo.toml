@@ -67,6 +67,19 @@ tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
 mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "c07db0b8ea3e1937a46f0399d89b787b93463af0", features = ["standin", "account-access"] }
 
+# The relay test stand-in: real relays for the relay dial tests.
+mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "c07db0b8ea3e1937a46f0399d89b787b93463af0" }
+
+# Local until mousse-net `feat/resilient-multi-vps` merges; then pin the merge
+# commit's rev above and drop this patch. A git source, not a path: the Spaces
+# client's own mousse-net-core is a path package of the same version, and the
+# lockfile cannot hold two path packages with one name.
+[patch."https://github.com/mousse-agent/mousse-net"]
+mousse-net-core = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "d8fede5af48deb033993adfa5dd8f59116d5ccaf" }
+mousse-net-io = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "d8fede5af48deb033993adfa5dd8f59116d5ccaf" }
+mousse-plus-client = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "d8fede5af48deb033993adfa5dd8f59116d5ccaf" }
+mousse-relay = { git = "file:///home/animatrix/projects/agents/resilient-arch/mousse-net", rev = "d8fede5af48deb033993adfa5dd8f59116d5ccaf" }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"
 

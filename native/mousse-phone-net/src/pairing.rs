@@ -546,7 +546,10 @@ impl MobilePairing {
                     None => break,
                 },
             };
-            let pipe = match candidate.open(&self.caller, &ticket).await {
+            let pipe = match candidate
+                .open(&self.caller, self.identity.relay().dialer(), &ticket)
+                .await
+            {
                 Ok(pipe) => pipe,
                 Err(error) => {
                     last_error = error.into();
@@ -561,7 +564,7 @@ impl MobilePairing {
                     },
                 );
             }
-            let redial = || candidate.open(&self.caller, &ticket);
+            let redial = || candidate.open(&self.caller, self.identity.relay().dialer(), &ticket);
             let result = self
                 .caller
                 .join_with_redial(
