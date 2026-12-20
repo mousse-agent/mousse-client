@@ -39,10 +39,13 @@ export interface PlusApi {
    * The Mousse ID profile. These reject as unimplemented where the engine has no profile calls yet; the app then shows
    * no profile (`profileOf`).
    */
-  profile?(): Promise<PlusProfile>
+  profile?(url?: string): Promise<PlusProfile>
   /** `url`: the Plus URL the write means, as on `unlink`; another one open fails with `plus_switched`. */
   setProfile?(change: { username?: string; defaultId?: string }, url?: string): Promise<PlusProfile>
-  /** Uploads a picture (PNG, JPEG or WebP, at most 5 MB) and answers its URL. */
+  /**
+   * Uploads a picture (PNG, JPEG or WebP, at most 5 MB) and answers its URL. The screen makes it small first
+   * (`prepareAvatar`): Plus keeps only a 256×256 square.
+   */
   uploadAvatar?(picture: Blob, url?: string): Promise<string>
   avatarDefaults?(): Promise<AvatarDefault[]>
   /** Whether `username` is free now (`GET /v1/account/username?check=`), with a suggestion when it isn't. */
@@ -53,6 +56,13 @@ export interface PlusApi {
 export function plusErrorCode(cause: unknown): string | undefined {
   const code = (cause as { code?: unknown } | undefined)?.code
   return typeof code === 'string' && code ? code : undefined
+}
+
+/** The seconds Plus asked to wait before trying again (`rate_limited`, `unavailable`), when it said. */
+export function plusRetryAfter(cause: unknown): number | undefined {
+  const data = (cause as { data?: { retryAfter?: unknown } } | undefined)?.data
+  const wait = data?.retryAfter
+  return typeof wait === 'number' && Number.isFinite(wait) && wait >= 0 ? wait : undefined
 }
 
 /** A Plus failure in plain words. */
@@ -107,7 +117,7 @@ export function pluginPlusApi(plugin: MousseNetPluginInterface): PlusApi {
     onChanged: (listener) => listen('plusChanged', listener),
     onReturn: (listener) => listen('plusReturn', listener),
     accountStatus: async () => (await need('accountStatus')()) as AccountStatus,
-    profile: async () => (await need('plusProfile')()) as PlusProfile,
+    profile: async (url) => (await need('plusProfile')(url ? { url } : {})) as PlusProfile,
     setProfile: async (change, url) => (await need('plusSetProfile')({ ...change, ...(url ? { url } : {}) })) as PlusProfile,
     uploadAvatar: async (picture, target) => {
       const { url } = (await need('plusUploadAvatar')({ data: await base64Of(picture), type: picture.type, ...(target ? { url: target } : {}) })) as { url: string }
@@ -130,13 +140,13 @@ async function base64Of(blob: Blob): Promise<string> {
 }
 
 /**
- * `api`'s profile, or null where this build has no profile calls, or Plus has none yet (`profile_unavailable`).
- * Other failures reject.
+ * `api`'s profile at the Plus URL `url` (another one open fails as `plus_switched`), or null where this build has no
+ * profile calls, or Plus has none yet (`profile_unavailable`). Other failures reject.
  */
-export async function profileOf(api: PlusApi): Promise<PlusProfile | null> {
+export async function profileOf(api: PlusApi, url?: string): Promise<PlusProfile | null> {
   if (!api.profile) return null
   try {
-    return await api.profile()
+    return await api.profile(url)
   } catch (cause) {
     // A Plus with no profiles yet (it answers 404) is the same as an engine without the calls.
     if (!implemented(cause) || plusErrorCode(cause) === 'profile_unavailable') return null

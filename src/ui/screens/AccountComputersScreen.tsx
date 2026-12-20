@@ -68,7 +68,7 @@ export function useAccountComputers(accounts: AccountComputersApi | undefined) {
 
 export interface AccountComputerListProps {
   accounts: AccountComputersApi
-  /** The account as it appears (its picture and Mousse ID; never the email), under the heading. */
+  /** The account as it appears under the heading: its picture and Mousse ID, or the hidden email without one. */
   account?: ReactNode
   onConnect(identity: string, name: string): void
   /** Pair with a code instead; absent where pairing isn't offered. */

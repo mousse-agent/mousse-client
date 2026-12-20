@@ -6,13 +6,14 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import type { AvatarDefault, PlusProfile, UsernameCheck } from '../../net/engine/contract'
 import type { PlusApi } from '../../plus/plusApi'
 import {
-  AVATAR_TYPES,
   availabilityText,
-  avatarProblem,
   cleanUsername,
+  pictureUrl,
   profileErrorText,
   usernameProblem,
 } from '../../plus/profile'
+import { prepareAvatar } from '../../plus/avatarImage'
+import { usePlus } from '../hooks/plus'
 import { Button, IconButton, Notice, Spinner, TopBar } from '../components/primitives'
 import { Check, ChevronLeft, Image as ImageIcon } from '../components/icons'
 import { ProfileAvatar } from '../components/ProfileAvatar'
@@ -61,6 +62,11 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
   const [picture, setPicture] = useState<Picture>({ kind: 'current' })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
+  // The Plus address whose pictures this screen may load (`pictureUrl`): the one being edited.
+  const plus = usePlus()
+  const address = url ?? plus.status?.url
+  // Only the newest photo picked counts, however long making the earlier ones small takes.
+  const picking = useRef(0)
   const fieldId = useId()
   const statusId = useId()
   const fileInput = useRef<HTMLInputElement>(null)
@@ -72,12 +78,15 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
   }, [])
   useBackLayer(true, onLeave)
 
-  // The defaults grid.
+  // The defaults grid: only pictures served from the Plus address.
   useEffect(() => {
     let live = true
-    api.avatarDefaults?.().then((list) => { if (live) setDefaults(list) }, () => { if (live) setDefaults([]) })
+    api.avatarDefaults?.().then(
+      (list) => { if (live) setDefaults(list.filter((option) => pictureUrl(option.url, address))) },
+      () => { if (live) setDefaults([]) },
+    )
     return () => { live = false }
-  }, [api])
+  }, [api, address])
 
   // The username, checked with Plus a moment after typing stops (not when it breaks the rule, or is already this one's).
   const problem = usernameProblem(name)
@@ -119,15 +128,21 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
   const changed = nameChanged || picture.kind !== 'current'
   const canSave = !saving && !problem && !refused && (mode === 'choose' ? !!name : changed)
 
-  function pick(file: File | undefined) {
+  // A photo from the picker, made small here before anything goes up (`prepareAvatar`); only one the phone can't
+  // decode is refused.
+  async function pick(file: File | undefined) {
     if (!file) return
-    const why = avatarProblem(file)
-    if (why) {
-      setError(why)
+    const mine = ++picking.current
+    setError(undefined)
+    let small: Blob
+    try {
+      small = await prepareAvatar(file)
+    } catch (cause) {
+      if (mounted.current && mine === picking.current) setError(profileErrorText(cause, 'picture'))
       return
     }
-    setError(undefined)
-    setPicture({ kind: 'upload', file, url: URL.createObjectURL(file) })
+    if (!mounted.current || mine !== picking.current) return
+    setPicture({ kind: 'upload', file: small, url: URL.createObjectURL(small) })
   }
 
   async function save(event: FormEvent) {
@@ -137,6 +152,8 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
     setError(undefined)
     let next = profile
     let nameSaved = false
+    // What the call that failed was saving, so its refusal speaks of the name or of the picture.
+    let step: 'name' | 'picture' = 'name'
     try {
       // The name (with a default picture, in the same write) first: a name Plus refuses then changes nothing.
       const change = {
@@ -144,6 +161,7 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
         ...(picture.kind === 'default' ? { defaultId: picture.id } : {}),
       }
       if (Object.keys(change).length) {
+        step = nameChanged ? 'name' : 'picture'
         next = await api.setProfile(change, url)
         nameSaved = nameChanged
         onSaved?.(next)
@@ -152,29 +170,31 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
         // Left meanwhile (Back, a sign-out): the rest of the save is dropped, so no picture lands on an account this
         // screen no longer shows.
         if (!mounted.current) return
-        const avatarUrl = await api.uploadAvatar(picture.file, url)
+        step = 'picture'
+        // A URL off the Plus address is not loaded: the stand-in shows no picture until a read brings one.
+        const avatarUrl = pictureUrl(await api.uploadAvatar(picture.file, url), address)
         const base = next ?? profile
         if (base) next = { ...base, avatarUrl }
         // The upload took: a read after it only brings the profile up to date, and its failure is not the upload's.
         if (api.profile) {
           try {
-            next = await api.profile()
+            next = await api.profile(url)
           } catch {
             /* The uploaded picture's URL stands. */
           }
         }
         if (next) onSaved?.(next)
       } else if (!Object.keys(change).length && api.profile) {
-        next = await api.profile()
+        next = await api.profile(url)
       }
     } catch (cause) {
       if (!mounted.current) return
       if (nameSaved) {
         // Plus has the new name; only the picture is left to save, which Save tries again.
         setCurrent(name)
-        setError(`Your Mousse ID is saved, but not the picture. ${profileErrorText(cause)}`)
+        setError(`Your Mousse ID is saved, but not the picture. ${profileErrorText(cause, 'picture')}`)
       } else {
-        setError(profileErrorText(cause))
+        setError(profileErrorText(cause, step))
       }
       setSaving(false)
       return
@@ -197,7 +217,9 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
       />
       <div className="m-plus__body">
         <form className="m-plus__panel m-profile" onSubmit={(event) => void save(event)} noValidate>
-          <div className="m-profile__preview"><ProfileAvatar profile={shown} size={88} /></div>
+          <div className="m-profile__preview">
+            <ProfileAvatar profile={shown} size={88} plusUrl={address} {...(picture.kind === 'upload' ? { preview: picture.url } : {})} />
+          </div>
           <div className="m-plus__text">
             <h2>{choosing ? 'Choose your Mousse ID' : 'Your Mousse ID'}</h2>
             <p>Your computers and the people you share with see this name and picture.</p>
@@ -268,11 +290,11 @@ export function MousseIdProfileScreen({ api, profile, mode, suggestion, url, onS
             <input
               ref={fileInput}
               type="file"
-              accept={AVATAR_TYPES.join(',')}
+              accept="image/*"
               hidden
               data-testid="avatar-file"
               onChange={(event) => {
-                pick(event.target.files?.[0])
+                void pick(event.target.files?.[0])
                 event.target.value = ''
               }}
             />

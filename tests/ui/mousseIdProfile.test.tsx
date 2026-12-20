@@ -10,8 +10,19 @@ import { installMatchMedia, renderApp } from './helpers'
 
 const browser = vi.hoisted(() => ({ open: vi.fn(async (_options: { url: string }) => undefined), close: vi.fn(async () => undefined) }))
 vi.mock('@capacitor/browser', () => ({ Browser: browser }))
+// jsdom can't decode or draw pictures: the downscale stands in, answering a 3-byte WebP for any photo.
+const avatarImage = vi.hoisted(() => ({ prepare: vi.fn(async (_file: Blob): Promise<Blob> => new Blob([new Uint8Array(3)], { type: 'image/webp' })) }))
+vi.mock('../../src/plus/avatarImage', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/plus/avatarImage')>()),
+  prepareAvatar: (file: Blob) => avatarImage.prepare(file),
+}))
+
+/** The fake's Plus address, where its pictures are. */
+const PLUS = 'https://api.mousse.work'
 
 beforeEach(() => {
+  avatarImage.prepare.mockReset()
+  avatarImage.prepare.mockImplementation(async () => new Blob([new Uint8Array(3)], { type: 'image/webp' }))
   installMatchMedia()
   // jsdom has no object URLs: a preview's URL stands in.
   URL.createObjectURL = vi.fn(() => 'blob:preview')
@@ -119,22 +130,44 @@ describe('Settings › Mousse ID and picture', () => {
     expect(await screen.findByRole('heading', { name: 'Your Mousse ID' })).toBeInTheDocument()
     expect(screen.getByText('This is your Mousse ID.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
-    const picture = new File([new Uint8Array([137, 80, 78, 71])], 'me.png', { type: 'image/png' })
+    // A camera photo, sent only once it is made small here.
+    const picture = new File([new Uint8Array(6 * 1024 * 1024)], 'me.jpg', { type: 'image/jpeg' })
     fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [picture] } })
-    expect(screen.getByRole('button', { name: 'Choose another photo' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByRole('button', { name: 'Choose another photo' })).toHaveAttribute('aria-pressed', 'true')
+    expect(avatarImage.prepare).toHaveBeenCalledWith(picture)
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(plus.calls).toContain('uploadAvatar image/png 4'))
+    await waitFor(() => expect(plus.calls).toContain('uploadAvatar image/webp 3'))
+    expect(plus.calls.filter((call) => call.startsWith('uploadAvatar'))).toEqual(['uploadAvatar image/webp 3'])
     expect(await screen.findByTestId('plus-account')).toBeInTheDocument()
-    expect((await plus.profile!()).avatarUrl).toMatch(/^data:image\/png/)
+    expect((await plus.profile!()).avatarUrl).toMatch(/^https:\/\/api\.mousse\.work\/v1\/avatars\//)
   })
 
-  it('refuses a picture it can’t take', async () => {
+  it('refuses only a picture the phone can’t open, and sends nothing', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
     renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
     fireEvent.click(await screen.findByTestId('plus-profile'))
-    const gif = new File(['GIF89a'], 'me.gif', { type: 'image/gif' })
-    fireEvent.change(await screen.findByTestId('avatar-file'), { target: { files: [gif] } })
-    expect(screen.getByRole('alert')).toHaveTextContent('Choose a PNG, JPEG or WebP picture.')
+    avatarImage.prepare.mockRejectedValueOnce(Object.assign(new Error('undecodable'), { code: 'avatar_decode' }))
+    const broken = new File(['not a picture'], 'me.jpg', { type: 'image/jpeg' })
+    fireEvent.change(await screen.findByTestId('avatar-file'), { target: { files: [broken] } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('That picture couldn’t be opened. Choose another one.')
+    expect(screen.getByRole('button', { name: 'Upload a photo' })).toHaveAttribute('aria-pressed', 'false')
+    expect(plus.calls.some((call) => call.startsWith('uploadAvatar'))).toBe(false)
+  })
+
+  it('says a picture Plus refuses can’t be used, and how long to wait while Plus is busy', async () => {
+    for (const [refusal, said] of [
+      ['invalid', 'That picture couldn’t be used. Choose another one.'],
+      ['unavailable', 'Mousse ID is busy with other pictures. Try again in 5 seconds.'],
+    ] as const) {
+      const plus = createFakePlus({ linked: true, profileMs: 5, uploadRefusal: refusal })
+      const view = render(<MousseIdProfileScreen api={plus} profile={{ username: 'alex', avatarUrl: null, revision: 1 }} mode="edit" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
+      fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [new File(['x'], 'me.png', { type: 'image/png' })] } })
+      await screen.findByRole('button', { name: 'Choose another photo' })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(said)
+      expect(screen.getByRole('alert')).not.toHaveTextContent(/Plus answered|3–24/)
+      view.unmount()
+    }
   })
 })
 
@@ -154,7 +187,7 @@ describe('the profile screen on its own', () => {
   it('marks the account’s current default picture when it opens, by its URL', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
     const lagoon = (await plus.avatarDefaults!()).find((option) => option.id === 'lagoon')!
-    render(<MousseIdProfileScreen api={plus} profile={{ username: 'alex', avatarUrl: lagoon.url, revision: 2 }} mode="edit" onDone={vi.fn()} onLeave={vi.fn()} />)
+    render(<MousseIdProfileScreen api={plus} profile={{ username: 'alex', avatarUrl: lagoon.url, revision: 2 }} mode="edit" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
     await screen.findByRole('radio', { name: 'Picture lagoon' })
     expect(checked()).toEqual(['Picture lagoon'])
     // Marked is not a change: nothing to save yet, and tapping it again changes nothing.
@@ -169,17 +202,37 @@ describe('the profile screen on its own', () => {
 
   it('marks lilac for an account with no picture of its own', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
-    render(<MousseIdProfileScreen api={plus} profile={await plus.profile!()} mode="edit" onDone={vi.fn()} onLeave={vi.fn()} />)
+    render(<MousseIdProfileScreen api={plus} profile={await plus.profile!()} mode="edit" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
     await screen.findByRole('radio', { name: 'Picture lilac' })
     expect(checked()).toEqual(['Picture lilac'])
   })
 
+  it('un-marks the current default once a photo is picked', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    render(<MousseIdProfileScreen api={plus} profile={await plus.profile!()} mode="edit" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
+    await screen.findByRole('radio', { name: 'Picture lilac' })
+    expect(checked()).toEqual(['Picture lilac'])
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [new File(['x'], 'me.png', { type: 'image/png' })] } })
+    await screen.findByRole('button', { name: 'Choose another photo' })
+    expect(checked()).toEqual([])
+  })
+
   it('marks no default for an uploaded picture, and the preview shows the upload', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
-    const view = render(<MousseIdProfileScreen api={plus} profile={{ username: 'alex', avatarUrl: 'https://avatars.example/me.png', revision: 3 }} mode="edit" onDone={vi.fn()} onLeave={vi.fn()} />)
+    const view = render(<MousseIdProfileScreen api={plus} profile={{ username: 'alex', avatarUrl: `${PLUS}/v1/avatars/me.webp`, revision: 3 }} mode="edit" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
     await screen.findByRole('radio', { name: 'Picture lilac' })
     expect(checked()).toEqual([])
-    expect(view.container.querySelector('.m-profile__preview img')).toHaveAttribute('src', 'https://avatars.example/me.png')
+    expect(view.container.querySelector('.m-profile__preview img')).toHaveAttribute('src', `${PLUS}/v1/avatars/me.webp`)
+  })
+
+  it('loads no picture from anywhere but the Plus address', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    const elsewhere = { ...plus, avatarDefaults: async () => [{ id: 'lilac', url: 'https://avatars.example/lilac.webp' }, ...(await plus.avatarDefaults!()).slice(1)] }
+    const view = render(<MousseIdProfileScreen api={elsewhere} profile={{ username: 'alex', avatarUrl: 'https://avatars.example/me.png', revision: 3 }} mode="edit" url={PLUS} onDone={vi.fn()} onLeave={vi.fn()} />)
+    await screen.findByRole('radio', { name: 'Picture sorbet' })
+    expect(screen.queryByRole('radio', { name: 'Picture lilac' })).not.toBeInTheDocument()
+    expect(view.container.querySelector('.m-profile__preview img')).toBeNull()
+    for (const img of view.container.querySelectorAll('img')) expect(img.getAttribute('src')).toMatch(/^https:\/\/api\.mousse\.work\//)
   })
 })
 
@@ -268,17 +321,32 @@ describe('saving a profile, more', () => {
 
   it('keeps an upload that took when reading the profile after it fails', async () => {
     const plus = createFakePlus({ linked: true, profileMs: 5 })
-    const upload = vi.fn(async () => 'https://avatars.example/me.png')
+    const upload = vi.fn(async () => `${PLUS}/v1/avatars/me.webp`)
     const read = vi.fn(async () => { throw Object.assign(new Error('offline'), { code: 'unreachable' }) })
     const onSaved = vi.fn()
     const onDone = vi.fn()
-    render(<MousseIdProfileScreen api={{ ...plus, uploadAvatar: upload, profile: read }} profile={alex} mode="edit" onSaved={onSaved} onDone={onDone} onLeave={vi.fn()} />)
+    render(<MousseIdProfileScreen api={{ ...plus, uploadAvatar: upload, profile: read }} profile={alex} mode="edit" url={PLUS} onSaved={onSaved} onDone={onDone} onLeave={vi.fn()} />)
     fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [png()] } })
+    await screen.findByRole('button', { name: 'Choose another photo' })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ avatarUrl: 'https://avatars.example/me.png' })))
-    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ username: 'alex', avatarUrl: 'https://avatars.example/me.png' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ avatarUrl: `${PLUS}/v1/avatars/me.webp` })))
+    expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ username: 'alex', avatarUrl: `${PLUS}/v1/avatars/me.webp` }))
     expect(upload).toHaveBeenCalledTimes(1)
+    // The read after it names the Plus URL, as the writes do.
+    expect(read).toHaveBeenCalledWith(PLUS)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps no picture URL an upload answers from elsewhere', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5 })
+    const upload = vi.fn(async () => 'https://avatars.example/me.png')
+    const read = vi.fn(async () => { throw Object.assign(new Error('offline'), { code: 'unreachable' }) })
+    const onDone = vi.fn()
+    render(<MousseIdProfileScreen api={{ ...plus, uploadAvatar: upload, profile: read }} profile={alex} mode="edit" url={PLUS} onDone={onDone} onLeave={vi.fn()} />)
+    fireEvent.change(screen.getByTestId('avatar-file'), { target: { files: [png()] } })
+    await screen.findByRole('button', { name: 'Choose another photo' })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ avatarUrl: null })))
   })
 
   it('left after the name is saved, sends no picture', async () => {
@@ -298,8 +366,8 @@ describe('saving a profile, more', () => {
   it('says the engine’s own refusals plainly', () => {
     const code = (c: string) => Object.assign(new Error(c), { code: c })
     expect(profileErrorText(code('username_invalid'))).toMatch(/isn’t allowed/)
-    expect(profileErrorText(code('avatar_type'))).toBe('Choose a PNG, JPEG or WebP picture.')
-    expect(profileErrorText(code('avatar_too_large'))).toMatch(/under 5 MB/)
+    expect(profileErrorText(code('avatar_type'))).toBe('That picture couldn’t be used. Choose another one.')
+    expect(profileErrorText(code('avatar_too_large'))).toBe('That picture is too large. Choose a smaller one.')
     expect(profileErrorText(code('plus_switched'))).toMatch(/switched to another address/)
   })
 })
@@ -362,6 +430,61 @@ describe('the profile in the app', () => {
     expect(screen.getByTestId('name')).toHaveTextContent('alex')
     act(() => state.acceptProfile({ username: 'fresh', avatarUrl: null, revision: 9 }, state.link))
     expect(screen.getByTestId('name')).toHaveTextContent('fresh')
+  })
+
+  it('never rolls back to an older profile, the editor’s stand-in included', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    const api = { ...plus, profile: async () => ({ ...(await plus.profile!()), username: 'newer', revision: 5 }) }
+    let state!: ReturnType<typeof usePlus>
+    function Grab() {
+      state = usePlus()
+      return <Probe />
+    }
+    render(<PlusProvider api={api}><Grab /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('newer'))
+    act(() => state.acceptProfile({ username: 'older', avatarUrl: null, revision: 3 }, state.link))
+    expect(screen.getByTestId('name')).toHaveTextContent('newer')
+    act(() => state.acceptProfile({ username: 'same', avatarUrl: null, revision: 5 }, state.link))
+    expect(screen.getByTestId('name')).toHaveTextContent('same')
+    act(() => state.acceptProfile({ username: 'next', avatarUrl: null, revision: 6 }, state.link))
+    expect(screen.getByTestId('name')).toHaveTextContent('next')
+  })
+
+  it('names the link’s Plus URL on each read, and a read for one no longer open changes nothing', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    const read = vi.fn(plus.profile!)
+    let state!: ReturnType<typeof usePlus>
+    function Grab() {
+      state = usePlus()
+      return <Probe />
+    }
+    render(<PlusProvider api={{ ...plus, profile: read }}><Grab /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+    expect(read).toHaveBeenCalledWith(PLUS)
+    // Another address opened, not yet seen here: the read meant for the old one fails and the profile stays.
+    await plus.open('https://plus.example.test')
+    let answer: PlusProfile | null | undefined = null
+    await act(async () => { answer = await state.refreshProfile() })
+    expect(answer).toBeUndefined()
+    await expect(read.mock.results.at(-1)!.value).rejects.toMatchObject({ code: 'plus_switched' })
+    expect(screen.getByTestId('name')).toHaveTextContent('alex')
+  })
+
+  it('keeps no picture from off the Plus address', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 1 })
+    const api = { ...plus, profile: async () => ({ ...(await plus.profile!()), avatarUrl: 'https://avatars.example/me.png' }) }
+    let state!: ReturnType<typeof usePlus>
+    function Grab() {
+      state = usePlus()
+      return <Probe />
+    }
+    render(<PlusProvider api={api}><Grab /></PlusProvider>)
+    await waitFor(() => expect(screen.getByTestId('name')).toHaveTextContent('alex'))
+    expect(state.profile?.avatarUrl).toBeNull()
+    act(() => state.acceptProfile({ username: 'alex', avatarUrl: 'data:image/png;base64,AAAA', revision: 9 }, state.link))
+    expect(state.profile?.avatarUrl).toBeNull()
+    act(() => state.acceptProfile({ username: 'alex', avatarUrl: `${PLUS}/v1/avatars/me.webp`, revision: 10 }, state.link))
+    expect(state.profile?.avatarUrl).toBe(`${PLUS}/v1/avatars/me.webp`)
   })
 
   it('reads the profile again on the next status read after a read that failed', async () => {
@@ -469,6 +592,16 @@ describe('the account outside Settings', () => {
     renderApp({ plus, accounts: createFakeAccounts() })
     const badge = await screen.findByTestId('account-badge')
     expect(within(badge).getByText('alex')).toBeInTheDocument()
+    expect(within(badge).getByRole('presentation', { hidden: true })).toHaveAttribute('src', expect.stringMatching(/^https:\/\/api\.mousse\.work\//))
+    expect(screen.queryByText('alex.morgan@example.com')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('account-email')).not.toBeInTheDocument()
+  })
+
+  it('shows the hidden email over Your computers when Plus has no profiles yet', async () => {
+    const plus = createFakePlus({ linked: true, profileMs: 5, profilesUnavailable: true })
+    renderApp({ plus, accounts: createFakeAccounts() })
+    expect(await screen.findByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
+    expect(screen.queryByTestId('account-badge')).not.toBeInTheDocument()
     expect(screen.queryByText('alex.morgan@example.com')).not.toBeInTheDocument()
   })
 })

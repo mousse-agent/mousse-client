@@ -234,18 +234,21 @@ export interface AvatarDefault {
   url: string
 }
 
-/** Why a profile change was refused (`set_profile`). */
 /**
- * Why a profile call failed: Plus's refusals (`taken`, `invalid`, `reserved`, `rate_limited`), the engine's own checks
- * before sending (`username_invalid`, `avatar_type`, `avatar_too_large`), a write meant for another Plus URL
- * (`plus_switched`), and a Plus with no profiles yet, which answers 404 (`profile_unavailable`; the app then shows no
- * profile, as without these calls).
+ * Why a profile call failed: Plus's refusals (`taken`, `invalid`, `reserved`, `rate_limited`, `too_large`, `forbidden`
+ * while the account is closing, and `unavailable` while Plus is busy with other pictures: the error's
+ * `data.retryAfter` says how many seconds to wait), the engine's own checks before sending (`username_invalid`,
+ * `avatar_type`, `avatar_too_large`), a call meant for another Plus URL (`plus_switched`), and a Plus with no profiles
+ * yet, which answers 404 (`profile_unavailable`; the app then shows no profile, as without these calls).
  */
 export type ProfileErrorCode =
   | 'taken'
   | 'invalid'
   | 'reserved'
   | 'rate_limited'
+  | 'too_large'
+  | 'forbidden'
+  | 'unavailable'
   | 'username_invalid'
   | 'avatar_type'
   | 'avatar_too_large'
@@ -258,7 +261,13 @@ export type UsernameRefusal = 'taken' | 'invalid' | 'reserved'
 /** A username as Plus would take it now (`check_username`: `Available`, or `Unavailable` with a reason). */
 export type UsernameCheck =
   | { available: true }
-  | { available: false; reason: UsernameRefusal; /** A free one close to it, when Plus offers one. */ suggestion?: string }
+  | {
+    available: false
+    /** Why, when Plus says (the plugin leaves it out otherwise). */
+    reason?: UsernameRefusal
+    /** A free one close to it, when Plus offers one. */
+    suggestion?: string
+  }
 
 export interface PlusPendingLink {
   userCode: string
@@ -445,9 +454,10 @@ export interface MousseNetPluginInterface {
   /**
    * The Mousse ID profile (mousse-plus-client `profile`, `set_profile`, `upload_avatar`, `avatar_defaults`). Optional
    * until the engine pins the mousse-net release with them; a build without them answers unimplemented and the app
-   * shows no profile. Refusals reject with a `ProfileErrorCode`.
+   * shows no profile. Refusals reject with a `ProfileErrorCode`. `url`: the Plus URL the read means, as on the writes;
+   * another one open fails with `plus_switched`.
    */
-  plusProfile?(): Promise<PlusProfile>
+  plusProfile?(options?: PlusTarget): Promise<PlusProfile>
   /**
    * Sets the username, the picture to one of the defaults, or both, in one write. `url`: the Plus URL the write means;
    * another one open fails with `plus_switched` and changes nothing.

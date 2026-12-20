@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { App as CapacitorApp } from '@capacitor/app'
 import type { PlusProfile, PlusStatus } from '../../net/engine/contract'
 import { probePlus, profileOf, type PlusApi } from '../../plus/plusApi'
+import { withSafePicture } from '../../plus/profile'
 
 /**
  * Whether Plus refuses this phone's link though it still holds one: the account says `signed_out` because Plus refused
@@ -42,7 +43,8 @@ export interface PlusState {
   refreshProfile(): Promise<PlusProfile | null | undefined>
   /**
    * A profile Plus answered to a save made for `link`: shown at once, with no read needed, if that is still the link
-   * held (a save that lands after a switch to another link shows nothing).
+   * held (a save that lands after a switch to another link shows nothing) and it is no older than the one shown (a
+   * lower revision is dropped).
    */
   acceptProfile(profile: PlusProfile, link: string | undefined): void
   /** The link (Plus URL and account) the shown status is for; undefined when signed out. */
@@ -61,6 +63,12 @@ const PlusContext = createContext<PlusState>({
 /** The link a profile belongs to: the Plus URL and the account on it. The same email on two Plus URLs is two links. */
 function linkOf(status: PlusStatus | null | undefined): string | undefined {
   return status?.linked ? JSON.stringify([status.url ?? '', status.linkedAccount ?? '']) : undefined
+}
+
+/** The Plus URL of a link (`linkOf`). */
+function urlOf(link: string): string | undefined {
+  const [url] = JSON.parse(link) as [string, string]
+  return url || undefined
 }
 
 export function PlusProvider({ api, children }: { api?: PlusApi; children: ReactNode }) {
@@ -134,7 +142,15 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
   // The profile follows the link: read for each new link (Plus URL and account), and again on the next status read
   // after a read that failed (back in the app, a Plus event); gone when signed out. It shows only for the link it was
   // read for.
-  const [profile, setProfile] = useState<{ link: string; value: PlusProfile | null } | undefined>(undefined)
+  const [profile, setShownProfile] = useState<{ link: string; value: PlusProfile | null } | undefined>(undefined)
+  // The profile held, ahead of the render that shows it: a save is compared with it.
+  const held = useRef<{ link: string; value: PlusProfile | null } | undefined>(undefined)
+  const setProfile = useCallback((next: { link: string; value: PlusProfile | null } | undefined) => {
+    // Its picture is kept only when the app may load it (from the link's Plus address).
+    const safe = next?.value ? { link: next.link, value: withSafePicture(next.value, urlOf(next.link)) } : next
+    held.current = safe
+    setShownProfile(safe)
+  }, [])
   const profileRead = useRef(0)
   const profileFailed = useRef(false)
   const link = linkOf(status)
@@ -147,7 +163,8 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
     }
     let next: PlusProfile | null
     try {
-      next = await profileOf(api)
+      // Named for the link's Plus URL, as the writes are: a read meant for one no longer open fails, changing nothing.
+      next = await profileOf(api, urlOf(reading))
     } catch {
       // Not read now: read again on the next status read.
       if (mine === profileRead.current) profileFailed.current = true
@@ -160,16 +177,19 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
       profileFailed.current = false
       setProfile({ link: reading, value: next })
     }
-    return next
-  }, [api])
+    return next && withSafePicture(next, urlOf(reading))
+  }, [api, setProfile])
   const acceptProfile = useCallback((saved: PlusProfile, savedFor: string | undefined) => {
     // Saved for another link than the one held now: the current link's profile (or its read) stays.
     if (!savedFor || savedFor !== statusLink.current) return
+    // Older than the one shown (a newer read landed first, or the editor's stand-in after its read failed): no rollback.
+    const shown = held.current?.link === savedFor ? held.current.value : undefined
+    if (shown && saved.revision < shown.revision) return
     // A read started before the save can't bring the old profile back.
     profileRead.current++
     profileFailed.current = false
     setProfile({ link: savedFor, value: saved })
-  }, [])
+  }, [setProfile])
   const currentLink = useCallback(() => statusLink.current, [])
   useEffect(() => {
     if (!link) {
@@ -177,7 +197,7 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
       return
     }
     if (profile?.link !== link || profileFailed.current) void refreshProfile()
-  }, [status, link, profile, refreshProfile])
+  }, [status, link, profile, refreshProfile, setProfile])
 
   const shownProfile = link && profile?.link === link ? profile.value : undefined
   const value = useMemo<PlusState>(

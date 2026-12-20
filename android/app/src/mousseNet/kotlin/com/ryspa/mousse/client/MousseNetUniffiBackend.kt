@@ -93,8 +93,8 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
     } catch (error: uniffi.mousse_phone_net.SpacesException.Failed) {
         throw MousseNetFailure(error.code, error.code)
     } catch (error: EngineException.Plus) {
-        // Mousse Plus failures reject with their contract code (`PlusErrorCode`).
-        throw MousseNetFailure(error.code, error.detail)
+        // Mousse Plus failures reject with their contract code (`PlusErrorCode`), and the wait Plus asked for.
+        throw MousseNetFailure(error.code, error.detail, error.retryAfter?.toLong())
     }
 
     private fun dispatch(method: String, options: JSONObject): String? {
@@ -155,7 +155,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             "plusLinkReturned" -> { engine.plusLinkReturned(text("code")); null }
             "plusLinkCancel" -> { engine.plusLinkCancel(optional("url")); null }
             "plusUnlink" -> { engine.plusUnlink(optional("url")); null }
-            "plusProfile" -> engine.plusProfile().toJson().toString()
+            "plusProfile" -> engine.plusProfile(optional("url")).toJson().toString()
             "plusSetProfile" -> engine.plusSetProfile(optional("username"), optional("defaultId"), optional("url")).toJson().toString()
             "plusUploadAvatar" -> {
                 val data = text("data")

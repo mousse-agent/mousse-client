@@ -85,7 +85,13 @@ pub enum EngineError {
     /// (`plus_off`, `not_linked`, `unreachable`, `bad_code`,
     /// `code_rejected`, `no_link`, a Plus error code) or, for a local
     /// failure, its reason code (`plus_key_create`, `state_file`, ...).
-    Plus { code: String, detail: String },
+    /// `retry_after`: the seconds Plus asked to wait, when it gave them
+    /// (`rate_limited`, `unavailable`).
+    Plus {
+        code: String,
+        detail: String,
+        retry_after: Option<u64>,
+    },
 }
 
 impl From<plus::PlusFailure> for EngineError {
@@ -93,6 +99,7 @@ impl From<plus::PlusFailure> for EngineError {
         Self::Plus {
             code: failure.code,
             detail: failure.detail,
+            retry_after: failure.retry_after,
         }
     }
 }
@@ -955,8 +962,10 @@ impl PhoneNetEngine {
 
     /// The Mousse ID profile of the linked account, read from Plus. A Plus
     /// with no profiles yet (it answers 404) fails as `profile_unavailable`.
-    pub fn plus_profile(&self) -> Result<plus::PlusProfile, EngineError> {
-        Ok(self.plus.profile()?)
+    /// `url` as on [`Self::plus_unlink`]: a read meant for a Plus URL no
+    /// longer open fails as `plus_switched`.
+    pub fn plus_profile(&self, url: Option<String>) -> Result<plus::PlusProfile, EngineError> {
+        Ok(self.plus.profile(url.as_deref())?)
     }
 
     /// Set the username, the picture to one of the defaults, or both, in one

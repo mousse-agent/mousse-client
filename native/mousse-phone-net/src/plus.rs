@@ -62,11 +62,13 @@ const CLIENT_APP: u64 = 0;
 
 /// Why a Plus call failed, as the plugin reports it: `code` is the shared
 /// client's error word, or for a local failure its reason code
-/// (`plus_key_create`, `state_file`, ...).
+/// (`plus_key_create`, `state_file`, ...). `retry_after`: the seconds Plus
+/// asked to wait, when it gave them (`rate_limited`, `unavailable`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlusFailure {
     pub code: String,
     pub detail: String,
+    pub retry_after: Option<u64>,
 }
 
 impl From<Failure> for PlusFailure {
@@ -78,6 +80,7 @@ impl From<Failure> for PlusFailure {
         Self {
             code,
             detail: failure.to_string(),
+            retry_after: failure.retry_after().map(|wait| wait.as_secs()),
         }
     }
 }
@@ -87,6 +90,7 @@ impl PlusFailure {
         Self {
             code: code.into(),
             detail: detail.into(),
+            retry_after: None,
         }
     }
 }
@@ -759,9 +763,11 @@ impl PhonePlus {
         Ok(plus.link_cancel()?)
     }
 
-    /// The account's Mousse ID profile, read from Plus.
-    pub(crate) fn profile(&self) -> Result<PlusProfile, PlusFailure> {
-        let (plus, _) = self.current()?;
+    /// The account's Mousse ID profile, read from Plus at `expected` (as on
+    /// `unlink`): a read meant for a Plus URL no longer open fails as
+    /// `plus_switched`.
+    pub(crate) fn profile(&self, expected: Option<&str>) -> Result<PlusProfile, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
         let runtime =
             crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
         runtime

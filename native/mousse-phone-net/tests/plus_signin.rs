@@ -1063,10 +1063,13 @@ fn the_profile_calls_reach_plus_and_name_their_plus_url() {
     let (engine, _key) = engine(&dir);
     engine.plus_open(standin.url()).unwrap();
     // Not signed in yet.
-    assert_eq!(plus_error(&engine.plus_profile().unwrap_err()), "not_linked");
+    assert_eq!(
+        plus_error(&engine.plus_profile(None).unwrap_err()),
+        "not_linked"
+    );
     sign_in(&engine, &standin);
 
-    let first = engine.plus_profile().unwrap();
+    let first = engine.plus_profile(None).unwrap();
     assert_eq!(first.username, None);
 
     // The live check: free, taken with a suggestion, reserved, and outside
@@ -1080,22 +1083,50 @@ fn the_profile_calls_reach_plus_and_name_their_plus_url() {
     let reserved = engine.plus_check_username("admin".into()).unwrap();
     assert_eq!(reserved.reason.as_deref(), Some("reserved"));
     assert_eq!(
-        engine.plus_check_username("Bob".into()).unwrap().reason.as_deref(),
+        engine
+            .plus_check_username("Bob".into())
+            .unwrap()
+            .reason
+            .as_deref(),
         Some("invalid")
     );
 
     // Refusals keep Plus's words; a name outside the rule isn't sent.
-    let taken = engine.plus_set_profile(Some("grace".into()), None, None).unwrap_err();
+    let taken = engine
+        .plus_set_profile(Some("grace".into()), None, None)
+        .unwrap_err();
     assert_eq!(plus_error(&taken), "taken");
-    let bad = engine.plus_set_profile(Some("Bob".into()), None, None).unwrap_err();
+    let bad = engine
+        .plus_set_profile(Some("Bob".into()), None, None)
+        .unwrap_err();
     assert_eq!(plus_error(&bad), "username_invalid");
 
     // A write naming another Plus URL changes nothing.
     let elsewhere = engine
-        .plus_set_profile(Some("ada".into()), None, Some("https://plus.example.test".into()))
+        .plus_set_profile(
+            Some("ada".into()),
+            None,
+            Some("https://plus.example.test".into()),
+        )
         .unwrap_err();
     assert_eq!(plus_error(&elsewhere), "plus_switched");
-    assert_eq!(engine.plus_profile().unwrap().username, None);
+    assert_eq!(engine.plus_profile(None).unwrap().username, None);
+    // So does an upload, and a read for another Plus URL fails instead of
+    // answering this one's profile; a read naming this one answers it.
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+    let elsewhere = engine
+        .plus_upload_avatar(png.to_vec(), Some("https://plus.example.test".into()))
+        .unwrap_err();
+    assert_eq!(plus_error(&elsewhere), "plus_switched");
+    assert!(standin.last_avatar().is_none());
+    let elsewhere = engine
+        .plus_profile(Some("https://plus.example.test".into()))
+        .unwrap_err();
+    assert_eq!(plus_error(&elsewhere), "plus_switched");
+    assert_eq!(
+        engine.plus_profile(Some(standin.url())).unwrap().username,
+        None
+    );
 
     // The name and a default picture in one write, on this URL.
     let defaults = engine.plus_avatar_defaults().unwrap();
@@ -1103,26 +1134,59 @@ fn the_profile_calls_reach_plus_and_name_their_plus_url() {
     assert_eq!(ids, mousse_plus_client::standin::STANDIN_AVATARS);
     let pick = defaults[0].clone();
     let saved = engine
-        .plus_set_profile(Some("ada".into()), Some(pick.id.clone()), Some(standin.url()))
+        .plus_set_profile(
+            Some("ada".into()),
+            Some(pick.id.clone()),
+            Some(standin.url()),
+        )
         .unwrap();
     assert_eq!(saved.username.as_deref(), Some("ada"));
     assert_eq!(saved.avatar_url.as_deref(), Some(pick.url.as_str()));
     assert!(saved.revision > first.revision);
 
     // An upload: a PNG by its first bytes; anything else is refused here.
-    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
-    let url = engine.plus_upload_avatar(png.to_vec(), Some(standin.url())).unwrap();
+    let url = engine
+        .plus_upload_avatar(png.to_vec(), Some(standin.url()))
+        .unwrap();
     assert!(!url.is_empty());
     assert_eq!(standin.last_avatar().unwrap().1, png.to_vec());
-    assert_eq!(engine.plus_profile().unwrap().avatar_url.as_deref(), Some(url.as_str()));
-    let gif = engine.plus_upload_avatar(b"GIF89a".to_vec(), None).unwrap_err();
+    assert_eq!(
+        engine.plus_profile(None).unwrap().avatar_url.as_deref(),
+        Some(url.as_str())
+    );
+    let gif = engine
+        .plus_upload_avatar(b"GIF89a".to_vec(), None)
+        .unwrap_err();
     assert_eq!(plus_error(&gif), "avatar_type");
 
     // A Plus with no profiles yet answers 404: `profile_unavailable`.
     standin.fail_next(proto::PROFILE_PATH, "not_found", 404, None);
     assert_eq!(
-        plus_error(&engine.plus_profile().unwrap_err()),
+        plus_error(&engine.plus_profile(None).unwrap_err()),
         "profile_unavailable"
+    );
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An upload Plus turns away while it is busy decoding others (503
+/// `unavailable`) carries the wait Plus asked for, so the app can say it.
+#[test]
+fn a_busy_upload_says_how_long_to_wait() {
+    use mousse_plus_client::proto;
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let dir = sandbox("profile-busy");
+    let (engine, _key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    standin.fail_next(proto::AVATAR_PATH, "unavailable", 503, Some(5));
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+    let busy = engine.plus_upload_avatar(png.to_vec(), None).unwrap_err();
+    assert!(
+        matches!(&busy, mousse_phone_net::EngineError::Plus { code, retry_after, .. }
+            if code == "unavailable" && *retry_after == Some(5)),
+        "{busy:?}"
     );
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);

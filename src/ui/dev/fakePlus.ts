@@ -8,21 +8,24 @@
 //   &plusNewId                 no Mousse ID chosen yet: a sign-in asks for one (Choose your Mousse ID)
 //   &plusNoProfiles            an engine with no profile calls yet: no profile anywhere
 //   &plusNoServerProfiles      the calls, but Plus answers 404 (no profiles on the server yet): no profile either
+//   &plusUploadRefused=invalid Plus refuses an uploaded picture with that code (`invalid`, `unavailable`, ...)
+// The demo serves its swirls (and an uploaded picture) from the app itself, which only a demo build's picture check
+// (`pictureUrl`) takes; the app takes pictures from the Plus address alone.
 import type { AvatarDefault, PlusChangedEvent, PlusLinkStart, PlusProfile, PlusReturnEvent, PlusStatus, UsernameCheck } from '../../net/engine/contract'
 // The approved default pictures (mousse-agent/mousse `assets/avatars`), for the demo only: the app shows the list
 // Plus serves (`avatar_defaults()`), never bundled copies.
-import lilac from './avatars/lilac.svg?url'
-import sorbet from './avatars/sorbet.svg?url'
-import lagoon from './avatars/lagoon.svg?url'
-import pistachio from './avatars/pistachio.svg?url'
-import cosmos from './avatars/cosmos.svg?url'
-import honey from './avatars/honey.svg?url'
-import glacier from './avatars/glacier.svg?url'
-import hibiscus from './avatars/hibiscus.svg?url'
-import tide from './avatars/tide.svg?url'
-import truffle from './avatars/truffle.svg?url'
-import iris from './avatars/iris.svg?url'
-import ember from './avatars/ember.svg?url'
+import lilac from './avatars/lilac.svg?url&no-inline'
+import sorbet from './avatars/sorbet.svg?url&no-inline'
+import lagoon from './avatars/lagoon.svg?url&no-inline'
+import pistachio from './avatars/pistachio.svg?url&no-inline'
+import cosmos from './avatars/cosmos.svg?url&no-inline'
+import honey from './avatars/honey.svg?url&no-inline'
+import glacier from './avatars/glacier.svg?url&no-inline'
+import hibiscus from './avatars/hibiscus.svg?url&no-inline'
+import tide from './avatars/tide.svg?url&no-inline'
+import truffle from './avatars/truffle.svg?url&no-inline'
+import iris from './avatars/iris.svg?url&no-inline'
+import ember from './avatars/ember.svg?url&no-inline'
 import type { PlusApi } from '../../plus/plusApi'
 
 export interface FakePlusOptions {
@@ -46,16 +49,27 @@ export interface FakePlusOptions {
   profilesUnavailable?: boolean
   /** How long the availability check and saves take (ms, default 250). */
   profileMs?: number
+  /**
+   * Where the pictures are served from: the demo's own origin (its bundled swirls, and an uploaded picture as a local
+   * object URL). Without it, from the hosted service's address, as Plus serves them; nothing loads them in tests.
+   */
+  pictureOrigin?: string
+  /** Plus refuses every upload with this code (`unavailable` with a 5 second wait). */
+  uploadRefusal?: string
 }
+
+/** The address the fake's pictures are on without `pictureOrigin`: the hosted service's, as the app opens by default. */
+const FAKE_PLUS_URL = 'https://api.mousse.work'
+
 
 /** Names another account holds, and names nobody may take, in the fake. */
 export const FAKE_TAKEN = ['alex', 'alex.morgan', 'sam']
 export const FAKE_RESERVED = ['admin', 'mousse', 'support']
 
-/** The approved set, in its order; a user with no picture of their own gets `lilac`. */
-export function fakeAvatarDefaults(): AvatarDefault[] {
+/** The approved set, in its order, served from `origin`; a user with no picture of their own gets `lilac`. */
+export function fakeAvatarDefaults(origin = FAKE_PLUS_URL): AvatarDefault[] {
   const urls = { lilac, sorbet, lagoon, pistachio, cosmos, honey, glacier, hibiscus, tide, truffle, iris, ember }
-  return Object.entries(urls).map(([id, url]) => ({ id, url }))
+  return Object.entries(urls).map(([id, url]) => ({ id, url: new URL(url, origin).href }))
 }
 
 export interface FakePlus extends PlusApi {
@@ -68,8 +82,8 @@ export interface FakePlus extends PlusApi {
   readonly calls: string[]
 }
 
-function failure(code: string, message: string): Error {
-  return Object.assign(new Error(message), { code })
+function failure(code: string, message: string, data?: { retryAfter: number }): Error {
+  return Object.assign(new Error(message), { code, ...(data ? { data } : {}) })
 }
 
 export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
@@ -79,11 +93,13 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
   const calls: string[] = []
   const accountListeners = new Set<() => void>()
   let refused = !!options.refused
-  let url: string | undefined = options.linked ? 'https://api.mousse.work' : undefined
+  let url: string | undefined = options.linked ? FAKE_PLUS_URL : undefined
   let linked = !!options.linked
   let link: PlusLinkStart | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  const defaults = fakeAvatarDefaults()
+  const pictures = options.pictureOrigin ?? FAKE_PLUS_URL
+  const defaults = fakeAvatarDefaults(pictures)
+  let uploads = 0
   const profileMs = options.profileMs ?? 250
   let profile: PlusProfile = { username: options.username === undefined ? 'alex' : options.username, avatarUrl: defaults[0].url, revision: 1 }
   const later = () => new Promise<void>((resolve) => setTimeout(resolve, profileMs))
@@ -185,7 +201,8 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       refused = true
       for (const listener of [...accountListeners]) listener()
     },
-    async profile() {
+    async profile(target) {
+      meant(target)
       if (!linked) throw notLinked()
       return { ...profile }
     },
@@ -196,7 +213,7 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       if (!linked) throw notLinked()
       if (change.username !== undefined) {
         const check = availability(change.username)
-        if (!check.available) throw failure(check.reason, `That name is ${check.reason}`)
+        if (!check.available) throw failure(check.reason ?? 'invalid', `That name is ${check.reason ?? 'not available'}`)
       }
       const chosen = change.defaultId ? defaults.find((d) => d.id === change.defaultId) : undefined
       if (change.defaultId && !chosen) throw failure('invalid', 'No such picture')
@@ -213,14 +230,13 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
       meant(target)
       if (!linked) throw notLinked()
       if (picture.size > 5 * 1024 * 1024) throw failure('too_large', 'Too large')
-      const url = await new Promise<string>((resolve) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result))
-        reader.onerror = () => resolve('')
-        reader.readAsDataURL(picture)
-      })
-      profile = { ...profile, avatarUrl: url, revision: profile.revision + 1 }
-      return url
+      if (options.uploadRefusal) {
+        throw failure(options.uploadRefusal, `Plus answered ${options.uploadRefusal}`, options.uploadRefusal === 'unavailable' ? { retryAfter: 5 } : undefined)
+      }
+      // Served by its content from the fake's address, as Plus serves it; the demo shows the picked one itself.
+      const uploaded = options.pictureOrigin ? URL.createObjectURL(picture) : new URL(`/v1/avatars/upload-${++uploads}.webp`, pictures).href
+      profile = { ...profile, avatarUrl: uploaded, revision: profile.revision + 1 }
+      return uploaded
     },
     async avatarDefaults() {
       return defaults.map((d) => ({ ...d }))
@@ -257,6 +273,9 @@ export function fakePlusFromQuery(search: string): FakePlus | undefined {
     ...(query.has('plusNewId') ? { username: null } : {}),
     noProfiles: query.has('plusNoProfiles'),
     profilesUnavailable: query.has('plusNoServerProfiles'),
+    ...(query.get('plusUploadRefused') ? { uploadRefusal: query.get('plusUploadRefused')! } : {}),
+    // The demo's swirls are the app's own bundled files.
+    ...(typeof location !== 'undefined' ? { pictureOrigin: location.origin } : {}),
     ...(Number.isFinite(approve) && approve > 0 ? { approveAfterMs: approve } : {}),
   })
 }

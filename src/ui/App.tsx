@@ -23,7 +23,7 @@ import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen, type SpeedEngine } from './screens/ConnectionSpeedScreen'
 import { MousseIdProfileScreen } from './screens/MousseIdProfileScreen'
-import { AccountBadge } from './components/ProfileAvatar'
+import { AccountLine } from './components/ProfileAvatar'
 import { suggestUsername } from '../plus/profile'
 import { AccountComputersScreen, AccountConnectScreen } from './screens/AccountComputersScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -171,7 +171,7 @@ function AccountComputersRoute() {
   return (
     <AccountComputersScreen
       accounts={connection.accounts}
-      account={<AccountBadge profile={plus.profile} />}
+      account={<AccountLine profile={plus.profile} email={plus.status?.linkedAccount} />}
       onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
       onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
       onBack={router.pop}

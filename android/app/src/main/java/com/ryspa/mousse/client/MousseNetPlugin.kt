@@ -139,7 +139,9 @@ class MousseNetPlugin : Plugin() {
         android.util.Log.w("MousseNet", "$method failed", error)
         val detail = error.message?.takeIf { it.isNotBlank() } ?: error.toString()
         if (error is MousseNetFailure) {
-            call.reject(detail, error.code)
+            // The wait Plus asked for reaches the page as the error's `data.retryAfter`.
+            val wait = error.retryAfter
+            if (wait != null) call.reject(detail, error.code, JSObject().put("retryAfter", wait)) else call.reject(detail, error.code)
             return
         }
         call.reject("${error.javaClass.simpleName}: $detail", error.javaClass.simpleName)
