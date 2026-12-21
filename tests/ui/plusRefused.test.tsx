@@ -55,17 +55,17 @@ describe('a phone unlinked in the dashboard', () => {
   it('counts as refused only while still linked and the account says signed out', async () => {
     const plus = createFakePlus({ linked: true, refused: true })
     expect(await refusedByPlus(plus, await plus.status())).toBe(true)
-    expect(await refusedByPlus(plus, { linked: false, fetchedAt: 0 })).toBe(false)
-    expect(await refusedByPlus(createFakePlus({ linked: true }), { linked: true, fetchedAt: 0 })).toBe(false)
+    expect(await refusedByPlus(plus, { state: 'unlinked', fetchedAt: 0 })).toBe(false)
+    expect(await refusedByPlus(createFakePlus({ linked: true }), { state: 'connected', fetchedAt: 0 })).toBe(false)
     const old = { ...plus, accountStatus: undefined }
-    expect(await refusedByPlus(old, { linked: true, fetchedAt: 0 })).toBe(false)
+    expect(await refusedByPlus(old, { state: 'connected', fetchedAt: 0 })).toBe(false)
   })
 
   it('does not count a moment without a link as a refusal', async () => {
     const plus = createFakePlus({ linked: true })
     const settling = { ...plus, accountStatus: async () => ({ state: 'signed_out' as const }) }
-    expect(await refusedByPlus(settling, { linked: true, fetchedAt: 0 })).toBe(false)
+    expect(await refusedByPlus(settling, { state: 'connected', fetchedAt: 0 })).toBe(false)
     const refused = { ...plus, accountStatus: async () => ({ state: 'signed_out' as const, why: 'refused' }) }
-    expect(await refusedByPlus(refused, { linked: true, fetchedAt: 0 })).toBe(true)
+    expect(await refusedByPlus(refused, { state: 'connected', fetchedAt: 0 })).toBe(true)
   })
 })

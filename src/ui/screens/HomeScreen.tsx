@@ -56,6 +56,7 @@ import { showToast } from '../toast/toastStore'
 import { MarkdownWebLinkOpener } from '../timeline/Markdown'
 import { openLink } from '../timeline/actions'
 import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
+import { plusLinked } from '../../net/engine/contract'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -148,7 +149,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
   // Discover phone Groups even when there is no computer to supply the dock.
   // Chats keeps this same subscription and sheet as computer lists come and go.
-  const directory = useGroups(tab === 'chats' || (!!computers.data && !lists), undefined, plus.status?.linked === true)
+  const directory = useGroups(tab === 'chats' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
   const showDock = !!lists || !!directory?.session.creation
   // Polled lists carry no bots: while any computer's lists are polled, an empty Bots section can't say none are shared.
   const botsUnknown = sources.some((source) => views.get(source.nodeId)?.listsState === 'polling')
@@ -347,7 +348,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     computerState = computers.error
       ? <><Notice>{computers.error}</Notice><Button onClick={reload}>Try again</Button></>
       : <div className="m-loading"><Spinner label="Loading" /></div>
-  } else if (!sidebar && connection.accounts && plus.status?.linked && enrolled.every((computer) => {
+  } else if (!sidebar && connection.accounts && plusLinked(plus.status) && enrolled.every((computer) => {
     const link = views.get(computer.nodeId)?.link
     return !computer.online && link !== 'error' && link !== 'closed' && !!connection.accounts?.has(computer.nodeId)
   })) {
@@ -359,7 +360,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         <h2 id="home-computers-title" className="m-home-computers__title">Your computers</h2>
         <AccountComputerList
           accounts={connection.accounts}
-          account={<AccountLine profile={plus.profile} email={plus.status.linkedAccount} settled={plus.profileSettled} />}
+          account={<AccountLine profile={plus.profile} email={plus.status?.linkedAccount} settled={plus.profileSettled} />}
           onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
           onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
         />

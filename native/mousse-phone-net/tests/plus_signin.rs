@@ -128,6 +128,7 @@ fn link_computer(standin: &PlusStandIn) -> String {
             Settings::default(),
             no_log(),
             tx,
+            mousse_plus_client::system_resolver(),
         )
         .unwrap()
         .unwrap();
@@ -193,7 +194,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
 
     let status = engine.plus_open(standin.url()).unwrap();
     assert_eq!(status.url.as_deref(), Some(standin.url().as_str()));
-    assert!(!status.linked);
+    assert!(!status.linked());
     wait_for("signed out", || {
         engine.account_status().state == "signed_out"
     });
@@ -236,7 +237,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
         .unwrap();
     assert_eq!(approved.linked_account.as_deref(), Some("ana@example.com"));
     let status = engine.plus_status();
-    assert!(status.linked);
+    assert!(status.linked());
     assert_eq!(status.linked_account.as_deref(), Some("ana@example.com"));
     assert_eq!(status.link, None);
 
@@ -381,7 +382,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     assert!(engine
         .hosted_request(session, "groups.list".into(), "{}".into())
         .is_err());
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());
     assert!(
@@ -429,7 +430,7 @@ fn a_fresh_engine_reopens_the_saved_plus_for_the_returned_code() {
     // The first call, as Android makes it on a cold return: the returned
     // code reopens the saved Plus itself.
     second.plus_link_returned(code).unwrap();
-    wait_for("linked", || second.plus_status().linked);
+    wait_for("linked", || second.plus_status().linked());
     assert_eq!(
         second.plus_status().url.as_deref(),
         Some(standin.url().as_str())
@@ -503,7 +504,7 @@ fn sign_in(engine: &PhoneNetEngine, standin: &PlusStandIn) {
         .is_some());
     let code = standin.handoff_code(&link.user_code).unwrap();
     engine.plus_link_code(code, None).unwrap();
-    wait_for("linked", || engine.plus_status().linked);
+    wait_for("linked", || engine.plus_status().linked());
 }
 
 fn account_of(engine: &PhoneNetEngine) -> [u8; 16] {
@@ -590,12 +591,12 @@ fn injected_and_replayed_return_codes_cannot_spoil_a_sign_in() {
     let over = engine.plus_link_returned(right.clone()).unwrap_err();
     assert_eq!(plus_error(&over), "code_dropped");
     engine.plus_link_code(right.clone(), None).unwrap();
-    wait_for("linked", || engine.plus_status().linked);
+    wait_for("linked", || engine.plus_status().linked());
 
     // Replayed after the sign-in: nothing is pending, nothing changes.
     let replayed = engine.plus_link_returned(right).unwrap_err();
     assert_eq!(plus_error(&replayed), "no_link");
-    assert!(engine.plus_status().linked);
+    assert!(engine.plus_status().linked());
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -637,7 +638,7 @@ fn each_plus_url_keeps_its_own_key_and_account_state() {
     }
 
     let status = engine.plus_open(b.url()).unwrap();
-    assert!(!status.linked);
+    assert!(!status.linked());
     engine.plus_link_start(None).unwrap();
     let folders = url_folders(&dir);
     assert_eq!(folders.len(), 2);
@@ -654,7 +655,7 @@ fn each_plus_url_keeps_its_own_key_and_account_state() {
     );
 
     let status = engine.plus_open(a.url()).unwrap();
-    assert!(status.linked, "the first URL is still linked");
+    assert!(status.linked(), "the first URL is still linked");
     wait_for("account active again", || {
         engine.account_status().state == "active"
     });
@@ -864,7 +865,7 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
             .count()
     };
     assert_eq!(approved(), 0, "the closed client stopped polling");
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
 
     // The browser brings A's code back: A opens again and links, and the app
     // hears that the Plus status changed (it reads the new URL's).
@@ -880,7 +881,7 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
     engine.plus_link_returned(code).unwrap();
     assert_eq!(engine.plus_status().url.as_deref(), Some(a.url().as_str()));
     assert!(statuses() > before, "a status notice for the switch");
-    wait_for("linked at A", || engine.plus_status().linked);
+    wait_for("linked at A", || engine.plus_status().linked());
     // The event follows the status; it comes once (from the client opened
     // again, never from the closed one too).
     wait_for("approved event", || approved() >= 1);
@@ -892,7 +893,7 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
     assert_eq!(plus_error(&start), "plus_switched");
     let unlink = engine.plus_unlink(Some(b.url())).unwrap_err();
     assert_eq!(plus_error(&unlink), "plus_switched");
-    assert!(engine.plus_status().linked, "A stays linked");
+    assert!(engine.plus_status().linked(), "A stays linked");
     // Every URL's folder names its URL.
     for folder in url_folders(&dir) {
         assert!(folder.join("url").is_file(), "{folder:?}");
@@ -981,7 +982,7 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
         .unwrap();
     let code = standin.handoff_code(&link.user_code).unwrap();
     engine.plus_link_code(code, None).unwrap();
-    wait_for("linked", || engine.plus_status().linked);
+    wait_for("linked", || engine.plus_status().linked());
     wait_for("account active", || {
         engine.account_status().state == "active"
     });
@@ -992,12 +993,12 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
         engine.account_status().state == "signed_out"
     });
     wait_for("the Plus link cleared locally", || {
-        !engine.plus_status().linked
+        !engine.plus_status().linked()
     });
 
     // Sign out is idempotent after the Stage 1 link coordinator cleared the link.
     engine.plus_unlink(None).unwrap();
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
     assert_eq!(
         engine.plus_status().url.as_deref(),
         Some(standin.url().as_str())
@@ -1017,7 +1018,7 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
     drop(engine);
     let engine = engine_with(&dir, key);
     engine.plus_open(standin.url()).unwrap();
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
     sign_in(&engine, &standin);
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1037,7 +1038,7 @@ fn sign_out_works_here_when_plus_fails_the_unlink() {
     sign_in(&engine, &standin);
     standin.fail_next("/v1/endpoint/unlink", "internal", 500, None);
     engine.plus_unlink(None).unwrap();
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(seen.plus.lock().unwrap().iter().any(|e| e.kind == "link"
         && e.state.as_deref() == Some("unlinked")
@@ -1045,7 +1046,7 @@ fn sign_out_works_here_when_plus_fails_the_unlink() {
     drop(engine);
     let engine = engine_with(&dir, key);
     engine.plus_open(standin.url()).unwrap();
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -196,11 +196,22 @@ export interface EngineComputersChangedEvent {
 /** The phone app's return link for sign-in through the browser (mousse-net `APP_RETURN_TARGET`). */
 export const PLUS_RETURN_LINK = 'com.ryspa.mousse:/plus/return' as const
 
+/**
+ * Where this phone stands with Mousse Plus: not linked, a sign-in waiting for the browser, or linked and
+ * answering (`connected`), answering with no hosted relay live (`degraded`), or not answering (`offline`).
+ */
+export type PlusState = 'unlinked' | 'linking' | 'connected' | 'degraded' | 'offline'
+
+/** Whether a phone in this Plus state is linked, whether Plus answers now or not. */
+export function plusLinked(status: { state: PlusState } | null | undefined): boolean {
+  return status?.state === 'connected' || status?.state === 'degraded' || status?.state === 'offline'
+}
+
 /** Mousse Plus as the engine last saw it: its cache, no network. */
 export interface PlusStatus {
   /** The Plus URL; absent until `plusOpen`. */
   url?: string
-  linked: boolean
+  state: PlusState
   /** A sign-in waiting for the browser. */
   link?: PlusPendingLink
   /** The last sign-in result. */
@@ -212,8 +223,8 @@ export interface PlusStatus {
   periodEndsAt?: number
   /** When account and usage were last fetched (Unix seconds, 0 never). */
   fetchedAt: number
-  /** Plus has not answered since then (Unix seconds). */
-  unreachableSince?: number
+  /** `offline`: Plus has not answered since then (Unix seconds). */
+  since?: number
 }
 
 /**
@@ -328,8 +339,8 @@ export type PlusChangedEvent =
   | { kind: 'link'; state: PlusLinkState; linkedAccount?: string; alreadyUnlinked?: boolean }
   /** Account and usage were refreshed: read `plusStatus` again. */
   | { kind: 'status' }
-  /** Plus answers again, or has not answered since `since` (Unix seconds). */
-  | { kind: 'reach'; reachable: boolean; since?: number }
+  /** Where this phone stands with Plus changed; `offline` since `since` (Unix seconds). */
+  | { kind: 'state'; state: PlusState; since?: number }
 
 /**
  * The browser came back to the app link and its code went to the engine. `accepted` says the engine

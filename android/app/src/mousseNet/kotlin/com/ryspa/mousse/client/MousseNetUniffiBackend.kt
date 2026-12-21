@@ -279,7 +279,7 @@ private fun PlusPendingLink.toJson() = JSONObject()
     .apply { browserUrl?.let { put("browserUrl", it) } }
 
 private fun PlusStatus.toJson() = JSONObject()
-    .put("linked", linked)
+    .put("state", state)
     .put("fetchedAt", fetchedAt.toLong())
     .apply {
         url?.let { put("url", it) }
@@ -288,7 +288,7 @@ private fun PlusStatus.toJson() = JSONObject()
         linkedAccount?.let { put("linkedAccount", it) }
         plan?.let { put("plan", it) }
         periodEndsAt?.let { put("periodEndsAt", it.toLong()) }
-        unreachableSince?.let { put("unreachableSince", it.toLong()) }
+        since?.let { put("since", it.toLong()) }
     }
 
 private fun PlusLinkStart.toJson() = JSONObject()
@@ -302,7 +302,6 @@ private fun PlusEvent.toJson() = JSONObject()
     .apply {
         state?.let { put("state", it) }
         linkedAccount?.let { put("linkedAccount", it) }
-        reachable?.let { put("reachable", it) }
         since?.let { put("since", it.toLong()) }
         alreadyUnlinked?.let { put("alreadyUnlinked", it) }
     }

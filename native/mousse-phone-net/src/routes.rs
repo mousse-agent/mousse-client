@@ -10,17 +10,20 @@ use mousse_net_core::{
         proof::{invitation_tag, RelayClientKey},
     },
     relay_endpoint::{
-        decode_keys_answer, derive_key, encode_keys_request, EndpointHost, RelayEndpoint,
-        RelayRoute, CALLER_KEY_INFO,
+        decode_keys_answer, derive_key, encode_keys_request, RelayRoute, CALLER_KEY_INFO,
     },
     ErrorCode,
 };
 use mousse_net_io::{
-    pipe::{self, route_uri, AddrClass, AddrPolicy, BoxPipe, LocalRoute, Resolver, SystemResolver},
-    relay::{dial_call_as, dial_join, ObserveToken, RelayAddr, RelayError},
+    pipe::{route_uri, AddrPolicy, BoxPipe, LocalRoute},
+    pool::{Ended, RaceError},
+    relay::{
+        dial_call, dial_join, relay_failure, ObserveToken, RelayDialer, RelayError, RelayScope,
+        RelayTarget, WsPipe,
+    },
     rng::random_bytes,
     store::{hex, write_atomic},
-    Caller, Connection, NetError, StreamReader,
+    Caller, CloseReason, Connection, NetError, StreamReader,
 };
 use mousse_plus_client::account_client::ComputerAccess;
 use serde::{Deserialize, Serialize};
@@ -32,40 +35,14 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 const WITHIN: Duration = Duration::from_secs(5);
-/// Try `tries` one at a time, starting at `first` (mod their count) and going
-/// round: never two at once, since a caller keeps one pending connection per
-/// computer and a second dial would close the first. The first success wins; an
-/// error that `fatal` picks ends it at once. `None` when there was nothing to try;
-/// otherwise the last error. The caller bounds the whole by its attempt time.
-pub(crate) async fn in_turn<T, E, F>(
-    tries: Vec<F>,
-    first: usize,
-    fatal: impl Fn(&E) -> bool,
-) -> Option<Result<T, E>>
-where
-    F: std::future::Future<Output = Result<T, E>>,
-{
-    let count = tries.len();
-    if count == 0 {
-        return None;
-    }
-    let mut tries: Vec<Option<F>> = tries.into_iter().map(Some).collect();
-    let mut last = None;
-    for step in 0..count {
-        let Some(attempt) = tries[(first + step) % count].take() else {
-            continue;
-        };
-        match attempt.await {
-            Ok(value) => return Some(Ok(value)),
-            Err(error) if fatal(&error) => return Some(Err(error)),
-            Err(error) => last = Some(error),
-        }
-    }
-    last.map(Err)
-}
+/// How long one relay race may take, name lookups included.
+pub(crate) const RELAY_WITHIN: Duration = Duration::from_secs(10);
+/// How long the peer TLS through a spliced relay connection may take.
+const PEER_TLS_WITHIN: Duration = Duration::from_secs(13);
 
 pub(crate) enum InvitationRoute {
     Direct(LocalRoute),
@@ -84,22 +61,31 @@ impl InvitationRoute {
         matches!(self, Self::Relay(_))
     }
 
-    pub(crate) async fn open(&self, caller: &Caller, ticket: &Ticket) -> Result<BoxPipe, NetError> {
+    pub(crate) async fn open(
+        &self,
+        caller: &Caller,
+        dialer: &RelayDialer,
+        ticket: &Ticket,
+    ) -> Result<BoxPipe, NetError> {
         match self {
             Self::Direct(route) => caller.open_route(route).await.map(|(pipe, _)| pipe),
             Self::Relay(route) => {
                 let tag = invitation_tag(&ticket.invitation, &ticket.secret);
-                let pipe = dial_relay(
-                    caller.addr_policy(),
-                    route,
-                    None,
-                    Some(tag),
-                    false,
-                    0,
-                    Class::Interactive,
-                )
-                .await?;
-                Ok(Box::new(pipe))
+                let won = dialer
+                    .race(
+                        std::slice::from_ref(route),
+                        RelayScope::Peer,
+                        RELAY_WITHIN,
+                        |t, deadline| async move {
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            dial_join(&t.addr, t.route.relay, t.route.handle, tag, left)
+                                .await
+                                .map_err(relay_failure)
+                        },
+                    )
+                    .await
+                    .map_err(race_error)?;
+                Ok(Box::new(won.conn))
             }
         }
     }
@@ -122,53 +108,22 @@ impl Drop for Credentials {
 pub(crate) struct RelayState {
     root: PathBuf,
     files: Mutex<()>,
-    winners: Mutex<std::collections::BTreeMap<String, (RelayRoute, bool)>>,
+    /// This process's one way to reach relays: it remembers how each relay
+    /// address did and races them.
+    dialer: RelayDialer,
 }
 
 impl RelayState {
-    pub(crate) fn new(root: &Path) -> Self {
+    pub(crate) fn new(root: &Path, policy: AddrPolicy) -> Self {
         Self {
             root: root.join("caller-relay"),
             files: Mutex::new(()),
-            winners: Mutex::default(),
+            dialer: RelayDialer::new(policy),
         }
     }
 
-    pub(crate) fn connected(&self, pin: &PublicKey, dial: &RelayDial) {
-        self.winners.lock().unwrap().insert(
-            hex(pin.as_bytes()),
-            (
-                dial.route.clone(),
-                matches!(&dial.auth, RelayAuth::Account(_)),
-            ),
-        );
-    }
-
-    pub(crate) fn won(&self, pin: &PublicKey, dial: &RelayDial) -> bool {
-        self.winners
-            .lock()
-            .unwrap()
-            .get(&hex(pin.as_bytes()))
-            .is_some_and(|(route, account)| {
-                route == &dial.route && *account == matches!(&dial.auth, RelayAuth::Account(_))
-            })
-    }
-
-    pub(crate) fn account_first(&self, pin: &PublicKey) -> bool {
-        self.winners
-            .lock()
-            .unwrap()
-            .get(&hex(pin.as_bytes()))
-            .is_some_and(|(_, account)| *account)
-    }
-
-    // Only reorder current candidates. A cached route cannot restore an expired or blocked slot.
-    fn prefer_winner(&self, pin: &PublicKey, routes: &mut [RelayRoute]) {
-        if let Some((winner, _)) = self.winners.lock().unwrap().get(&hex(pin.as_bytes())) {
-            if let Some(index) = routes.iter().position(|route| route == winner) {
-                routes[..=index].rotate_right(1);
-            }
-        }
+    pub(crate) fn dialer(&self) -> &RelayDialer {
+        &self.dialer
     }
 
     fn file(&self, pin: &PublicKey, name: &str) -> PathBuf {
@@ -178,7 +133,6 @@ impl RelayState {
     /// Delete the relay credentials and manifest kept for one computer.
     pub(crate) fn forget(&self, pin: &PublicKey) -> std::io::Result<()> {
         let _files = self.files.lock().unwrap();
-        self.winners.lock().unwrap().remove(&hex(pin.as_bytes()));
         match fs::remove_dir_all(self.root.join(hex(pin.as_bytes()))) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -266,7 +220,7 @@ impl RelayState {
     }
 
     /// Match account routes against the desktop's cached signed manifest.
-    /// A newer slot is signed by the same host and may add a Worker endpoint.
+    /// A newer slot is signed by the same host and may add an endpoint.
     fn account_routes(
         &self,
         pin: &PublicKey,
@@ -319,8 +273,6 @@ impl RelayState {
                 )
             }
         };
-        let mut routes = routes;
-        self.prefer_winner(pin, &mut routes);
         Ok(routes
             .into_iter()
             .filter(|route| !crate::session_routes::blocked(&route.to_hint(), blocked))
@@ -394,6 +346,8 @@ enum RelayAuth {
     Account(Arc<ComputerAccess>),
 }
 
+/// One relay route with the credentials it is dialled with.
+#[derive(Clone)]
 pub(crate) struct RelayDial {
     route: RelayRoute,
     auth: RelayAuth,
@@ -407,66 +361,152 @@ impl RelayDial {
         }
     }
 
-    pub(crate) async fn connect(
+    fn usable(&self) -> Result<(), NetError> {
+        match &self.auth {
+            RelayAuth::Account(access) => access
+                .usable()
+                .map_err(|e| NetError::Refused(e.to_string())),
+            RelayAuth::Paired(..) => Ok(()),
+        }
+    }
+
+    /// `CALL` on `target` with this route's key; with a saved invitation tag,
+    /// a `JOIN` when the relay does not know the key yet.
+    async fn splice(
         &self,
-        caller: &Caller,
-        pin: PublicKey,
-        observe: bool,
-        attempt: usize,
+        target: &RelayTarget,
         class: Class,
-        fast_fallback: bool,
-    ) -> Result<(Connection, Option<ObserveToken>), NetError> {
-        let usable = || {
-            if let RelayAuth::Account(access) = &self.auth {
-                access
-                    .usable()
-                    .map_err(|e| NetError::Refused(e.to_string()))?;
-            }
-            Ok(())
-        };
-        usable()?;
+        deadline: Instant,
+    ) -> Result<WsPipe, RelayError> {
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let (relay, handle) = (target.route.relay, target.route.handle);
         let (key, tag) = match &self.auth {
             RelayAuth::Paired(key, tag) => (key, *tag),
             RelayAuth::Account(access) => (access.caller_key(), None),
         };
-        let opening = dial_relay(
-            caller.addr_policy(),
-            &self.route,
-            Some(key),
-            tag,
-            observe,
-            attempt,
-            class,
-        );
-        // Bound only relay setup. Never interrupt a peer handshake to try another front.
-        let mut pipe = relay_setup(opening, fast_fallback).await?;
-        let token = pipe.take_observe_token();
-        let conn = tokio::time::timeout(Duration::from_secs(13), caller.dial(pipe, pin))
-            .await
-            .map_err(|_| NetError::Timeout("peer TLS through relay"))??;
-        if let Err(e) = usable() {
-            conn.close(ErrorCode::GrantRevoked);
-            return Err(e);
+        match dial_call(&target.addr, relay, handle, key, class, left()).await {
+            Err(RelayError::Unreachable) if class == Class::Interactive && tag.is_some() => {
+                let tag = tag.expect("checked");
+                dial_join(&target.addr, relay, handle, tag, left()).await
+            }
+            called => called,
         }
-        Ok((conn, token))
     }
 }
 
-pub(crate) fn fast_setup(attempt: usize, index: usize, count: usize) -> bool {
-    attempt == 0 && index + 1 < count
+/// A relay connection's place in the dialer's pool: told how it ended.
+pub(crate) struct RelayLeg {
+    dialer: RelayDialer,
+    target: RelayTarget,
+    established: Instant,
 }
 
-async fn relay_setup<T>(
-    opening: impl std::future::Future<Output = Result<T, NetError>>,
-    fast: bool,
-) -> Result<T, NetError> {
-    if fast {
-        tokio::time::timeout(Duration::from_secs(2), opening)
-            .await
-            .map_err(|_| NetError::Relay(RelayError::Timeout))?
-    } else {
-        opening.await
+impl RelayLeg {
+    fn end(&self, how: Ended) {
+        self.dialer.ended(&self.target, self.established, how);
     }
+
+    /// The connection on this leg closed for `reason`: a relay that broke or
+    /// dropped it early cools off, so the next dial starts on another.
+    pub(crate) fn closed(&self, reason: &CloseReason) {
+        self.end(match reason {
+            CloseReason::Local(_) => Ended::Closed,
+            CloseReason::Peer(_) | CloseReason::PipeClosed => Ended::Dropped,
+            CloseReason::Io(_) | CloseReason::Unresponsive => Ended::Failed,
+        });
+    }
+}
+
+/// The relay a connection was opened through.
+pub(crate) struct RelayPath {
+    /// The route and credentials that won, for a companion on the same relay.
+    pub dial: RelayDial,
+    pub leg: RelayLeg,
+}
+
+/// A connection through a relay, its leg's observe token for direct QUIC,
+/// and the relay it runs through.
+pub(crate) type RelayOpened = (Connection, Option<ObserveToken>, RelayPath);
+
+/// Race every route of `dials` (each with its own credentials) through the
+/// shared dialer up to `SPLICED`, then run the peer TLS on the winner.
+pub(crate) async fn connect(
+    dialer: &RelayDialer,
+    dials: &[RelayDial],
+    caller: &Caller,
+    pin: PublicKey,
+    class: Class,
+) -> Result<RelayOpened, NetError> {
+    let mut usable = Vec::new();
+    let mut refused = None;
+    for dial in dials {
+        match dial.usable() {
+            Ok(()) => usable.push(dial),
+            Err(error) => refused = Some(error),
+        }
+    }
+    let routes: Vec<_> = usable.iter().map(|dial| dial.route.clone()).collect();
+    let of = |route: &RelayRoute| usable.iter().find(|dial| &dial.route == route).copied();
+    let won = dialer
+        .race(
+            &routes,
+            RelayScope::Peer,
+            RELAY_WITHIN,
+            |target, deadline| {
+                let dial = of(&target.route);
+                async move {
+                    let dial = dial.ok_or(relay_failure(RelayError::Unreachable))?;
+                    dial.splice(&target, class, deadline)
+                        .await
+                        .map_err(relay_failure)
+                }
+            },
+        )
+        .await
+        .map_err(|error| match (&error, refused) {
+            (RaceError::NoTargets, Some(refused)) => refused,
+            _ => race_error(error),
+        })?;
+    let dial = of(&won.target.route).expect("a raced route").clone();
+    let leg = RelayLeg {
+        dialer: dialer.clone(),
+        target: won.target,
+        established: won.established,
+    };
+    let mut pipe = won.conn;
+    let token = pipe.take_observe_token();
+    // Bound only the peer TLS: the relay already spliced.
+    let conn = match tokio::time::timeout(PEER_TLS_WITHIN, caller.dial(pipe, pin)).await {
+        Ok(Ok(conn)) => conn,
+        Ok(Err(error)) => {
+            leg.end(if peer_refused(&error) {
+                Ended::Closed
+            } else {
+                Ended::Failed
+            });
+            return Err(error);
+        }
+        Err(_) => {
+            leg.end(Ended::Failed);
+            return Err(NetError::Timeout("peer TLS through relay"));
+        }
+    };
+    if let Err(error) = dial.usable() {
+        conn.close(ErrorCode::GrantRevoked);
+        return Err(error);
+    }
+    Ok((conn, token, RelayPath { dial, leg }))
+}
+
+/// The error a relay race that found no winner reports.
+fn race_error(error: RaceError<RelayTarget, RelayError>) -> NetError {
+    NetError::Relay(match error {
+        RaceError::NoTargets => RelayError::Unreachable,
+        RaceError::Stopped { error, .. } => error,
+        RaceError::Failed { mut errors, .. } => {
+            errors.pop().map_or(RelayError::Timeout, |(_, error)| error)
+        }
+    })
 }
 
 pub(crate) fn peer_refused(error: &NetError) -> bool {
@@ -489,24 +529,6 @@ fn open_manifest(pin: &PublicKey, bytes: &[u8]) -> Option<Manifest> {
     Manifest::open(&Envelope::decode(bytes).ok()?, pin).ok()
 }
 
-// Resolve only the authority. The outer WebSocket consumes the front path.
-fn relay_target(endpoint: &RelayEndpoint) -> Result<LocalRoute, NetError> {
-    LocalRoute::parse(&format!("tcp://{}", endpoint.authority()))
-}
-
-fn relay_address(endpoint: &RelayEndpoint, addr: std::net::SocketAddr) -> RelayAddr {
-    RelayAddr {
-        addr,
-        name: match &endpoint.host {
-            EndpointHost::Dns(name) => Some(name.clone()),
-            _ => None,
-        },
-        front: endpoint.front.clone(),
-        // A Worker's address is not the relay's UDP observation address.
-        udp_ip: None,
-    }
-}
-
 async fn read_frame(mut reader: StreamReader, limit: usize) -> Option<Vec<u8>> {
     let mut frame = Vec::new();
     while let Some(chunk) = reader.read().await.ok()? {
@@ -527,213 +549,14 @@ async fn read_frame(mut reader: StreamReader, limit: usize) -> Option<Vec<u8>> {
     None
 }
 
-async fn dial_relay(
-    policy: &AddrPolicy,
-    route: &RelayRoute,
-    key: Option<&RelayClientKey>,
-    tag: Option<[u8; 32]>,
-    observe: bool,
-    attempt: usize,
-    class: Class,
-) -> Result<mousse_net_io::relay::WsPipe, NetError> {
-    let deadline = tokio::time::Instant::now() + RELAY_DIAL_WITHIN;
-    let endpoint = &route.endpoint;
-    let direct = relay_target(endpoint)?;
-    let resolver: Arc<dyn Resolver> = Arc::new(SystemResolver);
-    let addresses = tokio::time::timeout_at(deadline, pipe::resolve(&direct, policy, &resolver))
-        .await
-        .map_err(|_| NetError::Relay(RelayError::Timeout))??;
-    let allowed: Vec<_> = addresses
-        .into_iter()
-        .take(16)
-        .filter(|(addr, class)| match class {
-            AddrClass::Public | AddrClass::Tailnet => true,
-            AddrClass::Lan => cfg!(debug_assertions) && addr.ip().is_loopback(),
-            AddrClass::Forbidden => false,
-        })
-        .map(|(addr, _)| relay_address(endpoint, addr))
-        .collect();
-    let tried = by_address(&allowed, attempt, deadline, |addr, budget| {
-        let addr = addr.clone();
-        async move {
-            let addr = &addr;
-            call_then_join(
-                budget,
-                tag.filter(|_| class == Class::Interactive),
-                |within| async move {
-                    match key {
-                        Some(key) => {
-                            dial_call_as(
-                                addr,
-                                route.relay,
-                                route.handle,
-                                key,
-                                class,
-                                within,
-                                observe,
-                            )
-                            .await
-                        }
-                        None => Err(RelayError::Unreachable),
-                    }
-                },
-                |tag, within| async move {
-                    dial_join(addr, route.relay, route.handle, tag, within).await
-                },
-            )
-            .await
-        }
-    })
-    .await;
-    tried.map_err(NetError::Relay)
-}
-
-/// One address: CALL with the caller key for up to [`WITHIN`], then, when CALL
-/// could not get through and a saved tag exists, JOIN for up to [`WITHIN`] of its
-/// own; both within `left`, the time the whole dial has left.
-pub(crate) async fn call_then_join<T, C, CF, J, JF>(
-    left: Duration,
-    tag: Option<[u8; 32]>,
-    call: C,
-    join: J,
-) -> Result<T, RelayError>
-where
-    C: FnOnce(Duration) -> CF,
-    CF: std::future::Future<Output = Result<T, RelayError>>,
-    J: FnOnce([u8; 32], Duration) -> JF,
-    JF: std::future::Future<Output = Result<T, RelayError>>,
-{
-    let started = tokio::time::Instant::now();
-    let call_within = left.min(WITHIN);
-    let failure = match tokio::time::timeout(call_within, call(call_within)).await {
-        Ok(Ok(value)) => return Ok(value),
-        Ok(Err(error)) => error,
-        Err(_) => RelayError::Timeout,
-    };
-    match tag {
-        Some(tag) if matches!(failure, RelayError::Unreachable | RelayError::Timeout) => {
-            let join_within = left.saturating_sub(started.elapsed()).min(WITHIN);
-            if join_within.is_zero() {
-                return Err(RelayError::Timeout);
-            }
-            tokio::time::timeout(join_within, join(tag, join_within))
-                .await
-                .unwrap_or(Err(RelayError::Timeout))
-        }
-        _ => Err(failure),
-    }
-}
-
-/// How long one relay dial (all its addresses) may take: a CALL and a JOIN.
-pub(crate) const RELAY_DIAL_WITHIN: Duration = Duration::from_secs(10);
-
-/// Try `addresses` one at a time, starting at `attempt` (mod their count), each
-/// with the time left before `deadline`.
-pub(crate) async fn by_address<A, T, F, Fut>(
-    addresses: &[A],
-    attempt: usize,
-    deadline: tokio::time::Instant,
-    mut dial: F,
-) -> Result<T, RelayError>
-where
-    F: FnMut(&A, Duration) -> Fut,
-    Fut: std::future::Future<Output = Result<T, RelayError>>,
-{
-    let count = addresses.len();
-    let mut last = RelayError::Unreachable;
-    for step in 0..count {
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if left.is_zero() {
-            return Err(RelayError::Timeout);
-        }
-        let budget = left;
-        let addr = &addresses[(attempt + step) % count];
-        match tokio::time::timeout(budget, dial(addr, budget)).await {
-            Ok(Ok(value)) => return Ok(value),
-            Ok(Err(error)) => last = error,
-            Err(_) => last = RelayError::Timeout,
-        }
-    }
-    Err(last)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use mousse_net_core::{
         identity::{IdentityRecord, IdentitySigner, SoftwareKey},
         manifest::ManifestRoute,
+        relay_endpoint::RelayEndpoint,
     };
-
-    #[tokio::test]
-    async fn direct_timeout_falls_through_to_worker_with_its_path_and_tls_name() {
-        let id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        let hints = [
-            format!("relay://direct.example:443/{id}/{id}"),
-            format!("relay+wss://worker.example:443/relay-a/{id}/{id}"),
-        ];
-        let routes = RelayState::ticket_routes(&hints).collect::<Vec<_>>();
-        assert_eq!(routes.len(), 2);
-        assert_eq!(routes[1].to_hint(), hints[1]);
-        let tries = routes.into_iter().enumerate().map(|(i, route)| async move {
-            let endpoint = &route.endpoint;
-            relay_target(endpoint).unwrap();
-            let address = relay_address(endpoint, "203.0.113.7:443".parse().unwrap());
-            if i == 0 {
-                assert!(address.front.is_none());
-                return Err(NetError::Relay(RelayError::Timeout));
-            }
-            Ok(address)
-        });
-        let front = in_turn(tries.collect(), 0, peer_refused)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(front.name.as_deref(), Some("worker.example"));
-        assert_eq!(front.front.as_deref(), Some("relay-a"));
-        assert!(front.udp_ip.is_none());
-    }
-
-    #[tokio::test]
-    async fn phone_dial_reaches_worker_after_direct_socket_closes() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let id = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        let hints = [
-            format!("relay://127.0.0.1:{port}/{id}/{id}"),
-            format!("relay+wss://localhost:{port}/relay-a/{id}/{id}"),
-        ];
-        let policy = AddrPolicy::debug().with_class_map("*=public").unwrap();
-        let tries = RelayState::ticket_routes(&hints).map(|route| {
-            let policy = &policy;
-            async move {
-                dial_relay(
-                    policy,
-                    &route,
-                    None,
-                    Some([5; 32]),
-                    false,
-                    0,
-                    Class::Interactive,
-                )
-                .await
-            }
-        });
-        let observed = async {
-            use tokio::io::AsyncReadExt;
-            let (direct, _) = listener.accept().await.unwrap();
-            drop(direct);
-            let (mut worker, _) = listener.accept().await.unwrap();
-            let mut record = [0; 5];
-            worker.read_exact(&mut record).await.unwrap();
-            assert_eq!(record[0], 22); // TLS handshake
-        };
-        let (_, result) = tokio::join!(
-            in_turn(tries.collect(), 0, peer_refused),
-            tokio::time::timeout(RELAY_DIAL_WITHIN, observed)
-        );
-        result.unwrap();
-    }
 
     #[tokio::test]
     async fn a_cached_account_manifest_supplies_the_relay_when_plus_is_down() {
@@ -765,7 +588,7 @@ mod tests {
         let mut other = managed.clone();
         other.endpoint = RelayEndpoint::parse("other.example:443").unwrap();
         let account_routes = vec![other, managed.clone()];
-        let state = RelayState::new(&root);
+        let state = RelayState::new(&root, AddrPolicy::debug());
         assert_eq!(
             state.account_routes(&pin, 1, account_routes.clone()),
             account_routes
@@ -786,24 +609,11 @@ mod tests {
         drop(plus);
         assert!(tokio::net::TcpStream::connect(plus_addr).await.is_err());
 
-        let reopened = RelayState::new(&root);
-        // A newer signed slot can add a front even if only the old direct
-        // route has reached the phone over a live session.
-        let mut worker = managed.clone();
-        worker.endpoint = RelayEndpoint::parse("wss://worker.example:443/relay-a").unwrap();
-        let mixed = vec![managed.clone(), worker.clone()];
-        reopened
-            .winners
-            .lock()
-            .unwrap()
-            .insert(hex(pin.as_bytes()), (worker.clone(), true));
-        assert!(reopened.account_first(&pin));
-        let mut ordered = mixed.clone();
-        reopened.prefer_winner(&pin, &mut ordered);
-        assert_eq!(ordered, [worker, managed.clone()]);
-        let mut current = vec![managed.clone()];
-        reopened.prefer_winner(&pin, &mut current);
-        assert_eq!(current, [managed.clone()]);
+        let reopened = RelayState::new(&root, AddrPolicy::debug());
+        // A newer signed slot can add an endpoint the cached manifest lacks.
+        let mut added = managed.clone();
+        added.endpoint = RelayEndpoint::parse("added.example:443").unwrap();
+        let mixed = vec![managed.clone(), added];
         assert_eq!(
             reopened.account_routes(&pin, 0, mixed.clone()),
             [managed.clone()]
@@ -811,15 +621,16 @@ mod tests {
         assert_eq!(reopened.account_routes(&pin, 2, mixed.clone()), mixed);
         let routes = reopened.account_routes(&pin, 1, account_routes);
         assert_eq!(routes, [managed]);
-        let policy = AddrPolicy::debug().with_class_map("*=public").unwrap();
-        let sent = dial_relay(
-            &policy,
-            &routes[0],
-            None,
-            Some([5; 32]),
-            false,
-            0,
-            Class::Interactive,
+        let sent = reopened.dialer().race(
+            &routes,
+            RelayScope::Peer,
+            WITHIN,
+            |t, deadline| async move {
+                let left = deadline.saturating_duration_since(Instant::now());
+                dial_join(&t.addr, t.route.relay, t.route.handle, [5; 32], left)
+                    .await
+                    .map_err(relay_failure)
+            },
         );
         let observed = async {
             let (socket, _) = tokio::time::timeout(WITHIN, relay_listener.accept())
@@ -838,7 +649,7 @@ mod tests {
             "mousse-mobile-relay-{}",
             hex(&random_bytes::<16>())
         ));
-        let state = RelayState::new(&root);
+        let state = RelayState::new(&root, AddrPolicy::debug());
         let host = SoftwareKey::from_secret_bytes(&[1; 32]).unwrap();
         let other = SoftwareKey::from_secret_bytes(&[2; 32]).unwrap();
         let pin = host.public_key();
@@ -869,260 +680,12 @@ mod tests {
         manifest.sequence = 3;
         manifest.routes = vec![route("untrusted.example:443")];
         state.keep_manifest(&pin, &seal(&manifest, &other));
-        let state = RelayState::new(&root);
+        let state = RelayState::new(&root, AddrPolicy::debug());
         assert_eq!(state.manifest(&pin).unwrap().sequence, 2);
         // Only the kept manifest's hosts, without ports; none for a computer with no manifest.
         assert_eq!(state.manifest_hosts(&pin), ["second.example"]);
         assert!(state.manifest_hosts(&other.public_key()).is_empty());
         fs::remove_dir_all(root).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod by_address_tests {
-    use super::*;
-    use tokio::time::{sleep, Instant};
-
-    fn dead_or_live(
-        addr: &&'static str,
-    ) -> impl std::future::Future<Output = Result<&'static str, RelayError>> {
-        let addr = *addr;
-        async move {
-            if addr == "dead" {
-                std::future::pending::<()>().await;
-            }
-            sleep(Duration::from_millis(300)).await;
-            Ok(addr)
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_next_attempt_starts_at_the_next_address() {
-        let started = Instant::now();
-        let got = by_address(&["dead", "live"], 1, started + RELAY_DIAL_WITHIN, |a, _| {
-            dead_or_live(a)
-        })
-        .await;
-        assert_eq!(got.ok(), Some("live"));
-        assert_eq!(started.elapsed(), Duration::from_millis(300));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn every_address_dead_ends_at_the_bound() {
-        let started = Instant::now();
-        let got = by_address(&[1, 2, 3], 0, started + RELAY_DIAL_WITHIN, |_, _| {
-            std::future::pending::<Result<(), RelayError>>()
-        })
-        .await;
-        assert!(got.is_err());
-        assert_eq!(started.elapsed(), RELAY_DIAL_WITHIN);
-    }
-}
-
-#[cfg(test)]
-mod call_then_join_tests {
-    use super::*;
-    use tokio::time::{sleep, Instant};
-
-    #[tokio::test(start_paused = true)]
-    async fn a_tagged_call_that_needs_3_s_connects() {
-        let started = Instant::now();
-        let got = call_then_join(
-            RELAY_DIAL_WITHIN,
-            Some([7; 32]),
-            |within| async move {
-                assert_eq!(within, WITHIN);
-                sleep(Duration::from_secs(3)).await;
-                Ok("call")
-            },
-            |_, _| async { panic!("no JOIN after a CALL that worked") },
-        )
-        .await;
-        assert_eq!(got.ok(), Some("call"));
-        assert_eq!(started.elapsed(), Duration::from_secs(3));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_call_refused_fast_goes_on_to_join() {
-        let got = call_then_join(
-            RELAY_DIAL_WITHIN,
-            Some([7; 32]),
-            |_| async {
-                sleep(Duration::from_millis(50)).await;
-                Err::<&str, _>(RelayError::Unreachable)
-            },
-            |_, within| async move {
-                assert_eq!(within, WITHIN);
-                Ok("join")
-            },
-        )
-        .await;
-        assert_eq!(got.ok(), Some("join"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_hanging_call_then_join_get_their_own_limits() {
-        let started = Instant::now();
-        let got = call_then_join(
-            RELAY_DIAL_WITHIN,
-            Some([7; 32]),
-            |_| std::future::pending::<Result<&str, RelayError>>(),
-            |_, _| async {
-                sleep(Duration::from_millis(300)).await;
-                Ok("join")
-            },
-        )
-        .await;
-        assert_eq!(got.ok(), Some("join"));
-        assert_eq!(started.elapsed(), WITHIN + Duration::from_millis(300));
-        // Without a tag, a hanging CALL ends at its limit and no JOIN runs.
-        let started = Instant::now();
-        let got = call_then_join(
-            RELAY_DIAL_WITHIN,
-            None,
-            |_| std::future::pending::<Result<&str, RelayError>>(),
-            |_, _| async { panic!("no JOIN without a tag") },
-        )
-        .await;
-        assert!(got.is_err());
-        assert_eq!(started.elapsed(), WITHIN);
-    }
-}
-
-#[cfg(test)]
-mod in_turn_tests {
-    #[tokio::test(start_paused = true)]
-    async fn slow_call_gets_a_full_turn_after_the_other_peer_tls_stalls() {
-        for attempt in 0..3 {
-            let tries = (0..2).map(|index| async move {
-                super::relay_setup(
-                    async {
-                        if index == 0 {
-                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                        }
-                        Ok(())
-                    },
-                    super::fast_setup(attempt, index, 2),
-                )
-                .await?;
-                if index == 1 {
-                    std::future::pending::<()>().await;
-                }
-                Ok::<_, super::NetError>(index)
-            });
-            let result = timeout(
-                std::time::Duration::from_secs(10),
-                in_turn(tries.collect(), attempt, super::peer_refused),
-            )
-            .await;
-            if attempt < 2 {
-                assert!(result.is_err());
-            } else {
-                assert!(matches!(result, Ok(Some(Ok(0)))));
-            }
-        }
-    }
-
-    use super::*;
-    use std::{
-        future::Future,
-        pin::Pin,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
-    use tokio::time::{sleep, timeout, Instant};
-
-    type Try<'a> = Pin<Box<dyn Future<Output = Result<&'static str, &'static str>> + 'a>>;
-    /// The phone's bound on one connect attempt.
-    const ATTEMPT: Duration = Duration::from_secs(10);
-
-    /// One relay: counts its dials, then hangs or answers after `ms`.
-    fn relay<'a>(
-        dials: &'a AtomicUsize,
-        ms: Option<u64>,
-        out: Result<&'static str, &'static str>,
-    ) -> Try<'a> {
-        Box::pin(async move {
-            dials.fetch_add(1, Ordering::SeqCst);
-            match ms {
-                Some(ms) => sleep(Duration::from_millis(ms)).await,
-                None => std::future::pending().await,
-            }
-            out
-        })
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_hanging_first_relay_holds_back_the_second_for_one_attempt_only() {
-        let (one, two) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let mut connected = None;
-        for attempt in 0..2 {
-            let started = Instant::now();
-            let tries = vec![
-                relay(&one, None, Ok("one")),
-                relay(&two, Some(300), Ok("two")),
-            ];
-            match timeout(ATTEMPT, in_turn(tries, attempt, |_| false)).await {
-                Ok(Some(Ok(got))) => {
-                    connected = Some((attempt, got));
-                    break;
-                }
-                _ => assert_eq!(started.elapsed(), ATTEMPT),
-            }
-        }
-        assert_eq!(connected, Some((1, "two")));
-        // Never both at once: relay two was not dialled during the first attempt.
-        assert_eq!(
-            (one.load(Ordering::SeqCst), two.load(Ordering::SeqCst)),
-            (1, 1)
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_slow_first_relay_connects_with_no_second_dial_while_it_is_pending() {
-        let (one, two) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let started = Instant::now();
-        let tries = vec![
-            relay(&one, Some(1500), Ok("one")),
-            relay(&two, Some(10), Ok("two")),
-        ];
-        let got = timeout(ATTEMPT, in_turn(tries, 0, |_| false)).await;
-        assert_eq!(got, Ok(Some(Ok("one"))));
-        assert_eq!(started.elapsed(), Duration::from_millis(1500));
-        assert_eq!(two.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_relay_moves_on_within_the_attempt() {
-        let (one, two) = (AtomicUsize::new(0), AtomicUsize::new(0));
-        let tries = vec![
-            relay(&one, Some(100), Err("down")),
-            relay(&two, Some(100), Ok("two")),
-        ];
-        assert_eq!(in_turn(tries, 0, |_| false).await, Some(Ok("two")));
-        let fatal = vec![
-            relay(&one, Some(10), Err("version")),
-            relay(&two, Some(10), Ok("two")),
-        ];
-        assert_eq!(
-            in_turn(fatal, 0, |e| *e == "version").await,
-            Some(Err("version"))
-        );
-        assert_eq!(in_turn(Vec::<Try>::new(), 3, |_| false).await, None);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn with_every_relay_dead_each_attempt_ends_at_its_bound() {
-        let dials = AtomicUsize::new(0);
-        for attempt in 0..3 {
-            let started = Instant::now();
-            let tries = vec![relay(&dials, None, Ok("a")), relay(&dials, None, Ok("b"))];
-            assert!(timeout(ATTEMPT, in_turn(tries, attempt, |_| false))
-                .await
-                .is_err());
-            assert_eq!(started.elapsed(), ATTEMPT);
-        }
-        // One dial per attempt: a hanging dial is never doubled up.
-        assert_eq!(dials.load(Ordering::SeqCst), 3);
     }
 }
 
@@ -1139,3 +702,6 @@ mod refusal_tests {
         assert!(peer_refused(&closed(ErrorCode::NotAuthorized)));
     }
 }
+
+#[cfg(test)]
+mod dial_tests;

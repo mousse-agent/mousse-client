@@ -159,7 +159,7 @@ describe('PlusSignInScreen', () => {
     render(
       <PlusSignInScreen
         api={plus}
-        status={{ linked: false, fetchedAt: 0, link: { userCode: 'BCDF-GHJK', verifyUrl: 'https://dash.mousse.work/link', expiresAt: Math.floor(Date.now() / 1000) + 300, browserUrl: 'https://dash.mousse.work/link/r/h#v=x' } }}
+        status={{ state: 'unlinked', fetchedAt: 0, link: { userCode: 'BCDF-GHJK', verifyUrl: 'https://dash.mousse.work/link', expiresAt: Math.floor(Date.now() / 1000) + 300, browserUrl: 'https://dash.mousse.work/link/r/h#v=x' } }}
         onDone={vi.fn()}
       />,
     )

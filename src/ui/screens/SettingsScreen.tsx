@@ -24,6 +24,7 @@ import { PlusAddressField } from '../components/PlusAddressField'
 import { PLUS_DASHBOARD_URL, isHostedPlus } from '../../plus/plusAddress'
 import { plusErrorText } from '../../plus/plusApi'
 import type { AccountDevice, PeerConnectionState, PlusStatus } from '../../net/engine/contract'
+import { plusLinked } from '../../net/engine/contract'
 import { openLink } from '../timeline/actions'
 import { useAccountComputers } from './AccountComputersScreen'
 import { accountComputerLabel } from '../../connection/engineConnection'
@@ -245,7 +246,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   const router = useRouter()
   const plus = usePlus()
   const engine = isEngineConnection(connection)
-  const account = useAccountComputers(plus.status?.linked ? connection.accounts : undefined)
+  const account = useAccountComputers(plusLinked(plus.status) ? connection.accounts : undefined)
   const peers = useSyncExternalStore(
     engine ? connection.onPeerStatesChange : noPeerSubscription,
     engine ? connection.peerSnapshot : noPeerSnapshot,
@@ -344,9 +345,9 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
   const connection = useConnection()
   const router = useRouter()
   const [signingOut, setSigningOut] = useState(false)
-  const plan = status.linked ? plusPlanText(status) : undefined
+  const plan = plusLinked(status) ? plusPlanText(status) : undefined
   // Null where this engine has no profiles yet: the card shows the account as before.
-  const profile = status.linked ? plus.profile ?? undefined : undefined
+  const profile = plusLinked(status) ? plus.profile ?? undefined : undefined
 
   async function signOut() {
     if (!plus.api) return
@@ -368,7 +369,7 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
     <SettingsGroup
       title="Account"
       icon={UserCircle}
-      after={status.linked
+      after={plusLinked(status)
         ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>
         : <Button variant="primary" block onClick={() => router.push({ name: 'plusSignIn' })}>Sign in with Mousse ID</Button>}
     >
@@ -378,7 +379,7 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
         title={profile?.username ?? 'Mousse ID'}
         description={
           <span className="m-plus-card__email">
-            {status.linked
+            {plusLinked(status)
               ? status.linkedAccount ? <HiddenEmail email={status.linkedAccount} /> : 'Signed in'
               : 'Not signed in · using paired computers'}
           </span>
@@ -397,7 +398,7 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
         </button>
       )}
       {plan && <SettingsRow title="Plan" control={<span className="m-set-row__value" data-testid="plus-plan">{plan}</span>} />}
-      {status.linked && connection.accounts && (
+      {plusLinked(status) && connection.accounts && (
         <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'computers' })} data-testid="plus-computers">
           <span className="m-set-row__main">
             <span className="m-set-row__text">
@@ -409,7 +410,7 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
         </button>
       )}
       {/* The account shown is on the Plus it was linked through, not the address kept for the next sign-in. */}
-      {status.linked && isHostedPlus(status.url) && (
+      {plusLinked(status) && isHostedPlus(status.url) && (
         <button type="button" className="m-set-row m-set-row--link" onClick={() => void openLink(PLUS_DASHBOARD_URL)}>
           <span className="m-set-row__main">
             <span className="m-set-row__text">

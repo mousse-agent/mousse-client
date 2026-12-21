@@ -954,7 +954,7 @@ impl PhoneNetEngine {
         let unlinked = self.plus.unlink(url.as_deref());
         // Plus may have taken the unlink even when saving it here failed:
         // whatever left the link stops reaching the account's computers.
-        if unlinked.is_ok() || !self.plus.status().linked {
+        if unlinked.is_ok() || !self.plus.status().linked() {
             self.forget_account_computers();
         }
         Ok(unlinked?)

@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { App as CapacitorApp } from '@capacitor/app'
 import type { PlusProfile, PlusStatus } from '../../net/engine/contract'
+import { plusLinked } from '../../net/engine/contract'
 import { probePlus, profileOf, type PlusApi } from '../../plus/plusApi'
 import { withSafePicture } from '../../plus/profile'
 
@@ -12,7 +13,7 @@ import { withSafePicture } from '../../plus/profile'
  * phone then signs out here too.
  */
 export async function refusedByPlus(api: PlusApi, status: PlusStatus | null): Promise<boolean> {
-  if (!status?.linked || !api.accountStatus) return false
+  if (!plusLinked(status) || !api.accountStatus) return false
   try {
     const account = await api.accountStatus()
     return account.state === 'signed_out' && account.why === 'refused'
@@ -67,7 +68,7 @@ const PlusContext = createContext<PlusState>({
 
 /** The link a profile belongs to: the Plus URL and the account on it. The same email on two Plus URLs is two links. */
 function linkOf(status: PlusStatus | null | undefined): string | undefined {
-  return status?.linked ? JSON.stringify([status.url ?? '', status.linkedAccount ?? '']) : undefined
+  return plusLinked(status) ? JSON.stringify([status?.url ?? '', status?.linkedAccount ?? '']) : undefined
 }
 
 /** The Plus URL of a link (`linkOf`). */

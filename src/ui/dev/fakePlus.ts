@@ -115,7 +115,7 @@ export function createFakePlus(options: FakePlusOptions = {}): FakePlus {
 
   const status = (): PlusStatus => ({
     ...(url ? { url } : {}),
-    linked,
+    state: linked ? 'connected' : link ? 'linking' : 'unlinked',
     ...(link ? { link: { userCode: link.userCode, verifyUrl: link.verifyUrl, expiresAt: link.expiresAt, ...(link.browserUrl ? { browserUrl: link.browserUrl } : {}) } } : {}),
     ...(linked ? { linkedAccount: email, plan: options.plan ?? 'active', periodEndsAt: options.periodEndsAt ?? Math.floor(Date.UTC(2027, 0, 1) / 1000) } : {}),
     fetchedAt: linked ? Math.floor(Date.now() / 1000) : 0,

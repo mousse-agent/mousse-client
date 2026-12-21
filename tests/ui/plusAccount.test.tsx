@@ -11,6 +11,7 @@ import { resetPlusAddressCache, setPlusAddress } from '../../src/plus/plusAddres
 import * as native from '../../src/ui/groups/native'
 import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
+import { plusLinked } from '../../src/net/engine/contract'
 
 const browser = vi.hoisted(() => ({ open: vi.fn(async (_options: { url: string }) => undefined), close: vi.fn(async () => undefined) }))
 vi.mock('@capacitor/browser', () => ({ Browser: browser }))
@@ -81,7 +82,7 @@ describe('the first screen', () => {
   })
 
   it('on the engine, offers pairing with a code instead, and Back returns to sign-in', async () => {
-    engineApp(async () => ({ linked: false, fetchedAt: 0 }))
+    engineApp(async () => ({ state: 'unlinked', fetchedAt: 0 }))
     fireEvent.click(await screen.findByRole('button', { name: 'Pair with a code instead' }))
     expect(await screen.findByRole('heading', { name: 'Pair a computer' })).toBeInTheDocument()
     expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
@@ -199,7 +200,7 @@ describe('Settings › Account with Mousse ID', () => {
     await plus.open('https://plus.example.test')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByText(/switched to another address/)).toBeInTheDocument()
-    expect((await plus.status()).linked).toBe(true)
+    expect((await plus.status()).state).toBe('connected')
   })
 
   it('says when Sign out failed and stays signed in', async () => {
@@ -271,15 +272,15 @@ describe('the Plus status', () => {
     function Probe() {
       const state = usePlus()
       refresh = state.refresh
-      return <p data-testid="linked">{state.status === undefined ? 'reading' : String(state.status?.linked)}</p>
+      return <p data-testid="linked">{state.status === undefined ? 'reading' : String(plusLinked(state.status))}</p>
     }
     render(<PlusProvider api={api}><Probe /></PlusProvider>)
     await waitFor(() => expect(pending).toHaveLength(1))
     act(() => void refresh())
     await waitFor(() => expect(pending).toHaveLength(2))
     // The newer read (after a sign-out) lands first; the older one (still linked) lands after it.
-    await act(async () => pending[1]({ linked: false, fetchedAt: 0 }))
-    await act(async () => pending[0]({ linked: true, fetchedAt: 0 }))
+    await act(async () => pending[1]({ state: 'unlinked', fetchedAt: 0 }))
+    await act(async () => pending[0]({ state: 'connected', fetchedAt: 0 }))
     expect(screen.getByTestId('linked')).toHaveTextContent('false')
   })
 })

@@ -9,7 +9,7 @@ use mousse_net_core::{
     session_cert::{self, CertError, SessionCertificate, ValidityWindow},
     time::UnixTime,
 };
-use mousse_net_io::{rng::os_rng, store::PeerStore, DirectRecordStore};
+use mousse_net_io::{pipe::AddrPolicy, rng::os_rng, store::PeerStore, DirectRecordStore};
 
 #[derive(Debug, uniffi::Error)]
 pub enum IdentityError {
@@ -136,7 +136,11 @@ impl MobileIdentity {
                 platform,
             }),
             peers: PeerStore::in_dir(dir),
-            relay: Arc::new(crate::routes::RelayState::new(dir)),
+            // Only a debug build's malformed test class map fails: then the strict policy.
+            relay: Arc::new(crate::routes::RelayState::new(
+                dir,
+                AddrPolicy::for_build().unwrap_or_else(|_| AddrPolicy::release()),
+            )),
             direct: DirectRecordStore::in_dir(dir),
             enrollments: crate::enrollments::Enrollments::in_dir(dir),
             sandbox: dir.into(),
@@ -188,7 +192,7 @@ fn system_time() -> Result<UnixTime, IdentityError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use mousse_net_core::{
         identity::SoftwareKey,
@@ -215,16 +219,17 @@ mod tests {
         }
     }
 
-    struct Sandbox(std::path::PathBuf);
+    /// A throwaway app directory, removed when dropped.
+    pub(crate) struct Sandbox(pub(crate) std::path::PathBuf);
 
     impl Sandbox {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let path = std::env::temp_dir().join(hex(&random_bytes::<16>()));
             std::fs::create_dir(&path).unwrap();
             Self(path)
         }
 
-        fn open(&self, public: PublicKey, signing: SoftwareKey) -> Arc<MobileIdentity> {
+        pub(crate) fn open(&self, public: PublicKey, signing: SoftwareKey) -> Arc<MobileIdentity> {
             MobileIdentity::new(
                 Box::new(DerSigner { public, signing }),
                 self.0.to_str().unwrap().into(),
