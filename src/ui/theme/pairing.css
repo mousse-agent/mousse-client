@@ -7,6 +7,17 @@
   padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
   overflow-y: auto;
 }
+/* The keyboard is up: the form's button stays at the bottom of what shows, whatever size that is, on a backing so
+   fields scrolled under it do not show through; the field typed in is kept above it (scroll-padding). */
+html[data-keyboard='open'] .m-pair { scroll-padding-bottom: 88px; }
+html[data-keyboard='open'] .m-pair__submit {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin-block: -8px;
+  padding-block: 8px;
+  background: var(--app-window-bg);
+}
 .m-pair__back { position: absolute; top: calc(var(--safe-top) + 4px); left: 4px; z-index: 1; }
 .m-pair__panel { margin-block: auto; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 18px; }
 .m-pair__brand { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }

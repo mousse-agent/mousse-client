@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { chromium } from 'playwright'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { PairComputerScreen, pairingFailureText, typedIpCode } from '../../src/ui/screens/PairComputerScreen'
-import { isPairLink, listenForPairLinks, pairLinks } from '../../src/ui/links/pairLinks'
+import { isPairLink, listenForPairLinks, pairLinkArrived, pairLinks, resetPairLinkArrivals } from '../../src/ui/links/pairLinks'
 import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
@@ -11,6 +14,7 @@ import type { EngineComputerStatus, EngineComputersChangedEvent, EngineConnectio
 afterEach(() => {
   cleanup()
   pairLinks.take()
+  resetPairLinkArrivals()
   delete document.documentElement.dataset.keyboard
 })
 
@@ -686,30 +690,139 @@ describe('a pairing link opened from outside the app', () => {
   })
 })
 
+describe('one tap on a pairing link that starts the app', () => {
+  it('pairs once, though Android brings the link both as the launch URL and as a replayed open', async () => {
+    const { conn, plugin, emitPairing } = setup()
+    await conn.start()
+    const link = 'mousse://pair?n=Studio#abc'
+    // As Capacitor does on Android: getLaunchUrl answers with the launch intent, and the listener gets it replayed
+    // a little later, after the pairing screen has taken the first.
+    let replay: (() => void) | undefined
+    const app = {
+      getLaunchUrl: vi.fn(async () => ({ url: link })),
+      addListener: vi.fn(async (_name: string, listener: (event: { url: string }) => void) => {
+        replay = () => listener({ url: link })
+        return { remove: async () => undefined }
+      }),
+    }
+    render(<PairComputerScreen connection={conn} canScan />)
+    const stop = listenForPairLinks(app as never)
+    await waitFor(() => expect(plugin.startPairing).toHaveBeenCalledTimes(1))
+    act(() => replay!())
+    act(() => emitPairing({ attemptId: 'a1', phase: 'failed', errorCode: 'no_route' }))
+    expect(await screen.findByText('Pairing failed.')).toBeInTheDocument()
+    // Nothing is left over to start a second pairing once the first one ends.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(pairLinks.peek()).toBeUndefined()
+    expect(plugin.startPairing).toHaveBeenCalledTimes(1)
+    expect(plugin.parsePairingInput).toHaveBeenCalledTimes(1)
+    stop()
+  })
+
+  it('drops only the replay, in either order, and opens a later tap of the same link again', () => {
+    const link = 'mousse://pair#abc'
+    pairLinkArrived(link, 'opened', 1_000)
+    expect(pairLinks.take()).toBe(link)
+    pairLinkArrived(link, 'launch', 1_050)
+    expect(pairLinks.take()).toBeUndefined()
+    // The person taps the same link again a moment later: a new tap.
+    pairLinkArrived(link, 'opened', 1_200)
+    expect(pairLinks.take()).toBe(link)
+    pairLinkArrived(link, 'opened', 1_300)
+    expect(pairLinks.take()).toBe(link)
+    // Launch first, then the replay; and long after, the same link from the other source is a new tap.
+    resetPairLinkArrivals()
+    pairLinkArrived(link, 'launch', 5_000)
+    expect(pairLinks.take()).toBe(link)
+    pairLinkArrived(link, 'opened', 5_010)
+    expect(pairLinks.take()).toBeUndefined()
+    pairLinkArrived(link, 'launch', 6_000)
+    pairLinks.take()
+    pairLinkArrived(link, 'opened', 60_000)
+    expect(pairLinks.take()).toBe(link)
+  })
+})
+
 describe('the keyboard on the pairing screen', () => {
-  it('keeps the Pair button in sight when the keyboard opens over a field', async () => {
+  it('keeps the field typed in in sight when the keyboard opens, focus moves, or the visible area changes size', async () => {
     const { conn } = setup()
     await conn.start()
     const scrolled: Element[] = []
     const original = Element.prototype.scrollIntoView
     Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    const viewport = new EventTarget()
+    vi.stubGlobal('visualViewport', viewport)
     try {
       render(<PairComputerScreen connection={conn} canScan />)
       fireEvent.click(screen.getByRole('button', { name: 'Pair with IP' }))
       const host = await screen.findByLabelText('Host or IP')
       host.focus()
       document.documentElement.dataset.keyboard = 'open'
-      const pair = screen.getByRole('button', { name: 'Pair' })
-      await waitFor(() => expect(scrolled).toContain(pair))
-      // The field typed in is brought back into sight last, in case both do not fit.
-      expect(scrolled.at(-1)).toBe(host)
-      // Moving to the next field with the keyboard still up keeps the button in sight too.
-      scrolled.length = 0
-      const code = screen.getByLabelText('Code')
+      await waitFor(() => expect(scrolled).toEqual([host]))
+      const code = screen.getByLabelText('IP pairing code')
       act(() => code.focus())
-      expect(scrolled).toEqual([pair, code])
+      expect(scrolled).toEqual([host, code])
+      // The phone turns, or the keyboard changes height, while it is up.
+      act(() => { viewport.dispatchEvent(new Event('resize')) })
+      expect(scrolled).toEqual([host, code, code])
+      // Once the keyboard is down, nothing moves.
+      await act(async () => {
+        document.documentElement.dataset.keyboard = 'closed'
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      viewport.dispatchEvent(new Event('resize'))
+      expect(scrolled).toHaveLength(3)
     } finally {
       Element.prototype.scrollIntoView = original
+      vi.unstubAllGlobals()
     }
   })
+
+  // The real layout, in Chromium: the screen's markup as rendered here, with the app's styles. Locally it runs when
+  // Playwright's Chromium is installed (`npx playwright install chromium`); CI installs it, so there it always runs.
+  const chromiumReady = existsSync(chromium.executablePath())
+  it.skipIf(!chromiumReady && !process.env.CI)('keeps Pair and the field typed in on screen above the keyboard at any size', async () => {
+    const { conn } = setup()
+    await conn.start()
+    const { container } = render(<PairComputerScreen connection={conn} canScan />)
+    fireEvent.click(screen.getByRole('button', { name: 'Pair with IP' }))
+    fireEvent.change(await screen.findByLabelText('Host or IP'), { target: { value: '192.168.1.20' } })
+    const styles = ['tokens.css', 'app.css', 'pairing.css'].map((name) => readFileSync(path.resolve('src/ui/theme', name), 'utf8')).join('\n')
+    // As on Android with the keyboard up: the page ends at the top of the keyboard, and the app marks it open.
+    const page = `<!doctype html><html data-keyboard="open"><head><style>${styles}</style></head><body><div class="m-app">${container.innerHTML}</div></body></html>`
+    const browser = await chromium.launch()
+    try {
+      const tab = await browser.newPage({ viewport: { width: 390, height: 600 } })
+      await tab.setContent(page)
+      // What the screen does on focus and on each resize while the keyboard is up: bring the field into sight.
+      const typeIn = async (label: string) => {
+        await tab.focus(`[aria-label="${label}"]`)
+        await tab.evaluate(() => (document.activeElement as HTMLElement).scrollIntoView({ block: 'nearest' }))
+      }
+      const onScreen = (label: string) => tab.evaluate((field) => {
+        const pair = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Pair')!.getBoundingClientRect()
+        const typed = document.querySelector(`[aria-label="${field}"]`)!.getBoundingClientRect()
+        const height = window.innerHeight
+        return {
+          pair: pair.top >= 0 && pair.bottom <= height,
+          field: typed.top >= 0 && typed.bottom <= pair.top,
+        }
+      }, label)
+
+      await typeIn('Host or IP')
+      expect(await onScreen('Host or IP')).toEqual({ pair: true, field: true })
+      // The visible area shrinks with the keyboard already up (600 to 350 px).
+      await tab.setViewportSize({ width: 390, height: 350 })
+      await typeIn('Host or IP')
+      expect(await onScreen('Host or IP')).toEqual({ pair: true, field: true })
+      // A phone turned sideways: 170 px left above the keyboard. Down to the code and back up to the host.
+      await tab.setViewportSize({ width: 800, height: 170 })
+      await typeIn('IP pairing code')
+      expect(await onScreen('IP pairing code')).toEqual({ pair: true, field: true })
+      await typeIn('Host or IP')
+      expect(await onScreen('Host or IP')).toEqual({ pair: true, field: true })
+    } finally {
+      await browser.close()
+    }
+  }, 30_000)
 })

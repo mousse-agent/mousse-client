@@ -30,6 +30,8 @@ jobs:
           cache: npm
       # npm ci fails when package-lock.json is out of step with package.json.
       - run: npm ci
+      # Layout tests render real screens in Chromium (for example the pairing form above the keyboard).
+      - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

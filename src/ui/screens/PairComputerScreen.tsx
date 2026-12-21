@@ -301,23 +301,27 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
     void useRaw(raw)
   }, [openedLink, inFlight, busy])
 
-  // The keyboard shrinks the screen and the WebView scrolls only the field into sight, leaving the form's button
-  // (Pair, Continue) under the keyboard. Bring the button into sight when the keyboard opens and on each field
-  // focused while it is up; the field typed in comes last, so it stays in sight if both do not fit.
+  // With the keyboard up, the form's button (Pair, Continue) stays at the bottom of what shows (pairing.css,
+  // .m-pair__submit), and the field typed in stays in sight above it: when the keyboard opens, on each field focused,
+  // and whenever the visible area changes size again (a turn of the phone, another keyboard height).
   const keyboardOpen = useKeyboardOpen()
   useEffect(() => {
     const screen = screenRef.current
     if (!keyboardOpen || !screen) return
     const reveal = () => {
       const field = document.activeElement
-      const form = field instanceof HTMLElement ? field.closest('form') : null
-      if (!field || !form || !screen.contains(form)) return
-      form.querySelector<HTMLElement>('button[type="submit"]')?.scrollIntoView?.({ block: 'nearest' })
-      field.scrollIntoView?.({ block: 'nearest' })
+      if (field instanceof HTMLElement && field.closest('form') && screen.contains(field)) field.scrollIntoView?.({ block: 'nearest' })
     }
     reveal()
+    const viewport = window.visualViewport
     screen.addEventListener('focusin', reveal)
-    return () => screen.removeEventListener('focusin', reveal)
+    viewport?.addEventListener('resize', reveal)
+    window.addEventListener('resize', reveal)
+    return () => {
+      screen.removeEventListener('focusin', reveal)
+      viewport?.removeEventListener('resize', reveal)
+      window.removeEventListener('resize', reveal)
+    }
   }, [keyboardOpen])
 
   return (
@@ -376,7 +380,7 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
               <Notice tone="info">That code didn’t work. {attemptsRemaining} {attemptsRemaining === 1 ? 'attempt' : 'attempts'} left.</Notice>
             )}
             {error && <Notice>{error}</Notice>}
-            <Button type="submit" variant="primary" block disabled={!SIX_DIGITS.test(code)}>Pair</Button>
+            <div className="m-pair__submit"><Button type="submit" variant="primary" block disabled={!SIX_DIGITS.test(code)}>Pair</Button></div>
             <Button block variant="ghost" onClick={reset}>Back</Button>
           </form>
         ) : (
@@ -402,7 +406,7 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
                   />
                 </Field>
                 {error && <Notice>{error}</Notice>}
-                <Button type="submit" variant="primary" block busy={busy} disabled={!link.trim()}>Continue</Button>
+                <div className="m-pair__submit"><Button type="submit" variant="primary" block busy={busy} disabled={!link.trim()}>Continue</Button></div>
               </form>
             )}
 
@@ -421,7 +425,7 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
                     <input className="m-input m-pair__code" aria-label="IP pairing code" placeholder="XXXX-XXXX-XXXX" autoCapitalize="characters" autoCorrect="off" autoComplete="off" spellCheck={false} maxLength={IP_CODE_LENGTH + 2} value={ipCode} onChange={(event) => setIpCode(typedIpCode(event.target.value))} />
                   </Field>
                   {error && <Notice>{error}</Notice>}
-                  <Button type="submit" variant="primary" block busy={busy} disabled={!host.trim() || !ipCodeComplete(ipCode)}>Pair</Button>
+                  <div className="m-pair__submit"><Button type="submit" variant="primary" block busy={busy} disabled={!host.trim() || !ipCodeComplete(ipCode)}>Pair</Button></div>
                 </form>
               ) : (
                 <Notice tone="info">{minor === undefined ? 'Checking networking…' : 'Update networking to pair with an IP address.'}</Notice>

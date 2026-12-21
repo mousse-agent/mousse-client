@@ -38,19 +38,48 @@ export function usePendingPairLink(): string | undefined {
 }
 
 type AppLinks = Pick<typeof CapacitorApp, 'getLaunchUrl' | 'addListener'>
+type Source = 'launch' | 'opened'
+
+/**
+ * How long after one source brings a link the other may bring the same tap again. On Android, Capacitor answers
+ * getLaunchUrl with the intent that started the app and also replays it as a retained appUrlOpen.
+ */
+const ECHO_MS = 10_000
 
 let launchTaken = false
+let lastArrival: { url: string; source: Source; at: number } | undefined
+
+/**
+ * One tap on a pairing link, from either source. The same link from the other source soon after is the same tap
+ * (Android's replay of the launch intent) and is dropped once; any other repeat is a new tap and opens again.
+ */
+export function pairLinkArrived(url: string | undefined, source: Source, now = Date.now()): void {
+  if (!isPairLink(url)) return
+  const link = url.trim()
+  const last = lastArrival
+  if (last && last.url === link && last.source !== source && now - last.at < ECHO_MS) {
+    lastArrival = undefined
+    return
+  }
+  lastArrival = { url: link, source, at: now }
+  pairLinks.open(link)
+}
+
+/** For tests: forget the launch link and the last arrival, as a new app run would. */
+export function resetPairLinkArrivals(): void {
+  launchTaken = false
+  lastArrival = undefined
+}
 
 /**
  * Hears pairing links: the one that started the app (once per app run: Capacitor keeps answering getLaunchUrl with
  * it) and each one opened while the app runs. Other links are left to MousseLinks.
  */
 export function listenForPairLinks(app: AppLinks = CapacitorApp): () => void {
-  const take = (url: string | undefined) => { if (isPairLink(url)) pairLinks.open(url) }
   if (!launchTaken) {
     launchTaken = true
-    void app.getLaunchUrl().then((launch) => take(launch?.url), () => undefined)
+    void app.getLaunchUrl().then((launch) => pairLinkArrived(launch?.url, 'launch'), () => undefined)
   }
-  const handle = app.addListener('appUrlOpen', ({ url }) => take(url))
+  const handle = app.addListener('appUrlOpen', ({ url }) => pairLinkArrived(url, 'opened'))
   return () => { void handle.then((listener) => listener.remove()) }
 }
