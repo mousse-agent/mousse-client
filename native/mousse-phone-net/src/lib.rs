@@ -27,6 +27,7 @@ mod session;
 mod session_routes;
 mod spaces;
 mod status;
+mod transfers;
 
 pub use account::{AccountDevice, AccountStatus};
 pub use direct::{

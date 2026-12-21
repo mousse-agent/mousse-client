@@ -16,6 +16,7 @@
 use crate::{
     perf,
     session::{ConnEvent, Counts, MobileConnectionPath, MobileSessions},
+    transfers::UploadWatch,
     CallFailureKind, ComputerStatusKind,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -28,7 +29,7 @@ use std::{
 };
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, Notify},
     task::JoinHandle,
 };
 use tokio_tungstenite::tungstenite::{
@@ -102,8 +103,13 @@ mod counts_tests {
 
 /// Most streams one WebSocket may hold open at once.
 const MAX_STREAMS: usize = 1024;
-/// Frames queued toward one mux stream before the WebSocket reader waits.
+/// Frames queued toward one mux stream before a `PING` read after them waits
+/// (the WebView's `drained`): the upload goes no faster than the stream sends.
 const STREAM_QUEUE: usize = 64;
+/// Frames one mux stream may hold at most; past this the WebSocket reader
+/// waits, and every stream with it. A WebView that waits for `drained` stays
+/// far below it, so a slow stream never holds up another.
+const STREAM_HOLD: usize = 4 * STREAM_QUEUE;
 /// Frames queued toward the WebView before stream readers wait.
 const OUT_QUEUE: usize = 256;
 const MAX_TEXT: usize = 1024;
@@ -575,7 +581,19 @@ async fn serve(
     let pusher = tokio::spawn(push_states(out.clone(), events, snapshot, sessions.clone()));
     let mut supervisor = None;
     let mut streams: HashMap<u32, StreamSlot> = HashMap::new();
-    while let Some(message) = incoming.next().await {
+    let mut pongs = HeldPongs::default();
+    loop {
+        let taken = pongs.taken.clone();
+        let message = tokio::select! {
+            message = incoming.next() => message,
+            () = taken.notified(), if !pongs.held.is_empty() => {
+                if !pongs.answer(&streams, &out).await {
+                    break;
+                }
+                continue;
+            }
+        };
+        let Some(message) = message else { break };
         let bytes = match message {
             Ok(Message::Binary(bytes)) => bytes,
             Ok(Message::Close(_)) | Err(_) => break,
@@ -594,7 +612,16 @@ async fn serve(
             }
             continue;
         }
-        if !handle(frame, &mut streams, &out, &sessions, plus.as_ref()).await {
+        if !handle(
+            frame,
+            &mut streams,
+            &mut pongs,
+            &out,
+            &sessions,
+            plus.as_ref(),
+        )
+        .await
+        {
             break;
         }
     }
@@ -766,15 +793,108 @@ struct Opening {
 
 struct StreamSlot {
     inbound: mpsc::Sender<Inbound>,
+    /// Frames put on `inbound` so far.
+    sent: u64,
     /// Resets the stream at once, however full its queue.
     cancel: CancellationToken,
     task: JoinHandle<()>,
+}
+
+impl StreamSlot {
+    /// Frames the stream has taken off its queue so far; `None` once it ended.
+    fn taken(&self) -> Option<u64> {
+        if self.inbound.is_closed() {
+            return None;
+        }
+        let queued = STREAM_HOLD.saturating_sub(self.inbound.capacity()) as u64;
+        Some(self.sent.saturating_sub(queued))
+    }
+}
+
+/// A stream's queue as its task reads it: each frame taken, and the queue
+/// closing, wake the WebSocket reader to answer `PING`s it held.
+struct Queue {
+    frames: mpsc::Receiver<Inbound>,
+    taken: Arc<Notify>,
+}
+
+impl Queue {
+    /// Cancel-safe, as `mpsc::Receiver::recv`.
+    async fn recv(&mut self) -> Option<Inbound> {
+        let frame = self.frames.recv().await;
+        self.taken.notify_one();
+        frame
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        self.frames.close();
+        self.taken.notify_one();
+    }
+}
+
+/// `PING`s read while a stream still had more than [`STREAM_QUEUE`] frames
+/// queued: each is answered once those streams have taken enough of the
+/// frames read before it. A `PONG` so means what it always did: what came
+/// before the `PING` is queued, and no stream is far behind.
+#[derive(Default)]
+struct HeldPongs {
+    held: Vec<(u64, Vec<(u32, u64)>)>,
+    /// Woken by a stream taking a frame or ending ([`Queue`]).
+    taken: Arc<Notify>,
+}
+
+impl HeldPongs {
+    /// A `PING`, with what each stream that is far behind must take first.
+    fn ping(&mut self, seq: u64, streams: &HashMap<u32, StreamSlot>) {
+        let waits = streams
+            .iter()
+            .filter_map(|(id, slot)| {
+                let need = slot.sent.saturating_sub(STREAM_QUEUE as u64);
+                (slot.taken()? < need).then_some((*id, need))
+            })
+            .collect();
+        self.held.push((seq, waits));
+    }
+
+    /// The held `PING`s whose streams have taken enough, now answered.
+    fn due(&mut self, streams: &HashMap<u32, StreamSlot>) -> Vec<u64> {
+        let mut due = Vec::new();
+        self.held.retain(|(seq, waits)| {
+            let ready = waits.iter().all(|(id, need)| {
+                streams
+                    .get(id)
+                    .and_then(StreamSlot::taken)
+                    .is_none_or(|taken| taken >= *need)
+            });
+            if ready {
+                due.push(*seq);
+            }
+            !ready
+        });
+        due
+    }
+
+    async fn answer(
+        &mut self,
+        streams: &HashMap<u32, StreamSlot>,
+        out: &mpsc::Sender<Vec<u8>>,
+    ) -> bool {
+        for seq in self.due(streams) {
+            if !send(out, Frame::Pong(seq)).await {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// Act on one frame from the WebView. `false` ends the WebSocket.
 async fn handle(
     frame: Frame,
     streams: &mut HashMap<u32, StreamSlot>,
+    pongs: &mut HeldPongs,
     out: &mpsc::Sender<Vec<u8>>,
     sessions: &Weak<MobileSessions>,
     plus: Option<&Weak<crate::plus::PhonePlus>>,
@@ -831,7 +951,11 @@ async fn handle(
             } else {
                 PriorityClass::Bulk
             };
-            let (inbound, queue) = mpsc::channel(STREAM_QUEUE);
+            let (inbound, frames) = mpsc::channel(STREAM_HOLD);
+            let queue = Queue {
+                frames,
+                taken: pongs.taken.clone(),
+            };
             let cancel = CancellationToken::new();
             let task = tokio::spawn(run_stream(
                 Opening {
@@ -850,6 +974,7 @@ async fn handle(
                 stream,
                 StreamSlot {
                     inbound,
+                    sent: 0,
                     cancel,
                     task,
                 },
@@ -859,8 +984,10 @@ async fn handle(
         }
         Frame::StreamData { stream, bytes } => {
             perf::count_out(bytes.len());
-            if let Some(slot) = streams.get(&stream) {
-                // Waits while the stream's queue is full: backpressure toward the WebView.
+            if let Some(slot) = streams.get_mut(&stream) {
+                // Waits only past STREAM_HOLD; the WebView is held back by its
+                // `drained` PONG instead (HeldPongs).
+                slot.sent += 1;
                 if slot.inbound.send(Inbound::Data(bytes)).await.is_err() {
                     streams.remove(&stream);
                 }
@@ -868,7 +995,8 @@ async fn handle(
             true
         }
         Frame::StreamFin { stream } => {
-            if let Some(slot) = streams.get(&stream) {
+            if let Some(slot) = streams.get_mut(&stream) {
+                slot.sent += 1;
                 let _ = slot.inbound.send(Inbound::Fin).await;
             }
             true
@@ -879,7 +1007,10 @@ async fn handle(
             }
             true
         }
-        Frame::Ping(seq) => send(out, Frame::Pong(seq)).await,
+        Frame::Ping(seq) => {
+            pongs.ping(seq, streams);
+            pongs.answer(streams, out).await
+        }
         Frame::Pong(_) => true,
         Frame::Control(command) => {
             let Some(engine) = sessions.upgrade() else {
@@ -988,7 +1119,7 @@ fn reset_text(error: &NetError) -> String {
 /// bytes both ways until both directions end or either side resets.
 async fn run_stream(
     opening: Opening,
-    mut queue: mpsc::Receiver<Inbound>,
+    mut queue: Queue,
     cancel: CancellationToken,
     out: mpsc::Sender<Vec<u8>>,
     sessions: Weak<MobileSessions>,
@@ -1014,7 +1145,7 @@ async fn run_stream(
         _ = cancel.cancelled() => return,
         opened = opened => opened,
     };
-    let (mux, _busy) = match opened {
+    let (mux, busy) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             let _ = send(
@@ -1030,6 +1161,11 @@ async fn run_stream(
         }
     };
     let (mut reader, writer) = mux.split();
+    // An upload's speed, from what the computer confirms (`session.rs`).
+    let mut upload = busy
+        .as_ref()
+        .filter(|_| label == "mousse.put")
+        .map(|busy| (UploadWatch::default(), busy));
     let ok = Frame::StreamOpened {
         stream,
         ok: true,
@@ -1051,6 +1187,11 @@ async fn run_stream(
             // Cancel-safe: a chunk is only taken off the queue when returned.
             read = reader.read(), if down_open => match read {
                 Ok(Some(bytes)) => {
+                    if let Some((watch, busy)) = upload.as_mut() {
+                        if let Some(held) = watch.answered(&bytes) {
+                            busy.confirmed(held);
+                        }
+                    }
                     if !send(&out, Frame::StreamData { stream, bytes }).await {
                         writer.reset(ErrorCode::Cancelled);
                         return;
@@ -1073,6 +1214,11 @@ async fn run_stream(
             },
             inbound = queue.recv(), if up_open => match inbound {
                 Some(Inbound::Data(bytes)) => {
+                    if let Some((watch, busy)) = upload.as_mut() {
+                        if let Some((offset, size)) = watch.sent(&bytes) {
+                            busy.sends(offset, size);
+                        }
+                    }
                     if let Err(error) = writer.write(&bytes).await {
                         let reason = reset_text(&error);
                         let _ = send(&out, Frame::StreamReset { stream, reason }).await;
@@ -1337,5 +1483,150 @@ mod tests {
         // The right request is upgraded (and closed at once: no engine runs).
         assert_eq!(probe(port, Some(&host), origin, &good).await, 101);
         assert!(server.url().ends_with("/bytes"));
+    }
+
+    /// A WebView stream as `handle` makes one, with its queue in the test's hands.
+    fn slot(streams: &mut HashMap<u32, StreamSlot>, pongs: &HeldPongs, id: u32) -> Queue {
+        let (inbound, frames) = mpsc::channel(STREAM_HOLD);
+        streams.insert(
+            id,
+            StreamSlot {
+                inbound,
+                sent: 0,
+                cancel: CancellationToken::new(),
+                task: tokio::spawn(async {}),
+            },
+        );
+        Queue {
+            frames,
+            taken: pongs.taken.clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_upload_holds_back_its_pongs_but_no_other_frame() {
+        let mut streams = HashMap::new();
+        let mut pongs = HeldPongs::default();
+        let (out, mut wire) = mpsc::channel(OUT_QUEUE);
+        let sessions = Weak::new();
+        let mut upload = slot(&mut streams, &pongs, 1);
+        // The upload's route takes nothing while the WebView sends 100 frames,
+        // then a PING (`drained`) and a new stream (a new route's hello).
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for n in 0..100u8 {
+                let data = Frame::StreamData {
+                    stream: 1,
+                    bytes: vec![n],
+                };
+                assert!(handle(data, &mut streams, &mut pongs, &out, &sessions, None).await);
+            }
+            assert!(
+                handle(
+                    Frame::Ping(7),
+                    &mut streams,
+                    &mut pongs,
+                    &out,
+                    &sessions,
+                    None
+                )
+                .await
+            );
+            let hello = Frame::OpenStream {
+                stream: 2,
+                priority: 0,
+                peer: "computer".into(),
+                label: "mousse.hello".into(),
+            };
+            assert!(handle(hello, &mut streams, &mut pongs, &out, &sessions, None).await);
+        })
+        .await
+        .expect("the reader does not wait for a slow stream");
+        // The new stream is answered (no engine here: refused) before the PONG.
+        let opened = tokio::time::timeout(Duration::from_secs(5), wire.recv())
+            .await
+            .unwrap();
+        assert!(matches!(
+            Frame::decode(&opened.unwrap()),
+            Ok(Frame::StreamOpened {
+                stream: 2,
+                ok: false,
+                ..
+            })
+        ));
+        assert!(
+            wire.try_recv().is_err(),
+            "no PONG while the upload is far behind"
+        );
+        // The PONG goes once the frames before it fit the upload's queue again.
+        for _ in 0..100 - STREAM_QUEUE - 1 {
+            upload.recv().await;
+        }
+        assert!(pongs.answer(&streams, &out).await);
+        assert!(wire.try_recv().is_err());
+        upload.recv().await;
+        assert!(pongs.answer(&streams, &out).await);
+        assert_eq!(Frame::decode(&wire.try_recv().unwrap()), Ok(Frame::Pong(7)));
+    }
+
+    #[tokio::test]
+    async fn a_ping_behind_little_is_answered_at_once_and_an_ended_stream_lets_go() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut streams = HashMap::new();
+            let mut pongs = HeldPongs::default();
+            let (out, mut wire) = mpsc::channel(OUT_QUEUE);
+            let sessions = Weak::new();
+            let upload = slot(&mut streams, &pongs, 1);
+            let data = || Frame::StreamData {
+                stream: 1,
+                bytes: vec![0],
+            };
+            for _ in 0..STREAM_QUEUE {
+                assert!(handle(data(), &mut streams, &mut pongs, &out, &sessions, None).await);
+            }
+            assert!(
+                handle(
+                    Frame::Ping(1),
+                    &mut streams,
+                    &mut pongs,
+                    &out,
+                    &sessions,
+                    None
+                )
+                .await
+            );
+            assert_eq!(Frame::decode(&wire.try_recv().unwrap()), Ok(Frame::Pong(1)));
+
+            assert!(handle(data(), &mut streams, &mut pongs, &out, &sessions, None).await);
+            assert!(
+                handle(
+                    Frame::Ping(2),
+                    &mut streams,
+                    &mut pongs,
+                    &out,
+                    &sessions,
+                    None
+                )
+                .await
+            );
+            assert!(
+                handle(
+                    Frame::Ping(3),
+                    &mut streams,
+                    &mut pongs,
+                    &out,
+                    &sessions,
+                    None
+                )
+                .await
+            );
+            assert!(wire.try_recv().is_err());
+            // The upload is reset: what it held no longer holds anything back.
+            drop(upload);
+            assert!(pongs.answer(&streams, &out).await);
+            assert_eq!(Frame::decode(&wire.try_recv().unwrap()), Ok(Frame::Pong(2)));
+            assert_eq!(Frame::decode(&wire.try_recv().unwrap()), Ok(Frame::Pong(3)));
+        })
+        .await
+        .expect("the reader does not wait for a stream behind");
     }
 }
