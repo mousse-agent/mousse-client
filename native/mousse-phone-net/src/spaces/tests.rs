@@ -368,6 +368,7 @@ fn spaces_list_paging_handles_multiple_pages_cycles_and_errors() {
             ])]),
         ),
         (2, Value::Bytes(s1.to_vec())),
+        (3, Value::Uint(1)),
     ]));
     let page2 = encode(&Value::Map(vec![(
         1,
@@ -427,6 +428,75 @@ fn spaces_list_paging_handles_multiple_pages_cycles_and_errors() {
         || false,
     ));
     assert!(aborted.is_none());
+}
+
+#[test]
+fn discovery_requires_enrollment_flag_uint_one_on_first_page() {
+    use mousse_net_core::cbor::{encode, Value};
+    let s1 = [0x11; 16];
+    let make_page = |flag: Option<Value>, next: Option<Id>| {
+        let mut fields = vec![(
+            1,
+            Value::Array(vec![Value::Map(vec![
+                (1, Value::Bytes(s1.to_vec())),
+                (2, Value::Text("active".into())),
+                (3, Value::Text("owner".into())),
+            ])]),
+        )];
+        if let Some(cursor) = next {
+            fields.push((2, Value::Bytes(cursor.to_vec())));
+        }
+        if let Some(value) = flag {
+            fields.push((3, value));
+        }
+        encode(&Value::Map(fields))
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // Absent, uint 0, uint 2, and text "1" all return empty complete sync without fetching page 2.
+    for flag in [None, Some(Value::Uint(0)), Some(Value::Uint(2)), Some(Value::Text("1".into()))] {
+        let reply = make_page(flag, Some(s1));
+        let calls = std::cell::Cell::new(0usize);
+        let (rows, complete) = rt
+            .block_on(fetch_discovered_spaces(
+                |_| {
+                    calls.set(calls.get() + 1);
+                    let reply = reply.clone();
+                    async move { Some((200, reply)) }
+                },
+                || true,
+            ))
+            .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert!(rows.is_empty());
+        assert!(complete);
+        let sync: serde_json::Value =
+            serde_json::from_str(&discovery_sync_payload(&rows, complete)).unwrap();
+        assert_eq!(sync, serde_json::json!({ "spaces": [], "complete": true }));
+    }
+
+    // Key 3 = uint 1 on page 1 keeps discovery active even when page 2 omits key 3.
+    let page1 = make_page(Some(Value::Uint(1)), Some(s1));
+    let page2 = make_page(None, None);
+    let calls = std::cell::Cell::new(0usize);
+    let (rows, complete) = rt
+        .block_on(fetch_discovered_spaces(
+            |_| {
+                let n = calls.get();
+                calls.set(n + 1);
+                let reply = if n == 0 { page1.clone() } else { page2.clone() };
+                async move { Some((200, reply)) }
+            },
+            || true,
+        ))
+        .unwrap();
+    assert_eq!(calls.get(), 2);
+    assert!(complete);
+    assert_eq!(rows.len(), 2);
 }
 
 #[test]

@@ -358,8 +358,10 @@ fn encode_spaces_list_request(after: Option<Id>) -> Vec<u8> {
     encode(&Value::Map(fields))
 }
 
-fn decode_spaces_list_page(body: &[u8]) -> Result<(Vec<DiscoveredSpaceRow>, Option<Id>), SpacesError> {
-    use mousse_net_core::cbor::Fields;
+fn decode_spaces_list_page(
+    body: &[u8],
+) -> Result<(Vec<DiscoveredSpaceRow>, Option<Id>, bool), SpacesError> {
+    use mousse_net_core::cbor::{Fields, Value};
     let mut f = Fields::decode(body).map_err(|_| failure("unavailable"))?;
     let mut rows = Vec::new();
     for entry in f.array(1).map_err(|_| failure("unavailable"))? {
@@ -367,7 +369,7 @@ fn decode_spaces_list_page(body: &[u8]) -> Result<(Vec<DiscoveredSpaceRow>, Opti
         let space_id: Id = item.fixed(1).map_err(|_| failure("unavailable"))?;
         let state = item.text(2).map_err(|_| failure("unavailable"))?;
         let owned = match item.optional(3) {
-            Some(mousse_net_core::cbor::Value::Text(role)) => role == "owner",
+            Some(Value::Text(role)) => role == "owner",
             _ => false,
         };
         rows.push(DiscoveredSpaceRow {
@@ -378,12 +380,14 @@ fn decode_spaces_list_page(body: &[u8]) -> Result<(Vec<DiscoveredSpaceRow>, Opti
     }
     let next = match f.optional(2) {
         None => None,
-        Some(mousse_net_core::cbor::Value::Bytes(bytes)) => {
+        Some(Value::Bytes(bytes)) => {
             Some(bytes.try_into().map_err(|_| failure("unavailable"))?)
         }
         Some(_) => return Err(failure("unavailable")),
     };
-    Ok((rows, next))
+    // Plus sets top-level key 3 to uint 1 only when new-device enrollment is on.
+    let enrollment_enabled = matches!(f.optional(3), Some(Value::Uint(1)));
+    Ok((rows, next, enrollment_enabled))
 }
 
 async fn fetch_discovered_spaces<F, Fut>(
@@ -398,6 +402,7 @@ where
     let mut seen_cursors = std::collections::HashSet::<Id>::new();
     let mut collected = Vec::new();
     let mut complete = false;
+    let mut first_page = true;
     for _ in 0..MAX_DISCOVERY_PAGES {
         if !still_current() {
             return None;
@@ -410,7 +415,13 @@ where
         if status != 200 {
             return None;
         }
-        let (page, next) = decode_spaces_list_page(&reply).ok()?;
+        let (page, next, enrollment_enabled) = decode_spaces_list_page(&reply).ok()?;
+        if first_page {
+            if !enrollment_enabled {
+                return Some((Vec::new(), true));
+            }
+            first_page = false;
+        }
         collected.extend(page);
         match next {
             None => {
