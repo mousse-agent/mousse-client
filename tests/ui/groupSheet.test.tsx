@@ -13,7 +13,7 @@ function open(group = atlas(), channel?: ChannelInfo, chat = false, manage = fal
   const reload = vi.fn()
   const canWrite = vi.fn(() => true)
   render(<GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }}
-    create={vi.fn()} directory={{ sessionVersion: 1, version: 1, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite,
+    create={vi.fn()} directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite,
       session: { profileId: 'p', sessionId: 's', writable: true, chat, manage, request: request as Request } }}
     show={vi.fn()} reload={reload} />)
   return { request, reload, canWrite }
