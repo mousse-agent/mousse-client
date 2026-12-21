@@ -680,6 +680,31 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
 .m-sheet__lead { color: var(--text-secondary); }
 .m-sheet__actions { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 
+/* A small ⓘ beside a term (Direct QUIC) that opens a sheet saying what it means. Invisible padding grows its hit area to
+   48px without growing the line. */
+.m-info-button {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-secondary);
+  vertical-align: middle;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.m-info-button::after { content: ''; position: absolute; inset: -14px; }
+.m-info-button:active { color: var(--accent-text); }
+.m-info-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.m-info-sheet__text { font-size: 15.5px; line-height: 1.5; color: var(--text-primary); }
+
 @keyframes m-fade { from { opacity: 0; } }
 @keyframes m-rise { from { transform: translateY(24px); opacity: 0; } }
 @keyframes m-sheet-up { from { transform: translateY(100%); } }
@@ -1398,6 +1423,10 @@ html[data-theme='light'] .m-settings { --settings-surface-edge: inset 0 -1px 0 r
   color: var(--text-primary);
 }
 .m-set-group__title svg { color: var(--text-secondary); flex: none; }
+/* A quiet line under a group's heading (Devices: End-to-end encrypted), its icon under the heading's. */
+.m-set-group__note { display: flex; align-items: center; gap: 8px; margin: -4px 0 10px; padding: 0 4px; font-size: 13px; line-height: 1.4; color: var(--settings-desc); }
+.m-set-group__note svg { flex: none; margin: 0 1px; }
+.m-set-row__desc .m-info-button { margin-left: 6px; }
 .m-set-rows {
   display: flex;
   flex-direction: column;

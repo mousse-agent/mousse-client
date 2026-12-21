@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Settings says your connections are end-to-end encrypted, and an info button explains what Direct QUIC means.
 - Opening the app right after an update no longer leaves it waiting forever to connect.
 - The phone reaches your computers through Mousse Plus again when they run an older Mousse build.
 - Connection and speed shows when your phone uses a Mousse relay through your Mousse ID.

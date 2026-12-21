@@ -110,6 +110,58 @@ describe('settings', () => {
     expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
   })
 
+  it('explains Direct QUIC from an info button on its row and in its routes, and says End-to-end encrypted once', async () => {
+    const plugin = {
+      listComputers: vi.fn(),
+      addListener: vi.fn(async () => ({ remove: async () => undefined })),
+      engineProtocol: vi.fn(async () => ({ protocol: '1.5', minor: 5 })),
+    } as unknown as MousseNetPluginInterface
+    const connection = new EngineMousseConnection({ plugin, openSessionLink: vi.fn(), threadCache: null })
+    vi.spyOn(connection, 'hasPairedComputers').mockReturnValue(true)
+    vi.spyOn(connection, 'listComputers').mockResolvedValue([
+      { nodeId: 'studio', name: 'Studio', kind: 'computer', online: true, enrolled: true },
+      { nodeId: 'laptop', name: 'Laptop', kind: 'computer', online: true, enrolled: true },
+    ])
+    vi.spyOn(connection, 'connectionInfo').mockResolvedValue({ kind: 'connected', identity: 'studio', path: 'direct', directKind: 'quic', directFailed: false })
+    const base = { generation: null, reason: null, appReady: true, deadline: null, candidate: null, companion: null } as const
+    const snapshot = new Map<string, PeerConnectionState>([
+      ['studio', { ...base, identity: 'studio', name: 'Studio', state: 'connected', path: 'quic', routes: [
+        { id: 'quic', host: '', kind: 'quic', cost: 5, automatic: true, enabled: true, active: true },
+        { id: 'relay', host: '', kind: 'relay', cost: 30, automatic: true, enabled: true },
+      ] }],
+      ['laptop', { ...base, identity: 'laptop', name: 'Laptop', state: 'connected', path: 'relay', routes: [] }],
+    ])
+    vi.spyOn(connection, 'peerSnapshot').mockImplementation(() => snapshot)
+    vi.spyOn(connection, 'onPeerStatesChange').mockImplementation(() => () => undefined)
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings' }]} />)
+
+    const devices = screen.getByRole('region', { name: 'Devices' })
+    expect(screen.getAllByText('End-to-end encrypted')).toHaveLength(1)
+    expect(within(devices).getByText('End-to-end encrypted')).toBeInTheDocument()
+    await within(devices).findByText('Online · Relay')
+    // Only the Direct QUIC row has the button, so the relay reads as a normal way to connect.
+    const info = within(devices).getByRole('button', { name: 'About Direct QUIC' })
+    expect(within(devices).getAllByRole('button', { name: 'About Direct QUIC' })).toHaveLength(1)
+    expect(info).toHaveAttribute('aria-haspopup', 'dialog')
+
+    info.focus()
+    fireEvent.click(info)
+    const sheet = screen.getByRole('dialog', { name: 'Direct QUIC' })
+    expect(sheet).toHaveTextContent('Your phone found a direct path to your computer, with nothing in between')
+    expect(sheet).toHaveTextContent('a relay passes the connection along instead')
+    expect(sheet).toHaveTextContent('Either way it’s end-to-end encrypted, so only your phone and your computer can read it.')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Direct QUIC' })).not.toBeInTheDocument())
+    expect(info).toHaveFocus()
+
+    fireEvent.click(within(devices).getByRole('button', { name: 'Connection to Studio' }))
+    const routes = await screen.findByRole('region', { name: 'Routes' })
+    const [quic, relay] = within(routes).getAllByRole('listitem')
+    expect(within(relay).queryByRole('button', { name: 'About Direct QUIC' })).not.toBeInTheDocument()
+    fireEvent.click(within(quic).getByRole('button', { name: 'About Direct QUIC' }))
+    expect(screen.getByRole('dialog', { name: 'Direct QUIC' })).toHaveTextContent('end-to-end encrypted')
+  })
+
   it('has no Interrupt by voice choice, even with one saved by an older app, since speaking over a reply always pauses it', async () => {
     localStorage.setItem('mousse.voice.interruptByVoice', '1')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })

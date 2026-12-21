@@ -3,6 +3,7 @@ import type { AddRouteKind, AlternateRoute, PeerConnectionState, RouteEdit } fro
 import { Plus, Trash2 } from '../components/icons'
 import { Button, Field, IconButton, Notice, SectionHeading } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import { DirectQuicInfo } from '../components/DirectQuicInfo'
 import { errorMessage } from '../hooks/useAsync'
 
 const KINDS: Record<AlternateRoute['kind'], string> = {
@@ -79,6 +80,7 @@ export function ConnectionRoutes({ identity, snapshot, subscribe, addRoute, edit
                 <div className="m-route-row__text">
                   <div className="m-route-row__title">
                     <strong>{label}</strong>
+                    {route.kind === 'quic' && <DirectQuicInfo />}
                     {route.automatic && <span>Automatic</span>}
                   </div>
                   {route.host && <span className="m-route-row__address">{route.host}</span>}
