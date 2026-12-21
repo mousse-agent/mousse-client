@@ -2,8 +2,7 @@
 // "Account computers"). The list offers Connect on each; connecting asks the computer, whose owner chooses Allow there
 // the first time. Until then the phone waits, asking again every few seconds, and shows its short device ID to compare
 // with the one on the computer's prompt.
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { HiddenEmail } from '../components/HiddenEmail'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AccountDevice } from '../../net/engine/contract'
 import { accountComputerLabel } from '../../connection/engineConnection'
 import {
@@ -69,15 +68,15 @@ export function useAccountComputers(accounts: AccountComputersApi | undefined) {
 
 export interface AccountComputerListProps {
   accounts: AccountComputersApi
-  /** The account's email, shown under the heading scrambled and blurred until its eye is tapped. */
-  email?: string
+  /** The account as it appears under the heading: its picture and Mousse ID, or the hidden email without one. */
+  account?: ReactNode
   onConnect(identity: string, name: string): void
   /** Pair with a code instead; absent where pairing isn't offered. */
   onPair?(): void
 }
 
 /** The account's computers with Connect on each, the empty state, and Pair with a code instead. */
-export function AccountComputerList({ accounts, email, onConnect, onPair }: AccountComputerListProps) {
+export function AccountComputerList({ accounts, account, onConnect, onPair }: AccountComputerListProps) {
   const { devices, error, load } = useAccountComputers(accounts)
   const [refreshing, setRefreshing] = useState(false)
   async function refresh() {
@@ -113,7 +112,7 @@ export function AccountComputerList({ accounts, email, onConnect, onPair }: Acco
   }
   return (
     <div className="m-account-computers" data-testid="account-computers">
-      {email && <p className="m-account-computers__email"><HiddenEmail email={email} /></p>}
+      {account && <div className="m-account-computers__email">{account}</div>}
       <ul className="m-account-computers__list" aria-label="Your computers">
         {devices.map((device) => {
           const kept = accounts.has(device.identity)

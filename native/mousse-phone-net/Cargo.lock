@@ -1415,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-core"
 version = "0.1.0"
-source = "git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2#4a59ec1f3acee3baf8d9df24755ea95340452cc2"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe#1c1c7b250c0287d99b34c062f619cfd55d916abe"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -1431,7 +1431,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-io"
 version = "0.1.0"
-source = "git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2#4a59ec1f3acee3baf8d9df24755ea95340452cc2"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe#1c1c7b250c0287d99b34c062f619cfd55d916abe"
 dependencies = [
  "core-foundation",
  "dbus-secret-service",
@@ -1445,7 +1445,7 @@ dependencies = [
  "keyring",
  "libc",
  "mdns-sd",
- "mousse-net-core 0.1.0 (git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe)",
  "quinn",
  "rand_core 0.10.1",
  "rustls",
@@ -1470,7 +1470,7 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
  "jni",
- "mousse-net-core 0.1.0 (git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe)",
  "mousse-net-io",
  "mousse-plus-client",
  "mousse-relay",
@@ -1490,9 +1490,9 @@ dependencies = [
 [[package]]
 name = "mousse-plus-client"
 version = "0.1.0"
-source = "git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2#4a59ec1f3acee3baf8d9df24755ea95340452cc2"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe#1c1c7b250c0287d99b34c062f619cfd55d916abe"
 dependencies = [
- "mousse-net-core 0.1.0 (git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe)",
  "mousse-net-io",
  "rustls",
  "rustls-platform-verifier",
@@ -1507,13 +1507,13 @@ dependencies = [
 [[package]]
 name = "mousse-relay"
 version = "0.1.0"
-source = "git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2#4a59ec1f3acee3baf8d9df24755ea95340452cc2"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe#1c1c7b250c0287d99b34c062f619cfd55d916abe"
 dependencies = [
  "clap",
  "futures-util",
  "getrandom 0.4.3",
  "httparse",
- "mousse-net-core 0.1.0 (git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe)",
  "mousse-net-io",
  "mousse-relay-plus",
  "rand_core 0.10.1",
@@ -1531,10 +1531,10 @@ dependencies = [
 [[package]]
 name = "mousse-relay-plus"
 version = "0.1.0"
-source = "git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2#4a59ec1f3acee3baf8d9df24755ea95340452cc2"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe#1c1c7b250c0287d99b34c062f619cfd55d916abe"
 dependencies = [
  "httparse",
- "mousse-net-core 0.1.0 (git+file:///home/animatrix/projects/agents/resilient-arch/mousse-net?rev=4a59ec1f3acee3baf8d9df24755ea95340452cc2)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=1c1c7b250c0287d99b34c062f619cfd55d916abe)",
  "mousse-net-io",
  "rustls",
  "rustls-platform-verifier",

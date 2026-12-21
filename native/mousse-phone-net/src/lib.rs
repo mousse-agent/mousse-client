@@ -39,7 +39,10 @@ pub use pairing::{
     PairingStatus, PairingStep,
 };
 pub use perf::*;
-pub use plus::{PlusEvent, PlusEvents, PlusLinkStart, PlusPendingLink, PlusStatus};
+pub use plus::{
+    PlusAvatarDefault, PlusEvent, PlusEvents, PlusLinkStart, PlusPendingLink, PlusProfile,
+    PlusStatus, PlusUsernameCheck,
+};
 pub use session::{
     MobileConnectionInfo, MobileConnectionPath, MobilePathChange, MobileReach, MobileSessions,
     SessionStatuses,
@@ -82,7 +85,13 @@ pub enum EngineError {
     /// (`plus_off`, `not_linked`, `unreachable`, `bad_code`,
     /// `code_rejected`, `no_link`, a Plus error code) or, for a local
     /// failure, its reason code (`plus_key_create`, `state_file`, ...).
-    Plus { code: String, detail: String },
+    /// `retry_after`: the seconds Plus asked to wait, when it gave them
+    /// (`rate_limited`, `unavailable`).
+    Plus {
+        code: String,
+        detail: String,
+        retry_after: Option<u64>,
+    },
 }
 
 impl From<plus::PlusFailure> for EngineError {
@@ -90,6 +99,7 @@ impl From<plus::PlusFailure> for EngineError {
         Self::Plus {
             code: failure.code,
             detail: failure.detail,
+            retry_after: failure.retry_after,
         }
     }
 }
@@ -948,6 +958,53 @@ impl PhoneNetEngine {
             self.forget_account_computers();
         }
         Ok(unlinked?)
+    }
+
+    /// The Mousse ID profile of the linked account, read from Plus. A Plus
+    /// with no profiles yet (it answers 404) fails as `profile_unavailable`.
+    /// `url` as on [`Self::plus_unlink`]: a read meant for a Plus URL no
+    /// longer open fails as `plus_switched`.
+    pub fn plus_profile(&self, url: Option<String>) -> Result<plus::PlusProfile, EngineError> {
+        Ok(self.plus.profile(url.as_deref())?)
+    }
+
+    /// Set the username, the picture to one of the defaults, or both, in one
+    /// write. Refused by Plus as `taken`, `invalid`, `reserved` or
+    /// `rate_limited`; a username outside the rule is `username_invalid`
+    /// before anything is sent. `url` as on [`Self::plus_unlink`].
+    pub fn plus_set_profile(
+        &self,
+        username: Option<String>,
+        default_id: Option<String>,
+        url: Option<String>,
+    ) -> Result<plus::PlusProfile, EngineError> {
+        Ok(self
+            .plus
+            .set_profile(username.as_deref(), default_id.as_deref(), url.as_deref())?)
+    }
+
+    /// A picture of the person's own (PNG, JPEG or WebP, at most 5 MB;
+    /// otherwise `avatar_type` or `avatar_too_large`) as the account's
+    /// picture. Answers its URL. `url` as on [`Self::plus_unlink`].
+    pub fn plus_upload_avatar(
+        &self,
+        image: Vec<u8>,
+        url: Option<String>,
+    ) -> Result<String, EngineError> {
+        Ok(self.plus.upload_avatar(&image, url.as_deref())?)
+    }
+
+    /// The default pictures a profile may pick.
+    pub fn plus_avatar_defaults(&self) -> Result<Vec<plus::PlusAvatarDefault>, EngineError> {
+        Ok(self.plus.avatar_defaults()?)
+    }
+
+    /// Whether `username` is free now, for the live check while it is typed.
+    pub fn plus_check_username(
+        &self,
+        username: String,
+    ) -> Result<plus::PlusUsernameCheck, EngineError> {
+        Ok(self.plus.check_username(&username)?)
     }
 
     /// Reach a computer of this phone's Plus account with no pairing. Its

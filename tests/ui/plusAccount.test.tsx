@@ -59,7 +59,7 @@ function engineApp(plusStatus: (() => Promise<PlusStatus>) | 'none') {
 }
 
 describe('the first screen', () => {
-  it('signs in with Mousse ID, shows Linked to the email until Continue, then opens the app', async () => {
+  it('signs in with Mousse ID, shows Signed in until Continue, then opens the app', async () => {
     const plus = createFakePlus()
     renderApp({ plus })
     expect(await screen.findByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
@@ -168,8 +168,11 @@ describe('Settings › Account with Mousse ID', () => {
     renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
     await screen.findByTestId('plus-account')
     const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
-    expect(within(account).getByText('Mousse ID')).toBeInTheDocument()
+    // The account by its Mousse ID and picture; the email shows here, in Settings › Account, only.
+    expect(await within(account).findByText('alex')).toBeInTheDocument()
     expect(within(account).getByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(within(account).queryByText('alex.morgan@example.com')).not.toBeInTheDocument()
+    expect(within(account).getByTestId('plus-profile')).toHaveTextContent('Mousse ID and picture')
     expect(within(account).getByTestId('plus-plan')).toHaveTextContent(/^Active · renews/)
     expect(within(account).queryByText('Mousse Plus')).not.toBeInTheDocument()
     fireEvent.click(within(account).getByRole('button', { name: /Manage in dashboard/ }))

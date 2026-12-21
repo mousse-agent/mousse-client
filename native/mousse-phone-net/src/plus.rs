@@ -62,11 +62,13 @@ const CLIENT_APP: u64 = 0;
 
 /// Why a Plus call failed, as the plugin reports it: `code` is the shared
 /// client's error word, or for a local failure its reason code
-/// (`plus_key_create`, `state_file`, ...).
+/// (`plus_key_create`, `state_file`, ...). `retry_after`: the seconds Plus
+/// asked to wait, when it gave them (`rate_limited`, `unavailable`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlusFailure {
     pub code: String,
     pub detail: String,
+    pub retry_after: Option<u64>,
 }
 
 impl From<Failure> for PlusFailure {
@@ -78,6 +80,7 @@ impl From<Failure> for PlusFailure {
         Self {
             code,
             detail: failure.to_string(),
+            retry_after: failure.retry_after().map(|wait| wait.as_secs()),
         }
     }
 }
@@ -87,6 +90,7 @@ impl PlusFailure {
         Self {
             code: code.into(),
             detail: detail.into(),
+            retry_after: None,
         }
     }
 }
@@ -236,6 +240,73 @@ pub(crate) fn event_of(event: &Json) -> Option<PlusEvent> {
             .as_bool()
             .filter(|_| kind == "link"),
     })
+}
+
+/// The Mousse ID profile: a username and a picture (mousse-plus-client
+/// `profile()`). The app shows it wherever the account appears.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusProfile {
+    /// None until one is chosen.
+    pub username: Option<String>,
+    /// None for no picture.
+    pub avatar_url: Option<String>,
+    /// Changes whenever the profile does.
+    pub revision: u64,
+}
+
+impl From<mousse_plus_client::proto::Profile> for PlusProfile {
+    fn from(profile: mousse_plus_client::proto::Profile) -> Self {
+        Self {
+            username: profile.username,
+            avatar_url: profile.avatar_url,
+            revision: profile.revision,
+        }
+    }
+}
+
+/// One picture of the designed set (`avatar_defaults()`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusAvatarDefault {
+    pub id: String,
+    pub url: String,
+}
+
+/// Whether a username is free now (`check_username()`): if not, why
+/// (`taken`, `invalid`, `reserved`) and a name Plus suggests.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusUsernameCheck {
+    pub available: bool,
+    pub reason: Option<String>,
+    pub suggestion: Option<String>,
+}
+
+impl From<mousse_plus_client::proto::UsernameCheck> for PlusUsernameCheck {
+    fn from(check: mousse_plus_client::proto::UsernameCheck) -> Self {
+        match check {
+            mousse_plus_client::proto::UsernameCheck::Available => Self {
+                available: true,
+                reason: None,
+                suggestion: None,
+            },
+            mousse_plus_client::proto::UsernameCheck::Unavailable { reason, suggestion } => Self {
+                available: false,
+                reason: (!reason.is_empty()).then_some(reason),
+                suggestion,
+            },
+        }
+    }
+}
+
+/// A profile call's failure. A Plus that answers 404 has no profiles yet
+/// (the server side isn't there): `profile_unavailable`, which the app
+/// takes as "no profiles", as for an engine without these calls.
+fn profile_failure(failure: Failure) -> PlusFailure {
+    match &failure {
+        Failure::Plus(e) if e.status == 404 => {
+            PlusFailure::new("profile_unavailable", failure.to_string())
+        }
+        _ => PlusFailure::from(failure),
+    }
 }
 
 /// The Plus key in an owner-only file.
@@ -694,6 +765,80 @@ impl PhonePlus {
     pub(crate) fn link_cancel(&self, expected: Option<&str>) -> Result<(), PlusFailure> {
         let (plus, _) = self.current_for(expected)?;
         Ok(plus.link_cancel()?)
+    }
+
+    /// The account's Mousse ID profile, read from Plus at `expected` (as on
+    /// `unlink`): a read meant for a Plus URL no longer open fails as
+    /// `plus_switched`.
+    pub(crate) fn profile(&self, expected: Option<&str>) -> Result<PlusProfile, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime
+            .block_on(plus.profile())
+            .map(PlusProfile::from)
+            .map_err(profile_failure)
+    }
+
+    /// Set the username, the picture to one of the defaults, or both, in one
+    /// write, on the Plus URL `expected` (as on `unlink`).
+    pub(crate) fn set_profile(
+        &self,
+        username: Option<&str>,
+        default_id: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<PlusProfile, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime
+            .block_on(plus.set_profile(username, default_id))
+            .map(PlusProfile::from)
+            .map_err(profile_failure)
+    }
+
+    /// A picture of the person's own (PNG, JPEG or WebP, at most 5 MB) as the
+    /// account's picture, on the Plus URL `expected`. Answers its URL.
+    pub(crate) fn upload_avatar(
+        &self,
+        image: &[u8],
+        expected: Option<&str>,
+    ) -> Result<String, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime
+            .block_on(plus.upload_avatar(image))
+            .map_err(profile_failure)
+    }
+
+    /// The pictures a profile may pick by id.
+    pub(crate) fn avatar_defaults(&self) -> Result<Vec<PlusAvatarDefault>, PlusFailure> {
+        let (plus, _) = self.current()?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        let defaults = runtime
+            .block_on(plus.avatar_defaults())
+            .map_err(profile_failure)?;
+        Ok(defaults
+            .into_iter()
+            .map(|d| PlusAvatarDefault {
+                id: d.id,
+                url: d.url,
+            })
+            .collect())
+    }
+
+    /// Whether `username` is free now (a name outside the rule is
+    /// `invalid` without asking Plus).
+    pub(crate) fn check_username(&self, username: &str) -> Result<PlusUsernameCheck, PlusFailure> {
+        let (plus, _) = self.current()?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime
+            .block_on(plus.check_username(username))
+            .map(PlusUsernameCheck::from)
+            .map_err(profile_failure)
     }
 
     /// Unlink this phone: Plus stops serving it, and its account state goes
