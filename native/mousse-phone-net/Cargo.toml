@@ -44,10 +44,10 @@ mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-s
 # #155's shared relay dialer, and a manifest that still lists a wss:// front
 # (desktops on dc06069 and older sign those) keeps its other relay addresses.
 # Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "85321f67eb4e04ed1f0eb0b8c9b785e6c0fa5e34" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "85321f67eb4e04ed1f0eb0b8c9b785e6c0fa5e34" }
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "d6be36b3234c71bad5103d2555464dcc21d9d42e" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "d6be36b3234c71bad5103d2555464dcc21d9d42e" }
 # Mousse Plus: link, tokens, account trust routes (shared with the helper).
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "85321f67eb4e04ed1f0eb0b8c9b785e6c0fa5e34", features = ["account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "d6be36b3234c71bad5103d2555464dcc21d9d42e", features = ["account-access"] }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -69,10 +69,10 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 spaces-core = { path = "../spaces-sources/mousse-spaces/crates/spaces-core" }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "85321f67eb4e04ed1f0eb0b8c9b785e6c0fa5e34", features = ["standin", "account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "d6be36b3234c71bad5103d2555464dcc21d9d42e", features = ["standin", "account-access"] }
 
 # The relay test stand-in: real relays for the relay dial tests.
-mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "85321f67eb4e04ed1f0eb0b8c9b785e6c0fa5e34" }
+mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "d6be36b3234c71bad5103d2555464dcc21d9d42e" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"
