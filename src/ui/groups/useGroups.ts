@@ -1,14 +1,16 @@
+import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
-import type { Availability, GroupSummary, GroupsSource, Session } from './contract'
+import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
 import { bounded } from './creation'
 import { nativeGroups } from './native'
 
-const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status'])
+const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
 export type Directory = {
   session: Session
   sessionVersion: number
   version: number
+  readVersion?: number
   groups: GroupSummary[]
   status: 'loading' | 'ready' | 'failed'
   current(): boolean
@@ -26,7 +28,21 @@ async function list(session: Session, current: () => boolean) {
     const page = await session.request('groups.list', cursor ? { cursor } : {})
     if (!current()) return []
     for (const group of page.groups) {
-      if (!group.groupId || !group.myMemberId || groups.has(group.groupId)
+      if (!group.groupId || groups.has(group.groupId)) throw new Error()
+      if (group.discovered) {
+        groups.set(group.groupId, {
+          ...group,
+          name: group.name || `Group ${(group.spaceId ?? group.groupId).slice(0, 6)}`,
+          revision: group.revision ?? '0',
+          myMemberId: group.myMemberId ?? '',
+          role: group.role ?? 'member',
+          membersCanAddChannels: false,
+          membersCanInvite: false,
+          channels: [],
+        })
+        continue
+      }
+      if (!group.myMemberId
         || typeof group.revision !== 'string' || !/^\d+$/.test(group.revision)
         || !['owner', 'admin', 'member'].includes(group.role)
         || group.channels.filter(c => c.isGeneral).length !== 1
@@ -64,6 +80,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     const provider = source
     let live = true
     let generation = 0
+    let readGeneration = 0
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -88,12 +105,25 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     function refresh() {
-      if (opened) void reload(false)
+      if (opened) void reload(false, false)
     }
 
-    async function reload(verify: boolean): Promise<Directory | undefined> {
+    function silentRefresh(bumpRead = false) {
+      if (bumpRead) ++readGeneration
+      if (opened) void reload(false, true)
+    }
+
+    function onChanged(event?: Changed) {
+      if (!live) return
+      if (event?.reason === 'read') return silentRefresh(true)
+      if (event?.reason === 'discovery') return silentRefresh(false)
+      refresh()
+    }
+
+    async function reload(verify: boolean, silent = false): Promise<Directory | undefined> {
       if (!live || !session) return
       const version = ++generation
+      const readVersion = readGeneration
       const current = () => live && version === generation
       const sourceSession = session
       const canWrite = () => current() && session?.writable === true
@@ -104,7 +134,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           ...sourceSession,
           writable: ready && canWrite(),
           request(method, input) {
-            // Join requests, leave, delete and their status run through manageV1, not the edit flag.
+            // Join requests, leave, delete, devices and their status run through manageV1, not the edit flag.
             const managed = sourceSession.manage === true && MANAGED.has(method)
             if ('opId' in input && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })
             return sourceSession.request(method, input)
@@ -112,12 +142,14 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         }
       }
       const directory = {
-        session: scopedSession(false), sessionVersion, version, groups: [], current,
+        session: scopedSession(false), sessionVersion, version, readVersion, groups: [], current,
         canWrite: () => false,
         refresh: () => { if (current()) refresh() },
-        revalidate: async () => current() && !!sourceSession.creation ? reload(true) : undefined,
+        revalidate: async () => current() && !!sourceSession.creation ? reload(true, false) : undefined,
       }
-      setDirectory({ ...directory, status: 'loading' })
+      if (!silent) {
+        setDirectory({ ...directory, status: 'loading' })
+      }
       let expired = false
       try {
         const pages = list(sourceSession, () => !expired && current())
@@ -128,7 +160,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         return ready
       } catch {
         expired = true
-        if (current()) {
+        if (current() && !silent) {
           setDirectory({ ...directory, status: 'failed' })
         }
       }
@@ -184,16 +216,26 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function foreground() {
       if (document.visibilityState === 'visible') identify(true)
     }
-    void source.listen(refresh, reset, availability).then(remove => {
+    let appHandle: { remove(): Promise<void> } | undefined
+    void source.listen(onChanged, reset, availability).then(remove => {
       if (!live) return remove()
       stop = remove
       document.addEventListener('visibilitychange', foreground)
+      void Promise.resolve()
+        .then(() => CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+          if (live && isActive) identify(true)
+        }))
+        .then(handle => {
+          if (!live) void handle.remove()
+          else appHandle = handle
+        }, () => {})
       identify()
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false
       if (optIn) previous.current = undefined
       stop?.()
+      void appHandle?.remove()
       document.removeEventListener('visibilitychange', foreground)
     }
   }, [source, optIn])
