@@ -111,6 +111,13 @@ impl PlusKeyStore for MemKeys {
 /// A computer on the stand-in's account with its member statement posted.
 /// Returns its identity key (hex).
 fn link_computer(standin: &PlusStandIn) -> String {
+    let (identity, _, _) = link_computer_keys(standin);
+    hex(identity.public_key().as_bytes())
+}
+
+/// [`link_computer`], keeping the computer's identity and agreement keys and
+/// its member statement, so a test can write its directory slot as it would.
+fn link_computer_keys(standin: &PlusStandIn) -> (SoftwareKey, AgreementKey, MemberStatement) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -118,7 +125,7 @@ fn link_computer(standin: &PlusStandIn) -> String {
     let identity = SoftwareKey::generate(&mut os_rng());
     let agreement = AgreementKey::generate(&mut os_rng());
     let dir = sandbox("computer");
-    rt.block_on(async {
+    let statement = rt.block_on(async {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let plus = Plus::open(
             Some(&standin.url()),
@@ -161,13 +168,14 @@ fn link_computer(standin: &PlusStandIn) -> String {
                     .as_secs(),
             ),
         };
-        let signed = SignedMember::sign(statement, &identity).unwrap();
+        let signed = SignedMember::sign(statement.clone(), &identity).unwrap();
         plus.account_member([1; 16], signed.envelope())
             .await
             .unwrap();
+        statement
     });
     let _ = std::fs::remove_dir_all(&dir);
-    hex(identity.public_key().as_bytes())
+    (identity, agreement, statement)
 }
 
 /// The whole phone flow: open Plus, sign in through the browser with the
@@ -399,6 +407,104 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
             .unwrap()
             .iter()
             .any(|e| e.kind == "link" && e.state.as_deref() == Some("unlinked"))
+    });
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A computer on an older desktop signs its manifest with a `wss://` front
+/// next to its relay's own address (mousse-net before 1c1c7b2). The phone
+/// skips the front and still dials the relay through the other address,
+/// instead of refusing the whole manifest and never trying the relay.
+#[test]
+fn an_account_computer_whose_manifest_lists_a_front_is_still_dialled() {
+    use mousse_net_core::{
+        account::pair_secret,
+        cbor::{self, Value},
+        manifest::{Envelope, MANIFEST_DOMAIN},
+        pairmail,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let (identity, agreement, desk) = link_computer_keys(&standin);
+    let computer = hex(identity.public_key().as_bytes());
+    // The relay address in the manifest: a listener that counts the dials.
+    let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    let dials = Arc::new(AtomicUsize::new(0));
+    {
+        let dials = dials.clone();
+        std::thread::spawn(move || {
+            for stream in relay.incoming() {
+                dials.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+    }
+
+    let dir = sandbox("front");
+    let (engine, _) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+
+    // The computer writes its slot for this phone: its manifest, signed by
+    // it, as a helper that still listed fronts wrote it.
+    let phone = standin
+        .account_statements(account_of(&engine))
+        .into_iter()
+        .filter_map(|env| SignedMember::decode(&env).ok())
+        .map(|m| m.statement().clone())
+        .find(|m| m.identity != desk.identity)
+        .expect("the phone's statement");
+    let secret = pair_secret(&agreement, &phone, &desk).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let relay_key = SoftwareKey::generate(&mut os_rng());
+    let record = cbor::encode(&Value::Map(vec![
+        (1, Value::Text(MANIFEST_DOMAIN.into())),
+        (2, Value::Bytes(identity.public_key().as_bytes().to_vec())),
+        (3, Value::Uint(1)),
+        (4, Value::Uint(now)),
+        (5, Value::Uint(now + 3600)),
+        (
+            6,
+            Value::Array(vec![Value::Map(vec![
+                (1, Value::Bytes(relay_key.public_key().as_bytes().to_vec())),
+                (
+                    2,
+                    Value::Array(vec![
+                        Value::Text(relay_addr.to_string()),
+                        Value::Text("wss://front.example:443/relay-a".into()),
+                    ]),
+                ),
+                (3, Value::Bytes(vec![7; 32])),
+                (4, Value::Text("us".into())),
+            ])]),
+        ),
+    ]));
+    let envelope = Envelope {
+        signature: identity.sign_raw(&record),
+        record,
+    };
+    let sealed = pairmail::seal(
+        &secret.slot_key(),
+        mousse_net_io::rng::random_bytes::<24>(),
+        &pairmail::slot_plaintext(&envelope.encode(), &[0; pairmail::INBOX_ID_LEN]),
+    );
+    standin.overwrite_slot(secret.slot_id(), 1, sealed);
+
+    engine.start().unwrap();
+    engine.on_foreground().unwrap();
+    engine.account_connect(computer, "Desk".into()).unwrap();
+    wait_for("the phone to dial the relay in the manifest", || {
+        dials.load(Ordering::SeqCst) > 0
     });
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
