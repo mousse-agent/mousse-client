@@ -429,6 +429,7 @@ mod loopback_tests {
         mux::PriorityClass,
         pairing::{Arrival, CpaceExchangeFactory, InvitationKind, Ticket},
         punch::{Candidate, LanScope, PUNCH_LABEL},
+        route_select::{Way, WaySet},
         ErrorCode,
     };
     use mousse_net_io::{
@@ -554,7 +555,7 @@ mod loopback_tests {
                     let host = host.clone();
                     tokio::spawn(async move {
                         // Kept and served until it ends: dropping it would close it.
-                        if let Ok(conn) = host.accept(tcp).await {
+                        if let Ok(conn) = host.accept(tcp, Way::Lan).await {
                             while conn.accept_stream().await.is_some() {}
                         }
                     });
@@ -570,6 +571,7 @@ mod loopback_tests {
             .invite(
                 InvitationKind::InPerson,
                 vec![route_uri(&route_from_addr(addr))],
+                Way::Lan,
             )
             .unwrap();
         let ticket = Ticket::from_fragment(&created.fragment).unwrap();
@@ -589,6 +591,15 @@ mod loopback_tests {
         };
         let (joined, ()) = tokio::join!(within("join", join), approve);
         drop(joined.unwrap());
+        // The pairing granted the LAN only: the phone comes in through the
+        // relay and over punched QUIC as well.
+        let grant = host.grants().remove(0);
+        host.set_ways(
+            grant.id,
+            grant.revision,
+            WaySet::of(&[Way::Lan, Way::Quic, Way::Relay]),
+        )
+        .unwrap();
 
         let (socket, inbound) = Socket::new(SocketConfig {
             v4: (Ipv4Addr::LOCALHOST, 0).into(),

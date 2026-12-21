@@ -9,6 +9,7 @@ use mousse_net_core::{
     pairing::{Arrival, CpaceExchangeFactory, InvitationKind},
     relay::{machine::AuthorizedKey, RelayId, RelayLimits},
     relay_endpoint::RelayEndpoint,
+    route_select::WaySet,
     time::UnixTime,
 };
 use mousse_net_io::{
@@ -219,7 +220,7 @@ async fn paired_host(caller: &Caller) -> Host {
         let host = host.clone();
         tokio::spawn(async move {
             if let Ok((tcp, _)) = listener.accept().await {
-                if let Ok(conn) = host.accept(tcp).await {
+                if let Ok(conn) = host.accept(tcp, Way::Lan).await {
                     while conn.accept_stream().await.is_some() {}
                 }
             }
@@ -229,6 +230,7 @@ async fn paired_host(caller: &Caller) -> Host {
         .invite(
             InvitationKind::InPerson,
             vec![route_uri(&route_from_addr(addr))],
+            Way::Lan,
         )
         .unwrap();
     let ticket = Ticket::from_fragment(&created.fragment).unwrap();
@@ -249,6 +251,14 @@ async fn paired_host(caller: &Caller) -> Host {
     let (joined, ()) = tokio::join!(within("join", join), approve);
     drop(joined.unwrap());
     pairing.abort();
+    // The pairing granted the LAN only: the phone comes in through a relay too.
+    let grant = host.grants().remove(0);
+    host.set_ways(
+        grant.id,
+        grant.revision,
+        WaySet::of(&[Way::Lan, Way::Relay]),
+    )
+    .unwrap();
     host
 }
 
