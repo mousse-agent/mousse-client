@@ -76,6 +76,17 @@ export function perfReport(engine: EnginePerfSpan[], js: JsPerfSpan[]): string {
   return rows.join('\n')
 }
 
+/**
+ * The connection part of Copy diagnostics: the computer, its status, the path lines and the saved reaches, with every
+ * relay address that may not show replaced by the relay's name. A problem report adds it (cleaned again) when the
+ * person includes diagnostics.
+ */
+export function connectionCopyLines(name: string, info: EngineConnectionInfo | undefined, reaches: readonly EngineReach[]): string {
+  const reachLines = reaches.map((r) => `reach ${r.kind} ${reachText(r)}${r.last ? ' (last)' : ''}`)
+  const status = `status ${info ? info.kind : 'unknown'}`
+  return withoutRelayAddresses([name, status, ...connectionLines(info), ...reachLines].join('\n'), reaches)
+}
+
 async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text)
 }
@@ -220,19 +231,19 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
 
   // Free-form diagnostics need the saved reaches to redact relay addresses.
   const plain = (text: string) => withoutRelayAddresses(text, reaches ?? [])
-  const lines = connectionLines(info && {
+  const copyInfo = info && {
     ...info,
     directProblem: directProblem?.raw === info.directProblem ? directProblem?.redacted : undefined,
-  }).map(plain)
+  }
+  const lines = connectionLines(copyInfo).map(plain)
 
   async function onCopy() {
     if (!reaches) return
-    const reachLines = reaches.map((r) => `reach ${r.kind} ${reachText(r)}${r.last ? ' (last)' : ''}`)
-    const status = `status ${info ? info.kind : 'unknown'}`
     try {
       const crash = await lastCrash().catch(() => null)
       if (!active.current) return
-      await copy(plain([`${name ?? identity}`, status, ...lines, ...reachLines, report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n')))
+      const connectionText = connectionCopyLines(name ?? identity, copyInfo, reaches)
+      await copy(plain([connectionText, report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n')))
       if (active.current) setCopied(true)
     } catch (cause) {
       if (active.current) setError(errorMessage(cause))
