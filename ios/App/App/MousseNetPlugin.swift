@@ -231,6 +231,7 @@ final class MousseNetHost: @unchecked Sendable {
             signer: try MousseNetKeys(directory: directory),
             sandbox: directory.path,
             deviceName: UIDevice.current.name,
+            deviceSource: nil,
             webviewOrigin: "capacitor://localhost",
             events: Events()
         )

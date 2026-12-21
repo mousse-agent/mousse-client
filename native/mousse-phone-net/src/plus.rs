@@ -469,6 +469,11 @@ pub(crate) struct PhonePlus {
     selecting: Mutex<()>,
     /// Looks the Plus host up: every address it has is raced.
     resolver: Arc<dyn mousse_plus_client::Resolver>,
+    /// What this phone's device mark is made from (the app's
+    /// `device_source`), given to each client opened: a new link sends the
+    /// mark, so Plus can offer to replace this phone's old entry after its
+    /// data was cleared. None: no mark. Never logged.
+    device_source: Option<Vec<u8>>,
 }
 
 fn log() -> mousse_plus_client::Log {
@@ -481,7 +486,11 @@ fn log() -> mousse_plus_client::Log {
 }
 
 impl PhonePlus {
-    pub(crate) fn new(identity: Arc<MobileIdentity>, sandbox: &Path) -> Self {
+    pub(crate) fn new(
+        identity: Arc<MobileIdentity>,
+        sandbox: &Path,
+        device_source: Option<Vec<u8>>,
+    ) -> Self {
         Self {
             dir: sandbox.join(PLUS_DIR),
             identity,
@@ -490,6 +499,8 @@ impl PhonePlus {
             foreground: AtomicBool::new(true),
             selecting: Mutex::new(()),
             resolver: mousse_plus_client::system_resolver(),
+            // An empty source would give every such phone the same mark.
+            device_source: device_source.filter(|source| !source.is_empty()),
         }
     }
 
@@ -638,6 +649,10 @@ impl PhonePlus {
         .map_err(|e| PlusFailure::new("bad_url", e))?
         .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))?;
         plus.set_link_kind(CLIENT_APP);
+        // One app per phone user: no installs or profiles to keep apart.
+        if let Some(source) = &self.device_source {
+            plus.set_device_source(source.clone(), Vec::new());
+        }
         let account = PhoneAccount::new(
             &dir,
             self.identity.signer(),
@@ -1075,7 +1090,7 @@ mod tests {
         let key = SoftwareKey::generate(&mut os_rng());
         let sandbox = crate::identity::tests::Sandbox::new();
         let identity = sandbox.open(key.public_key(), key);
-        let phone = PhonePlus::new(identity, &sandbox.0);
+        let phone = PhonePlus::new(identity, &sandbox.0, None);
         phone.open(&standin.url()).unwrap();
         let link = phone.link_start(None).unwrap();
         assert!(standin.approve(link.browser_url.as_ref().unwrap()).is_some());
@@ -1135,7 +1150,7 @@ mod tests {
         let sandbox = crate::identity::tests::Sandbox::new();
         let key = SoftwareKey::generate(&mut os_rng());
         let identity = sandbox.open(key.public_key(), key);
-        let mut phone = PhonePlus::new(identity, &sandbox.0);
+        let mut phone = PhonePlus::new(identity, &sandbox.0, None);
         phone.resolver = Arc::new(Names(vec![dead, live]));
         phone.open(&format!("http://localhost:{port}")).unwrap();
         let started = std::time::Instant::now();
