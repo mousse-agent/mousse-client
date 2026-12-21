@@ -45,6 +45,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # Layout tests render real screens in Chromium, as in ci.yml.
+      - run: npx playwright install --only-shell chromium
       - run: npm run typecheck
       - run: npm test
 
