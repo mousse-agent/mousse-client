@@ -70,6 +70,9 @@ describe.skipIf(!ready)('the pairing screen with the keyboard up', () => {
     // The phone turns with the keyboard up: a width the app has never seen, 170 px left above the keyboard.
     await resize(page, 800, 170)
     expect(await layout(page)).toEqual(good('Host or IP'))
+    // A taller keyboard when turned, as Android's own: 150 px left.
+    await resize(page, 800, 150)
+    expect(await layout(page)).toEqual(good('Host or IP'))
     // Down to the code and back up to the host, still turned.
     await focus(page, 'IP pairing code')
     expect(await layout(page)).toEqual(good('IP pairing code'))

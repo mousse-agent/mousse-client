@@ -303,18 +303,30 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
   }, [openedLink, inFlight, busy])
 
   // The screen is a scroll area over a footer that holds the form's buttons (Pair, Continue), so the two cannot
-  // overlap however small the visible area gets (pairing.css). When the scroll area changes size (the keyboard opens,
-  // the phone turns, the keyboard changes height), the field being typed in is brought back into sight in it.
+  // overlap however small the visible area gets (pairing.css). The field being typed in is brought fully into sight
+  // in that area when it gets focus (Android's own scroll only keeps the caret in sight) and whenever the area changes
+  // size (the keyboard opens, the phone turns, the keyboard changes height).
   const scrollRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const area = scrollRef.current
-    if (!area || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
+    if (!area) return
+    const reveal = () => {
       const field = document.activeElement
       if (field instanceof HTMLElement && field.closest('form') && area.contains(field)) field.scrollIntoView?.({ block: 'nearest' })
-    })
-    observer.observe(area)
-    return () => observer.disconnect()
+    }
+    let frame = 0
+    const onFocus = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(reveal)
+    }
+    area.addEventListener('focusin', onFocus)
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(reveal)
+    observer?.observe(area)
+    return () => {
+      cancelAnimationFrame(frame)
+      area.removeEventListener('focusin', onFocus)
+      observer?.disconnect()
+    }
   }, [])
 
   const groups = !busy && !link && !host && !port && !ipCode ? groupsEntry : null

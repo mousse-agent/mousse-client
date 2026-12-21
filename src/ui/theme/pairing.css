@@ -5,7 +5,7 @@
   align-items: center;
   justify-content: center;
   position: relative;
-  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+  padding: 0 20px;
   overflow: hidden;
 }
 /* A scroll area over a footer with the form's buttons: the footer always shows in full and the scroll area takes
@@ -17,10 +17,26 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  padding-top: max(24px, env(safe-area-inset-top));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.m-pair__footer { flex: none; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 10px; padding-top: 14px; }
+.m-pair__scroll:last-child { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+.m-pair__footer {
+  flex: none;
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0 max(24px, env(safe-area-inset-bottom));
+}
+/* Little height left (the keyboard up on a phone turned sideways; Android shrinks the page above the keyboard): less
+   space around the button, more for the field. */
+@media (max-height: 360px) {
+  .m-pair__footer { padding-block: 8px; }
+  .m-pair__scroll:last-child { padding-bottom: 8px; }
+}
 /* Open Groups steps aside while a field is being typed in, leaving the room to the field. */
 .m-pair:has(.m-pair__scroll :focus) .m-pair__aside { display: none; }
 .m-pair__back { position: absolute; top: calc(var(--safe-top) + 4px); left: 4px; z-index: 1; }

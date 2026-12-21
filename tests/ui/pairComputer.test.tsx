@@ -821,9 +821,11 @@ describe('the keyboard on the pairing screen', () => {
       // The keyboard opens, grows or the phone turns: the scroll area changes size.
       act(() => resized.forEach((callback) => callback()))
       expect(scrolled).toEqual([])
+      // Focus brings the field fully into sight once laid out (Android's own scroll keeps only the caret in sight).
       host.focus()
+      await waitFor(() => expect(scrolled).toEqual([host]))
       act(() => resized.forEach((callback) => callback()))
-      expect(scrolled).toEqual([host])
+      expect(scrolled).toEqual([host, host])
       fireEvent.change(host, { target: { value: '192.168.1.20' } })
       fireEvent.change(screen.getByLabelText('IP pairing code'), { target: { value: 'ABCD-EFGH-JKMN' } })
       fireEvent.click(pair)
