@@ -31,6 +31,7 @@ internal interface MousseNetEvents {
     fun pairingUpdate(json: String)
     fun plusChanged(json: String)
     fun accountChanged()
+    fun groupsChanged(json: String)
 }
 
 /**

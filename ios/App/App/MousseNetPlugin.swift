@@ -13,7 +13,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         "plusOpen", "plusStatus", "plusLinkStart", "plusLinkCode", "plusLinkCancel", "plusUnlink", "accountStatus",
         "accountDevices", "accountRefresh", "accountConnect", "accountDisconnect", "accountShortId",
-        "hostedSession", "hostedRequest", "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
+        "hostedSession", "hostedRequest", "hostedWatch", "hostedUnwatch", "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
         "reaches", "forgetComputer", "proofContext", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
         "cancelPairing", "onForeground", "onBackground", "onNetworkChange", "perfSpans",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
@@ -115,6 +115,8 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func accountStatus(_ call: CAPPluginCall) { run(call, "accountStatus") }
     @objc func hostedSession(_ call: CAPPluginCall) { run(call, "hostedSession") }
     @objc func hostedRequest(_ call: CAPPluginCall) { run(call, "hostedRequest") }
+    @objc func hostedWatch(_ call: CAPPluginCall) { run(call, "hostedWatch", needs: ["sessionId", "groupId"]) }
+    @objc func hostedUnwatch(_ call: CAPPluginCall) { run(call, "hostedUnwatch", needs: ["sessionId", "groupId"]) }
     @objc func stop(_ call: CAPPluginCall) { run(call, "stop") }
     @objc func engineProtocol(_ call: CAPPluginCall) { run(call, "engineProtocol") }
     @objc func bytePathEndpoint(_ call: CAPPluginCall) { run(call, "bytePathEndpoint") }
@@ -154,7 +156,10 @@ final class MousseNetHost: @unchecked Sendable {
     static let available = true
     private var engine: PhoneNetEngine?
 
-    private final class Events: PhoneNetEvents, PlusEvents, @unchecked Sendable {
+    private final class Events: PhoneNetEvents, PlusEvents, GroupsEvents, @unchecked Sendable {
+        func groupsChanged(eventJson: String) {
+            MousseNetHost.shared.onEvent?("groups.changed", eventJson)
+        }
         func plusChanged(event: PlusEvent) {
             let fields: [String: Any?] = [
                 "kind": event.kind, "state": event.state, "linkedAccount": event.linkedAccount,
@@ -229,7 +234,10 @@ final class MousseNetHost: @unchecked Sendable {
             webviewOrigin: "capacitor://localhost",
             events: Events()
         )
-        made.setPlusListener(listener: Events())
+        let events = Events()
+        made.setPlusListener(listener: events)
+        made.setGroupsListener(listener: events)
+        made.setHostedKeyStore(store: try MousseHostedKeys(root: directory))
         made.setLocalNetworkBrowser(browser: MousseNetLanBrowser.shared)
         engine = made
         return made
@@ -293,6 +301,12 @@ final class MousseNetHost: @unchecked Sendable {
                 return try engine.hostedSession()
             case "hostedRequest":
                 return try engine.hostedRequest(sessionId: text("sessionId"), method: text("method"), inputJson: text("inputJson"))
+            case "hostedWatch":
+                let channels = (options["channelIds"] as? [String]) ?? []
+                return try engine.hostedWatch(sessionId: text("sessionId"), groupId: text("groupId"), channelIds: channels)
+            case "hostedUnwatch":
+                engine.hostedUnwatch(sessionId: text("sessionId"), groupId: text("groupId"))
+                return nil
             case "start":
                 let res = try engine.start()
                 return Events.encode([

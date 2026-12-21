@@ -34,6 +34,10 @@ class MousseNetPlugin : Plugin() {
             override fun accountChanged() {
                 notifyListeners("accountChanged", JSObject(), true)
             }
+
+            override fun groupsChanged(json: String) {
+                notifyListeners("groups.changed", JSObject(json), false)
+            }
         }
         // A cold start from the return link: the browser brought the sign-in code back to a killed app.
         activity?.intent?.let(::takePlusReturn)
@@ -178,6 +182,8 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun plusOpen(call: PluginCall) { if (needs(call, "url")) run(call, "plusOpen") }
     @PluginMethod fun hostedSession(call: PluginCall) = run(call, "hostedSession")
     @PluginMethod fun hostedRequest(call: PluginCall) = run(call, "hostedRequest")
+    @PluginMethod fun hostedWatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedWatch") }
+    @PluginMethod fun hostedUnwatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedUnwatch") }
     @PluginMethod fun plusStatus(call: PluginCall) = run(call, "plusStatus")
     @PluginMethod fun plusLinkStart(call: PluginCall) = run(call, "plusLinkStart")
     @PluginMethod fun plusLinkCode(call: PluginCall) { if (needs(call, "code")) run(call, "plusLinkCode") }
