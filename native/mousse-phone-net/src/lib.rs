@@ -305,7 +305,10 @@ pub struct PhoneNetEngine {
     attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
     /// Mousse Plus: sign-in, status and account trust.
     plus: Arc<plus::PhonePlus>,
-    hosted: Mutex<Option<spaces::Hosted>>,
+    hosted: Mutex<Option<Arc<spaces::Hosted>>>,
+    hosted_generation: Arc<std::sync::atomic::AtomicU64>,
+    hosted_key_store: Mutex<Option<Arc<dyn spaces::PlatformHostedKeyStore>>>,
+    groups_listener: Mutex<Option<Arc<dyn spaces::GroupsEvents>>>,
 }
 
 fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
@@ -576,6 +579,9 @@ impl PhoneNetEngine {
             attempts: Arc::new(Mutex::new(HashMap::new())),
             plus: Arc::new(plus),
             hosted: Mutex::new(None),
+            hosted_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            hosted_key_store: Mutex::new(None),
+            groups_listener: Mutex::new(None),
         }))
     }
 
@@ -869,6 +875,7 @@ impl PhoneNetEngine {
     pub fn on_foreground(&self) -> Result<(), EngineError> {
         self.app_foreground.store(true, Ordering::SeqCst);
         self.plus.set_foreground(true);
+        self.spawn_hosted_discovery();
         Ok(self.sessions()?.set_foreground(true)?)
     }
 
@@ -911,9 +918,11 @@ impl PhoneNetEngine {
     /// the next start. Reads nothing from the network.
     pub fn plus_open(&self, url: String) -> Result<PlusStatus, EngineError> {
         let before = self.plus.status().url;
+        let previous_group = self.plus.group_link().map(|(_, id, root)| (id, root));
         let status = self.plus.open(&url);
         if self.plus.status().url != before {
             self.forget_account_computers();
+            self.hosted_clear_all(previous_group);
         }
         Ok(status?)
     }
@@ -949,9 +958,11 @@ impl PhoneNetEngine {
     /// code goes to the Plus URL whose sign-in waits for it.
     pub fn plus_link_returned(&self, code: String) -> Result<(), EngineError> {
         let before = self.plus.status().url;
+        let previous_group = self.plus.group_link().map(|(_, id, root)| (id, root));
         let returned = self.plus.link_returned(&code);
         if self.plus.status().url != before {
             self.forget_account_computers();
+            self.hosted_clear_all(previous_group);
         }
         Ok(returned?)
     }
@@ -963,11 +974,13 @@ impl PhoneNetEngine {
 
     /// Unlink this phone from its Plus account (Plus stops serving it).
     pub fn plus_unlink(&self, url: Option<String>) -> Result<(), EngineError> {
+        let previous_group = self.plus.group_link().map(|(_, id, root)| (id, root));
         let unlinked = self.plus.unlink(url.as_deref());
         // Plus may have taken the unlink even when saving it here failed:
         // whatever left the link stops reaching the account's computers.
         if unlinked.is_ok() || !self.plus.status().linked() {
             self.forget_account_computers();
+            self.hosted_clear_all(previous_group);
         }
         Ok(unlinked?)
     }
