@@ -10,7 +10,8 @@ import type { EngineMousseConnection } from '../../../src/connection/engineConne
 const connection = {
   engineProtocol: async () => ({ major: 1, minor: 99 }),
   onPairingUpdate: () => () => undefined,
-  parsePairingInput: async () => ({ kind: 'invalid', requiresCode: false }),
+  // A link with `code` in it asks for the 6-digit code; anything else is not a pairing link.
+  parsePairingInput: async (raw: string) => (raw.includes('code') ? { kind: 'link', requiresCode: true } : { kind: 'invalid', requiresCode: false }),
   startPairing: async () => ({ attemptId: 'a1' }),
   pairWithIp: async () => ({ attemptId: 'a1' }),
   cancelPairing: async () => undefined,
@@ -18,7 +19,7 @@ const connection = {
 
 function Screen() {
   useVisualViewport()
-  return <div className="m-app"><PairComputerScreen connection={connection} canScan={false} /></div>
+  return <div className="m-app"><PairComputerScreen connection={connection} canScan={false} groupsEntry={<button type="button" className="m-button m-button--block">Open Groups</button>} /></div>
 }
 
 createRoot(document.getElementById('root')!).render(<Screen />)

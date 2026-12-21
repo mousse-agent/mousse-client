@@ -69,6 +69,9 @@ const FAILURE_REASONS: Record<string, string> = {
   busy: 'The computer is pairing another device. Wait a moment, then try again.',
 }
 
+/** At or below this height (CSS px) the pairing screen is compact. */
+const COMPACT_HEIGHT = 360
+
 /** The one pairing form on screen at a time, which the footer's buttons submit. */
 const FORM_ID = 'm-pair-form'
 
@@ -307,6 +310,17 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
   // in that area when it gets focus (Android's own scroll only keeps the caret in sight) and whenever the area changes
   // size (the keyboard opens, the phone turns, the keyboard changes height).
   const scrollRef = useRef<HTMLDivElement>(null)
+  // A screen this short (the keyboard up on a phone turned sideways) is compact: a tighter footer, its buttons in one
+  // row (pairing.css). Read from the screen's own height, which follows the visible area on Android and iOS alike.
+  const screenRef = useRef<HTMLElement>(null)
+  const [compact, setCompact] = useState(false)
+  useEffect(() => {
+    const screen = screenRef.current
+    if (!screen || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => setCompact(screen.getBoundingClientRect().height <= COMPACT_HEIGHT))
+    observer.observe(screen)
+    return () => observer.disconnect()
+  }, [])
   useEffect(() => {
     const area = scrollRef.current
     if (!area) return
@@ -349,7 +363,7 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
   ) : null
 
   return (
-    <main className="m-screen m-pair">
+    <main ref={screenRef} className="m-screen m-pair" data-compact={compact || undefined}>
       {/* Opened from Settings: Back returns there, as on every other pushed screen. */}
       {onClose && <IconButton label="Back" className="m-pair__back" onClick={onClose}><ChevronLeft size={22} /></IconButton>}
       <div ref={scrollRef} className="m-pair__scroll">

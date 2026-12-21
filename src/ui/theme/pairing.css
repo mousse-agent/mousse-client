@@ -31,14 +31,16 @@
   gap: 10px;
   padding: 14px 0 max(24px, env(safe-area-inset-bottom));
 }
-/* Little height left (the keyboard up on a phone turned sideways; Android shrinks the page above the keyboard): less
-   space around the button, more for the field. */
-@media (max-height: 360px) {
-  .m-pair__footer { padding-block: 8px; }
-  .m-pair__scroll:last-child { padding-bottom: 8px; }
-}
-/* Open Groups steps aside while a field is being typed in, leaving the room to the field. */
-.m-pair:has(.m-pair__scroll :focus) .m-pair__aside { display: none; }
+/* Little height left (the keyboard up on a phone turned sideways, on Android or iOS): the screen marks itself
+   compact from its own height (PairComputerScreen), the space around the footer shrinks and its buttons share one
+   row, so the field typed in keeps its room. */
+.m-pair[data-compact] .m-pair__footer { flex-direction: row; flex-wrap: wrap; padding-block: 8px; }
+.m-pair[data-compact] .m-pair__footer > .m-button { flex: 1 1 0; }
+.m-pair[data-compact] .m-pair__aside { flex-basis: 100%; }
+.m-pair[data-compact] .m-pair__scroll { padding-top: max(8px, env(safe-area-inset-top)); }
+.m-pair[data-compact] .m-pair__scroll:last-child { padding-bottom: 8px; }
+/* Open Groups steps aside while a field is being typed in (never for a tapped button), leaving the room to the field. */
+.m-pair:has(.m-pair__scroll :is(input, textarea):focus) .m-pair__aside { display: none; }
 .m-pair__back { position: absolute; top: calc(var(--safe-top) + 4px); left: 4px; z-index: 1; }
 .m-pair__panel { margin-block: auto; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 18px; }
 .m-pair__brand { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
