@@ -802,9 +802,15 @@ describe('the keyboard on the pairing screen', () => {
       const onScreen = (label: string) => tab.evaluate((field) => {
         const pair = [...document.querySelectorAll('button')].find((button) => button.textContent === 'Pair')!.getBoundingClientRect()
         const typed = document.querySelector(`[aria-label="${field}"]`)!.getBoundingClientRect()
+        const row = document.querySelector('.m-pair__submit')!.getBoundingClientRect()
         const height = window.innerHeight
+        // Nothing of the form shows between Pair's row and the keyboard: the row sits on the keyboard's edge.
+        const peeking = [...document.querySelectorAll('input')].some((input) => {
+          const box = input.getBoundingClientRect()
+          return box.bottom > row.bottom && box.top < height
+        })
         return {
-          pair: pair.top >= 0 && pair.bottom <= height,
+          pair: pair.top >= 0 && pair.bottom <= height && !peeking,
           field: typed.top >= 0 && typed.bottom <= pair.top,
         }
       }, label)

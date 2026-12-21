@@ -8,8 +8,9 @@
   overflow-y: auto;
 }
 /* The keyboard is up: the form's button stays at the bottom of what shows, whatever size that is, on a backing so
-   fields scrolled under it do not show through; the field typed in is kept above it (scroll-padding). */
-html[data-keyboard='open'] .m-pair { scroll-padding-bottom: 88px; }
+   fields scrolled under it do not show through; the field typed in is kept above it (scroll-padding). The keyboard
+   covers the safe area, and a sticky row stops at the scroller's padding, so the bottom padding goes. */
+html[data-keyboard='open'] .m-pair { padding-bottom: 0; scroll-padding-bottom: 88px; }
 html[data-keyboard='open'] .m-pair__submit {
   position: sticky;
   bottom: 0;
