@@ -1,9 +1,10 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { GroupSheet } from '../../src/ui/groups/GroupSheet'
+import { ChannelEditor } from '../../src/ui/groups/ChannelEditor'
 import { roster } from '../../src/ui/groups/Roster'
 import type { GroupSummary, Request } from '../../src/ui/groups/contract'
-import { atlas } from './atlas'
+import { atlas, design } from './atlas'
 
 afterEach(cleanup)
 
@@ -16,6 +17,19 @@ it('shows Inactive for disabled/inactive runner bots and keeps Online/Offline fo
   expect(view.bots.find(b => b.id === 'runner')?.detail).toContain('Inactive')
   expect(view.bots.find(b => b.id === 'notes')?.detail).toContain('Online')
   expect(view.bots.find(b => b.id === 'build')?.detail).toContain('Offline')
+})
+
+it('does not offer inactive bots for channel add, while keeping already-added ones visible', () => {
+  const group = atlas()
+  group.bots.push({ botId: 'runner', name: 'Runner', ownerMemberId: 'mina', online: false, inactive: true })
+  const { unmount } = render(<ChannelEditor group={group} save={vi.fn()} busy={false} />)
+  expect(screen.queryByRole('switch', { name: /Runner/ })).toBeNull()
+  expect(screen.getByRole('switch', { name: /Notes/ })).toBeInTheDocument()
+  unmount()
+
+  const channel = { ...design(group), botIds: ['notes', 'runner'] }
+  render(<ChannelEditor group={group} channel={channel} save={vi.fn()} busy={false} />)
+  expect(screen.getByRole('switch', { name: /Runner/ })).toBeInTheDocument()
 })
 
 it('enrolls a discovered-only group on open and stops without retrying on terminal access_denied', async () => {
