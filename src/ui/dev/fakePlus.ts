@@ -11,6 +11,14 @@
 //   &plusUploadRefused=invalid Plus refuses an uploaded picture with that code (`invalid`, `unavailable`, ...)
 // The demo serves its swirls (and an uploaded picture) from the app itself, which only a demo build's picture check
 // (`pictureUrl`) takes; the app takes pictures from the Plus address alone.
+// Its problem reports (`POST /v1/reports`, src/reports/reportsApi.ts) answer in memory too, with or without ?plus:
+//   &reports=existing          a report adds a +1 to an issue that is already open
+//   &reports=limited           too many reports: 429 with a message and a retryAfter
+//   &reports=unavailable       Plus can't file reports now (503)
+//   &reports=offline           nothing answers
+//   &revoke=forbidden          Revoke is refused (403); &revoke=missing: Plus doesn't know the report (404)
+//   &revoke=limited            too many revokes: 429 with a message and a retryAfter
+//   &reportsMs=1200            each call takes that long
 import type { AvatarDefault, PlusChangedEvent, PlusLinkStart, PlusProfile, PlusReturnEvent, PlusStatus, UsernameCheck } from '../../net/engine/contract'
 // The approved default pictures (mousse-agent/mousse `assets/avatars`), for the demo only: the app shows the list
 // Plus serves (`avatar_defaults()`), never bundled copies.
@@ -27,6 +35,7 @@ import truffle from './avatars/truffle.svg?url&no-inline'
 import iris from './avatars/iris.svg?url&no-inline'
 import ember from './avatars/ember.svg?url&no-inline'
 import type { PlusApi } from '../../plus/plusApi'
+import type { ReportsHttp, ReportsHttpRequest } from '../../reports/reportsApi'
 
 export interface FakePlusOptions {
   linked?: boolean
@@ -277,5 +286,119 @@ export function fakePlusFromQuery(search: string): FakePlus | undefined {
     // The demo's swirls are the app's own bundled files.
     ...(typeof location !== 'undefined' ? { pictureOrigin: location.origin } : {}),
     ...(Number.isFinite(approve) && approve > 0 ? { approveAfterMs: approve } : {}),
+  })
+}
+
+export type FakeFileAnswer = 'filed' | 'existing' | 'limited' | 'unavailable' | 'offline'
+export type FakeRevokeAnswer = 'revoked' | 'forbidden' | 'missing' | 'limited'
+
+export interface FakeReportsOptions {
+  file?: FakeFileAnswer
+  revoke?: FakeRevokeAnswer
+  /** Each call takes this long. */
+  latencyMs?: number
+  /** The first issue number given out. */
+  firstNumber?: number
+  /** The open issue a +1 goes to (`existing`). */
+  existingNumber?: number
+}
+
+export interface FakeReportIssue {
+  number: number
+  title: string
+  body: string
+  /** The token of the filing that made this entry. */
+  revokeToken: string
+  open: boolean
+}
+
+/** One filing as Plus keeps it: its issue, whether it opened it or added a +1, and its token. */
+export interface FakeReportFiling {
+  number: number
+  kind: 'filed' | 'existing'
+  revokeToken: string
+  revoked: boolean
+}
+
+export interface FakeReportsServer {
+  http: ReportsHttp
+  /** Every call, as the phone sent it. */
+  readonly requests: ReportsHttpRequest[]
+  readonly issues: Map<number, FakeReportIssue>
+  /** Every filing, in order, each with its own token. */
+  readonly filings: FakeReportFiling[]
+  /** Change how the next calls answer. */
+  set(options: Partial<Pick<FakeReportsOptions, 'file' | 'revoke'>>): void
+}
+
+const REPORT_REPOSITORY = 'mousse-agent/mousse-client'
+
+/** Mousse Plus's report service in memory: files issues, gives each a revoke token, and takes them back. */
+export function createFakeReportsServer(options: FakeReportsOptions = {}): FakeReportsServer {
+  let file = options.file ?? 'filed'
+  let revoke = options.revoke ?? 'revoked'
+  let next = options.firstNumber ?? 412
+  const existingNumber = options.existingNumber ?? 377
+  const requests: ReportsHttpRequest[] = []
+  const issues = new Map<number, FakeReportIssue>()
+  const filings: FakeReportFiling[] = []
+  const token = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  const wait = () => new Promise<void>((resolve) => setTimeout(resolve, options.latencyMs ?? 0))
+  const http: ReportsHttp = async (request) => {
+    requests.push(request)
+    await wait()
+    if (file === 'offline') throw new Error('Unable to resolve host')
+    const body = request.body
+    if (body.repository !== REPORT_REPOSITORY) return { status: 400, data: { status: 'bad_request', message: 'Unknown repository.' } }
+    if (body.action === 'file') {
+      if (typeof body.title !== 'string' || !body.title.trim() || typeof body.body !== 'string') return { status: 400, data: { status: 'bad_request', message: 'A title and body are needed.' } }
+      if (file === 'limited') return { status: 429, data: { status: 'limited', message: 'Too many reports from this network. Try again in a few minutes.', retryAfter: 600 } }
+      if (file === 'unavailable') return { status: 503, data: { status: 'unavailable', message: 'Reports are paused for maintenance.' } }
+      const number = file === 'existing' ? existingNumber : next++
+      const filing: FakeReportFiling = { number, kind: file, revokeToken: token(), revoked: false }
+      filings.push(filing)
+      if (!issues.has(number)) issues.set(number, { number, title: body.title, body: body.body, revokeToken: filing.revokeToken, open: true })
+      return { status: 200, data: { status: file, number, url: `https://github.com/${REPORT_REPOSITORY}/issues/${number}`, revokeToken: filing.revokeToken } }
+    }
+    if (body.action === 'revoke') {
+      if (revoke === 'limited') return { status: 429, data: { status: 'limited', message: 'Too many revokes from this network. Try again in a few minutes.', retryAfter: 300 } }
+      const ofIssue = filings.filter((filing) => filing.number === body.number)
+      if (revoke === 'missing' || ofIssue.length === 0) return { status: 404, data: { status: 'not_found', message: 'No report with that number was sent through Mousse.' } }
+      const filing = ofIssue.find((other) => other.revokeToken === body.revokeToken)
+      if (revoke === 'forbidden' || !filing) return { status: 403, data: { status: 'forbidden', message: 'That revoke token is not right for this report.' } }
+      filing.revoked = true
+      // As Plus: the filer's withdrawal closes the issue (not planned) once no +1 from others is live; a +1's only
+      // takes the +1 back.
+      const issue = issues.get(filing.number)
+      if (issue && ofIssue.every((other) => other.revoked || other.kind === 'filed') && ofIssue.some((other) => other.kind === 'filed' && other.revoked)) issue.open = false
+      return { status: 200, data: { status: 'revoked' } }
+    }
+    return { status: 400, data: { status: 'bad_request' } }
+  }
+  return {
+    http,
+    requests,
+    issues,
+    filings,
+    set(change) {
+      if (change.file) file = change.file
+      if (change.revoke) revoke = change.revoke
+    },
+  }
+}
+
+const FILE_ANSWERS: readonly FakeFileAnswer[] = ['filed', 'existing', 'limited', 'unavailable', 'offline']
+const REVOKE_ANSWERS: readonly FakeRevokeAnswer[] = ['revoked', 'forbidden', 'missing', 'limited']
+
+/** The demo's fake report service, from the page's query. */
+export function fakeReportsFromQuery(search: string): FakeReportsServer {
+  const query = new URLSearchParams(search)
+  const file = query.get('reports') as FakeFileAnswer | null
+  const revoke = query.get('revoke') as FakeRevokeAnswer | null
+  const latency = Number(query.get('reportsMs'))
+  return createFakeReportsServer({
+    ...(file && FILE_ANSWERS.includes(file) ? { file } : {}),
+    ...(revoke && REVOKE_ANSWERS.includes(revoke) ? { revoke } : {}),
+    latencyMs: Number.isFinite(latency) && latency > 0 ? latency : 900,
   })
 }
