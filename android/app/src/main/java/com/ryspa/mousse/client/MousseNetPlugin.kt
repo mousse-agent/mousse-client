@@ -17,24 +17,27 @@ import org.json.JSONObject
  */
 @CapacitorPlugin(name = "MousseNet")
 class MousseNetPlugin : Plugin() {
-    override fun load() {
-        MousseNetEngine.listener = object : MousseNetEvents {
-            override fun computersChanged(json: String) {
-                notifyListeners("computersChanged", JSObject(json), true)
-            }
-
-            override fun pairingUpdate(json: String) {
-                notifyListeners("pairingUpdate", JSObject(json), true)
-            }
-
-            override fun plusChanged(json: String) {
-                notifyListeners("plusChanged", JSObject(json), true)
-            }
-
-            override fun accountChanged() {
-                notifyListeners("accountChanged", JSObject(), true)
-            }
+    /** This activity's page as the engine's listener; destroying this activity releases only this one. */
+    private val events = object : MousseNetEvents {
+        override fun computersChanged(json: String) {
+            notifyListeners("computersChanged", JSObject(json), true)
         }
+
+        override fun pairingUpdate(json: String) {
+            notifyListeners("pairingUpdate", JSObject(json), true)
+        }
+
+        override fun plusChanged(json: String) {
+            notifyListeners("plusChanged", JSObject(json), true)
+        }
+
+        override fun accountChanged() {
+            notifyListeners("accountChanged", JSObject(), true)
+        }
+    }
+
+    override fun load() {
+        MousseNetEngine.events.take(events)
         // A cold start from the return link: the browser brought the sign-in code back to a killed app.
         activity?.intent?.let(::takePlusReturn)
     }
@@ -75,7 +78,8 @@ class MousseNetPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        MousseNetEngine.listener = null
+        // A newer activity may have loaded first (an overlap): its listener stays.
+        MousseNetEngine.events.release(events)
     }
 
     override fun handleOnStart() {
