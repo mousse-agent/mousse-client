@@ -7,13 +7,14 @@ import { speechComputerIn, useComputers, useConnection } from '../hooks/connecti
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { AlertTriangle, Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
+import { AlertTriangle, Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, Lock, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { setSpeechComputer, speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { SendModeChoice } from '../components/SendModeChoice'
 import { Collapse } from '../components/Collapse'
+import { DirectQuicInfo } from '../components/DirectQuicInfo'
 import { showToast } from '../toast/toastStore'
 import { MEDIA_CACHE_LIMIT, clearMediaCache, mediaCacheBytes, onMediaCacheChange } from '../lib/mediaCache'
 import { clearMediaThumbs, mediaThumbBytes } from '../lib/mediaThumbs'
@@ -218,11 +219,12 @@ export function lastSeen(device: Computer, now = Date.now()): string {
  * heading per group, its rows on one subtle surface (title left, one control right, hairlines between),
  * buttons outside the surface, and the rarely needed rows behind one Advanced fold at the end.
  */
-function SettingsGroup({ title, icon: Icon, label, children, after }: { title: string; icon?: IconComponent; label?: string; children?: ReactNode; after?: ReactNode }) {
+function SettingsGroup({ title, icon: Icon, label, note, children, after }: { title: string; icon?: IconComponent; label?: string; note?: ReactNode; children?: ReactNode; after?: ReactNode }) {
   const headingId = useId()
   return (
     <section className="m-set-group" aria-labelledby={headingId}>
       <h2 id={headingId} className="m-set-group__title">{Icon && <Icon size={16} strokeWidth={1.8} aria-hidden="true" />}{title}</h2>
+      {note && <p className="m-set-group__note">{note}</p>}
       {children && <div className="m-set-rows" aria-label={label}>{children}</div>}
       {after && <div className="m-set-after">{after}</div>}
     </section>
@@ -315,7 +317,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
         <SettingsRow
           leading={<span className="m-row__icon"><Icon /><StatusDot state={online ? 'online' : 'offline'} /></span>}
           title={device.name}
-          description={detail}
+          description={peer?.path === 'quic' ? <>{detail}<DirectQuicInfo /></> : detail}
           control={engine && device.kind === 'computer' && (
             <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
               <CircleGauge size={20} />
@@ -329,6 +331,8 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
     <SettingsGroup
       title="Devices"
       icon={Monitor}
+      // Said once here, not on each row: every connection Mousse makes is end-to-end encrypted.
+      note={<><Lock size={14} />End-to-end encrypted</>}
       after={
         <>
           {computers.error && !computers.data && <Notice>{computers.error}</Notice>}
