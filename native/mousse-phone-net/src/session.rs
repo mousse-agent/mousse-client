@@ -4,6 +4,7 @@ use crate::{
     quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
     routes::{self, RelayPath},
     session_routes::{self, AddRouteKind, AlternateRoute, ConfiguredRoutes, RouteEdit},
+    transfers::{self, Busy, Running},
     CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
 };
 use mousse_net_core::mux::PriorityClass;
@@ -36,18 +37,17 @@ type Hello = u64;
 /// One live connection to a computer, shared by every pipe stream on it.
 /// Streams that wait for an answer count as busy, so a move to a direct path
 /// lets them finish on the old one first. Bulk transfers keep the path until
-/// they end ([`hand_over_wait`]).
+/// they end, unless the path is slow for them ([`hand_over_wait`]).
 pub(crate) struct AppConnection {
     pub transport: Arc<Connection>,
     /// The wire minor the computer agreed.
     #[allow(dead_code)]
     pub minor: Hello,
-    busy: watch::Sender<usize>,
+    /// Its calls and bulk transfers (`mousse.put`, `mousse.blob`).
+    busy: watch::Sender<Running>,
     app_ready: watch::Sender<bool>,
     generation: u64,
     bulk: Option<BulkRelay>,
-    /// Of the busy streams, the bulk transfers (`mousse.put`, `mousse.blob`).
-    transfers: watch::Sender<usize>,
 }
 
 struct BulkRelay {
@@ -66,42 +66,21 @@ pub(crate) enum Counts {
     Transfer,
 }
 
-/// Holds a connection busy (and, for a transfer, transferring) until dropped.
-pub(crate) struct Busy(watch::Sender<usize>, Option<watch::Sender<usize>>);
-
-impl Busy {
-    fn hold(busy: &watch::Sender<usize>, transfers: Option<&watch::Sender<usize>>) -> Self {
-        for count in std::iter::once(busy).chain(transfers) {
-            count.send_modify(|count| *count += 1);
-        }
-        Busy(busy.clone(), transfers.cloned())
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        for count in std::iter::once(&self.0).chain(&self.1) {
-            count.send_modify(|count| *count = count.saturating_sub(1));
-        }
-    }
-}
-
 impl AppConnection {
     pub(crate) fn new(transport: Connection, minor: Hello) -> Self {
         static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             transport: Arc::new(transport),
             minor,
-            busy: watch::channel(0).0,
+            busy: watch::channel(Running::default()).0,
             app_ready: watch::channel(false).0,
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             bulk: None,
-            transfers: watch::channel(0).0,
         }
     }
 
     pub(crate) fn busy(this: &Arc<Self>, transfer: bool) -> Busy {
-        Busy::hold(&this.busy, transfer.then_some(&this.transfers))
+        Busy::hold(&this.busy, transfer)
     }
 }
 
@@ -2134,7 +2113,7 @@ async fn online(
                 if !matches!(hello, Ok(Ok(_))) {
                     return false;
                 }
-                hand_over_wait(&live.app.busy, &live.app.transfers, live.way, way).await;
+                hand_over_wait(&live.app.busy, live.way, way).await;
                 // The completed authenticated HELLO is the proof: no extra wait or ping.
                 !candidate.is_closing()
             } => proved,
@@ -2225,16 +2204,16 @@ const CANDIDATE_HELLO_WITHIN: Duration = Duration::from_secs(5);
 const HAND_OVER_MAX: Duration = Duration::from_secs(20);
 
 /// Whether a move from a path on `live` to a proven one on `to` waits for the
-/// bulk transfers on the live path to end. It does, except off a relay onto a
-/// direct path: the relay is the slow one, and a transfer cut there carries on
-/// from what the computer last confirmed.
+/// bulk transfers on the live path to end or give way. It does, except off a
+/// relay onto a direct path: the relay is the slow one, and a transfer cut there
+/// carries on from what the computer last confirmed.
 fn waits_for_transfers(live: Way, to: Way) -> bool {
     !(live == Way::Relay && to != Way::Relay)
 }
 
-/// Whether climbing waits for the live path's bulk transfers to end. Climbing
-/// tries only ways cheaper than the live one, so off a relay every try is direct
-/// and may cut in; off any other way nothing is tried while a transfer runs.
+/// Whether climbing waits for the live path's bulk transfers to end or give
+/// way. Climbing tries only ways cheaper than the live one, so off a relay every
+/// try is direct and may cut in; off any other way a try waits.
 fn climb_waits_for_transfers(live: Way) -> bool {
     Way::ALL
         .iter()
@@ -2242,27 +2221,19 @@ fn climb_waits_for_transfers(live: Way) -> bool {
         .any(|to| waits_for_transfers(live, *to))
 }
 
-/// Until no bulk transfer runs on a connection.
-async fn transfers_done(transfers: &watch::Sender<usize>) {
-    let _ = transfers.subscribe().wait_for(|count| *count == 0).await;
-}
-
 /// Wait until a live path on `live` may hand over to a proven one on `to`: its
 /// bulk transfers end first, with no limit, unless [`waits_for_transfers`] says
-/// otherwise; then its other busy streams, for at most [`HAND_OVER_MAX`]. The
-/// live path dying ends the wait from outside (`online`).
-async fn hand_over_wait(
-    busy: &watch::Sender<usize>,
-    transfers: &watch::Sender<usize>,
-    live: Way,
-    to: Way,
-) {
-    if waits_for_transfers(live, to) {
-        transfers_done(transfers).await;
-    }
+/// otherwise or they give way ([`Running::give_way`]: the path is slow for them
+/// and they have a long way to go); then its other busy streams, for at most
+/// [`HAND_OVER_MAX`]. Transfers that gave way would not end within that, so
+/// only the calls are waited for. The live path dying ends the wait from
+/// outside (`online`).
+async fn hand_over_wait(busy: &watch::Sender<Running>, live: Way, to: Way) {
+    let gave_way = waits_for_transfers(live, to) && transfers::settled(busy).await;
     let _ = time::timeout(
         HAND_OVER_MAX,
-        busy.subscribe().wait_for(|count| *count == 0),
+        busy.subscribe()
+            .wait_for(|running| running.calls() == 0 && (gave_way || running.transfers() == 0)),
     )
     .await;
 }
@@ -2271,8 +2242,10 @@ async fn hand_over_wait(
 mod hand_over_tests {
     use super::*;
 
+    const MB: u64 = 1_000_000;
+
     #[test]
-    fn only_a_move_off_a_relay_onto_a_direct_path_cuts_in() {
+    fn only_a_move_off_a_relay_onto_a_direct_path_cuts_in_by_its_way() {
         assert!(!waits_for_transfers(Way::Relay, Way::Quic));
         assert!(!waits_for_transfers(Way::Relay, Way::Lan));
         assert!(!waits_for_transfers(Way::Relay, Way::Tunnel));
@@ -2287,55 +2260,101 @@ mod hand_over_tests {
         assert!(climb_waits_for_transfers(Way::Tailscale));
     }
 
-    /// Counters as a connection keeps them, and how long a hand-over waited.
-    fn counters() -> (watch::Sender<usize>, watch::Sender<usize>) {
-        (watch::channel(0).0, watch::channel(0).0)
+    fn running() -> watch::Sender<Running> {
+        watch::channel(Running::default()).0
     }
 
-    async fn waited(
-        busy: &watch::Sender<usize>,
-        transfers: &watch::Sender<usize>,
-        live: Way,
-        to: Way,
-    ) -> Duration {
+    /// How long a hand-over waited.
+    async fn waited(busy: &watch::Sender<Running>, live: Way, to: Way) -> Duration {
         let started = time::Instant::now();
-        hand_over_wait(busy, transfers, live, to).await;
+        hand_over_wait(busy, live, to).await;
         started.elapsed()
     }
 
+    /// An upload of `size` bytes the computer confirms at `rate` bytes a second,
+    /// a quarter second at a time, until it is all held and the stream ends.
+    fn upload(busy: &watch::Sender<Running>, size: u64, rate: u64) -> tokio::task::JoinHandle<()> {
+        let upload = Busy::hold(busy, true);
+        upload.sends(0, size);
+        tokio::spawn(async move {
+            let mut held = 0;
+            while held < size {
+                time::sleep(Duration::from_millis(250)).await;
+                held = (held + rate / 4).min(size);
+                upload.confirmed(held);
+            }
+        })
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_move_between_direct_paths_waits_for_an_upload_however_long() {
-        let (busy, transfers) = counters();
-        let upload = Busy::hold(&busy, Some(&transfers));
-        let ends = tokio::spawn(async move {
-            time::sleep(Duration::from_secs(300)).await;
-            drop(upload);
+    async fn a_move_between_direct_paths_waits_for_a_fast_upload_however_long() {
+        let busy = running();
+        // 300 MB at 2 MB/s: two and a half minutes, not cut at 20 s.
+        let ends = upload(&busy, 300 * MB, 2 * MB);
+        let wait = waited(&busy, Way::Quic, Way::Lan).await;
+        assert_eq!(wait, Duration::from_secs(150));
+        ends.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_direct_path_gives_way_once_measured() {
+        // A congested tailnet at 300 KB/s with 44 MB to send: the same Wi-Fi
+        // takes over once ten seconds show the speed, not after the upload.
+        let busy = running();
+        let ends = upload(&busy, 44 * MB, 300_000);
+        let wait = waited(&busy, Way::Tailscale, Way::Lan).await;
+        assert!(wait >= transfers::RATE_WINDOW, "{wait:?}");
+        assert!(
+            wait <= transfers::RATE_WINDOW + Duration::from_secs(1),
+            "{wait:?}"
+        );
+        ends.abort();
+
+        // A call still gets its usual wait.
+        let busy = running();
+        let ends = upload(&busy, 44 * MB, 300_000);
+        let call = Busy::hold(&busy, false);
+        let answered = tokio::spawn(async move {
+            time::sleep(Duration::from_secs(15)).await;
+            drop(call);
         });
-        // Internet QUIC to the same Wi-Fi: not cut at 20 s, only once it ends.
-        let wait = waited(&busy, &transfers, Way::Quic, Way::Lan).await;
-        assert_eq!(wait, Duration::from_secs(300));
+        assert_eq!(
+            waited(&busy, Way::Tailscale, Way::Lan).await,
+            Duration::from_secs(15)
+        );
+        answered.await.unwrap();
+        ends.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_upload_nearly_done_finishes_first() {
+        // 6 MB at 300 KB/s: 20 s in all, under the 30 s a move needs left.
+        let busy = running();
+        let ends = upload(&busy, 6 * MB, 300_000);
+        assert_eq!(
+            waited(&busy, Way::Quic, Way::Lan).await,
+            Duration::from_secs(20)
+        );
         ends.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_move_off_a_relay_onto_a_direct_path_cuts_in_after_the_usual_wait() {
-        let (busy, transfers) = counters();
-        let _upload = Busy::hold(&busy, Some(&transfers));
-        let wait = waited(&busy, &transfers, Way::Relay, Way::Quic).await;
+        let busy = running();
+        let ends = upload(&busy, 300 * MB, 2 * MB);
+        let wait = waited(&busy, Way::Relay, Way::Quic).await;
         assert_eq!(wait, HAND_OVER_MAX);
+        ends.abort();
     }
 
     #[tokio::test(start_paused = true)]
     async fn calls_still_get_at_most_the_usual_wait() {
-        let (busy, transfers) = counters();
-        let _call = Busy::hold(&busy, None);
+        let busy = running();
+        let _call = Busy::hold(&busy, false);
+        assert_eq!(waited(&busy, Way::Quic, Way::Lan).await, HAND_OVER_MAX);
+        let busy = running();
         assert_eq!(
-            waited(&busy, &transfers, Way::Quic, Way::Lan).await,
-            HAND_OVER_MAX
-        );
-        let (busy, transfers) = counters();
-        assert_eq!(
-            waited(&busy, &transfers, Way::Quic, Way::Lan).await,
+            waited(&busy, Way::Quic, Way::Lan).await,
             Duration::ZERO,
             "nothing running: at once"
         );
@@ -2343,9 +2362,9 @@ mod hand_over_tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_upload_that_ends_leaves_only_the_calls_to_wait_for() {
-        let (busy, transfers) = counters();
-        let upload = Busy::hold(&busy, Some(&transfers));
-        let call = Busy::hold(&busy, None);
+        let busy = running();
+        let upload = Busy::hold(&busy, true);
+        let call = Busy::hold(&busy, false);
         let ends = tokio::spawn(async move {
             time::sleep(Duration::from_secs(45)).await;
             drop(upload);
@@ -2353,11 +2372,11 @@ mod hand_over_tests {
             drop(call);
         });
         assert_eq!(
-            waited(&busy, &transfers, Way::Tailscale, Way::Lan).await,
+            waited(&busy, Way::Tailscale, Way::Lan).await,
             Duration::from_secs(48)
         );
         ends.await.unwrap();
-        assert_eq!((*busy.borrow(), *transfers.borrow()), (0, 0));
+        assert_eq!((busy.borrow().calls(), busy.borrow().transfers()), (0, 0));
     }
 }
 /// After another path change held the turn: look again this soon.
@@ -2377,9 +2396,10 @@ async fn climb(
 ) -> Found {
     loop {
         // Off a direct path, nothing cheaper is tried while a bulk transfer
-        // runs: checked before every try, as one may start between tries.
+        // runs, unless the path is slow for it: checked before every try, as
+        // one may start between tries.
         if climb_waits_for_transfers(live.way) {
-            transfers_done(&live.app.transfers).await;
+            transfers::settled(&live.app.busy).await;
         }
         let tries = match selector.step(now_ms()) {
             Step::Upgrade(tries) if peer.foreground() => tries,
