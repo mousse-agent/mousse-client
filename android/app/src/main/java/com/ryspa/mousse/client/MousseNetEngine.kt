@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * What the plugin needs from the native engine. The implementation, [MousseNetUniffiBackend], lives in
@@ -32,6 +33,45 @@ internal interface MousseNetEvents {
     fun plusChanged(json: String)
     fun accountChanged()
     fun groupsChanged(json: String)
+}
+
+/**
+ * Forwards engine events to one listener: the plugin of the newest MainActivity. Two activities can overlap, as when
+ * the installer's Open starts one while Android is still restoring the last: the older one is destroyed after the newer
+ * one loaded, and its [release] must leave the newer one listening, or the page hears no engine event again.
+ */
+internal class MousseNetEventSlot : MousseNetEvents {
+    private val listener = AtomicReference<MousseNetEvents?>()
+
+    /** [events] hears engine events from now on, in place of any earlier listener. */
+    fun take(events: MousseNetEvents) {
+        listener.set(events)
+    }
+
+    /** [events] stops hearing engine events, unless a newer listener has already taken its place. */
+    fun release(events: MousseNetEvents) {
+        listener.compareAndSet(events, null)
+    }
+
+    override fun computersChanged(json: String) {
+        listener.get()?.computersChanged(json)
+    }
+
+    override fun pairingUpdate(json: String) {
+        listener.get()?.pairingUpdate(json)
+    }
+
+    override fun plusChanged(json: String) {
+        listener.get()?.plusChanged(json)
+    }
+
+    override fun accountChanged() {
+        listener.get()?.accountChanged()
+    }
+
+    override fun groupsChanged(json: String) {
+        listener.get()?.groupsChanged(json)
+    }
 }
 
 /**
@@ -112,26 +152,8 @@ internal object MousseNetEngine {
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile
-    var listener: MousseNetEvents? = null
-
-    private val events = object : MousseNetEvents {
-        override fun computersChanged(json: String) {
-            listener?.computersChanged(json)
-        }
-
-        override fun pairingUpdate(json: String) {
-            listener?.pairingUpdate(json)
-        }
-
-        override fun plusChanged(json: String) {
-            listener?.plusChanged(json)
-        }
-
-        override fun accountChanged() {
-            listener?.accountChanged()
-        }
-    }
+    /** Engine events go to the plugin of the newest activity (MousseNetPlugin.load). */
+    val events = MousseNetEventSlot()
 
     /** The last return link handed to the engine, so a re-delivered launch intent does not send its code twice. */
     private var lastReturn: String? = null

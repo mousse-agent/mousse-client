@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Opening the app right after an update no longer leaves it waiting forever to connect.
 - The phone reaches your computers through Mousse Plus again when they run an older Mousse build.
 - Connection and speed shows when your phone uses a Mousse relay through your Mousse ID.
 - Changing a thread's model or reasoning level from the phone works again, and a refused change says why.
