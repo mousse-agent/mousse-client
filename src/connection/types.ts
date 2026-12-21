@@ -435,28 +435,36 @@ export interface ThreadDisplayState {
  */
 export type ThreadOpening = Promise<() => void> & { release(): void }
 
-/** A computer's model choice for a thread. The effort is a `:<effort>` suffix on `model`. */
-export interface ModelSelection {
-  instanceId?: string
-  llmProvider: string
-  /** The model id, with its reasoning level as a `:<effort>` suffix as the composer reads it. */
+/**
+ * The model a thread runs on, exactly as the computer stores it on the thread (`modelOverride`) and takes it in
+ * `threads.setModel`. `model` is an id the account lists; a context or speed variant (`@1m`, `:fast`) is a listed id of
+ * its own. The reasoning level is `effort`, never part of the id.
+ */
+export interface ModelChoice {
+  /** The account (provider instance) the model runs on. */
+  instanceId: string
   model: string
-  /** The reasoning level the desktop stores apart from the model (`{ model, effort }`), when it does. */
+  /** One of the model's `efforts`, or `off`; absent for the model's default. */
   effort?: string
 }
 
 export interface LlmModelOption {
   id: string
   label: string
-  /** Reasoning effort levels the model supports (without "off"). */
-  efforts?: string[]
+  /** Reasoning levels the model takes, without `off`. */
+  efforts: string[]
+  /** The level a turn runs at when none is chosen, when the computer says. */
+  defaultEffort?: string
+  /** `false`: thinking can't be turned off, so no Off is offered. */
+  thinkingOff?: false
   speed?: 'fast' | 'slow'
 }
 
+/** One account (provider instance) and the models it lists. */
 export interface LlmProviderOption {
+  /** The provider, for its logo. */
   id: string
-  /** Provider instance serving these models. */
-  instanceId?: string
+  instanceId: string
   label: string
   models: LlmModelOption[]
 }
@@ -486,7 +494,8 @@ export type PermissionMode = 'ask' | 'accept_edits' | 'auto' | 'full'
 /** What the computer's composer offers: its models, default model, modes, skills and slash commands. */
 export interface ComposerOptions {
   providers: LlmProviderOption[]
-  defaultModel?: ModelSelection
+  /** The choice a thread without its own runs on. */
+  defaultModel?: ModelChoice
   modes: string[]
   skills: ComposerSkill[]
   commands: ComposerCommand[]
@@ -597,7 +606,7 @@ export interface QueueEditResult {
 export interface ThreadDetails {
   id: string
   projectId?: string
-  model?: ModelSelection
+  model?: ModelChoice
   /** The thread's own permission mode; without one it follows the computer's default. */
   permissionMode?: PermissionMode
 }
@@ -705,13 +714,16 @@ export interface ComputerSession {
    * current lists right away when known, then after every change. Returns an unsubscribe.
    */
   watchLists(handlers: ListsHandlers): () => void
-  /** Models, modes, skills and commands for the composer; skills follow the thread's project. */
-  composerOptions(threadId?: string): Promise<ComposerOptions>
+  /**
+   * Models, modes, skills and commands for the composer, in the scope the computer checks a pick in: the thread's
+   * project (`threadId`), a new thread's project (`projectId`), or the computer's own (neither).
+   */
+  composerOptions(scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions>
   getThread(threadId: string): Promise<ThreadDetails>
-  /** Stores the thread's model and effort on the computer. */
-  setThreadModel(threadId: string, selection: ModelSelection): Promise<void>
-  /** Stores the thread's permission mode on the computer; absent where this phone cannot change it. */
-  setThreadPermissionMode?(threadId: string, mode: PermissionMode): Promise<void>
+  /** Stores the thread's model and reasoning level on the computer. */
+  setThreadModel(threadId: string, choice: ModelChoice): Promise<void>
+  /** Stores the thread's permission mode on the computer. */
+  setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void>
   /** Sends guidance into the running turn. */
   /** Steers the running reply; when the message could only be queued, says so (`SteerQueued`) instead of failing. */
   steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued>

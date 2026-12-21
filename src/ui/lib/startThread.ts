@@ -3,7 +3,7 @@
 // picked for it are set and the message goes, so nothing waits on the New thread screen for the computer. The message
 // keeps one key on every attempt and is tried again quietly while the link drops (`sendQuietly`, docs/connection.md).
 // Not sent, it stays in the thread with why, Retry and Delete.
-import type { ComputerSession, ModelSelection, PermissionMode, SendOptions } from '../../connection/types'
+import type { ComputerSession, ModelChoice, PermissionMode, SendOptions } from '../../connection/types'
 import { markNewThreadTrace, type NewThreadTrace } from '../../perf/newThread'
 import { addOutgoing, settleOutgoing, threadRows, updateOutgoing, type OutgoingTile } from './outgoingMessages'
 import { plainErrorMessage } from './plainError'
@@ -22,7 +22,7 @@ export interface FirstMessage {
   text: string
   options: Pick<SendOptions, 'mode' | 'images'>
   /** The model and access picked on the screen, set on the thread before its first message goes. */
-  model?: ModelSelection
+  model?: ModelChoice
   access?: PermissionMode
   trace?: NewThreadTrace
 }
@@ -58,7 +58,7 @@ export function startFirstMessage(first: FirstMessage): void {
             // The thread's model and access are set together, before its first turn starts.
             await Promise.all([
               model ? target.setThreadModel(threadId, model) : undefined,
-              access && target.setThreadPermissionMode ? target.setThreadPermissionMode(threadId, access) : undefined,
+              access ? target.setThreadPermissionMode(threadId, access) : undefined,
             ])
             settingsDone = true
             if (trace) markNewThreadTrace(trace, 'settings')

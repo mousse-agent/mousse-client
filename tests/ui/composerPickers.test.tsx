@@ -3,24 +3,33 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@te
 import { installMatchMedia } from './helpers'
 import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { ThreadTitleBar } from '../../src/ui/components/ThreadTitleBar'
-import { modelSelection, useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
-import { ModelSheet, modelLabel } from '../../src/ui/components/ComposerSheets'
-import { instanceBadges, listingFor, listingModels } from '../../src/ui/lib/providerListings'
-import type { ComputerSession, ThreadDetails } from '../../src/connection/types'
+import { useThreadSettings } from '../../src/ui/hooks/useThreadSettings'
+import { ModelSheet } from '../../src/ui/components/ComposerSheets'
+import { accountOf, instanceBadges } from '../../src/ui/lib/providerListings'
+import { describeChoice, pickEffort, pickSpeed, pickVariant } from '../../src/ui/lib/modelChoice'
+import { groupModelsByFamily } from '../../src/ui/lib/modelVariants'
+import { NetError } from '../../src/net/errors'
+import type { ComputerSession, LlmProviderOption, ThreadDetails } from '../../src/connection/types'
+
+const model = (id: string, label: string, efforts: string[] = [], extra: Partial<LlmProviderOption['models'][number]> = {}) => ({ id, label, efforts, ...extra })
+
+function TitleBar({ session, threadId }: { session: ComputerSession; threadId: string }) {
+  const settings = useThreadSettings(session, threadId)
+  return <ThreadTitleBar header={{ title: threadId }} settings={settings} wide={false} />
+}
+
+async function studio() {
+  const connection = createFakeConnection({ signedIn: true, latencyMs: 0 }) as FakeMousseConnection
+  return connection.openComputer('node-studio')
+}
 
 describe('composerSwitch', () => {
   beforeEach(() => installMatchMedia())
 
-  function TitleBar({ session, threadId }: { session: ComputerSession; threadId: string }) {
-    const settings = useThreadSettings(session, threadId)
-    return <ThreadTitleBar header={{ title: threadId }} settings={settings} wide={false} />
-  }
-
   describe('a title bar that moves to another thread', () => {
     it('ignores a settings read of the thread it left', async () => {
-      const connection = createFakeConnection({ signedIn: true, latencyMs: 0 }) as FakeMousseConnection
-      const session = await connection.openComputer('node-studio')
-      await session.setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+      const session = await studio()
+      await session.setThreadModel('t-voices', { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
       const read = session.getThread.bind(session)
       let leave: () => void = () => undefined
       vi.spyOn(session, 'getThread').mockImplementation((id) => id === 't-voices'
@@ -38,38 +47,126 @@ describe('composerSwitch', () => {
   })
 })
 
+describe('reasoningLevel', () => {
+  beforeEach(() => installMatchMedia())
+
+  it('changes a thread’s reasoning level on the computer, the level apart from the model id', async () => {
+    const session = await studio()
+    const saves = vi.spyOn(session, 'setThreadModel')
+    render(<TitleBar session={session} threadId="t-voices" />)
+    fireEvent.click(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, High effort/ }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Model, / })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: /^Model, / }))
+    const levels = await screen.findByRole('radiogroup', { name: 'Reasoning for Opus 4.8' })
+    await waitFor(() => expect(within(levels).getByRole('radio', { name: 'Low' }).closest('fieldset')).toBeEnabled())
+    fireEvent.click(within(levels).getByRole('radio', { name: 'Low' }))
+    await waitFor(() => expect(saves).toHaveBeenCalledWith('t-voices', { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'low' }))
+    // The computer took it (the fake refuses an id it doesn't list, as the real one does).
+    await waitFor(async () => expect((await session.getThread('t-voices')).model).toEqual({ instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'low' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Thread settings: Opus 4\.8, Low effort/ })).toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps the level on another model that takes it, and drops one it doesn’t', () => {
+    const account = { id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [
+      model('claude-opus-4-8', 'Claude Opus 4.8', ['low', 'high', 'max']),
+      model('claude-sonnet-4-6', 'Claude Sonnet 4.6', ['low', 'high']),
+      model('claude-haiku-4-5', 'Claude Haiku 4.5'),
+    ] }
+    const families = groupModelsByFamily(account.id, account.models)
+    const family = (label: string) => families.find((entry) => entry.familyLabel === label)!
+    const opus = { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' }
+    expect(pickVariant(account, family('Claude Sonnet 4.6'), opus)).toEqual({ instanceId: 'pi:anthropic', model: 'claude-sonnet-4-6', effort: 'high' })
+    expect(pickVariant(account, family('Claude Sonnet 4.6'), { ...opus, effort: 'max' })).toEqual({ instanceId: 'pi:anthropic', model: 'claude-sonnet-4-6' })
+    expect(pickVariant(account, family('Claude Haiku 4.5'), opus)).toEqual({ instanceId: 'pi:anthropic', model: 'claude-haiku-4-5' })
+    expect(pickEffort(opus, 'off')).toEqual({ ...opus, effort: 'off' })
+  })
+
+  it('offers Off first unless the model says thinking can’t be turned off, and shows the model’s default level', () => {
+    const providers = [{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [
+      model('gpt-5.5', 'GPT 5.5', ['low', 'high'], { defaultEffort: 'low' }),
+      model('o9', 'O9', ['low', 'high'], { thinkingOff: false }),
+    ] }]
+    expect(describeChoice(providers, { instanceId: 'pi:openai', model: 'gpt-5.5' })).toMatchObject({ levels: ['off', 'low', 'high'], level: 'low' })
+    expect(describeChoice(providers, { instanceId: 'pi:openai', model: 'o9', effort: 'high' })).toMatchObject({ levels: ['low', 'high'], level: 'high' })
+    // A stored level the model no longer takes reads as its default.
+    expect(describeChoice(providers, { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'max' })).toMatchObject({ level: 'low' })
+    expect(describeChoice(providers, { instanceId: 'pi:openai', model: 'o9', effort: 'off' }).level).toBeUndefined()
+  })
+
+  it('switches speed between listed variants and keeps the level', () => {
+    const providers = [{ id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [
+      model('claude-opus-4-8', 'Claude Opus 4.8', ['low', 'high']),
+      model('claude-opus-4-8:fast', 'Claude Opus 4.8 (fast)', ['low', 'high'], { speed: 'fast' }),
+    ] }]
+    const choice = { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' }
+    const view = describeChoice(providers, choice)
+    expect(view.speedToggle).toEqual({ active: false, target: 'claude-opus-4-8:fast' })
+    expect(pickSpeed(providers, choice, view.speedToggle!.target)).toEqual({ instanceId: 'pi:anthropic', model: 'claude-opus-4-8:fast', effort: 'high' })
+    // Picking the family again keeps its speed.
+    const [family] = groupModelsByFamily('anthropic', providers[0]!.models)
+    expect(pickVariant(providers[0]!, family!, { ...choice, model: 'claude-opus-4-8:fast' })?.model).toBe('claude-opus-4-8:fast')
+    expect(pickVariant(providers[0]!, family!, undefined)?.model).toBe('claude-opus-4-8')
+  })
+})
+
 describe('threadSettingsSaves', () => {
   beforeEach(() => installMatchMedia())
 
-  it('takes back a refused model pick even when the access mode was changed while it was being saved', async () => {
-    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 }) as FakeMousseConnection
-    const session = await connection.openComputer('node-studio')
+  it('takes back a refused model pick and shows why, even when the access mode was changed while it was being saved', async () => {
+    const session = await studio()
     let refuse: () => void = () => undefined
     vi.spyOn(session, 'setThreadModel').mockImplementation(() => new Promise((_, reject) => { refuse = () => reject(new Error('That model is no longer offered.')) }))
     const { result } = renderHook(() => useThreadSettings(session, 't-voices'))
     await waitFor(() => expect(result.current.ready).toBe(true))
-    act(() => result.current.selectModel('openai', 'gpt-5.5:high', 'pi:openai'))
-    expect(result.current.modelId).toBe('gpt-5.5:high')
+    act(() => result.current.selectModel({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }))
+    expect(result.current.choice).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
     act(() => result.current.selectAccess('full'))
     await waitFor(async () => expect((await session.getThread('t-voices')).permissionMode).toBe('full'))
     act(() => refuse())
-    await waitFor(() => expect(result.current.modelId).toBe('claude-opus-4-8:high'))
-    expect(result.current.instanceId).toBe('pi:anthropic')
+    await waitFor(() => expect(result.current.choice).toEqual({ instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' }))
     expect(result.current.permission?.mode).toBe('full')
+    expect(result.current.error).toBe('That model is no longer offered.')
   })
 
-  it('reads the thread again on reconnect when the read after a failed pick does not get through', async () => {
-    const connection = createFakeConnection({ signedIn: true, latencyMs: 0 }) as FakeMousseConnection
-    const session = await connection.openComputer('node-studio')
+  it('reads the thread when the computer can’t confirm a pick, and says nothing when the thread holds it', async () => {
+    const session = await studio()
+    const save = session.setThreadModel.bind(session)
+    vi.spyOn(session, 'setThreadModel').mockImplementation(async (threadId, choice) => {
+      await save(threadId, choice)
+      throw new NetError('outcome_uncertain')
+    })
+    const { result } = renderHook(() => useThreadSettings(session, 't-voices'))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    const reads = vi.spyOn(session, 'getThread')
+    act(() => result.current.selectModel({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'low' }))
+    await waitFor(() => expect(reads).toHaveBeenCalled())
+    await waitFor(() => expect(result.current.choice).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'low' }))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(result.current.error).toBeUndefined()
+  })
+
+  it('says the computer couldn’t confirm a pick the thread doesn’t hold', async () => {
+    const session = await studio()
+    vi.spyOn(session, 'setThreadModel').mockRejectedValue(new NetError('outcome_uncertain'))
+    const { result } = renderHook(() => useThreadSettings(session, 't-voices'))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    act(() => result.current.selectModel({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'low' }))
+    await waitFor(() => expect(result.current.error).toBe('The computer couldn’t confirm this. Try again.'))
+    expect(result.current.choice).toEqual({ instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' })
+  })
+
+  it('reads the thread again on reconnect when the read after an unconfirmed pick does not get through', async () => {
+    const session = await studio()
     const states: Array<(state: string) => void> = []
     const listen = session.onStateChange.bind(session)
     vi.spyOn(session, 'onStateChange').mockImplementation((listener) => { states.push(listener as (state: string) => void); return listen(listener) })
-    vi.spyOn(session, 'setThreadModel').mockRejectedValue(new Error('That model is no longer offered.'))
+    vi.spyOn(session, 'setThreadModel').mockRejectedValue(new NetError('outcome_uncertain'))
     const { result } = renderHook(() => useThreadSettings(session, 't-voices'))
     await waitFor(() => expect(result.current.ready).toBe(true))
     const read = session.getThread.bind(session)
     const reads = vi.spyOn(session, 'getThread').mockRejectedValueOnce(new Error('offline'))
-    act(() => result.current.selectModel('openai', 'gpt-5.5:high', 'pi:openai'))
+    act(() => result.current.selectModel({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }))
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1))
     reads.mockImplementation(read)
     act(() => { for (const listener of states) listener('open') })
@@ -79,9 +176,9 @@ describe('threadSettingsSaves', () => {
 
 describe('modelSections', () => {
   const providers = [
-    { id: 'claude', instanceId: 'pi:claude', label: 'Claude', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
-    { id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] },
-    { id: 'openai', instanceId: 'pi:openai-work', label: 'OpenAI (work)', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] },
+    { id: 'claude', instanceId: 'pi:claude', label: 'Claude', models: [model('claude-opus-4-8', 'Claude Opus 4.8')] },
+    { id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [model('gpt-5.5', 'GPT 5.5')] },
+    { id: 'openai', instanceId: 'pi:openai-work', label: 'OpenAI (work)', models: [model('gpt-5.5', 'GPT 5.5')] },
   ]
 
   describe('Model picker sections', () => {
@@ -99,11 +196,11 @@ describe('modelSections', () => {
 
 describe('modelAccounts', () => {
   // Two accounts of Claude Code, the Anthropic API (a logo of its own), and Antigravity serving Claude and Gemini.
-  const providers = [
-    { id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
-    { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
-    { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
-    { id: 'antigravity', instanceId: 'antigravity', label: 'Antigravity', models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }, { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' }] },
+  const providers: LlmProviderOption[] = [
+    { id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [model('claude-opus-4-8', 'Claude Opus 4.8')] },
+    { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [model('claude-opus-4-8', 'Claude Opus 4.8')] },
+    { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [model('claude-opus-4-8', 'Claude Opus 4.8', ['low', 'medium', 'high', 'max'])] },
+    { id: 'antigravity', instanceId: 'antigravity', label: 'Antigravity', models: [model('gemini-3-pro', 'Gemini 3 Pro'), model('claude-sonnet-4-6', 'Claude Sonnet 4.6')] },
   ]
   const sheet = (props: Partial<Parameters<typeof ModelSheet>[0]> = {}) => (
     <ModelSheet open onClose={() => undefined} providers={providers} favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} {...props} />
@@ -113,19 +210,17 @@ describe('modelAccounts', () => {
   const mark = (element: HTMLElement) => element.querySelector('[data-mark]')?.getAttribute('data-mark')
 
   describe('Model picker accounts', () => {
-    it('marks the pick only under the account it runs on', () => {
-      const { rerender } = render(sheet({ providerId: 'claude', instanceId: 'claude:work', modelId: 'claude-opus-4-8' }))
+    it('marks the pick only under the account it runs on, with that account’s levels', () => {
+      render(sheet({ choice: { instanceId: 'claude:work', model: 'claude-opus-4-8', effort: 'high' } }))
       expect(checked()).toEqual(['Claude Opus 4.8, Claude Code 2'])
-      // A selection that names no account runs on the provider's first.
-      rerender(sheet({ providerId: 'claude', modelId: 'claude-opus-4-8' }))
-      expect(checked()).toEqual(['Claude Opus 4.8, Claude Code'])
+      expect(within(screen.getByRole('radiogroup', { name: 'Reasoning for Opus 4.8' })).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Off', 'Low', 'Medium', 'High', 'Max'])
     })
 
     it('picks a model on the account of its row', () => {
       const onSelect = vi.fn()
       render(sheet({ onSelect }))
       fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' }))
-      expect(onSelect).toHaveBeenCalledWith('claude', 'claude-opus-4-8', 'claude:work')
+      expect(onSelect).toHaveBeenCalledWith({ instanceId: 'claude:work', model: 'claude-opus-4-8' })
     })
 
     it('names the account under each model where another account shares its logo, and badges the later one', () => {
@@ -168,88 +263,26 @@ describe('modelAccounts', () => {
       expect(mark(screen.getByRole('tab', { name: 'Antigravity' }))).toBe('antigravity')
     })
 
-    it('stars a model on one account, and splits a star kept from before favorites were per account', () => {
+    it('stars a model on one account', () => {
       const onToggleFavorite = vi.fn()
       const { rerender } = render(sheet({ onToggleFavorite }))
       const star = () => within(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' }).parentElement!).getByRole('button', { name: /favorites/ })
       fireEvent.click(star())
-      expect(onToggleFavorite.mock.calls).toEqual([['account:instance:claude:work:claude:Claude Opus 4.8']])
-
-      // An older star names the provider: every account shows it, and unstarring one keeps it on the others.
-      onToggleFavorite.mockClear()
-      rerender(sheet({ onToggleFavorite, favorites: new Set(['claude:claude:Claude Opus 4.8']) }))
-      const starred = screen.getAllByRole('button', { name: 'Remove Claude Opus 4.8 from favorites' })
-      expect(starred).toHaveLength(2)
-      fireEvent.click(star())
-      expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:instance:claude:claude:Claude Opus 4.8'])
-    })
-
-    it('keeps an older shared star on an account whose models are not listed right now', () => {
-      const onToggleFavorite = vi.fn()
-      const resting = [providers[1]!, { ...providers[2]!, models: [] }]
-      render(<ModelSheet open onClose={() => undefined} providers={resting} favorites={new Set(['claude:claude:Claude Opus 4.8'])} onToggleFavorite={onToggleFavorite} onSelect={() => undefined} />)
-      fireEvent.click(screen.getByRole('button', { name: 'Remove Claude Opus 4.8 from favorites' }))
-      expect(onToggleFavorite.mock.calls.flat()).toEqual(['claude:claude:Claude Opus 4.8', 'account:instance:claude:work:claude:Claude Opus 4.8'])
+      expect(onToggleFavorite.mock.calls).toEqual([['account:claude:work:claude:Claude Opus 4.8']])
+      rerender(sheet({ onToggleFavorite, favorites: new Set(['account:claude:work:claude:Claude Opus 4.8']) }))
+      expect(screen.getAllByRole('button', { name: 'Remove Claude Opus 4.8 from favorites' })).toHaveLength(1)
     })
 
     it('takes no other account in place of a saved one that is no longer listed', () => {
-      expect(listingFor(providers, 'claude', 'claude:gone')).toBeUndefined()
+      expect(accountOf(providers, 'claude:gone')).toBeUndefined()
       // Ids are compared exactly as the computer sent them.
-      expect(listingFor(providers, 'claude', ' claude:work ')).toBeUndefined()
-      expect(modelLabel(providers, 'claude', 'claude-opus-4-8:high', 'claude:gone')).toEqual({ title: 'Opus 4.8' })
-      render(sheet({ providerId: 'claude', instanceId: 'claude:gone', modelId: 'claude-opus-4-8:high' }))
+      expect(accountOf(providers, ' claude:work ')).toBeUndefined()
+      const gone = { instanceId: 'claude:gone', model: 'claude-opus-4-8', effort: 'high' }
+      expect(describeChoice(providers, gone)).toEqual({ title: 'claude-opus-4-8', fast: false, levels: [] })
+      render(sheet({ choice: gone }))
       expect(checked()).toEqual([])
       // No reasoning levels to change without picking an account first.
       expect(screen.queryByRole('radiogroup', { name: /^Reasoning/ })).not.toBeInTheDocument()
-    })
-
-    it('does not mark an unnamed listing for a saved account whose models are not listed right now', () => {
-      const unnamed = { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] }
-      const resting = { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [] }
-      render(<ModelSheet open onClose={() => undefined} providers={[unnamed, resting]} providerId="claude" instanceId="claude:work" modelId="claude-opus-4-8" favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} />)
-      expect(rows().map((row) => row.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code'])
-      expect(checked()).toEqual([])
-    })
-
-    it('keeps a pick from a row that names no account without an account, even where a named one is listed first', () => {
-      const onSelect = vi.fn()
-      const mixed = [providers[2]!, { id: 'claude', label: 'Claude Code (local)', models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }] }]
-      render(<ModelSheet open onClose={() => undefined} providers={mixed} favorites={new Set()} onToggleFavorite={() => undefined} onSelect={onSelect} />)
-      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Haiku 4.5, Claude Code (local)' }))
-      expect(onSelect).toHaveBeenCalledWith('claude', 'claude-haiku-4-5', undefined)
-      expect(modelSelection('claude', 'claude-haiku-4-5')).toEqual({ llmProvider: 'claude', model: 'claude-haiku-4-5' })
-      expect(modelSelection('claude', 'claude-opus-4-8', 'claude:work')).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })
-    })
-
-    it('keeps an account whose id is its provider’s apart from the provider’s unnamed listing, and reads all of an account’s rows', () => {
-      const onSelect = vi.fn()
-      const mixed = [
-        { id: 'claude', label: 'Claude Code (local)', models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }] },
-        { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] },
-        { id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', efforts: ['low', 'high'] }] },
-      ]
-      expect(listingModels(mixed, 'claude', 'claude').map((model) => model.id)).toEqual(['claude-opus-4-8', 'claude-sonnet-4-6'])
-      render(<ModelSheet open onClose={() => undefined} providers={mixed} providerId="claude" instanceId="claude" modelId="claude-sonnet-4-6:high" favorites={new Set()} onToggleFavorite={() => undefined} onSelect={onSelect} />)
-      expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('heading').map((heading) => heading.lastChild?.textContent)).toEqual(['Claude Code (local)', 'Claude Code'])
-      expect(checked()).toEqual(['Claude Sonnet 4.6, Claude Code'])
-      // The levels come from the account's second row.
-      expect(screen.getByRole('radiogroup', { name: 'Reasoning for Sonnet 4.6' })).toBeInTheDocument()
-      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code' }))
-      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Claude Haiku 4.5, Claude Code (local)' }))
-      expect(onSelect.mock.calls.map((call) => call[2])).toEqual(['claude', undefined])
-    })
-
-    it('finds the named account before a listing of its provider that names none', () => {
-      const mixed = [
-        { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'] }] },
-        { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'medium', 'high', 'max'] }] },
-      ]
-      expect(listingFor(mixed, 'claude', 'claude:work')).toBe(mixed[1])
-      expect(listingFor(mixed, 'claude')).toBe(mixed[0])
-      render(<ModelSheet open onClose={() => undefined} providers={mixed} providerId="claude" instanceId="claude:work" modelId="claude-opus-4-8:high" favorites={new Set()} onToggleFavorite={() => undefined} onSelect={() => undefined} />)
-      expect(checked()).toEqual(['Claude Opus 4.8, Claude Code 2'])
-      // The reasoning levels are the named account's.
-      expect(within(screen.getByRole('radiogroup', { name: 'Reasoning for Opus 4.8' })).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Off', 'Low', 'Medium', 'High', 'Max'])
     })
   })
 })

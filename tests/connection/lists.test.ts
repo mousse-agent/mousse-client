@@ -343,6 +343,7 @@ class StubSession implements ComputerSession {
   composerOptions = vi.fn()
   getThread = vi.fn()
   setThreadModel = vi.fn()
+  setThreadPermissionMode = vi.fn()
   steer = vi.fn()
   enqueue = vi.fn()
   listQueue = vi.fn()

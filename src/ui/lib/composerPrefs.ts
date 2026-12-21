@@ -1,4 +1,5 @@
-import type { ComposerSkill, ModelSelection, PermissionMode } from '../../connection/types'
+import type { ComposerSkill, ModelChoice, PermissionMode } from '../../connection/types'
+import { isModelChoice } from './modelChoice'
 import { remapBotTokens, type BotToken } from './composerText'
 // Composer choices kept on this phone, like the desktop keeps them per profile: unsent drafts per
 // thread, and favourite models per computer. The thread's model and
@@ -160,7 +161,7 @@ export function subscribeSendMode(listener: () => void): () => void {
  * choice (`Project.newThread`); the computer keeps that one for its own windows, so the phone keeps its own.
  */
 export interface ProjectChoice {
-  model?: ModelSelection
+  model?: ModelChoice
   worktree?: boolean
   /** The branch a new worktree starts from; '' for the project folder's own branch. */
   baseBranch?: string
@@ -175,7 +176,7 @@ export function loadProjectChoice(nodeId: string, projectId: string): ProjectCho
     if (typeof parsed !== 'object' || parsed === null) return {}
     const { model, worktree, baseBranch } = parsed as Record<string, unknown>
     const choice: ProjectChoice = {}
-    if (isModelSelection(model)) choice.model = model
+    if (isModelChoice(model)) choice.model = model
     if (typeof worktree === 'boolean') choice.worktree = worktree
     if (typeof baseBranch === 'string') choice.baseBranch = baseBranch
     return choice
@@ -188,12 +189,6 @@ export function loadProjectChoice(nodeId: string, projectId: string): ProjectCho
 export function rememberProjectChoice(nodeId: string, projectId: string, choice: ProjectChoice): void {
   const next = { ...loadProjectChoice(nodeId, projectId), ...Object.fromEntries(Object.entries(choice).filter(([, value]) => value !== undefined)) }
   write(choiceKey(nodeId, projectId), JSON.stringify(next))
-}
-
-function isModelSelection(value: unknown): value is ModelSelection {
-  if (typeof value !== 'object' || value === null) return false
-  const entry = value as Record<string, unknown>
-  return typeof entry.llmProvider === 'string' && typeof entry.model === 'string' && (entry.instanceId === undefined || typeof entry.instanceId === 'string')
 }
 
 const RECENT_COMMANDS_KEY = 'mousse.composer.recentCommands'
@@ -236,7 +231,7 @@ export function saveBotTokens(key: string, tokens: readonly BotToken[]): void {
  * page reloads) and while the computer cannot be reached, until the computer's own answer arrives.
  */
 export interface KnownThreadSettings {
-  model?: ModelSelection
+  model?: ModelChoice
   permissionMode?: PermissionMode
 }
 
@@ -249,7 +244,7 @@ export function loadThreadSettings(key: string): KnownThreadSettings {
     if (typeof parsed !== 'object' || parsed === null) return {}
     const { model, permissionMode } = parsed as Record<string, unknown>
     return {
-      ...(isModelSelection(model) ? { model } : {}),
+      ...(isModelChoice(model) ? { model } : {}),
       ...(PERMISSION_MODES.includes(permissionMode as PermissionMode) ? { permissionMode: permissionMode as PermissionMode } : {}),
     }
   } catch {

@@ -1,16 +1,17 @@
-// Ported from mousse/src/shared/modelVariants.ts. Keep the two in step: the phone groups models and
-// encodes effort exactly like the desktop composer (effort is a `:<effort>` suffix on the model id).
+// Groups a computer's listed models into families for the model picker, as the desktop's composer shows them
+// (mousse/src/shared/modelVariants.ts). Display only: a family's variants are listed ids that differ by context (`@1m`)
+// or speed (`:fast`), and grouping never makes up an id. The reasoning level is never part of an id: it is the
+// choice's `effort` (connection/types.ts ModelChoice).
 import type { LlmModelOption } from '../../connection/types'
 
 export interface ParsedModelVariant {
+  /** The listed id. */
   id: string
   label: string
   familyLabel: string
   context?: string
-  effort?: string
-  speed?: string
+  speed: string
   alias?: string
-  availableEfforts?: string[]
 }
 
 export interface ModelFamily {
@@ -18,46 +19,13 @@ export interface ModelFamily {
   familyLabel: string
   variants: ParsedModelVariant[]
   contexts: string[]
-  efforts: string[]
   speeds: string[]
-  hasSubOptions: boolean
-  /** Inferred model brand (e.g. anthropic, openai) for sectioning multi-vendor catalogs. */
+  /** Inferred model brand (e.g. anthropic, openai) for naming the maker in multi-vendor catalogs. */
   brandId: string
   brandLabel: string
 }
 
-export interface ModelBrandSection {
-  brandId: string
-  brandLabel: string
-  families: ModelFamily[]
-}
-
-export interface ModelFamilyGroup {
-  providerId: string
-  label: string
-  families: ModelFamily[]
-  /** Brand sections within this provider. Multi-brand catalogs get multiple entries. */
-  brandSections: ModelBrandSection[]
-}
-
-export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-export const EFFORT_SUFFIXES = new Set(['off', ...EFFORT_LEVELS])
 const SPEED_SUFFIXES = new Set(['fast', 'slow'])
-
-export function parseThinkingSuffixFromModelId(modelId: string): {
-  baseId: string
-  effort?: string
-} {
-  const colonIdx = modelId.lastIndexOf(':')
-  if (colonIdx === -1) return { baseId: modelId }
-
-  const suffix = modelId.slice(colonIdx + 1)
-  if (EFFORT_SUFFIXES.has(suffix)) {
-    return { baseId: modelId.slice(0, colonIdx), effort: suffix }
-  }
-
-  return { baseId: modelId }
-}
 
 export function extractFamilyLabel(label: string): string {
   let text = label.trim()
@@ -87,57 +55,29 @@ function parseContextFromLabel(label: string): string | undefined {
   return match?.[1]?.trim()
 }
 
-function parseIdSuffixes(id: string): {
-  baseId: string
-  context?: string
-  effort?: string
-  speed?: string
-} {
+/** A listed id's context (`@1m`) and speed (`:fast`) suffixes. */
+function parseIdSuffixes(id: string): { baseId: string; context?: string; speed?: string } {
   let remaining = id
-  let effort: string | undefined
   let speed: string | undefined
-
-  // Endpoint speed can precede an appended effort (e.g. :fast:high).
-  while (true) {
-    const colonIdx = remaining.lastIndexOf(':')
-    if (colonIdx === -1) break
-    const suffix = remaining.slice(colonIdx + 1)
-    if (SPEED_SUFFIXES.has(suffix)) {
-      speed ??= suffix
-    } else if (EFFORT_SUFFIXES.has(suffix)) {
-      effort ??= suffix
-    } else {
-      break
-    }
+  const colonIdx = remaining.lastIndexOf(':')
+  if (colonIdx !== -1 && SPEED_SUFFIXES.has(remaining.slice(colonIdx + 1))) {
+    speed = remaining.slice(colonIdx + 1)
     remaining = remaining.slice(0, colonIdx)
   }
-
   const atIdx = remaining.indexOf('@')
   const baseId = atIdx === -1 ? remaining : remaining.slice(0, atIdx)
   const context = atIdx === -1 ? undefined : remaining.slice(atIdx + 1)
-
-  return { baseId, context, effort, speed }
+  return { baseId, context, speed }
 }
 
 export function parseModelVariant(model: LlmModelOption): ParsedModelVariant {
   const parsedId = parseIdSuffixes(model.id)
-  const familyLabel = extractFamilyLabel(model.label)
   const context = parseContextFromLabel(model.label) ?? parsedId.context
   const alias = parseAliasFromLabel(model.label)
   const speed =
     model.speed ?? parsedId.speed ??
     (/\(fast\)/i.test(model.label) ? 'fast' : /\((slow)\)/i.test(model.label) ? 'slow' : 'standard')
-
-  return {
-    id: model.id,
-    label: model.label,
-    familyLabel,
-    context,
-    effort: parsedId.effort,
-    speed,
-    alias,
-    availableEfforts: model.efforts
-  }
+  return { id: model.id, label: model.label, familyLabel: extractFamilyLabel(model.label), context, speed, alias }
 }
 
 function uniqueSorted(values: Array<string | undefined>): string[] {
@@ -145,33 +85,6 @@ function uniqueSorted(values: Array<string | undefined>): string[] {
     a.localeCompare(b, undefined, { numeric: true })
   )
 }
-
-function uniqueEfforts(values: Array<string | undefined>): string[] {
-  const order = new Map<string, number>(EFFORT_LEVELS.map((level, index) => [level, index]))
-  return [...new Set(values.filter((value): value is string => Boolean(value)))]
-    .filter((effort) => effort !== 'off')
-    .sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b))
-}
-
-/** Preferred order for brand sections inside multi-vendor providers (e.g. Cursor). */
-const BRAND_SECTION_ORDER = [
-  'opencode',
-  'opencode-go',
-  'cursor',
-  'anthropic',
-  'openai',
-  'google',
-  'xai',
-  'deepseek',
-  'mistral',
-  'meta',
-  'moonshot',
-  'zhipu',
-  'cohere',
-  'groq',
-  'openrouter',
-  'other'
-]
 
 const BRAND_LABELS: Record<string, string> = {
   opencode: 'OpenCode Zen',
@@ -283,11 +196,6 @@ export function inferModelBrand(
   }
 }
 
-function brandSectionSortKey(brandId: string): number {
-  const index = BRAND_SECTION_ORDER.indexOf(brandId)
-  return index === -1 ? BRAND_SECTION_ORDER.length : index
-}
-
 /**
  * Rough “how new is this model?” score from digits in the name.
  * "GPT 5.6" → 5 + 6/1000 = 5.006, "Opus 4.8" → 4.008, higher = newer.
@@ -305,267 +213,82 @@ export function compareModelsNewestFirst(a: string, b: string): number {
   return b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' })
 }
 
-export function groupModelsByFamily(
-  providerId: string,
-  models: LlmModelOption[]
-): ModelFamily[] {
+export function groupModelsByFamily(providerId: string, models: LlmModelOption[]): ModelFamily[] {
   const byFamily = new Map<string, ParsedModelVariant[]>()
-
   for (const model of models) {
     const parsed = parseModelVariant(model)
     const bucket = byFamily.get(parsed.familyLabel) ?? []
     bucket.push(parsed)
     byFamily.set(parsed.familyLabel, bucket)
   }
-
   return [...byFamily.entries()]
     .map(([familyLabel, variants]) => {
-      const contexts = uniqueSorted(variants.map((variant) => variant.context))
-      const efforts = uniqueEfforts([
-        ...variants.map((variant) => variant.effort),
-        ...variants.flatMap((variant) => variant.availableEfforts ?? [])
-      ])
-      const speeds = uniqueSorted(variants.map((variant) => variant.speed))
-      const hasSubOptions = contexts.length > 1 || efforts.length > 1 || speeds.length > 1
-
       // Brand from the first non-alias-looking variant id (prefer canonical ids).
-      const brandSource =
-        variants.find((variant) => !variant.alias) ?? variants[0]
+      const brandSource = variants.find((variant) => !variant.alias) ?? variants[0]
       const brand = inferModelBrand(brandSource?.id ?? familyLabel, familyLabel, providerId)
-
       return {
         familyId: `${providerId}:${familyLabel}`,
         familyLabel,
         variants,
-        contexts,
-        efforts,
-        speeds,
-        hasSubOptions,
+        contexts: uniqueSorted(variants.map((variant) => variant.context)),
+        speeds: uniqueSorted(variants.map((variant) => variant.speed)),
         brandId: brand.brandId,
         brandLabel: brand.brandLabel
       } satisfies ModelFamily
     })
     // Newest published/versioned models first (catalog order is often oldest-first).
-    .sort((a, b) => {
-      const aKey = `${a.familyLabel} ${a.variants[0]?.id ?? ''}`
-      const bKey = `${b.familyLabel} ${b.variants[0]?.id ?? ''}`
-      return compareModelsNewestFirst(aKey, bKey)
-    })
+    .sort((a, b) => compareModelsNewestFirst(`${a.familyLabel} ${a.variants[0]?.id ?? ''}`, `${b.familyLabel} ${b.variants[0]?.id ?? ''}`))
 }
 
-export function groupFamiliesByBrand(families: ModelFamily[]): ModelBrandSection[] {
-  const byBrand = new Map<string, ModelBrandSection>()
-
-  for (const family of families) {
-    const existing = byBrand.get(family.brandId)
-    if (existing) {
-      existing.families.push(family)
-    } else {
-      byBrand.set(family.brandId, {
-        brandId: family.brandId,
-        brandLabel: family.brandLabel,
-        families: [family]
-      })
-    }
-  }
-
-  return [...byBrand.values()].sort((a, b) => {
-    const order = brandSectionSortKey(a.brandId) - brandSectionSortKey(b.brandId)
-    if (order !== 0) return order
-    return a.brandLabel.localeCompare(b.brandLabel)
-  })
-}
-
-export function groupProviderModels(
-  providerId: string,
-  label: string,
-  models: LlmModelOption[]
-): ModelFamilyGroup {
-  const families = groupModelsByFamily(providerId, models)
-  return {
-    providerId,
-    label,
-    families,
-    brandSections: groupFamiliesByBrand(families)
-  }
-}
-
-export function findModelFamily(
-  providerId: string,
-  models: LlmModelOption[],
-  modelId: string
-): ModelFamily | undefined {
-  const { baseId } = parseThinkingSuffixFromModelId(modelId)
-  const parsed =
-    models.find((model) => model.id === modelId) ?? models.find((model) => model.id === baseId)
-  if (!parsed) {
-    // Fall back to family match via variant ids that already include effort suffixes.
-    return groupModelsByFamily(providerId, models).find(
-      (family) =>
-        family.variants.some((variant) => variant.id === modelId) ||
-        family.variants.some((variant) => variant.id === baseId)
-    )
-  }
-  const familyLabel = extractFamilyLabel(parsed.label)
+/** The family a listed model belongs to. */
+export function familyOf(providerId: string, models: LlmModelOption[], modelId: string): ModelFamily | undefined {
+  const model = models.find((entry) => entry.id === modelId)
+  if (!model) return undefined
+  const familyLabel = extractFamilyLabel(model.label)
   return groupModelsByFamily(providerId, models).find((family) => family.familyLabel === familyLabel)
 }
 
-function withEffortSuffix(variant: ParsedModelVariant, effort: string): ParsedModelVariant {
-  if (variant.effort === effort) return variant
-  return {
-    ...variant,
-    id: `${variant.id}:${effort}`,
-    effort
-  }
-}
-
-export function resolveModelVariant(
-  family: ModelFamily,
-  options: { context?: string; effort?: string; speed?: string } = {}
-): ParsedModelVariant | undefined {
-  const { context, effort, speed } = options
-
+/** The family's listed variant closest to a context and speed: an exact match, else the best by score. */
+export function resolveModelVariant(family: ModelFamily, options: { context?: string; speed?: string } = {}): ParsedModelVariant | undefined {
+  const { context, speed } = options
   const exact = family.variants.find(
-    (variant) =>
-      (context === undefined || variant.context === context) &&
-      (effort === undefined || variant.effort === effort) &&
-      (speed === undefined || variant.speed === speed)
+    (variant) => (context === undefined || variant.context === context) && (speed === undefined || variant.speed === speed)
   )
   if (exact) return exact
-
-  const ranked = family.variants
+  return family.variants
     .map((variant) => {
       let score = 0
       if (context !== undefined) score += variant.context === context ? 4 : -4
-      if (effort !== undefined) score += variant.effort === effort ? 3 : variant.effort ? -2 : 1
-      if (speed !== undefined) score += variant.speed === speed ? 2 : variant.speed ? -1 : 1
+      if (speed !== undefined) score += variant.speed === speed ? 2 : -1
       if (!variant.alias) score += 1
       return { variant, score }
     })
-    .sort((a, b) => b.score - a.score)
-
-  const best = ranked[0]?.variant
-  if (!best) return undefined
-
-  if (effort !== undefined && family.efforts.includes(effort)) {
-    return withEffortSuffix(best, effort)
-  }
-
-  return best
+    .sort((a, b) => b.score - a.score)[0]?.variant
 }
 
-export function getModelDisplayLabel(
-  providerId: string,
-  modelId: string,
-  models: LlmModelOption[],
-  providerLabel?: string
-): string {
+/**
+ * The Fast or Standard toggle of a listed model: only where its family lists both speeds at its context. `target` is the
+ * listed id at the other speed.
+ */
+export function fastToggle(providerId: string, models: LlmModelOption[], modelId: string): { active: boolean; target: string } | undefined {
   const model = models.find((entry) => entry.id === modelId)
-  if (!model) return modelId || providerLabel || 'Select model'
-  return model.label
-}
-
-export function getFamilyDisplayLabel(
-  providerId: string,
-  modelId: string,
-  models: LlmModelOption[]
-): string {
-  const model = models.find((entry) => entry.id === modelId)
-  if (!model) return 'Select model'
-  return extractFamilyLabel(model.label)
-}
-
-/** Strip an existing effort suffix and optionally re-apply a new one. */
-export function applyEffortToModelId(modelId: string, effort?: string): string {
-  const { baseId } = parseThinkingSuffixFromModelId(modelId)
-  if (!effort || effort === 'off') return baseId
-  return `${baseId}:${effort}`
+  const family = familyOf(providerId, models, modelId)
+  if (!model || !family) return undefined
+  const current = parseModelVariant(model)
+  const variants = family.variants.filter((variant) => variant.context === current.context)
+  if (!variants.some((variant) => variant.speed === 'fast') || !variants.some((variant) => variant.speed !== 'fast')) return undefined
+  const active = current.speed === 'fast'
+  const candidates = variants.filter((variant) => (variant.speed === 'fast') !== active)
+  // Prefer the same model over a provider alias for this family.
+  const currentBase = parseIdSuffixes(model.id).baseId
+  const target = candidates.find((variant) => parseIdSuffixes(variant.id).baseId === currentBase) ?? candidates[0]
+  return target ? { active, target: target.id } : undefined
 }
 
 export function formatEffortLabel(effort: string): string {
   if (!effort) return effort
   if (effort === 'xhigh') return 'XHigh'
   return effort.charAt(0).toUpperCase() + effort.slice(1)
-}
-
-/**
- * Resolve available effort levels for the currently selected model/family.
- */
-export function getEffortsForModel(
-  providerId: string,
-  modelId: string,
-  models: LlmModelOption[]
-): string[] {
-  if (!providerId || !modelId || models.length === 0) return []
-  const family = findModelFamily(providerId, models, modelId)
-  if (family?.efforts.length) return family.efforts
-
-  const { baseId, effort } = parseThinkingSuffixFromModelId(modelId)
-  const model =
-    models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === baseId)
-  if (!model) return effort ? [effort] : []
-
-  const fromMeta = uniqueEfforts([...(model.efforts ?? []), effort])
-  return fromMeta
-}
-
-export function getCurrentEffort(
-  modelId: string,
-  models: LlmModelOption[],
-  providerId?: string
-): string | undefined {
-  const { baseId, effort: effortFromId } = parseThinkingSuffixFromModelId(modelId)
-  if (effortFromId) return effortFromId
-
-  if (providerId) {
-    const family = findModelFamily(providerId, models, modelId)
-    if (family?.efforts[0]) return family.efforts[0]
-  }
-
-  const model =
-    models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === baseId)
-  if (!model) return undefined
-  const parsed = parseModelVariant(model)
-  return parsed.effort ?? model.efforts?.[0]
-}
-
-/** Resolve a toggle only when the catalog lists both endpoint speeds for this context. */
-export function getModelFastToggle(
-  providerId: string,
-  modelId: string,
-  models: LlmModelOption[]
-): { active: boolean; targetModelId: string } | undefined {
-  const { baseId, effort: effortFromId } = parseThinkingSuffixFromModelId(modelId)
-  const model = models.find((entry) => entry.id === modelId) ?? models.find((entry) => entry.id === baseId)
-  const family = findModelFamily(providerId, models, modelId)
-  if (!model || !family) return undefined
-
-  const current = parseModelVariant(model)
-  const variants = family.variants.filter((variant) => variant.context === current.context)
-  if (!variants.some((variant) => variant.speed === 'fast') ||
-      !variants.some((variant) => variant.speed !== 'fast')) return undefined
-
-  const active = current.speed === 'fast'
-  const candidates = variants.filter((variant) => (variant.speed === 'fast') !== active)
-  // Prefer the same selectable id over a provider alias for this family.
-  const currentBase = parseIdSuffixes(model.id).baseId
-  const matching = candidates.filter((variant) => parseIdSuffixes(variant.id).baseId === currentBase)
-  // Explicit endpoints override provider defaults, which may themselves enable Fast.
-  const endpoints = (matching.length > 0 ? matching : candidates).sort((a, b) =>
-    Number(parseIdSuffixes(b.id).speed !== undefined) - Number(parseIdSuffixes(a.id).speed !== undefined)
-  )
-  const effort = effortFromId ?? current.effort
-  const target = endpoints.find((variant) => variant.effort === effort) ??
-    endpoints.find((variant) => !variant.effort && effort && variant.availableEfforts?.includes(effort)) ??
-    endpoints.find((variant) => !variant.effort) ?? endpoints[0]
-  if (!target) return undefined
-
-  return {
-    active,
-    targetModelId: effort && !target.effort && target.availableEfforts?.includes(effort)
-      ? applyEffortToModelId(target.id, effort)
-      : target.id
-  }
 }
 
 /**

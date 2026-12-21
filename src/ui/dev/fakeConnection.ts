@@ -15,7 +15,7 @@ import type {
   ComputerLists,
   ComputerSession,
   ContextUsage,
-  ModelSelection,
+  ModelChoice,
   PermissionMode,
   QueuedMessage,
   QueueEditResult,
@@ -216,7 +216,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
         { id: 'claude-opus-4-8:fast', label: 'Claude Opus 4.8 (fast)', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], speed: 'fast' },
         { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 @ 200K', efforts: ['low', 'medium', 'high'] },
         { id: 'claude-sonnet-4-6@1m', label: 'Claude Sonnet 4.6 @ 1M', efforts: ['low', 'medium', 'high'] },
-        { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }
+        { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: [] }
       ]
     },
     {
@@ -253,11 +253,11 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       label: 'Antigravity',
       models: [
         { id: 'gemini-3-pro', label: 'Gemini 3 Pro', efforts: ['low', 'high'] },
-        { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)' }
+        { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)', efforts: [] }
       ]
     }
   ],
-  defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8:high' },
+  defaultModel: { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' },
   modes: ['plan', 'agent', 'build'],
   permission: { defaultMode: 'accept_edits' },
   skills: [
@@ -301,7 +301,7 @@ export class FakeSession implements ComputerSession {
   /** Threads whose last turn finished and that show "Done" until their next turn. */
   private done = new Set<string>(['t-relay'])
   private waiting = new Set<string>(['t-voices'])
-  private models = new Map<string, ModelSelection>()
+  private models = new Map<string, ModelChoice>()
   private queues = new Map<string, QueuedMessage[]>([[SHOWCASE_THREAD_ID, showcaseQueue()]])
   /** The computer's speech models (dictation and read aloud). */
   readonly speech = new FakeComputerSpeech()
@@ -563,7 +563,7 @@ export class FakeSession implements ComputerSession {
     return this.isActive(threadId)
   }
 
-  async composerOptions(): Promise<ComposerOptions> {
+  async composerOptions(_scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions> {
     await sleep(this.opts.latencyMs)
     return structuredClone(FAKE_COMPOSER_OPTIONS)
   }
@@ -583,9 +583,13 @@ export class FakeSession implements ComputerSession {
     this.permissionModes.set(threadId, mode)
   }
 
-  async setThreadModel(threadId: string, selection: ModelSelection): Promise<void> {
+  /** As the computer does: only a model the account lists, with its level apart from the id and one the model takes. */
+  async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
     await sleep(this.opts.latencyMs)
-    this.models.set(threadId, { ...selection })
+    const model = FAKE_COMPOSER_OPTIONS.providers.find((provider) => provider.instanceId === choice.instanceId)?.models.find((entry) => entry.id === choice.model)
+    if (!model) throw new NetError('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
+    if (choice.effort && choice.effort !== 'off' && !model.efforts.includes(choice.effort)) throw new NetError('bad_request', `${model.label} doesn’t take ${choice.effort}.`)
+    this.models.set(threadId, { ...choice })
   }
 
   async steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued> {

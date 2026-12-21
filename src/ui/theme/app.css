@@ -863,40 +863,7 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 }
 .m-composer__action:active:not(:disabled) { transform: scale(0.94); }
 
-/* Footer: the model button on the left, context, attach and send on the right (ComposerFooter). */
-.m-composer__footer { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; container-type: inline-size; }
-.m-composer__pills { display: flex; align-items: center; gap: 2px; min-width: 0; flex: 1; overflow: hidden; }
-.m-composer__tools { display: flex; align-items: center; gap: 2px; flex: none; }
 .m-composer[data-controls] .m-composer__action { width: 36px; height: 36px; border-radius: 10px; }
-.m-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  height: 32px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  position: relative;
-}
-/* Grow the hit area toward 44px without growing the pill. */
-.m-pill::after { content: ''; position: absolute; inset: -6px 0; }
-.m-pill:active { background: var(--ui-pressed); }
-.m-pill > .mousse-icon { flex: none; }
-.m-pill--model { flex: 0 1 auto; color: var(--text-primary); }
-.m-pill__model { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
-.m-pill__context { color: var(--text-secondary); }
-/* The desktop's model button: a lightning icon when a faster speed is on, then the reasoning level. */
-.m-pill__speed { flex: none; color: var(--accent-text); }
-.m-pill__level { flex: none; color: var(--text-secondary); font-weight: 500; }
-@container (max-width: 300px) {
-  .m-pill__context { display: none; }
-}
 .m-composer__icon {
   display: inline-flex;
   align-items: center;

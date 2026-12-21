@@ -6,7 +6,6 @@ import { SteerNotReadyError } from '../../src/connection/types'
 import { newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
 import { sha256 } from '../../src/net/crypto'
-import { effortsOf, reasoningLevelLabel } from '../../src/ui/components/ComposerSheets'
 import { appletReply, fakeComputer, message, snapshotBodies, until } from './helpers'
 
 async function setup(options: { privateThreadStreams?: boolean; routedStop?: boolean } = {}) {
@@ -794,48 +793,76 @@ describe('computer session', () => {
 describe('composer controls', () => {
   it('reads the computer options and the thread model, and stores a new model on the thread', async () => {
     const { session, remote } = await setup()
-    const options = session.composerOptions('t1')
+    const options = session.composerOptions({ threadId: 't1' })
     const optionsCall = await remote.answer('composer.options', {
       providers: [
-        { id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'], speed: 'weird' }, { bad: 1 }] },
+        {
+          id: 'anthropic',
+          instanceId: 'pi:anthropic',
+          label: 'Anthropic',
+          models: [
+            { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['off', 'low', 'high'], defaultEffort: 'high', thinkingOff: false, speed: 'weird' },
+            { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+            { bad: 1 },
+          ],
+        },
+        // An account is known by its instance: a row that names none can't be chosen.
+        { id: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus' }] },
         { nope: true },
       ],
-      defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8:high' },
+      defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8', effort: 'high' },
       modes: ['plan', 'agent', 'build'],
       skills: [{ id: 's1', name: 'Review', description: 'Look', skillPath: '/secret' }],
       commands: [{ name: 'new', description: 'New', aliases: ['reset'], argsHint: '[title]' }],
     })
     expect(optionsCall.params).toEqual({ threadId: 't1' })
     expect(await options).toEqual({
-      providers: [{ id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'] }] }],
-      defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8:high' },
+      providers: [{
+        id: 'anthropic',
+        instanceId: 'pi:anthropic',
+        label: 'Anthropic',
+        models: [
+          { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'], defaultEffort: 'high', thinkingOff: false },
+          { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: [] },
+        ],
+      }],
+      defaultModel: { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' },
       modes: ['plan', 'agent', 'build'],
       skills: [{ id: 's1', name: 'Review', description: 'Look' }],
       commands: [{ name: 'new', description: 'New', aliases: ['reset'], argsHint: '[title]' }],
     })
 
-    const details = session.getThread('t1')
-    await remote.answer('threads.get', { thread: { id: 't1', projectId: 'p1', modelOverride: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:xhigh' } } })
-    expect(await details).toEqual({ id: 't1', projectId: 'p1', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:xhigh' } })
+    // A new thread's catalog is read in its project's scope.
+    const forProject = session.composerOptions({ projectId: 'p2' })
+    expect((await remote.answer('composer.options', { providers: [] })).params).toEqual({ projectId: 'p2' })
+    await forProject
 
-    const setting = session.setThreadModel('t1', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:low' })
+    // The thread's choice comes as the computer stores it: the level apart from the model.
+    const details = session.getThread('t1')
+    await remote.answer('threads.get', { thread: { id: 't1', projectId: 'p1', modelOverride: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5', effort: 'xhigh', name: 'GPT 5.5' } } })
+    expect(await details).toEqual({ id: 't1', projectId: 'p1', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'xhigh' } })
+
+    // And goes back the same way: a listed id, and the level as `effort`.
+    const setting = session.setThreadModel('t1', { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'low' })
     const setCall = await remote.answer('threads.setModel', { ok: true })
-    expect(setCall.params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:low' } })
+    expect(setCall.params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'low' } })
     expect(setCall.idem).toBeTruthy()
     await setting
 
-    // The desktop may keep the level apart from the model: it shows (and goes back) as that level, not the default.
-    const split = session.getThread('t1')
-    await remote.answer('threads.get', { thread: { id: 't1', modelOverride: { llmProvider: 'gemini', model: 'gemini-4-neon', effort: 'high' } } })
-    const shown = (await split).model!
-    expect(shown).toEqual({ llmProvider: 'gemini', model: 'gemini-4-neon:high', effort: 'high' })
-    const providers = [{ id: 'gemini', label: 'Gemini', models: [{ id: 'gemini-4-neon', label: 'Neon', efforts: ['low', 'high'] }] }]
-    expect(reasoningLevelLabel(effortsOf(providers, shown.llmProvider, shown.model).current!)).toBe('High')
-    const back = session.setThreadModel('t1', shown)
-    expect((await remote.answer('threads.setModel', { ok: true })).params).toEqual({ threadId: 't1', model: { llmProvider: 'gemini', model: 'gemini-4-neon', effort: 'high' } })
-    await back
+    // Off is a level like any other; no level leaves it to the model.
+    const off = session.setThreadModel('t1', { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'off' })
+    expect((await remote.answer('threads.setModel', { ok: true })).params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'off' } })
+    await off
+    const plain = session.setThreadModel('t1', { instanceId: 'pi:openai', model: 'gpt-5.5' })
+    expect((await remote.answer('threads.setModel', { ok: true })).params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', model: 'gpt-5.5' } })
+    await plain
 
-    const refused = session.setThreadModel('t1', { llmProvider: 'gone', model: 'x' })
+    // A choice without an account is no choice.
+    const unnamed = session.getThread('t1')
+    await remote.answer('threads.get', { thread: { id: 't1', modelOverride: { llmProvider: 'gemini', model: 'gemini-4-neon' } } })
+    expect((await unnamed).model).toBeUndefined()
+
+    const refused = session.setThreadModel('t1', { instanceId: 'gone', model: 'x' })
     await remote.answer('threads.setModel', { ok: false, error: 'Unknown provider instance' })
     await expect(refused).rejects.toThrow('Unknown provider instance')
     session.close()
