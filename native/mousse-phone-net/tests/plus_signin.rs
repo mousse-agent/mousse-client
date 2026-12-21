@@ -17,7 +17,8 @@ use mousse_phone_net::{
     PlatformIdentitySigner, PlusEvent, PlusEvents, SpacesError,
 };
 use mousse_plus_client::{
-    no_log,
+    http::Origin,
+    no_log, proto,
     standin::{PlusStandIn, ReturnLinks},
     KeyLoad, Plus, PlusKeyStore, PlusSigner, Settings,
 };
@@ -78,6 +79,7 @@ fn engine(dir: &std::path::Path) -> (Arc<PhoneNetEngine>, SoftwareKey) {
         Box::new(Signer(key.clone())),
         dir.to_str().unwrap().into(),
         "phone".into(),
+        None,
         "http://localhost".into(),
         Box::new(NoEvents),
     )
@@ -529,6 +531,7 @@ fn a_fresh_engine_reopens_the_saved_plus_for_the_returned_code() {
         Box::new(Signer(key)),
         dir.to_str().unwrap().into(),
         "phone".into(),
+        None,
         "http://localhost".into(),
         Box::new(NoEvents),
     )
@@ -569,6 +572,45 @@ fn an_older_plus_gives_a_typed_code_and_cancel_forgets_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The app's device source gives each sign-in the phone's device mark
+/// (`link/start` key 7): this Plus, a client app (kind 0), the source and no
+/// scope. The same source after the app's data was cleared (a new sandbox,
+/// new keys) gives the same mark, so Plus can match the old entry. No
+/// source, or an empty one, sends no mark.
+#[test]
+fn a_sign_in_sends_the_device_mark_of_the_apps_source() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let source = b"5f2c9a0e1b7d4c36".to_vec();
+    let sign_in_with = |tag: &str, source: Option<Vec<u8>>| {
+        let dir = sandbox(tag);
+        let engine = PhoneNetEngine::new(
+            Box::new(Signer(SoftwareKey::generate(&mut os_rng()))),
+            dir.to_str().unwrap().into(),
+            "phone".into(),
+            source,
+            "http://localhost".into(),
+            Box::new(NoEvents),
+        )
+        .unwrap();
+        engine.plus_open(standin.url()).unwrap();
+        sign_in(&engine, &standin);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+    sign_in_with("marked", Some(source.clone()));
+    sign_in_with("cleared", Some(source.clone()));
+    sign_in_with("unmarked", None);
+    sign_in_with("empty", Some(Vec::new()));
+    let origin = Origin::parse(&standin.url()).unwrap().mark_origin();
+    let mark = proto::device_mark(&origin, AccountKind::ClientApp.code() as u8, &source, b"");
+    let mark = mark.unwrap();
+    assert_eq!(
+        standin.link_start_marks(),
+        vec![Some(mark), Some(mark), None, None]
+    );
+}
+
 /// Only an https origin opens (http only to loopback, in debug builds).
 #[test]
 fn only_a_plus_origin_opens() {
@@ -596,6 +638,7 @@ fn engine_with(dir: &std::path::Path, key: SoftwareKey) -> Arc<PhoneNetEngine> {
         Box::new(Signer(key)),
         dir.to_str().unwrap().into(),
         "phone".into(),
+        None,
         "http://localhost".into(),
         Box::new(NoEvents),
     )

@@ -549,18 +549,27 @@ impl PhoneNetEngine {
 #[uniffi::export]
 impl PhoneNetEngine {
     /// `signer` holds the phone's identity key in the platform keystore. `sandbox`
-    /// is a private, non-backed-up directory. `webview_origin` is the only Origin
+    /// is a private, non-backed-up directory. `device_source` is what this phone's
+    /// Plus device mark is made from: bytes that outlive the app's data (Android's
+    /// `ANDROID_ID`, a Keychain item on iOS), so Plus can offer to replace the
+    /// phone's old entry when it signs in again. They stay on the phone and are never
+    /// logged; none (or empty) sends no mark. `webview_origin` is the only Origin
     /// the pipe accepts (`https://localhost` on Android, `capacitor://localhost` on iOS).
     #[uniffi::constructor]
     pub fn new(
         signer: Box<dyn PlatformIdentitySigner>,
         sandbox: String,
         device_name: String,
+        device_source: Option<Vec<u8>>,
         webview_origin: String,
         events: Box<dyn PhoneNetEvents>,
     ) -> Result<Arc<Self>, EngineError> {
         let identity = MobileIdentity::new(signer, sandbox.clone())?;
-        let plus = plus::PhonePlus::new(identity.clone(), std::path::Path::new(&sandbox));
+        let plus = plus::PhonePlus::new(
+            identity.clone(),
+            std::path::Path::new(&sandbox),
+            device_source,
+        );
         let pairing = MobilePairing::new(identity.clone())?;
         let quic = Arc::<quic::DirectQuic>::default();
         // Which computer may punch is the route selector's: automatic for a Plus
@@ -1161,6 +1170,7 @@ mod tests {
             Box::new(Signer(SoftwareKey::generate(&mut os_rng()))),
             sandbox.to_str().unwrap().into(),
             "phone".into(),
+            None,
             "http://localhost".into(),
             Box::new(NoEvents),
         )
