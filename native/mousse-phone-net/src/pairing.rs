@@ -974,7 +974,7 @@ mod link_arrival_tests {
         let ticket = Ticket {
             version: TICKET_VERSION,
             kind,
-            host_identity: host.clone(),
+            host_identity: host,
             invitation: InvitationId([7; 16]),
             secret: TicketSecret::from_bytes([9; 16]),
             expires_at: UnixTime(u64::MAX / 2),
