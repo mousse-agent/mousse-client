@@ -11,7 +11,7 @@ import { Collapse } from '../components/Collapse'
 import { ConnectionNotice } from '../components/ConnectionNotice'
 import '../theme/pairing.css'
 import { readLastCrash } from '../lib/crashLog'
-import { reachText, withoutRelayAddresses } from '../../net/relayNames'
+import { reachText, redactConnectionDiagnostics, withoutRelayAddresses } from '../../net/relayNames'
 
 export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans' | 'forgetComputer'> & Partial<Pick<EngineMousseConnection, 'peerSnapshot' | 'onPeerStatesChange' | 'editRoute' | 'addRoute'>>
 
@@ -39,15 +39,16 @@ const CHANGE: Record<NonNullable<EngineConnectionInfo['change']>, string> = {
 
 /** The path line, when and why it last changed, and on the relay why it is not direct. */
 export function connectionLines(info: EngineConnectionInfo | undefined): string[] {
-  let path = 'Not connected'
-  if (info?.path === 'direct') path = info.directKind ? `Direct (${DIRECT_KIND[info.directKind]})` : 'Direct'
-  else if (info?.path === 'relay') path = 'Relay'
-  if (info?.connectMs !== undefined) path += ` · connected in ${info.connectMs} ms`
+  if (info?.kind !== 'connected' || (info.path !== 'direct' && info.path !== 'relay')) return ['Not connected']
+  let path = 'Relay'
+  if (info.path === 'direct') path = info.directKind ? `Direct (${DIRECT_KIND[info.directKind]})` : 'Direct'
+  else if (info.relayKind === 'mousse') path = 'Connected through Mousse relay (your Mousse ID)'
+  if (info.connectMs !== undefined) path += ` · connected in ${info.connectMs} ms`
   const lines = [path]
-  if (info?.changedAtMs !== undefined && info.change) {
+  if (info.changedAtMs !== undefined && info.change) {
     lines.push(`Since ${new Date(info.changedAtMs).toLocaleTimeString()}, ${CHANGE[info.change]}`)
   }
-  if (info?.path === 'relay') {
+  if (info.path === 'relay') {
     lines.push(`Direct: ${info.directProblem ?? (info.directFailed ? 'the direct path failed.' : 'looking for it on this network…')}`)
   }
   return lines
@@ -121,6 +122,7 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
   const refreshNow = useRef<() => Promise<void>>()
   const retryStatus = useRef<() => Promise<void>>()
   const active = useRef(false)
+  const copyReport = useRef<{ text: string; reaches: EngineReach[] }>()
   const [probing, setProbing] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string>()
@@ -178,7 +180,7 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
     const directProblemOf = async (nextStatus: Promise<EngineConnectionInfo>, nextReaches: Promise<EngineReach[]>) => {
       const [status, inventory] = await Promise.all([nextStatus, nextReaches])
       const raw = status.directProblem
-      return raw ? { raw, redacted: withoutRelayAddresses(raw, inventory) } : undefined
+      return raw ? { raw, redacted: redactConnectionDiagnostics(raw, inventory) } : undefined
     }
     const refresh = async () => {
       const nextStatus = loadStatus()
@@ -193,7 +195,7 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
         readReport(async () => {
           const [spans, inventory] = await Promise.all([nextTimings, nextReaches])
           const text = [perfReport(spansFor(spans.engine, identity), spans.js), ...threadOpenReport(), ...newThreadReport()].filter(Boolean).join('\n')
-          return withoutRelayAddresses(text, inventory)
+          return redactConnectionDiagnostics(text, inventory)
         }),
       ])
     }
@@ -229,21 +231,33 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
     }
   }
 
-  // Free-form diagnostics need the saved reaches to redact relay addresses.
-  const plain = (text: string) => withoutRelayAddresses(text, reaches ?? [])
+  const diagnosticReaches = reachesFailed ? undefined : reaches
+  const plain = (text: string) => redactConnectionDiagnostics(text, diagnosticReaches ?? [])
   const copyInfo = info && {
     ...info,
+    relayKind: statusFailed ? undefined : info.relayKind,
     directProblem: directProblem?.raw === info.directProblem ? directProblem?.redacted : undefined,
   }
   const lines = connectionLines(copyInfo).map(plain)
 
+  useLayoutEffect(() => {
+    const reachLines = reaches?.map((r) => `reach ${r.kind} ${reachText(r)}${r.last ? ' (last)' : ''}`) ?? []
+    const status = `status ${info?.kind ?? 'unknown'}${info && statusFailed ? ' (last known)' : ''}`
+    const text = [plain(name ?? identity), status, ...lines,
+      withoutRelayAddresses(reachLines.join('\n'), reaches ?? []), report && plain(report)]
+      .filter(Boolean).join('\n')
+    copyReport.current = reaches && { text, reaches: diagnosticReaches ?? [] }
+  })
+
   async function onCopy() {
-    if (!reaches) return
+    if (!copyReport.current) return
     try {
       const crash = await lastCrash().catch(() => null)
       if (!active.current) return
-      const connectionText = connectionCopyLines(name ?? identity, copyInfo, reaches)
-      await copy(plain([connectionText, report, crash ? `Last crash on this phone:\n${crash}` : ''].filter(Boolean).join('\n')))
+      const current = copyReport.current
+      if (!current) return
+      const crashReport = crash ? `\nLast crash on this phone:\n${redactConnectionDiagnostics(crash, current.reaches)}` : ''
+      await copy(current.text + crashReport)
       if (active.current) setCopied(true)
     } catch (cause) {
       if (active.current) setError(errorMessage(cause))
@@ -321,7 +335,7 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
 
         <Button block variant="danger" icon={<Trash2 size={18} />} busy={forgetting} onClick={() => void onForget()}>Forget this computer</Button>
 
-        {error && <Notice>{error}</Notice>}
+        {error && <Notice>{plain(error)}</Notice>}
       </div>
     </main>
   )

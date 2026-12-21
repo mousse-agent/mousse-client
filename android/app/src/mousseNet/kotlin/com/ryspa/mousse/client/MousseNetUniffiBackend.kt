@@ -13,6 +13,7 @@ import uniffi.mousse_phone_net.EngineConnectionInfo
 import uniffi.mousse_phone_net.EngineException
 import uniffi.mousse_phone_net.EnginePerfSpan
 import uniffi.mousse_phone_net.EngineProtocol
+import uniffi.mousse_phone_net.EngineRelayKind
 import uniffi.mousse_phone_net.EngineStart
 import uniffi.mousse_phone_net.MobileReach
 import uniffi.mousse_phone_net.PairingUpdate
@@ -225,6 +226,7 @@ private fun EngineConnectionInfo.toJson() = JSONObject()
     .put("directFailed", directFailed)
     .apply {
         path?.let { put("path", it) }
+        if (relayKind == EngineRelayKind.MOUSSE) put("relayKind", "mousse")
         connectMs?.let { put("connectMs", it.toLong()) }
         directKind?.let { put("directKind", it) }
         changedAtMs?.let { put("changedAtMs", it.toLong()) }

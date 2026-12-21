@@ -2,7 +2,7 @@ use crate::{
     direct::{self, LanFinder, LocalNetworkBrowser, MobileDirectKind, MobileDirectProblem},
     pairing::{hello, runtime},
     quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
-    routes::{self, RelayPath},
+    routes::{self, RelayDestination, RelayPath},
     session_routes::{self, AddRouteKind, AlternateRoute, ConfiguredRoutes, RouteEdit},
     transfers::{self, Busy, Running},
     CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
@@ -471,6 +471,20 @@ impl Link {
             active_route: None,
             route_failures: BTreeSet::new(),
             deadline: None,
+        }
+    }
+
+    fn info(&self, identity: String) -> MobileConnectionInfo {
+        MobileConnectionInfo {
+            identity,
+            kind: self.kind,
+            path: self.path,
+            connect_ms: self.connect_ms,
+            direct_failed: self.direct_failed,
+            direct_kind: self.direct_kind,
+            changed_at_ms: self.changed_at_ms,
+            change: self.change,
+            direct_problem: self.direct_problem,
         }
     }
 
@@ -997,21 +1011,23 @@ impl MobileSessions {
         state
             .workers
             .iter()
-            .map(|(identity, worker)| {
-                let link = worker.link.borrow();
-                MobileConnectionInfo {
-                    identity: identity.clone(),
-                    kind: link.kind,
-                    path: link.path,
-                    connect_ms: link.connect_ms,
-                    direct_failed: link.direct_failed,
-                    direct_kind: link.direct_kind,
-                    changed_at_ms: link.changed_at_ms,
-                    change: link.change,
-                    direct_problem: link.direct_problem,
-                }
-            })
+            .map(|(identity, worker)| worker.link.borrow().info(identity.clone()))
             .collect()
+    }
+
+    pub(crate) fn connection_details(
+        &self,
+        identity: String,
+    ) -> Option<(MobileConnectionInfo, Option<RelayDestination>)> {
+        let state = self.book.state.lock().unwrap();
+        let link = state.workers.get(&identity)?.link.borrow();
+        let relay = link
+            .connection
+            .as_ref()
+            .and_then(|app| app.bulk.as_ref())
+            .filter(|_| link.path == Some(MobileConnectionPath::Relay))
+            .map(|bulk| bulk.path.dial.destination());
+        Some((link.info(identity), relay))
     }
 
     pub async fn next_statuses(&self, after_revision: u64) -> SessionStatuses {
