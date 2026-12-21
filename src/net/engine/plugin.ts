@@ -38,6 +38,12 @@ export type {
 type PhoneEngine = MousseNetPluginInterface & {
   hostedSession(): Promise<{ profileId: string; sessionId: string; pending: import('../../ui/groups/creation').GroupCreateRequest | null }>
   hostedRequest<T>(args: { sessionId: string; method: string; inputJson: string }): Promise<T>
+  hostedWatch?(args: { sessionId: string; groupId: string; channelIds: string[] }): Promise<unknown>
+  hostedUnwatch?(args: { sessionId: string; groupId: string }): Promise<void>
+  addListener(
+    eventName: 'groups.changed',
+    listener: (event: import('../../ui/groups/contract').Changed) => void,
+  ): Promise<import('@capacitor/core').PluginListenerHandle>
 }
 
 const MousseNet = registerPlugin<PhoneEngine>('MousseNet')

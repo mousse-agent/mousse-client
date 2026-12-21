@@ -1,6 +1,6 @@
 import type { CreationSession } from './creation'
 
-export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number }
+export type ChannelSummary = { channelId: string; name: string; isGeneral: boolean; unread: number; maxRead?: string }
 export type GroupSummary = {
   groupId: string
   name: string
@@ -10,12 +10,17 @@ export type GroupSummary = {
   membersCanAddChannels: boolean
   membersCanInvite: boolean
   channels: ChannelSummary[]
+  discovered?: boolean
+  spaceId?: string
+  owned?: boolean
+  epoch?: number
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
   members: { memberId: string; name: string; role: GroupSummary['role'] }[]
-  bots: { botId: string; name: string; ownerMemberId: string; online: boolean }[]
+  bots: { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: boolean; active?: boolean }[]
 }
+export type DeviceEntry = { deviceId: string; current: boolean; revoked: boolean; addedAt?: number }
 export type ChannelInfo = ChannelSummary & {
   groupId: string
   revision: string
@@ -48,6 +53,20 @@ type Methods = {
     | { action: 'member.remove'; memberId: string }
   ), Revision]
   'groups.bots': [Edit & { action: 'bot.remove'; botId: string }, Revision]
+  'groups.devices': [
+    | { action: 'list'; groupId: string; cursor?: string; revoked?: boolean }
+    | (Edit & { action: 'revoke'; deviceId: string }),
+    {
+      groupId: string
+      group?: string
+      memberId?: string
+      devices?: DeviceEntry[]
+      requests?: unknown[]
+      next?: string
+      revision?: string
+      deviceId?: string
+    },
+  ]
   'groups.join.preview': [{ locator: string }, { kind: string; host: string; fingerprint: string; expires: number }]
   'groups.join': [{ operationId: string; locator: string; displayName: string }, JoinState]
   'groups.join.status': [{ operationId: string }, JoinState]
@@ -69,7 +88,7 @@ export type JoinState = { operationId: string } & (
 export type JoinRequest = { requestId: string; displayName: string; comparison: string; expires?: number }
 
 export type Message = { messageId: string; sequence: string; memberId: string; text: string }
-export type Page = Channel & { head: string; messages: Message[] }
+export type Page = Channel & { head: string; maxRead?: string; messages: Message[] }
 export type Send = Channel & { clientMessageId: string; text: string; mentions: [] }
 
 const maxMessageBytes = 16 * 1024
@@ -85,8 +104,24 @@ export type Reply<M extends Method> = Methods[M][1]
 export type Request = <M extends Method>(method: M, input: Input<M>) => Promise<Reply<M>>
 export type Availability = { sessionId: string; writable: boolean }
 // `chat`: the profile can open channels and send (`chatV1` from native).
-export type Session = Availability & { profileId: string; request: Request; creation?: CreationSession; chat?: boolean; manage?: boolean }
-export type Changed = Group & { state: string; revision: string; unread: number }
+export type Session = Availability & {
+  profileId: string
+  request: Request
+  creation?: CreationSession
+  chat?: boolean
+  manage?: boolean
+  watch?(groupId: string, channelIds: string[]): Promise<unknown>
+  unwatch?(groupId: string): Promise<void>
+}
+export type Changed = Group & {
+  state?: string
+  revision?: string
+  unread?: number
+  channelId?: string
+  reason?: string
+  head?: string
+  maxRead?: string
+}
 export type GroupsSource = {
   session(): Promise<Session | undefined>
   listen(change: (event: Changed) => void, reset: () => void, availability: (event: Availability) => void): Promise<() => void>

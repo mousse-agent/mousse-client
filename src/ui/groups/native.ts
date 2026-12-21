@@ -18,6 +18,8 @@ const hosted: GroupsSource = {
     return {
       profileId, sessionId, chat: true, manage: true, writable: false,
       request: (method, input) => send(method, input),
+      watch: (groupId, channelIds) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds }) ?? Promise.resolve(),
+      unwatch: groupId => hostedEngine().hostedUnwatch?.({ sessionId, groupId }) ?? Promise.resolve(),
       creation: {
         pending: pending ? { request: pending } : undefined,
         port: {
@@ -29,11 +31,20 @@ const hosted: GroupsSource = {
       },
     }
   },
-  async listen(_change, reset) {
-    const listener = await hostedEngine().addListener('plusChanged', event => {
-      if (event.kind === 'link') reset()
-    })
-    return () => { void listener.remove() }
+  async listen(change, reset) {
+    const engine = hostedEngine()
+    const listeners: PluginListenerHandle[] = []
+    const stop = () => { for (const listener of listeners) void listener.remove() }
+    try {
+      listeners.push(await engine.addListener('plusChanged', event => {
+        if (event.kind === 'link') reset()
+      }))
+      listeners.push(await engine.addListener('groups.changed', change))
+      return stop
+    } catch (error) {
+      stop()
+      throw error
+    }
   },
 }
 

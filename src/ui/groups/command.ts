@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { operationId, type Request } from './contract'
 
-type Method = 'groups.pending.decide' | 'groups.leave' | 'groups.delete'
+type Method = 'groups.pending.decide' | 'groups.leave' | 'groups.delete' | 'groups.devices'
 type Frozen = { method: Method; input: { groupId: string; opId: string } & Record<string, unknown>; label?: string }
 
 // Unfinished Group commands by slot. The opId is frozen until the command

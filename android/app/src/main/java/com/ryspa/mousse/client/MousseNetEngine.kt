@@ -32,6 +32,7 @@ internal interface MousseNetEvents {
     fun pairingUpdate(json: String)
     fun plusChanged(json: String)
     fun accountChanged()
+    fun groupsChanged(json: String)
 }
 
 /**
@@ -66,6 +67,10 @@ internal class MousseNetEventSlot : MousseNetEvents {
 
     override fun accountChanged() {
         listener.get()?.accountChanged()
+    }
+
+    override fun groupsChanged(json: String) {
+        listener.get()?.groupsChanged(json)
     }
 }
 

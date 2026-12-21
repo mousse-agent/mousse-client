@@ -225,23 +225,26 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
       {message && <Notice>{message}</Notice>}
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
-          const { groupId, name } = group
-          const channels = visibleChannels(group)
+          const { groupId, name, discovered } = group
+          const label = name || `Group ${(group.spaceId ?? groupId).slice(0, 6)}`
+          const channels = discovered ? [] : visibleChannels(group)
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (
-            <section key={groupId} aria-label={name}>
+            <section key={groupId} aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${name}`} onClick={() => show({ groupId })}>
-                  <Portrait name={name} group>#</Portrait><strong>{name}</strong>
-                  {!expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                <button className="mg-link" aria-label={`Group info for ${label}`} onClick={() => show({ groupId })}>
+                  <Portrait name={label} group>#</Portrait><strong>{label}</strong>
+                  {!discovered && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
                 </button>
-                <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${name}`} aria-expanded={expanded}
-                  onClick={() => remember(group, { expanded: !expanded })}>
-                  {expanded ? <ChevronDown /> : <ChevronRight />}
-                </IconButton>
+                {!discovered && (
+                  <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded}
+                    onClick={() => remember(group, { expanded: !expanded })}>
+                    {expanded ? <ChevronDown /> : <ChevronRight />}
+                  </IconButton>
+                )}
               </div>
-              {expanded && (
+              {!discovered && expanded && (
                 <div className="mg-branches">
                   {channels.map(({ channelId, name, isGeneral, unread }) => (
                     <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
@@ -271,8 +274,8 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>
         </Sheet>
-      ) : target && !lostAccess && !target.fallbackFor && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
-        <GroupSheet key={JSON.stringify([directory.version, target])}
+      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+        <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
           retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
           create={create} summary={active} directory={directory} target={target} show={show}
           reload={(next, notice) => {
