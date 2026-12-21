@@ -37,7 +37,21 @@ internal interface MousseNetEvents {
  * A failed engine call with the contract's error code (a `PlusErrorCode` for the Mousse Plus calls), so the
  * plugin rejects with that code rather than an exception class name.
  */
-internal class MousseNetFailure(val code: String, message: String) : Exception(message)
+internal class MousseNetFailure @JvmOverloads constructor(
+    val code: String,
+    message: String,
+    /** The seconds Plus asked to wait (`rate_limited`, `unavailable`), when it gave them. */
+    val retryAfter: Long? = null,
+) : Exception(message)
+
+/** The largest picture a Mousse ID profile takes (5 MB), as Plus checks it. */
+internal const val AVATAR_MAX_BYTES = 5 * 1024 * 1024
+
+/** That size as the base64 the page sends: a longer picture is refused before it is decoded. */
+internal const val AVATAR_BASE64_MAX = ((AVATAR_MAX_BYTES + 2) / 3) * 4
+
+/** Whether a picture sent as base64 (`plusUploadAvatar`'s `data`) can be at most 5 MB. */
+internal fun avatarBase64Fits(data: String): Boolean = data.length <= AVATAR_BASE64_MAX
 
 /** The app's return link for sign-in through the browser (`PLUS_RETURN_LINK` in the contract). */
 internal const val PLUS_RETURN_LINK = "com.ryspa.mousse:/plus/return"

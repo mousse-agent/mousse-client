@@ -66,6 +66,7 @@ import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIco
 import { Collapse } from '../components/Collapse'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
 import { OUTGOING_ROW_PREFIX, OutgoingRow } from './OutgoingMessages'
+import { SendingClock } from '../components/SendingClock'
 
 // ---- Message actions ----
 
@@ -212,7 +213,7 @@ function UserToolbar({ items }: { items: ChatItem[] }) {
   const words = items.map((item) => item.text.trim()).filter(Boolean).join('\n\n')
   return (
     <div className="m-tl-toolbar m-tl-toolbar--user">
-      {last.createdAt > 0 && <time className="m-tl-toolbar__time" dateTime={new Date(last.createdAt).toISOString()}>{formatTimestamp(last.createdAt)}</time>}
+      {last.createdAt > 0 && <time className="m-tl-toolbar__time" dateTime={new Date(last.createdAt).toISOString()}>{formatTimestamp(last.createdAt)}{last.sending && <SendingClock />}</time>}
       {words && <CopyButton text={items.length === 1 ? last.text : words} />}
       {words && (items.length === 1 ? <SelectMessageButton id={last.id} /> : <SelectMessagesButton ids={items.map((item) => item.id)} />)}
     </div>
@@ -549,9 +550,31 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
 }) {
   const progress = describeTurnProgress(replies, phase, waiting, start)
   const rows = run ?? []
-  // The run's latest thought: while it is written, its headline keeps the paragraph before a new one's first words.
-  const thought = [...rows].reverse().find((item) => item.kind === 'thinking')
-  const headline = thought ? thoughtHeadline(thought.text, { live: isLiveThought(thought) }) : ''
+  const runKey = rows[0]?.id
+  const hasThinking = rows.some((item) => item.kind === 'thinking')
+  // The run's latest thought with a headline: while it is written, its headline keeps the paragraph before a new
+  // one's first words; if the newest thought is empty or markdown punctuation, keep the previous thought's line.
+  let thought: ChatItem | undefined
+  let latestHeadline = ''
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const item = rows[index]
+    if (item.kind !== 'thinking') continue
+    const candidate = thoughtHeadline(item.text, { live: isLiveThought(item) })
+    if (candidate) {
+      thought = item
+      latestHeadline = candidate
+      break
+    }
+  }
+  const lastHeadlineRef = useRef<{ runKey: string | undefined; headline: string; title: string }>({ runKey: undefined, headline: '', title: '' })
+  if (lastHeadlineRef.current.runKey !== runKey || !hasThinking) {
+    lastHeadlineRef.current = { runKey, headline: '', title: '' }
+  }
+  if (latestHeadline) {
+    lastHeadlineRef.current = { runKey, headline: latestHeadline, title: liveThoughtText(thought?.text) || latestHeadline }
+  }
+  const headline = hasThinking ? (latestHeadline || lastHeadlineRef.current.headline) : ''
+  const headlineTitle = latestHeadline ? (liveThoughtText(thought?.text) || latestHeadline) : lastHeadlineRef.current.title
   // While the turn runs, a failure nothing has got past yet counts, as it will if the turn ends there.
   const failed = useMemo(() => {
     const recovered = recoveredFailures(replies, true)
@@ -585,7 +608,7 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
       <div className="m-tl-live__lines" data-toggles={toggle ? '' : undefined} onClick={toggle}>
         <div className="m-tl-live__text">
           {headline && (
-            <div className="m-tl-live__thought" title={liveThoughtText(thought?.text) || headline}>
+            <div className="m-tl-live__thought" title={headlineTitle}>
               <span className="m-tl-icon"><ThinkingIcon size={18} /></span>
               <Shimmer active className="m-tl-live__headline">{headline}</Shimmer>
             </div>

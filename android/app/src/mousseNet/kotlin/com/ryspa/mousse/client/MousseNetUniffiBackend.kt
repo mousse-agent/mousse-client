@@ -20,11 +20,14 @@ import uniffi.mousse_phone_net.ParsedPairingInput
 import uniffi.mousse_phone_net.ProofContext
 import uniffi.mousse_phone_net.PhoneNetEngine
 import uniffi.mousse_phone_net.PhoneNetEvents
+import uniffi.mousse_phone_net.PlusAvatarDefault
 import uniffi.mousse_phone_net.PlusEvent
 import uniffi.mousse_phone_net.PlusEvents
 import uniffi.mousse_phone_net.PlusLinkStart
 import uniffi.mousse_phone_net.PlusPendingLink
+import uniffi.mousse_phone_net.PlusProfile
 import uniffi.mousse_phone_net.PlusStatus
+import uniffi.mousse_phone_net.PlusUsernameCheck
 
 /** Loads the Rust library and hands rustls-platform-verifier the Android context it needs. */
 internal object MousseNetTls {
@@ -87,9 +90,11 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
 
     override suspend fun call(method: String, options: JSONObject): String? = try {
         dispatch(method, options)
+    } catch (error: uniffi.mousse_phone_net.SpacesException.Failed) {
+        throw MousseNetFailure(error.code, error.code)
     } catch (error: EngineException.Plus) {
-        // Mousse Plus failures reject with their contract code (`PlusErrorCode`).
-        throw MousseNetFailure(error.code, error.detail)
+        // Mousse Plus failures reject with their contract code (`PlusErrorCode`), and the wait Plus asked for.
+        throw MousseNetFailure(error.code, error.detail, error.retryAfter?.toLong())
     }
 
     private fun dispatch(method: String, options: JSONObject): String? {
@@ -141,6 +146,8 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 JSONArray(engine.perfSpans().map(EnginePerfSpan::toJson)),
             ).toString()
             "plusOpen" -> engine.plusOpen(text("url")).toJson().toString()
+            "hostedSession" -> engine.hostedSession()
+            "hostedRequest" -> engine.hostedRequest(text("sessionId"), text("method"), text("inputJson"))
             "plusStatus" -> engine.plusStatus().toJson().toString()
             "plusLinkStart" -> engine.plusLinkStart(optional("url")).toJson().toString()
             "plusLinkCode" -> { engine.plusLinkCode(text("code"), optional("url")); null }
@@ -148,6 +155,23 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             "plusLinkReturned" -> { engine.plusLinkReturned(text("code")); null }
             "plusLinkCancel" -> { engine.plusLinkCancel(optional("url")); null }
             "plusUnlink" -> { engine.plusUnlink(optional("url")); null }
+            "plusProfile" -> engine.plusProfile(optional("url")).toJson().toString()
+            "plusSetProfile" -> engine.plusSetProfile(optional("username"), optional("defaultId"), optional("url")).toJson().toString()
+            "plusUploadAvatar" -> {
+                val data = text("data")
+                if (!avatarBase64Fits(data)) throw MousseNetFailure("avatar_too_large", "A picture is at most 5 MB")
+                val image = try {
+                    android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+                } catch (_: IllegalArgumentException) {
+                    throw MousseNetFailure("avatar_type", "Not a picture")
+                }
+                JSONObject().put("url", engine.plusUploadAvatar(image, optional("url"))).toString()
+            }
+            "plusAvatarDefaults" -> JSONObject().put(
+                "defaults",
+                JSONArray(engine.plusAvatarDefaults().map(PlusAvatarDefault::toJson)),
+            ).toString()
+            "plusCheckUsername" -> engine.plusCheckUsername(text("username")).toJson().toString()
             "accountStatus" -> engine.accountStatus().toJson().toString()
             "accountDevices" -> JSONObject().put(
                 "devices",
@@ -255,7 +279,7 @@ private fun PlusPendingLink.toJson() = JSONObject()
     .apply { browserUrl?.let { put("browserUrl", it) } }
 
 private fun PlusStatus.toJson() = JSONObject()
-    .put("linked", linked)
+    .put("state", state)
     .put("fetchedAt", fetchedAt.toLong())
     .apply {
         url?.let { put("url", it) }
@@ -264,7 +288,7 @@ private fun PlusStatus.toJson() = JSONObject()
         linkedAccount?.let { put("linkedAccount", it) }
         plan?.let { put("plan", it) }
         periodEndsAt?.let { put("periodEndsAt", it.toLong()) }
-        unreachableSince?.let { put("unreachableSince", it.toLong()) }
+        since?.let { put("since", it.toLong()) }
     }
 
 private fun PlusLinkStart.toJson() = JSONObject()
@@ -278,9 +302,24 @@ private fun PlusEvent.toJson() = JSONObject()
     .apply {
         state?.let { put("state", it) }
         linkedAccount?.let { put("linkedAccount", it) }
-        reachable?.let { put("reachable", it) }
         since?.let { put("since", it.toLong()) }
         alreadyUnlinked?.let { put("alreadyUnlinked", it) }
+    }
+
+private fun PlusProfile.toJson() = JSONObject()
+    .put("username", username ?: JSONObject.NULL)
+    .put("avatarUrl", avatarUrl ?: JSONObject.NULL)
+    .put("revision", revision.toLong())
+
+private fun PlusAvatarDefault.toJson() = JSONObject()
+    .put("id", id)
+    .put("url", url)
+
+private fun PlusUsernameCheck.toJson() = JSONObject()
+    .put("available", available)
+    .apply {
+        reason?.let { put("reason", it) }
+        suggestion?.let { put("suggestion", it) }
     }
 
 private fun AccountStatus.toJson() = JSONObject()

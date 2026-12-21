@@ -16,7 +16,7 @@ describe('EngineClient', () => {
     })
     expect(await client.hello('Phone')).toEqual({ name: 'Desk', features: ['one-way'], role: 'owner' })
     expect(connection.opened[0]!.label).toBe('mousse.hello')
-    expect(connection.opened[0]!.server.received[0]!.header).toEqual({ t: 'hello', proto: 1, name: 'Phone', deviceKind: 'phone', features: ['one-way'] })
+    expect(connection.opened[0]!.server.received[0]!.header).toEqual({ t: 'hello', proto: 1, name: 'Phone', deviceKind: 'phone', features: ['one-way', 'access-changes'] })
   })
 
   it('says the app version and platform in its hello, so the computer can show what the phone runs', async () => {
@@ -312,6 +312,40 @@ describe('EngineClient', () => {
     const sent = opened.server.received.filter((m) => m.header.t === 'bytes').reduce((n, m) => n + m.parts[0]!.byteLength, 0)
     expect(sent).toBe(100_000)
     expect(held).toHaveBeenCalledWith(10)
+  })
+
+  it('reads an upload on only as fast as the native side takes it, waiting after each sendAheadBytes', async () => {
+    const bytes = new Uint8Array(3 * ENGINE_LIMITS.sendAheadBytes + 1000).fill(7)
+    const { connection, client } = make((stream, message) => {
+      if (message.header.t === 'commit') stream.send({ t: 'stored', received: bytes.byteLength })
+    })
+    // The native side says it has read what was written only when the test lets it.
+    const waits: Array<() => void> = []
+    const open = connection.open.bind(connection)
+    connection.open = (label, options) => Object.assign(open(label, options), { drained: () => new Promise<void>((go) => waits.push(go)) })
+    const sent = () =>
+      connection.opened[0]!.server.received.filter((m) => m.header.t === 'bytes').reduce((n, m) => n + m.parts[0]!.byteLength, 0)
+    const turn = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    let done = false
+    const put = client.putStaged('stg1', 0, bytes).finally(() => (done = true))
+    await turn()
+    expect(waits).toHaveLength(1)
+    const first = sent()
+    expect(first).toBeGreaterThan(0)
+    expect(first).toBeLessThanOrEqual(ENGINE_LIMITS.sendAheadBytes + ENGINE_LIMITS.blobChunkBytes)
+    // Nothing more is written while the native side has not read it.
+    await turn()
+    expect(sent()).toBe(first)
+    expect(done).toBe(false)
+
+    while (!done) {
+      waits.at(-1)!()
+      await turn()
+    }
+    expect(await put).toBe(bytes.byteLength)
+    expect(sent()).toBe(bytes.byteLength)
+    expect(waits.length).toBeGreaterThanOrEqual(2)
   })
 
   it('keeps reading a blob while bytes keep coming, and gives up after a minute with none', async () => {

@@ -282,6 +282,11 @@ export class FakeBots implements ComputerBots {
   uploadMs = 0
   /** The computer keeps each message, but the answer to its send never comes back (`FakeConnectionOptions.lostBotAnswers`). */
   lostAnswers = false
+  /** How long the computer takes to answer a message (`FakeConnectionOptions.botSendMs`). */
+  sendMs = 0
+  /** How long after the first message the computer can't be reached (`FakeConnectionOptions.botSendDownMs`). */
+  downMs = 0
+  private downSince?: number
 
   /**
    * Each bot's own browser: the thread panels' fixture page and its fake computer (`FakeThreadPanels`), named by the bot's
@@ -342,6 +347,11 @@ export class FakeBots implements ComputerBots {
 
   async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
     const entry = this.find(botId)
+    if (this.sendMs) await new Promise((resolve) => setTimeout(resolve, this.sendMs))
+    if (this.downMs) {
+      this.downSince ??= Date.now()
+      if (Date.now() - this.downSince < this.downMs) throw new NetError('peer_offline', 'The computer can’t be reached.')
+    }
     const again = clientRequestId ? entry.messages.find((message) => message.clientRequestId === clientRequestId) : undefined
     if (again) return this.answered(again)
     const names = files.map((file) => file.name || 'file')

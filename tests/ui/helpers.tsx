@@ -1,5 +1,5 @@
 import { Profiler, StrictMode, type ReactNode } from 'react'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach } from 'vitest'
 import { App, type AppProps } from '../../src/ui/App'
 import type { Route } from '../../src/ui/state/router'
@@ -72,4 +72,18 @@ function drag(scroller: HTMLElement, dy: number, dx: number): void {
     }
   }
   fire('touchend', true)
+}
+
+/** An item of the Browser screen's ⋮ menu, opened for it (the page's tools live there now). */
+export function browserMenuItem(name: string, role: 'menuitem' | 'menuitemcheckbox' = 'menuitem'): HTMLElement {
+  if (!screen.queryByRole('menu')) fireEvent.click(screen.getByRole('button', { name: 'More' }))
+  return screen.getByRole(role, { name })
+}
+
+/** Whether the ⋮ menu offers `name`; the menu is closed again after looking. */
+export function browserMenuHas(name: string): boolean {
+  if (!screen.queryByRole('menu')) fireEvent.click(screen.getByRole('button', { name: 'More' }))
+  const found = screen.queryByRole('menuitem', { name }) !== null
+  fireEvent.click(document.querySelector('.m-browser__menu-layer')!)
+  return found
 }

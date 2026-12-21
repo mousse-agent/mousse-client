@@ -1,4 +1,4 @@
-import type { ChatItem, SendOptions } from '../../connection/types'
+import type { ChatItem, ComputerSession, SendOptions } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
 
 /**
@@ -43,19 +43,21 @@ export interface OutgoingMessage {
 
 /** Sends a thread's message: the thread's own send of the screen open now. */
 export type ThreadSend = (text: string, options: SendOptions, handled: (cause: unknown) => boolean) => Promise<boolean>
-const senders = new Map<string, ThreadSend>()
+const senders = new Map<string, { session: ComputerSession; send: ThreadSend }>()
 
 /**
  * The thread's send as it is now, by thread: Retry reads it when pressed, so a message goes through the link open
  * then, not the one it was first sent on (the connection may have opened a new one, or the thread's screen opened again).
  */
-export function setThreadSender(scope: string, send: ThreadSend | undefined): void {
-  if (send) senders.set(scope, send)
-  else senders.delete(scope)
+export function setThreadSender(scope: string, session: ComputerSession, send: ThreadSend): () => void {
+  const entry = { session, send }
+  senders.set(scope, entry)
+  return () => { if (senders.get(scope) === entry) senders.delete(scope) }
 }
 
-export function threadSender(scope: string): ThreadSend | undefined {
-  return senders.get(scope)
+export function threadSender(scope: string, session: ComputerSession): ThreadSend | undefined {
+  const entry = senders.get(scope)
+  return entry?.session === session ? entry.send : undefined
 }
 
 const rowReaders = new Map<string, () => readonly ChatItem[]>()
@@ -82,6 +84,7 @@ const byScope = new Map<string, OutgoingMessage[]>()
 const listeners = new Set<() => void>()
 const NONE: OutgoingMessage[] = []
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
+const removeGrantListeners = new Map<string, () => void>()
 
 const changed = () => { for (const listener of [...listeners]) listener() }
 
@@ -95,7 +98,13 @@ export function outgoingMessages(scope: string): readonly OutgoingMessage[] {
   return byScope.get(scope) ?? NONE
 }
 
-export function addOutgoing(scope: string, message: OutgoingMessage): void {
+export function addOutgoing(scope: string, message: OutgoingMessage, signal?: AbortSignal): void {
+  if (signal?.aborted) return
+  if (signal) {
+    const discard = () => removeOutgoing(scope, message.id)
+    signal.addEventListener('abort', discard, { once: true })
+    removeGrantListeners.set(message.id, () => signal.removeEventListener('abort', discard))
+  }
   set(scope, [...outgoingMessages(scope).filter((entry) => entry.id !== message.id), message])
 }
 
@@ -113,10 +122,16 @@ export function updateOutgoing(scope: string, id: string, patch: Partial<Omit<Ou
 }
 
 export function removeOutgoing(scope: string, id: string): void {
-  clearTimeout(timers.get(id))
-  timers.delete(id)
+  releaseOutgoing(id)
   const now = outgoingMessages(scope)
   if (now.some((entry) => entry.id === id)) set(scope, now.filter((entry) => entry.id !== id))
+}
+
+function releaseOutgoing(id: string): void {
+  clearTimeout(timers.get(id))
+  timers.delete(id)
+  removeGrantListeners.get(id)?.()
+  removeGrantListeners.delete(id)
 }
 
 /** A row of the thread, as far as finding a message's copy goes. */
@@ -175,10 +190,7 @@ export function settleOutgoing(scope: string, rows: readonly ThreadRow[]): void 
   if (left === now) return
   const gone = now.filter((entry) => !left.includes(entry) && (entry.state === 'sent' || entry.runId !== undefined))
   if (!gone.length) return
-  for (const entry of gone) {
-    clearTimeout(timers.get(entry.id))
-    timers.delete(entry.id)
-  }
+  for (const entry of gone) releaseOutgoing(entry.id)
   set(scope, now.filter((entry) => !gone.includes(entry)))
 }
 
@@ -193,5 +205,7 @@ export function useOutgoingMessages(scope: string): readonly OutgoingMessage[] {
 export function resetOutgoing(): void {
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
+  for (const remove of removeGrantListeners.values()) remove()
+  removeGrantListeners.clear()
   byScope.clear()
 }

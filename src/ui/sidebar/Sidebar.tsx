@@ -14,12 +14,14 @@ import { botRowLine } from '../bots/botChatShape'
 import { botGroupTime, botDayLabel } from '../bots/messageGroups'
 import {
   Activity,
+  BellOff,
   ChevronDown,
   ChevronRight,
   Check,
   CircleAlert,
   CircleCheck,
   CircleDotDashed,
+  EyeOff,
   Folder,
   FolderOpen,
   GitBranch,
@@ -43,6 +45,7 @@ import { SWIPE_COMMIT_PX, useSwipe, type SwipeHandlers } from '../hooks/useSwipe
 import {
   chatColor,
   chatPreview,
+  hiddenLabel,
   PROJECT_PREVIEW_LIMIT,
   projectHue,
   projectInitials,
@@ -174,7 +177,7 @@ function bothGestures(hold: LongPressHandlers, swipe: SwipeHandlers): Omit<LongP
   }
 }
 
-function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, now, computer, selected, onOpen, onOptions, onHoldSelect, onSwipe }: {
+function ThreadCard({ thread, projectName, projectIcon, status: runStatus, active, now, computer, selected, showHidden = false, onOpen, onOptions, onHoldSelect, onSwipe }: {
   thread: ListThread
   projectName?: string
   /** The project's picture from its computer, when it has one. */
@@ -185,6 +188,8 @@ function ThreadCard({ thread, projectName, projectIcon, status: runStatus, activ
   computer?: RowComputer
   /** Set while the list is in selection mode: whether this row is picked. A tap then picks or drops it. */
   selected?: boolean
+  /** Shows the hidden reason label (e.g. `Hidden for 3h`, `Hidden until reply`, `Hidden`) inside the Hidden section. */
+  showHidden?: boolean
   onOpen(): void
   onOptions?(): void
   /** Pressing and holding the row: starts selection with this row picked. Without it a hold opens the options. */
@@ -206,13 +211,14 @@ function ThreadCard({ thread, projectName, projectIcon, status: runStatus, activ
   const age = threadAge(since, now)
   const tone = status ? STATUS_TONES[status.state] : undefined
   const secret = !!status?.secret
-  const third = secret || !!computer || !!thread.worktree || !!thread.prCount
+  const hiddenText = showHidden ? hiddenLabel(thread, 'short', now) : undefined
+  const third = secret || !!computer || !!thread.worktree || !!thread.prCount || !!hiddenText
   return (
     <div className="m-sb-swipe">
     {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
     <button
       type="button"
-      className={`m-sb-card${active ? ' is-active' : ''}${thread.settled ? ' is-settled' : ''}${selected ? ' is-selected' : ''}${computer?.offline ? ' is-offline' : ''}`}
+      className={`m-sb-card${active ? ' is-active' : ''}${thread.settled ? ' is-settled' : ''}${showHidden ? ' is-hidden' : ''}${selected ? ' is-selected' : ''}${computer?.offline ? ' is-offline' : ''}`}
       style={swipe.offset > 0 ? { transform: `translateX(${-swipe.offset}px)` } : undefined}
       aria-current={active && !selecting ? 'true' : undefined}
       aria-pressed={selecting ? selected : undefined}
@@ -232,6 +238,7 @@ function ThreadCard({ thread, projectName, projectIcon, status: runStatus, activ
           <span className="m-sb-card__project">{projectName ?? 'No project'}</span>
           <span className="m-sb-card__end" data-tone={tone}>
             {thread.pinned && <Pin size={14} strokeWidth={1.5} className="m-sb-card__pin" aria-label="Pinned" />}
+            {thread.muted && <BellOff size={14} strokeWidth={1.5} className="m-sb-card__muted" aria-label="Muted" />}
             <CardStatus status={status} />
             {age && <span className="m-sb-card__age">{age}</span>}
             {thread.provider && <span className="m-sb-card__provider" aria-hidden="true"><ProviderIcon providerId={thread.provider} size={14} /></span>}
@@ -241,6 +248,7 @@ function ThreadCard({ thread, projectName, projectIcon, status: runStatus, activ
         {third && (
           <span className="m-sb-card__sub">
             {secret && <span className="m-sb-card__secret" aria-hidden="true">{SECRET_WAIT}</span>}
+            {hiddenText && <span className="m-sb-card__hidden"><EyeOff size={13} strokeWidth={1.5} aria-hidden="true" />{hiddenText}</span>}
             {computer && <ComputerMark computer={computer} />}
             {thread.worktree && <span className="m-sb-card__worktree"><GitBranch size={14} strokeWidth={1.5} aria-label="Worktree" /></span>}
             {!!thread.prCount && (
@@ -270,6 +278,7 @@ function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { t
       {thread.pinned && <Pin size={12} strokeWidth={2} className="m-sb-row__pin" aria-label="Pinned" />}
       <span className="m-sb-row__title">{thread.title}</span>
       <span className="m-sb-row__trailing">
+        {thread.muted && <BellOff size={13} className="m-sb-row__muted" aria-label="Muted" />}
         <StatusIcon status={status} />
         {thread.worktree && <GitBranch size={13} className="m-faint" aria-label="Worktree" />}
       </span>
@@ -440,7 +449,7 @@ function BotRow({ bot, active, computer, onOpen, onOptions }: {
   onOptions?(): void
 }) {
   const hold = useLongPress(onOptions)
-  const line = botRowLine(bot)
+  const line = botRowLine(bot, !!computer?.offline)
   const preview = line.resting && bot.lastReply ? bot.lastReply : undefined
   const time = bot.last ? botRowTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread
@@ -524,7 +533,10 @@ function scopedModel(model: SidebarModel, scope: ThreadScope): SidebarModel {
     const kept = threads.filter(keep)
     if (kept.length) byProject.set(id, kept)
   }
-  return { ...model, threads: model.threads.filter(keep), settled: model.settled.filter(keep), byProject, standalone: scope.projectId ? [] : model.standalone.filter(keep) }
+  const threads = model.threads.filter(keep)
+  const shownIds = new Set(threads.map((thread) => thread.id))
+  const hidden = model.hidden.filter((thread) => inScope(scope, thread.id, thread.projectId) && !shownIds.has(thread.id))
+  return { ...model, threads, settled: model.settled.filter(keep), hidden, byProject, standalone: scope.projectId ? [] : model.standalone.filter(keep) }
 }
 
 /** The computers the rows name, once each, by name. */
@@ -704,6 +716,7 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [settledOpen, setSettledOpen] = useState(false)
+  const [hiddenOpen, setHiddenOpen] = useState(false)
   const [standaloneOpen, setStandaloneOpen] = useState(false)
   const [chatsCollapsed, setChatsCollapsed] = useState<Record<string, boolean>>(readChatsCollapsed)
   // The filter button's picks (ThreadFilterBar's Project and Computer): one project, one computer, or neither.
@@ -713,7 +726,7 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
   const [byStatus, setByStatus] = useState(savedGroupByStatus)
   const [workingOpen, setWorkingOpen] = useState(savedWorkingOpen)
   const now = useNow()
-  const model = useMemo(() => scopedModel(sidebarModel(lists, query, order), scope), [lists, query, order, scope])
+  const model = useMemo(() => scopedModel(sidebarModel(lists, query, order, now), scope), [lists, query, order, scope, now])
 
   const searching = !!query.trim()
   const needle = query.trim().toLowerCase()
@@ -764,7 +777,7 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
         ? [{ key: 'show', label: scope.show === 'bots' ? 'Bot threads' : 'All threads', clear: () => setScope((current) => without(current, 'show')) }]
         : []),
   ]
-  const card = (thread: ListThread) => (
+  const card = (thread: ListThread, showHidden = false) => (
     <ThreadCard
       key={thread.id}
       thread={thread}
@@ -774,6 +787,7 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
       active={thread.id === selectedId}
       now={now}
       computer={(threadComputerOf ?? computerOf)?.(thread.id)}
+      showHidden={showHidden}
       {...(selection ? { selected: selection.has(thread.id) } : {})}
       onOpen={() => (selection ? onToggleSelect?.(thread) : onOpenThread(thread))}
       {...(onThreadOptions ? { onOptions: () => onThreadOptions(thread) } : {})}
@@ -919,7 +933,7 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
               </div>
             </div>
             {filtered.length === 0 && <p className="m-sb-empty">{emptyLine}</p>}
-            <div className="m-sb-feed">{feedRows.map(card)}</div>
+            <div className="m-sb-feed">{feedRows.map((thread) => card(thread))}</div>
             {workingRows.length > 0 && (
               <Collapsible
                 title="Working"
@@ -929,12 +943,17 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
                 label={`Working · ${workingRows.length}`}
                 icon={<Activity size={14} strokeWidth={1.75} aria-hidden="true" />}
               >
-                <div className="m-sb-feed">{workingRows.map(card)}</div>
+                <div className="m-sb-feed">{workingRows.map((thread) => card(thread))}</div>
               </Collapsible>
             )}
             {filter === 'all' && model.settled.length > 0 && (
               <Collapsible title="Archived" count={model.settled.length} open={settledOpen} onToggle={() => setSettledOpen((value) => !value)}>
-                <div className="m-sb-feed">{model.settled.map(card)}</div>
+                <div className="m-sb-feed">{model.settled.map((thread) => card(thread))}</div>
+              </Collapsible>
+            )}
+            {filter === 'all' && model.hidden.length > 0 && (
+              <Collapsible title="Hidden" count={model.hidden.length} open={searching || hiddenOpen} onToggle={() => setHiddenOpen((value) => !value)}>
+                <div className="m-sb-feed">{model.hidden.map((thread) => card(thread, true))}</div>
               </Collapsible>
             )}
           </>

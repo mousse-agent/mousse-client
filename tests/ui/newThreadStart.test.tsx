@@ -105,7 +105,7 @@ describe('starting a new thread', () => {
     // Both are asked for together, and the message goes once both are set.
     expect(order.slice(0, 2).sort()).toEqual(['access', 'model'])
     expect(order.indexOf('send')).toBeGreaterThan(Math.max(order.indexOf('model done'), order.indexOf('access done')))
-    expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ model: { llmProvider: 'openai', model: 'gpt-5.5:high' }, permissionMode: 'full' })
+    expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }, permissionMode: 'full' })
   })
 
   it('keeps a first message the computer did not take in the thread, with why and Retry, and sends it again with the same key', async () => {

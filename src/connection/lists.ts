@@ -8,7 +8,7 @@ import { sha256 } from '../net/crypto'
 import { NetError } from '../net/errors'
 import type { SessionLink, StreamHead, StreamRecord } from '../net/session'
 import { parseBots } from './bots'
-import type { ComputerLists, ListChat, ListProject, ListThread, ListsState, RunState, ThreadStatus } from './types'
+import type { ComputerLists, ListChat, ListProject, ListThread, ListsState, RunState, ThreadHide, ThreadStatus } from './types'
 
 /** The desktop's reserved id for the lists stream's snapshot records. */
 export const LISTS_THREAD_ID = 'mousse:lists'
@@ -56,13 +56,15 @@ export function listThread(value: unknown): ListThread | undefined {
     updatedAt,
     order: order(value.order),
     pinned: !!value.pinnedAt,
-    settled: !!value.settledAt,
+    // `archivedAt`; a desktop from before archived threads were called archived names the time `settledAt`.
+    settled: !!value.archivedAt || !!value.settledAt,
     // The desktop hides empty drafts: never sent to, still under their default name.
     started: !!value.startedAt || (!!name && !/^new (thread|chat)$/i.test(name)),
     ...(value.worktreeEnabled === true ? { worktree: true } : {}),
     ...lineageOf(value),
     ...rowExtras(value),
     ...expiryOf(value),
+    ...muteHideOf(value),
     ...botsOf(value),
     ...(typeof value.openSecretRequests === 'number' && Number.isInteger(value.openSecretRequests) && value.openSecretRequests > 0
       ? { openSecretRequests: value.openSecretRequests }
@@ -127,6 +129,34 @@ function expiryOf(value: Record<string, unknown>): Pick<ListThread, 'expiresAt' 
   const at = typeof value.expiresAt === 'string' && time(value.expiresAt) !== undefined ? value.expiresAt : undefined
   if (!at) return {}
   return { expiresAt: at, ...(value.expiryStopsRun === true ? { expiryStopsRun: true } : {}) }
+}
+
+/** User mute/hide settings (`Thread.muted`, `Thread.hide`), ignoring malformed values. */
+function muteHideOf(value: Record<string, unknown>): Pick<ListThread, 'muted' | 'hide'> {
+  const hide = parseThreadHide(value.hide)
+  return {
+    ...(value.muted === true ? { muted: true } : {}),
+    ...(hide ? { hide } : {}),
+  }
+}
+
+function parseThreadHide(value: unknown): ThreadHide | undefined {
+  if (!isObject(value)) return undefined
+  if (value.mode === 'until_reply') return { mode: 'until_reply' }
+  if (value.mode === 'forever') return { mode: 'forever' }
+  if (value.mode === 'until' && typeof value.until === 'string' && time(value.until) !== undefined) {
+    return { mode: 'until', until: value.until }
+  }
+  return undefined
+}
+
+/** Whether the user currently has this thread hidden (timed hides expire automatically once `until` passes). */
+export function isThreadUserHidden(thread: Pick<ListThread, 'hide'>, now = Date.now()): boolean {
+  const hide = thread.hide
+  if (!hide) return false
+  if (hide.mode === 'forever' || hide.mode === 'until_reply') return true
+  const until = Date.parse(hide.until)
+  return Number.isFinite(until) && until > now
 }
 
 function status(value: unknown): ThreadStatus | undefined {
@@ -296,6 +326,8 @@ export class ListsWatch {
   private streamAskedAt = 0
   /** The lists come from polls until the stream is followed; a failed poll or retry does not end that. */
   private fallback = false
+  private botsOff = false
+  private accessRefreshPending = false
   current?: ComputerLists
 
   constructor(
@@ -332,6 +364,13 @@ export class ListsWatch {
     this.listeners.clear()
   }
 
+  refreshBotAccess(off: boolean): void {
+    this.botsOff = off
+    if (off && this.current?.bots.length) this.publish(this.current)
+    if (this.loading) this.accessRefreshPending = true
+    else this.reload()
+  }
+
   /** Reads everything again; a no-op while a read is already running. */
   reload(): void {
     if (this.closed || this.loading) return
@@ -359,6 +398,10 @@ export class ListsWatch {
       })
       .finally(() => {
         this.loading = undefined
+        if (this.accessRefreshPending) {
+          this.accessRefreshPending = false
+          this.reload()
+        }
       })
   }
 
@@ -439,8 +482,9 @@ export class ListsWatch {
   }
 
   private publish(lists: ComputerLists): void {
-    this.current = lists
-    for (const listener of this.listeners) listener.lists(lists)
+    const visible = this.botsOff && lists.bots.length ? { ...lists, bots: [] } : lists
+    this.current = visible
+    for (const listener of this.listeners) listener.lists(visible)
   }
 
   private setState(state: ListsState, error?: Error): void {

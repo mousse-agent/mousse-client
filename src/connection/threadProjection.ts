@@ -1,7 +1,7 @@
 // Turns a computer's signed thread display stream (`node.thread`) into the phone's chat items.
 // The desktop writes a snapshot as thread.snapshot.begin, chunk… and end records, followed by
 // thread.event records (see the desktop's ThreadStreamAdapter). Records arrive already
-// signature-checked by LeafSession.
+// read through the authenticated session.
 import { equalBytes, fromB64url, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
 import type { StreamRecord } from '../net/session'

@@ -348,7 +348,12 @@ export function botActiveThreads(bot: Pick<ListBot, 'threads'>): BotLaunchedThre
   return (bot.threads ?? []).filter(launchedActive).sort(compareLaunched)
 }
 
-export function presenceOf(bot: Pick<ListBot, 'state' | 'work' | 'threads' | 'watchers'>, chat: { typing: boolean; offline: boolean }): BotPresence {
+/**
+ * `chat.offline` is the computer's own wait for the internet. `computerOffline` means the phone cannot reach the
+ * computer: then that saved wait is stale, and the phone may well have internet, so it says the computer is offline.
+ */
+export function presenceOf(bot: Pick<ListBot, 'state' | 'work' | 'threads' | 'watchers'>, chat: { typing: boolean; offline: boolean; computerOffline?: boolean }): BotPresence {
+  if (chat.computerOffline) return { kind: 'offline', text: 'computer offline' }
   if (bot.state === 'paused') return { kind: 'paused', text: 'paused' }
   if (chat.offline) return { kind: 'offline', text: 'waiting for internet' }
   if (chat.typing) return { kind: 'typing', text: 'typing…' }
@@ -438,8 +443,9 @@ export type BotRowTone = 'working' | 'needs' | 'idle'
  * The line under a bot's name in the Bots list (#1404), in words coloured by `tone`.
  * `resting` is true only for "Idle": its face sleeps at full colour.
  */
-export function botRowLine(bot: Pick<ListBot, 'state' | 'stateText' | 'needsOwner' | 'waiting' | 'chat' | 'work' | 'threads' | 'watchers'>): { tone: BotRowTone; text: string; resting: boolean } {
+export function botRowLine(bot: Pick<ListBot, 'state' | 'stateText' | 'needsOwner' | 'waiting' | 'chat' | 'work' | 'threads' | 'watchers'>, computerOffline = false): { tone: BotRowTone; text: string; resting: boolean } {
   const line = (tone: BotRowTone, text: string, resting = false) => ({ tone, text, resting })
+  if (computerOffline) return line('idle', 'Computer offline')
   if (bot.state === 'paused') return line('idle', pausedText(bot))
   if (bot.needsOwner || bot.state === 'needs_you' || bot.state === 'stuck') return line('needs', bot.stateText || 'Needs you')
   const offline = Boolean(bot.chat?.offline) || bot.waiting === 'internet'

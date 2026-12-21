@@ -75,26 +75,60 @@ const isAbort = (error: unknown): boolean => !!error && typeof error === 'object
 
 const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
 
+interface LoadedClip {
+  clip: SpeechClip
+  audio: HTMLAudioElement
+  url: string
+}
+
+/** An audio element for `clip`, loading its audio at once. */
+function load(clip: SpeechClip): LoadedClip {
+  const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
+  const audio = new Audio()
+  audio.preload = 'auto'
+  audio.src = url
+  audio.preservesPitch = true
+  audio.playbackRate = clip.rate
+  return { clip, audio, url }
+}
+
+function unload({ audio, url }: LoadedClip): void {
+  audio.onended = null
+  audio.onerror = null
+  audio.pause()
+  audio.removeAttribute('src')
+  URL.revokeObjectURL(url)
+}
+
 /**
- * Plays clips in order through audio elements, which keep the pitch when the rate changes. A clip
- * that cannot be played ends the playback when the caller handles `failed`, and is skipped otherwise.
+ * Plays clips in order through audio elements, which keep the pitch when the rate changes. While a
+ * clip plays, the next one loads in its own element, so it starts with almost no gap; a clip pushed
+ * with `gapMs` waits that long after the one before ended. A clip that cannot be played ends the
+ * playback when the caller handles `failed`, and is skipped otherwise.
  */
 export class ClipPlayer implements Playback {
-  private readonly queue: SpeechClip[] = []
+  private readonly queue: { clip: SpeechClip; gapMs: number }[] = []
   /** Clips taken from the queue to play so far. */
   private started = 0
   private readonly waiters = new Set<() => void>()
-  private current: { audio: HTMLAudioElement; url: string } | null = null
+  private current: LoadedClip | null = null
+  /** The next clip in the queue, loading while the one before plays. */
+  private prepared: LoadedClip | null = null
+  /** The pause before the next clip, while it runs. */
+  private gap: ReturnType<typeof setTimeout> | null = null
+  /** When the last clip stopped playing. */
+  private endedAt = Number.NEGATIVE_INFINITY
   private finished = false
   private stopped = false
   private paused = false
 
   constructor(private readonly events: PlayerEvents) {}
 
-  push(clip: SpeechClip): void {
+  push(clip: SpeechClip, gapMs = 0): void {
     if (this.stopped) return
-    this.queue.push(clip)
-    if (!this.current && !this.paused) this.next()
+    this.queue.push({ clip, gapMs })
+    if (!this.current && !this.gap && !this.paused) this.next()
+    else if (this.current || this.gap) this.prepare()
   }
 
   /** No more clips will come; ends once the last one has played. */
@@ -107,6 +141,7 @@ export class ClipPlayer implements Playback {
   pause(): void {
     if (this.stopped || this.paused) return
     this.paused = true
+    this.clearGap()
     this.current?.audio.pause()
   }
 
@@ -125,7 +160,10 @@ export class ClipPlayer implements Playback {
   stop(): void {
     this.stopped = true
     this.queue.length = 0
+    this.clearGap()
     this.release()
+    if (this.prepared) unload(this.prepared)
+    this.prepared = null
     for (const wake of this.waiters) wake()
   }
 
@@ -148,34 +186,55 @@ export class ClipPlayer implements Playback {
     })
   }
 
+  private clearGap(): void {
+    if (this.gap) clearTimeout(this.gap)
+    this.gap = null
+  }
+
   private release(): void {
     const current = this.current
     this.current = null
     if (!current) return
-    current.audio.onended = null
-    current.audio.onerror = null
-    current.audio.pause()
-    current.audio.removeAttribute('src')
-    URL.revokeObjectURL(current.url)
+    this.endedAt = Date.now()
+    unload(current)
+  }
+
+  /** Starts loading the next clip in the queue, unless it already is. */
+  private prepare(): void {
+    const head = this.queue[0]
+    if (!head || this.stopped || this.prepared?.clip === head.clip) return
+    if (this.prepared) unload(this.prepared)
+    this.prepared = load(head.clip)
   }
 
   private next(): void {
     this.release()
     // While paused the next clip waits in the queue; resume() starts it.
     if (this.stopped || this.paused) return
-    const clip = this.queue.shift()
-    if (!clip) {
+    const head = this.queue[0]
+    if (!head) {
       for (const wake of this.waiters) wake()
       if (this.finished) this.events.done()
       return
     }
+    // A pause before this clip counts from when the one before ended, so a clip that came late waits less.
+    const wait = head.gapMs - (Date.now() - this.endedAt)
+    if (wait > 0) {
+      this.prepare()
+      this.gap = setTimeout(() => {
+        this.gap = null
+        this.next()
+      }, wait)
+      return
+    }
+    this.queue.shift()
     this.started++
     for (const wake of this.waiters) wake()
-    const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
-    const audio = new Audio(url)
-    audio.preservesPitch = true
-    audio.playbackRate = clip.rate
-    this.current = { audio, url }
+    const loaded = this.prepared?.clip === head.clip ? this.prepared : load(head.clip)
+    this.prepared = null
+    const { audio } = loaded
+    this.current = loaded
+    this.prepare()
     audio.onended = () => this.next()
     audio.onerror = () => this.skip(new Error('The audio from the computer could not be played.'))
     Promise.resolve()

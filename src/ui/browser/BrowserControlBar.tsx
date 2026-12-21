@@ -1,8 +1,12 @@
-// Take control of a thread agent's browser from the Browser screen, and hand it back (`BrowserControl`): a button for
-// the top bar, a calm chip under it, and a Take control button inside the agent's "needs a person" note.
+// Take control of a thread agent's browser from the Browser screen, and hand it back (`BrowserControl`): one bot | person
+// switch in a small dock over the foot of the page (`ControlSwitch`), as the desktop's one take-over toggle. A hold
+// taken with it is kept until the person presses again (no idle give-back). What happened to control is said in a short
+// toast (`controlLine`).
 import { useEffect, useRef, useState } from 'react'
 import { BrowserControl, CONTROL_END_TEXT, type ControlState } from '../../connection/browserControl'
 import type { BrowserSource, LiveBrowser } from '../../connection/threadPanels'
+import { Bot, Monitor, User } from '../components/icons'
+import { Spinner } from '../components/primitives'
 
 export interface BrowserControlHandle {
   state: ControlState
@@ -48,9 +52,9 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
   const [focusChecks, setFocusChecks] = useState<{ panels: BrowserSource; yes: boolean }>()
   const [state, setState] = useState<ControlState>(VIEW)
   const [made, setMade] = useState<{ panels: BrowserSource; viewId: string; control: BrowserControl }>()
-  // Whether the person wants control, for this session only: a new watch of the same session (Refresh, Wider page)
-  // takes it anew; another session never does.
-  const wanted = useRef<{ panels: BrowserSource; value: boolean }>({ panels, value: false })
+  // Whether the person wants control, for this session only: a new watch of the same session (Restart view, Desktop
+  // site) takes it anew, kept as it was (taken with the switch); another session never does.
+  const wanted = useRef<{ panels: BrowserSource; value: boolean; kept?: boolean }>({ panels, value: false })
 
   useEffect(() => {
     let current = true
@@ -67,17 +71,18 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
         send: (holdId, inputs) => panels.sendBrowser(threadId, viewId, holdId, inputs),
       },
       listener: (next) => {
-        wanted.current = { panels, value: next.phase === 'held' || next.phase === 'taking' }
+        wanted.current = { panels, value: next.phase === 'held' || next.phase === 'taking', kept: next.kept === true }
         setState(next)
       },
     })
     setMade({ panels, viewId, control })
     setState(control.current)
-    if (wanted.current.panels === panels && wanted.current.value) void control.take()
+    if (wanted.current.panels === panels && wanted.current.value) void control.take({ keep: wanted.current.kept === true })
     return () => {
       const keep = control.current.phase === 'held' || control.current.phase === 'taking'
+      const kept = control.current.kept === true
       control.dispose()
-      wanted.current = { panels, value: keep }
+      wanted.current = { panels, value: keep, kept }
     }
   }, [allowed, panels, threadId, viewId])
 
@@ -139,81 +144,77 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
   return { state: control ? state : { ...VIEW, phase: 'unsupported' }, ...(control ? { control } : {}), ...(checks !== undefined ? { focusChecks: checks } : {}), ...(control && made ? { viewId: made.viewId } : {}) }
 }
 
-/** The top bar's Take control / Hand back / Take over. */
-export function BrowserControlButton({ handle, asks = false }: { handle: BrowserControlHandle; asks?: boolean }) {
-  const { state, control } = handle
-  if (!control || state.phase === 'unsupported') return null
-  // The agent asked for a person: it waits for this explicit Resume, never for idle time or a dropped link.
-  if (state.phase === 'held' && asks) return <button type="button" className="m-browser__control" aria-label="Resume agent: hand the page back" onClick={() => control.release()}>Resume agent</button>
-  if (state.phase === 'held') return <button type="button" className="m-browser__control" onClick={() => control.release()}>Hand back</button>
-  if (state.phase === 'elsewhere') return <button type="button" className="m-browser__control" onClick={() => void control.takeOver()}>Take over</button>
-  return (
-    <button type="button" className="m-browser__control" disabled={state.phase === 'taking'} onClick={() => void control.take()}>
-      {state.phase === 'taking' ? 'Taking…' : 'Take control'}
-    </button>
-  )
-}
-
-/** How long a line about control stays over the page (why it went back, a take that didn't go). */
-export const CONTROL_LINE_MS = 6000
-
 /**
- * What to say of control over the page, if anything: why it went back, that someone else has it, or that the page can't
- * be reached (`lasting`: said for as long as it is so). Who has the page shows as an icon by the title, so "You have
- * control" needs no line. A note of a computer that never lets this phone use the page is said under the bar instead.
+ * What to say of control in a short toast, if anything: why it went back, that someone else has it, that the page can't
+ * be reached, or why a take or Resume didn't go. The switch shows who has the page, so a hand back the person made
+ * needs no words. A computer that never lets this phone use the page shows an eye in the address instead.
  */
-export function controlLine(state: ControlState): { text: string; lasting?: boolean } | undefined {
+export function controlLine(state: ControlState): string | undefined {
   if (state.phase === 'unsupported') return undefined
   // While held, a Resume that did not go says why (the person still has control).
-  if (state.phase === 'held') return state.health === 'unreachable' ? { text: 'Can’t reach the page', lasting: true } : state.note ? { text: state.note } : undefined
-  if (state.phase === 'elsewhere') return { text: 'Someone else is using the page. Take over to use it here.' }
-  if (state.note) return { text: state.note }
-  if (state.ended) return { text: CONTROL_END_TEXT[state.ended] }
+  if (state.phase === 'held') return state.health === 'unreachable' ? 'Can’t reach the page' : state.note
+  if (state.phase === 'elsewhere') return IN_USE_ELSEWHERE_TEXT
+  if (state.note) return state.note
+  if (state.ended && state.ended !== 'released') return CONTROL_END_TEXT[state.ended]
   return undefined
 }
 
+export const IN_USE_ELSEWHERE_TEXT = 'In use on another device'
+
+/** Who has the page, as the switch shows it: the agent, this phone, or the person on another device or window. */
+export type SwitchSide = 'agent' | 'you' | 'elsewhere'
+
+export interface ControlSwitchProps {
+  handle: BrowserControlHandle
+  /** The agent asked for a person on the page shown: handing back answers it (Resume). */
+  asks?: boolean
+  /** Handing back answers the agent's ask (the computer takes a deliberate Resume); undefined gives the hold back. */
+  resume?: { busy: boolean; run(): void }
+  /** Ring the person side: the agent needs you, or a tap on the page that isn't yours yet. */
+  ring?: boolean
+}
+
+/** Who has the page, as the switch shows it. */
+export function switchSide(state: ControlState): SwitchSide {
+  if (state.phase === 'held') return 'you'
+  if (state.phase === 'elsewhere') return 'elsewhere'
+  return 'agent'
+}
+
 /**
- * The line about control, floating over the page: it comes and goes without moving the page. A passing one goes after
- * `CONTROL_LINE_MS`; the same line said again later shows again.
+ * The bot | person switch: icons only, the active side filled. Person takes control (Take over while someone else has
+ * the page), kept until the person presses the bot side, which hands it back, or answers the agent's ask (Resume) when
+ * it asked. Nothing shows where this phone can only watch the page.
  */
-export function BrowserControlChip({ handle }: { handle: BrowserControlHandle }) {
-  const line = controlLine(handle.state)
-  const text = line?.text
-  const lasting = Boolean(line?.lasting)
-  const [gone, setGone] = useState<string>()
-  useEffect(() => {
-    setGone(undefined)
-    if (!text || lasting) return undefined
-    const timer = window.setTimeout(() => setGone(text), CONTROL_LINE_MS)
-    return () => window.clearTimeout(timer)
-  }, [text, lasting])
-  if (!text || gone === text) return null
-  return <p className="m-browser__float-line" role="status">{text}</p>
-}
-
-/** A note of a computer that never lets this phone use the page (update Mousse, view only): under the bar, as it stays. */
-export function BrowserControlNotice({ handle }: { handle: BrowserControlHandle }) {
-  const { state } = handle
-  if (state.phase !== 'unsupported' || !state.note) return null
-  return <p className="m-pr__meta m-browser__note" role="status">{state.note}</p>
-}
-
-/** Who uses the page, as an icon by its title: the agent, this phone, or someone else (another window or device). */
-export function browserUser(state: { control: 'bot' | 'owner'; holder?: string }, held: boolean): { who: 'agent' | 'you' | 'someone'; label: string } {
-  if (held || (state.control === 'owner' && state.holder === 'this-view')) return { who: 'you', label: 'You have control' }
-  if (state.control === 'bot') return { who: 'agent', label: 'The agent is using the page' }
-  // The person took it over in another window (Mousse on the computer, another phone).
-  return { who: 'someone', label: 'In use in another window' }
-}
-
-/** Take control inside the agent's "needs a person" note. */
-export function AskTakeControl({ handle }: { handle: BrowserControlHandle }) {
+export function ControlSwitch({ handle, asks = false, resume, ring = false }: ControlSwitchProps) {
   const { state, control } = handle
-  if (!control || state.phase === 'held' || state.phase === 'unsupported') return null
-  const takeOver = state.phase === 'elsewhere'
+  if (!control || state.phase === 'unsupported') return null
+  const side = switchSide(state)
+  const taking = state.phase === 'taking'
+  const resuming = resume?.busy === true
+  const answers = side === 'you' && (asks || Boolean(resume))
+  const botLabel = side === 'you' ? (answers ? 'Resume agent' : 'Hand back to the agent') : side === 'elsewhere' ? 'In use on another device' : 'The agent has control'
+  const personLabel = side === 'you' ? 'You have control' : taking ? 'Taking control…' : side === 'elsewhere' ? 'Take over' : 'Take control'
+  const handBack = () => {
+    if (side !== 'you' || resuming) return
+    if (resume) resume.run()
+    else control.release()
+  }
+  const take = () => {
+    if (side === 'you' || taking) return
+    void (side === 'elsewhere' ? control.takeOver({ keep: true }) : control.take({ keep: true }))
+  }
   return (
-    <button type="button" className="m-browser__control m-browser__control--ask" disabled={state.phase === 'taking'} onClick={() => void (takeOver ? control.takeOver() : control.take())}>
-      {takeOver ? 'Take over' : 'Take control'}
-    </button>
+    <div className="m-browser__switch" role="group" aria-label="Who uses the page" data-side={side}>
+      <button type="button" className="m-browser__side" data-side="bot" aria-pressed={side !== 'you'} aria-label={botLabel} title={botLabel}
+        disabled={taking || resuming} data-answers={answers || undefined} onClick={handBack}>
+        {resuming ? <Spinner size={18} /> : side === 'elsewhere' ? <Monitor size={20} /> : <Bot size={20} />}
+        {answers && !resuming && <span className="m-browser__side-dot" aria-hidden="true" />}
+      </button>
+      <button type="button" className="m-browser__side" data-side="person" aria-pressed={side === 'you'} aria-label={personLabel} title={personLabel}
+        disabled={taking || resuming} aria-busy={taking || undefined} data-ring={(ring && side !== 'you') || undefined} onClick={take}>
+        {taking ? <Spinner size={18} /> : <User size={20} />}
+      </button>
+    </div>
   )
 }

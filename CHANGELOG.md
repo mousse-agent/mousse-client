@@ -6,6 +6,27 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Changing a thread's model or reasoning level from the phone works again, and a refused change says why.
+- Choose your Mousse ID: a username and a picture, shown instead of your email. Change both in Settings.
+- On the same Wi-Fi as your computer, the phone finds the direct local route again after you return to the app.
+- Your phone can try another way through Mousse Plus when a network blocks the usual connection.
+- A file you send keeps its connection until it is done, instead of restarting when a faster route turns up.
+- Voice chat hears short replies like "yes" or "stop".
+- Talking over a spoken reply always pauses it, and noise or one stray word lets it carry on.
+- Voice chat says a short "One moment" while a slow reply is on its way.
+- Voice chat reads a reply from its first sentence, with natural pauses, and bots answer in a spoken style.
+- Archived threads show under Archived again with newer Mousse on your computer, not with the open ones.
+- The Browser screen has one slim bar, a ⋮ menu, a tab grid, and a switch for control that stays yours until you tap it.
+- In the Browser screen, a tap while the page is updating says so, and refused typing says why.
+- Bot chats keep messages on screen during reconnects and show recent messages right away when reopened.
+- Uploads show a moving ring while a file is prepared, then progress from the first part the computer gets.
+- Animations such as the upload ring and Working… no longer stutter while a large file goes up.
+
+- The phone moves to the cheapest working route, from local Wi-Fi to relay.
+- Connection and speed lets you add, switch off, or remove routes and forget a computer.
+
+- iPhones with an enrolled profile can now open Groups.
+- A message on its way shows a small clock by its time instead of Sending…, and a failed one says Not sent with Retry.
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
 - Applets start by themselves just before you scroll to them, with no Run button to tap.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.

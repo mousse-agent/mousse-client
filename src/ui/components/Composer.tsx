@@ -1,13 +1,13 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
-import type { ChatMode, ComposerCommand, ComposerSkill, ContextUsage, ImageAttachment, LlmProviderOption } from '../../connection/types'
-import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Smile, Sparkles, Stop, X, Zap } from './icons'
+import type { ChatMode, ComposerCommand, ComposerSkill, ImageAttachment } from '../../connection/types'
+import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Smile, Sparkles, Stop, X } from './icons'
 import type { ComputerSpeech } from '../../connection/speech'
 import { useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { loadBotTokens, loadDraft, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
+import { holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
 import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
@@ -20,11 +20,10 @@ import { isThreadVideoName, threadFileExtension, THREAD_FILES_MAX, THREAD_FILES_
 import { AttachmentTile } from './AttachmentTile'
 import { HugeiconsIcon } from '@hugeicons/react'
 import Video01Icon from '@hugeicons/core-free-icons/Video01Icon'
-import { ProviderIcon } from './providerIcons'
 import { Sheet } from './Sheet'
 import { keepCapturedPhoto, nativePhotoSources, photoCancelled, pickPhotos, releaseCameraFiles, takePhoto } from '../lib/nativePhotos'
 import { ListRow } from './primitives'
-import { ContextRing, ContextSheet, ModelSheet, SkillSheet, isPlanless, modelLabel, runSettingsOf, type PermissionView } from './ComposerSheets'
+import { SkillSheet } from './ComposerSheets'
 import { ComposerQuoteStrip, useComposerQuotes } from './ComposerQuotes'
 import { appendSharedText, COMPOSER_SHARE_EVENT, handToComposer, loadSharedFile, readyingText, SharedFileError, sharedLoadNote, specificType, takeHandoff, typeByName, type SharedFile } from '../lib/sharedItems'
 import { expandQuotes, quotesOfMessage, registerQuote, saveDraftQuotes, type ComposerQuote } from '../lib/composerQuotes'
@@ -35,34 +34,8 @@ import { SECRET_NOT_SAVED, withoutSecret } from '../../connection/secretRequests
 /** How long a closing emoji panel waits for the soft keyboard to take its place before it goes anyway. */
 const KEYBOARD_WAIT_MS = 600
 
-/**
- * The model button in the composer's footer, with the context ring (a new thread). A thread leaves it out: its title
- * bar holds the model button (ThreadTitleBar), as the phone app's thread settings, and the composer is one row.
- */
-export interface ComposerModelControls {
-  providers: LlmProviderOption[]
-  /** The thread's model, or the computer's default. */
-  providerId?: string
-  /** The account the model runs on, where the selection names one. */
-  instanceId?: string
-  modelId?: string
-  /** `instanceId` is the account of the row the model was picked from. */
-  onSelectModel(providerId: string, modelId: string, instanceId?: string): void
-  /** The thread's permission mode, shown in the model sheet; it is changed on the computer. */
-  permission?: PermissionView
-  /** The model sheet opened: read the computer's models and the thread's settings again. */
-  onOpenSettings?(): void
-  /** The thread's settings are being read: the model sheet takes no change until they are in. */
-  settingsLoading?: boolean
-  usage?: ContextUsage
-  favorites: Set<string>
-  onToggleFavorite(key: string): void
-}
-
 /** What the computer's composer offers; without it the composer is a plain text box. */
 export interface ComposerControls {
-  /** The model button and context ring in a footer under the text; without it the composer is one row. */
-  model?: ComposerModelControls
   skills: ComposerSkill[]
   commands: ComposerCommand[]
 }
@@ -224,7 +197,7 @@ export interface ComposerProps {
   onDraftLength?(length: number): void
   /**
    * One row, as the phone app's composer (a thread's and a bot chat's): the field with emoji, attach and the microphone,
-   * and send beside it. A thread's title bar holds the model button, so `controls.model` is left out.
+   * and send beside it. A thread's model button is in its title bar.
    */
   oneRow?: boolean
   /** "Looks like a key." under the box when the draft holds a key or token (a thread's and a bot chat's). */
@@ -282,12 +255,10 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
 }
 
 /**
- * The desktop composer at phone size. A thread's is one row, as the phone app's: the raised field with emoji, attach
- * and the microphone, and send beside it; its model button is in the title bar. A new thread's has the raised text
- * box, then a footer with the model button (model, speed and reasoning level, as the desktop's ComposerFooter), the
- * context ring, attach, and send / queue / stop. The model sheet holds the reasoning levels, speed and permission mode,
- * like the desktop's model picker. Menus open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware
- * keyboard and fine pointer, Enter sends and Shift+Enter breaks.
+ * The desktop composer at phone size. One row, as the phone app's: the raised field with emoji, attach and the
+ * microphone, and send beside it. The model button is in the thread's title bar, or in a new thread's settings. Menus
+ * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
+ * fine pointer, Enter sends and Shift+Enter breaks.
  */
 export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false, keyHint }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
@@ -300,7 +271,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   pausedSaves.current = keepSaved
   // Opened while the draft's message is on its way, the box starts empty: the message comes back if it is not taken.
   const startEmpty = !!sending
-  const [text, setText] = useState(() => (draftKey && !startEmpty ? loadDraft(draftKey) : ''))
+  const [text, setText] = useState(() => (draftKey && !startEmpty ? recoverUnsent(draftKey) : ''))
   // The caret, so `@` and mid-message `/` words are read where they are typed, not only at the end.
   const [caret, setCaret] = useState(() => text.length)
   // The bots picked from the `@` list, each by where its `@Name` stands in the text it was last checked against;
@@ -403,7 +374,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // sent when the composer opens (the app restarted before the computer answered) may have been sent.
   const [note, setNote] = useState<ComposerNote | undefined>(() => (draftKey && !startEmpty && loadDraftSending(draftKey) ? UNCERTAIN_NOTE : undefined))
   const setError = (text?: string) => setNote(text ? plainNote(text) : undefined)
-  const [sheet, setSheet] = useState<'model' | 'skills' | 'context'>()
+  const [sheet, setSheet] = useState<'skills'>()
   const [skillQuery, setSkillQuery] = useState('')
   const [sheetKey, setSheetKey] = useState(0)
   const [highlight, setHighlight] = useState(0)
@@ -683,7 +654,15 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     setSkill(undefined)
     setError(undefined)
     // Like the desktop, an image-only message still needs words for the agent; files alone are a message to a bot.
-    const sent = await onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload)
+    // Held on the phone until the send settles: words cut off by a force-kill come back to the draft, never sent alone.
+    const held = draftKey ? `held-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : undefined
+    if (draftKey && held) holdUnsent(draftKey, held, typed.trim())
+    let sent: SendResult
+    try {
+      sent = await onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload)
+    } finally {
+      if (draftKey && held) releaseUnsent(draftKey, held)
+    }
     if (sent !== true) {
       // The words come back unless new ones were written meanwhile; the picked bots come back with them.
       if (!latestText.current) {
@@ -1289,10 +1268,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     take(pasted)
   }
 
-  const model = controls?.model
-  const label = model ? modelLabel(model.providers, model.providerId, model.modelId, model.instanceId) : undefined
-  const run = model ? runSettingsOf(model.providers, model.providerId, model.modelId, model.instanceId) : undefined
-  const modelText = [label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Select model', run?.fast ? 'Fast' : '', run?.level].filter(Boolean).join(' ')
   // A thread's files steer too (queued, then moved into the reply); pictures and a skill always queue.
   const steersText = steers && !skill && !images.length && (!files.length || !!threadFiles)
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
@@ -1468,43 +1443,17 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
             {top}
             <div className="m-composer__row">
               {input}
-              {!controls && (
-                <>
-                  <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
-                  {fileOptions && !dictating && (
-                    <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
-                      <Paperclip size={18} />
-                    </button>
-                  )}
-                  {dictateShown && <DictateButton voice={voice} />}
-                  <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
-                </>
+              <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
+              {fileOptions && !dictating && (
+                <button type="button" className="m-composer__icon m-composer__attach" aria-label="Attach files" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
+                  <Paperclip size={18} />
+                </button>
               )}
+              {dictateShown && <DictateButton voice={voice} />}
+              <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
             {recorder}
             {voiceError}
-            {model && (
-              <div className="m-composer__footer">
-                <div className="m-composer__pills">
-                  <button type="button" className="m-pill m-pill--model" aria-label={`Model: ${modelText}`} aria-haspopup="dialog" onClick={() => { setSheet('model'); model.onOpenSettings?.() }}>
-                    {model.providerId && <ProviderIcon providerId={model.providerId} size={14} />}
-                    <span className="m-pill__model">{label?.title ?? 'Select model'}</span>
-                    {label?.context && <span className="m-pill__context">· {label.context}</span>}
-                    {run?.fast && <Zap size={12} className="m-pill__speed" aria-hidden="true" />}
-                    {run?.level && <span className="m-pill__level">{run.level}</span>}
-                  </button>
-                </div>
-                <div className="m-composer__tools">
-                  {model.usage && !isPlanless(model.providerId) && <ContextRing usage={model.usage} onClick={() => setSheet('context')} />}
-                  <EmojiButton disabled={disabled || dictating} panel={emojiPanelId} open={emoji !== 'closed'} onOpen={openEmoji} onKeyboard={showKeyboard} />
-                  <button type="button" className="m-composer__icon" aria-label="Attach images" disabled={disabled} aria-haspopup="dialog" onClick={() => setAttaching(true)}>
-                    <Paperclip size={18} />
-                  </button>
-                  {dictateShown && <DictateButton voice={voice} />}
-                  <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
-                </div>
-              </div>
-            )}
           </>
         )}
         {/* Camera opens the camera at once; Photos the picture library; Files any file (a bot chat, and a thread whose
@@ -1635,24 +1584,6 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           onClose={dictation.chooser.close}
           onChosen={() => dictation.chooser.chosen(askedModel)}
         />
-      )}
-      {model && (
-        <>
-          <ModelSheet
-            open={sheet === 'model'}
-            onClose={() => setSheet(undefined)}
-            providers={model.providers}
-            providerId={model.providerId}
-            instanceId={model.instanceId}
-            modelId={model.modelId}
-            favorites={model.favorites}
-            onToggleFavorite={model.onToggleFavorite}
-            onSelect={model.onSelectModel}
-            permission={model.permission}
-            disabled={model.settingsLoading}
-          />
-          <ContextSheet open={sheet === 'context'} onClose={() => setSheet(undefined)} usage={model.usage} />
-        </>
       )}
       {controls && <SkillSheet key={sheetKey} open={sheet === 'skills'} onClose={() => setSheet(undefined)} skills={controls.skills} initialQuery={skillQuery} onSelect={(picked) => { setSkill(picked); field.current?.focus() }} />}
     </div>

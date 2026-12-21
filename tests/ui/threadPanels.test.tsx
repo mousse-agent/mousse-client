@@ -10,7 +10,7 @@ import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPan
 import { PAGE_RESIZE_MS } from '../../src/ui/browser/BrowserView'
 import { closeTopLayer, openLayerCount } from '../../src/ui/state/backLayers'
 import { Markdown } from '../../src/ui/timeline/Markdown'
-import { installMatchMedia, renderApp } from './helpers'
+import { browserMenuItem, installMatchMedia, renderApp } from './helpers'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 
 beforeEach(() => {
@@ -295,9 +295,10 @@ describe('a thread’s page', () => {
     fireEvent.click(link)
     await waitFor(() => expect(window.open).toHaveBeenCalledTimes(1))
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
-    // The connection drops and comes back: the panel shows again and its read fails again, with no second handover.
+    // Wait for a fresh panel read after automatic reconnect so the old alert cannot satisfy the test.
+    vi.mocked(FakeThreadPanels.prototype.viewPullRequest).mockClear()
     act(() => ((connection as FakeMousseConnection).sessions.get('node-studio')! as unknown as { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(FakeThreadPanels.prototype.viewPullRequest).toHaveBeenCalled(), { timeout: 3000 })
     expect(await screen.findByRole('alert')).toHaveTextContent('No message of that thread links this pull request.')
     expect(heading()).toBe('Pull request')
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -328,8 +329,8 @@ describe('a thread’s page', () => {
     fireEvent.click(await screen.findByRole('link', { name: 'https://github.com/mousse-agent/mousse/pull/2931' }))
     await screen.findByLabelText('Loading the pull request')
     act(() => ((connection as FakeMousseConnection).sessions.get('node-studio')! as unknown as { close(message?: string): void }).close('The relay closed the connection (code 1008).'))
-    // The page can't show without the computer: the thread's own Try again is not left under an empty page.
-    const retry = await screen.findByRole('button', { name: 'Try again' })
+    // The page gives way to the thread's connection notice.
+    const retry = await screen.findByRole('button', { name: 'Retry' })
     expect(document.querySelector('.thread-page-layer')).toBeNull()
     expect(retry.closest('[inert]')).toBeNull()
   })
@@ -373,16 +374,22 @@ describe('a thread’s page', () => {
 
     it('shows the live picture of the page with its title, address and tabs', async () => {
       const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
-      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
-      // This demo computer offers no control rows: the address reads, and is no button.
-      expect(document.querySelector('span.m-browser__url')).toHaveTextContent('localhost:5173/')
-      expect(screen.queryByRole('button', { name: /^Address/ })).toBeNull()
+      expect(await screen.findByRole('button', { name: 'Address: http://localhost:5173/' })).toBeInTheDocument()
+      // One bar: Back, the address as its host only, the tab count and ⋮. No title bar, page title or thread name.
+      const pill = screen.getByRole('button', { name: 'Address: http://localhost:5173/' })
+      expect(pill).toHaveTextContent('localhost:5173')
+      expect(pill.closest('.m-browser__bar')).not.toBeNull()
+      expect(document.querySelector('.m-browser-panel .m-topbar')).toBeNull()
+      expect(screen.queryByRole('heading', { level: 1, name: 'Browser' })).toBeNull()
+      expect(screen.queryByRole('heading', { level: 2 })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Back to panels' }).closest('.m-browser__bar')).not.toBeNull()
       expect(screen.getByRole('img', { name: 'The page “Mousse” in the thread’s browser' })).toHaveAttribute('src', expect.stringMatching(/^blob:page-/))
       expect(screen.getByText('Live')).toBeInTheDocument()
-      // Who uses the page is an icon by the title, not a line of words.
-      expect(screen.getByRole('img', { name: 'The agent is using the page' })).toBeInTheDocument()
+      // This demo computer offers no control rows: no switch, and the address says why with an eye... once it is known.
+      expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull()
       expect(screen.queryByText('The agent uses it')).toBeNull()
-      expect(within(screen.getByRole('region', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
+      fireEvent.click(screen.getByRole('button', { name: '2 tabs' }))
+      expect(within(screen.getByRole('list', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
       expect(screen.queryByText(/shows in Mousse on the computer/)).not.toBeInTheDocument()
       const panels = panelsOf(connection)
       expect([...panels.watches].map((watch) => watch.need.fps)).toEqual([5])
@@ -390,16 +397,16 @@ describe('a thread’s page', () => {
       expect(panels.calls.filter((call) => call.method === 'browser')).toEqual([])
     })
 
-    it('asks the page at the phone’s width, and twice it with Wider page', async () => {
+    it('asks the page at the phone’s width, and twice it with Desktop site', async () => {
       const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
       await screen.findByRole('img', { name: /The page/ })
       const panels = panelsOf(connection)
       const page = () => [...panels.watches][0]!.need.page!
       const narrow = page().width
       expect(narrow).toBe(Math.max(320, window.innerWidth))
-      fireEvent.click(screen.getByRole('button', { name: 'Wider page', pressed: false }))
+      fireEvent.click(browserMenuItem('Desktop site', 'menuitemcheckbox'))
       await waitFor(() => expect(page().width).toBe(Math.min(3840, narrow * 2)))
-      expect(screen.getByRole('button', { name: 'Wider page' })).toHaveAttribute('aria-pressed', 'true')
+      expect(browserMenuItem('Desktop site', 'menuitemcheckbox')).toHaveAttribute('aria-checked', 'true')
       // The page is laid out wider, but the picture sent keeps to the relay's cap.
       expect([...panels.watches][0]!.need.width).toBeLessThanOrEqual(1080)
     })
@@ -408,21 +415,22 @@ describe('a thread’s page', () => {
       renderApp({ signedIn: true, routes: pageAt('browser') })
       const picture = await screen.findByRole('img', { name: /The page/ })
       expect(picture.closest('.m-browser__frame')).toBeInTheDocument()
-      const topBar = () => document.querySelector('.m-browser-panel .m-topbar, .m-browser-panel header')
+      const topBar = () => document.querySelector('.m-browser-panel .m-browser__bar')
       expect(topBar()).toBeInTheDocument()
-      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      fireEvent.click(browserMenuItem('Full screen'))
       expect(topBar()).not.toBeInTheDocument()
-      expect(screen.queryByRole('heading', { level: 2 })).not.toBeInTheDocument()
+      // The dock holds Leave full screen.
+      expect(screen.getByRole('button', { name: 'Leave full screen' }).closest('.m-browser__dock')).not.toBeNull()
       expect(document.documentElement).toHaveAttribute('data-browser-fullscreen')
       expect(screen.getByRole('img', { name: /The page/ })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Leave full screen' }))
       expect(topBar()).toBeInTheDocument()
       expect(document.documentElement).not.toHaveAttribute('data-browser-fullscreen')
       // Back leaves full screen, not the panel.
-      fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+      fireEvent.click(browserMenuItem('Full screen'))
       act(() => { expect(closeTopLayer()).toBe(true) })
       await waitFor(() => expect(topBar()).toBeInTheDocument())
-      expect(screen.getByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Address: http://localhost:5173/' })).toBeInTheDocument()
     })
 
     it('leaves full screen, and everything it holds, once the page can’t show: closed, in a window, or the panel gone', async () => {
@@ -434,9 +442,9 @@ describe('a thread’s page', () => {
       const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
       const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }
       const marked = () => document.documentElement.hasAttribute('data-browser-fullscreen')
-      const topBar = () => document.querySelector('.m-browser-panel .m-topbar')
+      const topBar = () => document.querySelector('.m-browser-panel .m-topbar, .m-browser-panel .m-browser__bar')
       const enter = () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Full screen' }))
+        fireEvent.click(browserMenuItem('Full screen'))
         expect(marked()).toBe(true)
         expect(screen.getByRole('button', { name: 'Leave full screen' })).toBeVisible()
         expect(openLayerCount()).toBe(1)
@@ -490,7 +498,7 @@ describe('a thread’s page', () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       try {
         renderApp({ signedIn: true, routes: pageAt('browser') })
-        await screen.findByRole('heading', { level: 2, name: 'Example Domain' })
+        await screen.findByRole('button', { name: 'Address: https://example.com/' })
         // A rotation settling: the box changes size twice in quick succession.
         act(() => { viewport.dispatchEvent(new Event('resize')) })
         act(() => { vi.advanceTimersByTime(PAGE_RESIZE_MS - 100) })
@@ -550,7 +558,7 @@ describe('a thread’s page', () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
       try {
         renderApp({ signedIn: true, routes: pageAt('browser') })
-        expect(await screen.findByRole('heading', { level: 2, name: 'Example Domain' })).toBeInTheDocument()
+        expect(await screen.findByRole('button', { name: 'Address: https://example.com/' })).toBeInTheDocument()
         expect(screen.queryByText('Live')).not.toBeInTheDocument()
         expect(screen.getByRole('status', { name: 'Getting the page…' })).toBeInTheDocument()
         act(() => { vi.advanceTimersByTime(PICTURE_WAIT_MS) })
@@ -609,10 +617,10 @@ describe('a thread’s page', () => {
       await waitFor(() => expect(listeners).toHaveLength(1))
       act(() => listeners[0]!({ state, picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }, live: true }))
       expect(await screen.findByText('Live')).toBeInTheDocument()
-      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      fireEvent.click(browserMenuItem('Restart view'))
       await waitFor(() => expect(listeners).toHaveLength(2))
       act(() => listeners[1]!({ live: false, error: 'The computer didn’t answer.' }))
-      expect(screen.getByRole('heading', { level: 2, name: 'Example Domain' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Address: https://example.com/' })).toBeInTheDocument()
       expect(screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')).not.toHaveAttribute('data-live')
       expect(screen.getByText('Not updating')).toBeInTheDocument()
       expect(screen.queryByText('The computer didn’t answer.')).not.toBeInTheDocument()
@@ -632,8 +640,9 @@ describe('a thread’s page', () => {
       // What was on screen after each of React's commits, the ones an effect makes in between too.
       const seen: Array<{ title: string; live: boolean; src: string | null }> = []
       const look = () => seen.push({
-        title: document.querySelector('.m-pr__head h2')?.textContent ?? '',
-        live: !!document.querySelector('.m-browser__status[data-live]'),
+        title: document.querySelector('.m-browser__url')?.getAttribute('title') ?? '',
+        // The address's status says Live (under its dot, or its eye where the page can only be watched).
+        live: screen.queryByText('Live') !== null,
         src: document.querySelector('.m-browser__frame img')?.getAttribute('src') ?? null,
       })
       renderApp({ signedIn: true, routes: pageAt('browser'), onCommit: look })
@@ -643,8 +652,8 @@ describe('a thread’s page', () => {
       // One update brings page B's state and its picture together.
       act(() => listeners[0]!({ state: page('b', 'Page B'), picture: picture('b', 2), live: true }))
       expect(screen.getByRole('img', { name: /Page B/ }).getAttribute('src')).not.toBe(pictureOfA)
-      expect(seen.some((view) => view.title === 'Page B')).toBe(true)
-      expect(seen.filter((view) => view.title === 'Page B' && view.src === pictureOfA && view.live)).toEqual([])
+      expect(seen.some((view) => view.title === 'https://b.test/')).toBe(true)
+      expect(seen.filter((view) => view.title === 'https://b.test/' && view.src === pictureOfA && view.live)).toEqual([])
     })
 
     it('counts a picture as shown, Live and ready for input only once the canvas drew it', async () => {
@@ -714,7 +723,8 @@ describe('a thread’s page', () => {
       const before = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a' }
       const seen: Array<{ live: boolean; dimmed: boolean; src: string | null }> = []
       const look = () => seen.push({
-        live: !!document.querySelector('.m-browser__status[data-live]'),
+        // The address's status says Live (under its dot, or its eye where the page can only be watched).
+        live: screen.queryByText('Live') !== null,
         dimmed: !document.querySelector('.m-browser__frame[data-live]'),
         src: document.querySelector('.m-browser__frame img')?.getAttribute('src') ?? null,
       })
@@ -734,7 +744,7 @@ describe('a thread’s page', () => {
     it('waits for the new page’s picture, as the desktop’s view does, when the agent went on to another page', async () => {
       liveAs((live) => ({ ...live, state: { ...live.state!, tab: { url: 'https://b.test/', title: 'B', pageKey: 'kB' } }, picture: { ...live.picture!, pageKey: 'kA' } }))
       renderApp({ signedIn: true, routes: pageAt('browser') })
-      expect(await screen.findByRole('heading', { level: 2, name: 'B' })).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: 'Address: https://b.test/' })).toBeInTheDocument()
       expect(screen.getByRole('status', { name: 'Getting the page…' })).toBeInTheDocument()
       expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
       expect(screen.queryByText('Live')).not.toBeInTheDocument()
@@ -759,7 +769,7 @@ describe('a thread’s page', () => {
         stop(id)
       }) as typeof window.clearInterval)
       const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
-      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: 'Address: http://localhost:5173/' })).toBeInTheDocument()
       const reads = () => panelsOf(connection).calls.filter((call) => call.method === 'browser').length
       expect(polls.size).toBe(1)
       setShown(false)
@@ -776,7 +786,7 @@ describe('a thread’s page', () => {
         return { resize: () => undefined, stop: () => undefined }
       })
       renderApp({ signedIn: true, routes: pageAt('browser') })
-      expect(await screen.findByRole('heading', { level: 2, name: 'Mousse' })).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: 'Address: http://localhost:5173/' })).toBeInTheDocument()
       expect(screen.getByText('Update Mousse on this computer to watch the page live from the phone.')).toBeInTheDocument()
       expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
     })

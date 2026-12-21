@@ -1,5 +1,6 @@
 // What the phone's Projects, Threads and Chats tabs show, computed from a computer's lists the way
 // the desktop sidebar computes it (mousse/src/renderer/components/ThreadsSidebar.tsx, ChatsSidebar.tsx).
+import { isThreadUserHidden } from '../../connection/lists'
 import type { ComputerLists, ListChat, ListThread, RunState } from '../../connection/types'
 
 export const SIDEBAR_TABS = ['projects', 'threads', 'chats', 'usage'] as const
@@ -27,9 +28,11 @@ export function chatThreadIds(lists: ComputerLists): Set<string> {
 }
 
 export interface SidebarModel {
-  /** Started, unsettled threads that are not chats, in sidebar order. */
+  /** Started, unsettled, non-user-hidden threads that are not chats, in sidebar order. */
   threads: ListThread[]
   settled: ListThread[]
+  /** Started, unsettled threads hidden by the user or by a bot/agent (`isThreadUserHidden` or `thread.hidden`). */
+  hidden: ListThread[]
   byProject: Map<string, ListThread[]>
   /** Started threads with no project (the Projects tab's "Recent chats"). */
   standalone: ListThread[]
@@ -38,8 +41,28 @@ export interface SidebarModel {
   direct: ListChat[]
 }
 
+/** Human-readable label for a hidden thread (`Hidden for 3h` / `Hidden for 3 hours`, `Hidden until reply`, `Hidden`). */
+export function hiddenLabel(thread: Pick<ListThread, 'hide' | 'hidden'>, style: 'short' | 'long' = 'short', now = Date.now()): string | undefined {
+  const hide = thread.hide
+  if (hide && isThreadUserHidden(thread, now)) {
+    if (hide.mode === 'until_reply') return 'Hidden until reply'
+    if (hide.mode === 'forever') return 'Hidden'
+    const left = Date.parse(hide.until) - now
+    if (!Number.isFinite(left) || left <= 0) return undefined
+    const unit = (value: number, short: string, long: string) =>
+      style === 'short' ? `${value}${short}` : `${value} ${long}${value === 1 ? '' : 's'}`
+    if (left <= 60_000) return style === 'short' ? 'Hidden for 1m' : 'Hidden for a minute'
+    const minutes = Math.round(left / 60_000)
+    if (minutes < 60) return `Hidden for ${unit(minutes, 'm', 'minute')}`
+    const hours = Math.round(left / 3_600_000)
+    if (hours < 48) return `Hidden for ${unit(hours, 'h', 'hour')}`
+    return `Hidden for ${unit(Math.round(left / 86_400_000), 'd', 'day')}`
+  }
+  return thread.hidden ? 'Hidden' : undefined
+}
+
 /** `recent` orders the Threads tab by activity, for lists merged from several computers. Projects keep the desktop order. */
-export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' | 'recent' = 'desktop'): SidebarModel {
+export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' | 'recent' = 'desktop', now = Date.now()): SidebarModel {
   const hidden = chatThreadIds(lists)
   const needle = query.trim().toLowerCase()
   const projectNames = new Map(lists.projects.map((project) => [project.id, project.name]))
@@ -49,7 +72,8 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
   const known = new Set(lists.threads.map((thread) => thread.id))
   const listed = (thread: ListThread) => !thread.sideChat && !thread.automationManager && !(thread.parentId && known.has(thread.parentId))
   const visible = lists.threads.filter((thread) => thread.started && !hidden.has(thread.id) && listed(thread) && matches(thread)).sort(compareThreads)
-  const unsettled = visible.filter((thread) => !thread.settled)
+  const unsettled = visible.filter((thread) => !thread.settled && !isThreadUserHidden(thread, now))
+  const hiddenThreads = visible.filter((thread) => !thread.settled && (isThreadUserHidden(thread, now) || thread.hidden))
   const byProject = new Map<string, ListThread[]>()
   const standalone: ListThread[] = []
   for (const thread of unsettled) {
@@ -66,6 +90,7 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
   return {
     threads: feed(unsettled),
     settled: feed(visible.filter((thread) => thread.settled)),
+    hidden: feed(hiddenThreads),
     byProject,
     standalone,
     projectNames,

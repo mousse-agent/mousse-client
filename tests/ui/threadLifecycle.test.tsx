@@ -7,7 +7,7 @@ import { ThreadView } from '../../src/ui/screens/ThreadView'
 import { RouterProvider } from '../../src/ui/state/router'
 import { installMatchMedia, renderApp } from './helpers'
 import { NetError } from '../../src/net/errors'
-import { act, renderHook, waitFor, render, screen, fireEvent } from '@testing-library/react'
+import { act, renderHook, waitFor, render, screen, fireEvent, within } from '@testing-library/react'
 import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 import { useThread } from '../../src/ui/hooks/useThread'
 import { ThreadWelcome } from '../../src/ui/components/ThreadWelcome'
@@ -170,6 +170,26 @@ describe('threadQueuePoll', () => {
   afterEach(() => vi.useRealTimers())
 
   describe('the queue poll while a reply runs', () => {
+    it('discards an enqueue completion after switching the session or thread', async () => {
+      const oldQueue = vi.fn(async () => waiting())
+      const newQueue = vi.fn(async () => [{ ...waiting()[0]!, id: 'q2', content: 'Another thread' }])
+      const studio = { nodeId: 'studio', listQueue: oldQueue } as unknown as ComputerSession
+      const attic = { nodeId: 'attic', listQueue: newQueue } as unknown as ComputerSession
+      let finish!: () => void
+      const send = new Promise<void>((resolve) => { finish = resolve })
+      const { result, rerender } = renderHook(({ session, threadId }) => useThreadQueue(session, threadId, false), {
+        initialProps: { session: studio, threadId: 't1' },
+      })
+      await act(async () => undefined)
+      act(() => { void result.current.enqueue('Old submission', () => send) })
+      rerender({ session: attic, threadId: 't2' })
+      await act(async () => undefined)
+      const oldCalls = oldQueue.mock.calls.length
+      await act(async () => finish())
+      expect(oldQueue).toHaveBeenCalledTimes(oldCalls)
+      expect(result.current.items.map((item) => item.id)).toEqual(['q2'])
+    })
+
     it('renders again only when the queue changed', async () => {
       vi.useFakeTimers()
       let listed = waiting()
@@ -308,6 +328,27 @@ describe('chat', () => {
       expect(screen.getAllByText('Add a voice picker')).toHaveLength(1)
       const copy = screen.getByText('Add a voice picker').closest('[data-role="user"]')!
       expect(copy.compareDocumentPosition(screen.getByTestId('turn-live')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('shows a small clock by the time of a message on its way, with no words, gone once the computer has it', async () => {
+      let take: () => void = () => undefined
+      const taken = vi.spyOn(FakeSession.prototype, 'send').mockImplementationOnce(() => new Promise<void>((resolve) => { take = resolve }))
+      try {
+        renderApp({ signedIn: true, routes: thread('t-voices') })
+        await sendMessage('Add a voice picker')
+        const row = (await screen.findByText('Add a voice picker')).closest<HTMLElement>('[data-role="user"]')!
+        expect(row.getAttribute('data-item-id')).toMatch(/^pending:send:/)
+        const clock = within(row).getByRole('img', { name: 'Sending' })
+        expect(clock).toHaveAttribute('width', '10')
+        expect(clock.closest('.m-tl-toolbar')?.querySelector('time')).toBeTruthy()
+        expect(within(row).queryByText(/Sending/)).toBeNull()
+        // The computer took it; its copy has not arrived yet. The row stays, at full strength, without the clock.
+        await act(async () => take())
+        await waitFor(() => expect(within(row).queryByRole('img', { name: 'Sending' })).toBeNull())
+        expect(row.getAttribute('data-item-id')).toMatch(/^pending:send:/)
+      } finally {
+        taken.mockRestore()
+      }
     })
 
     it('takes a message that did not send out of the thread, and gives its words back', async () => {

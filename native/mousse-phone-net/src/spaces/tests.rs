@@ -136,7 +136,6 @@ impl Drop for Root {
 
 #[test]
 fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
-    use SpacesOperation::*;
     let root = Root::new();
     let key = Key::new();
     let config = root.config(&key);
@@ -150,9 +149,12 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         .finalize();
     let cursor = serde_json::json!({"cursor": hex(&hash[..16])}).to_string();
     let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
-    assert_eq!(profile.request(List, cursor).unwrap(), r#"{"groups":[]}"#);
     assert_eq!(
-        profile.request(List, "{}".into()),
+        profile.request("groups.list".into(), cursor).unwrap(),
+        r#"{"groups":[]}"#
+    );
+    assert_eq!(
+        profile.request("groups.list".into(), "{}".into()),
         Err(failure("trust_failed"))
     );
     let channel = "01010101010101010101010101010101";
@@ -163,30 +165,56 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         );
     };
     check(
-        Info,
+        "groups.info".into(),
         serde_json::json!({"groupId":"unknown"}),
         "access_denied",
     );
     check(
-        ChannelInfo,
+        "groups.channels.info".into(),
         serde_json::json!({"groupId":"unknown","channelId":channel}),
         "access_denied",
     );
     check(
-        Open,
+        "groups.open".into(),
         serde_json::json!({"groupId":"unknown","channelId":channel,"after":"00"}),
         "invalid_request",
     );
     check(
-        Send,
+        "groups.send".into(),
         serde_json::json!({
             "groupId": "unknown", "channelId": channel, "clientMessageId": "local-1",
             "text": "Hello", "mentions": ["unsupported"]
         }),
         "unsupported",
     );
+    // Join, approvals, leave, delete and recovery reach the client and
+    // reject malformed input before any network call.
+    for operation in [
+        "groups.join.preview".into(),
+        "groups.join".into(),
+        "groups.join.status".into(),
+        "groups.pending.list".into(),
+        "groups.pending.decide".into(),
+        "groups.leave".into(),
+        "groups.delete".into(),
+        "groups.commands.status".into(),
+    ] {
+        check(
+            operation,
+            serde_json::json!({"unexpected": true}),
+            "invalid_request",
+        );
+    }
+    check(
+        "groups.join.status".into(),
+        serde_json::json!({"operationId":"never-started"}),
+        "unknown_operation",
+    );
     assert_eq!(
-        profile.request(List, " ".repeat(mousse_spaces_client::LIMIT)),
+        profile.request(
+            "groups.list".into(),
+            " ".repeat(mousse_spaces_client::LIMIT)
+        ),
         Err(failure("limit"))
     );
 }
@@ -202,15 +230,15 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
     );
     let key = Key::new();
     let mut config = root.config(&key);
-    config.address = "192.0.2.1:443".into();
+    config.address = "not an address".into();
     assert!(PhoneSpacesProfile::new(config, Box::new(key)).is_err());
     assert!(!root.0.join("client.sqlite").exists());
     let profile = root.open().unwrap();
     assert!(root.open().is_err());
     {
-        let _held = profile.acquire().unwrap();
+        let _held = super::acquire(&profile.profile).unwrap();
         assert_eq!(
-            profile.request(SpacesOperation::List, "{}".into()),
+            profile.request("groups.list".into(), "{}".into()),
             Err(failure("busy"))
         );
         assert_eq!(profile.shutdown(), Err(failure("busy")));
@@ -218,8 +246,25 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
     profile.shutdown().unwrap();
     profile.shutdown().unwrap();
     assert_eq!(
-        profile.request(SpacesOperation::List, "{}".into()),
+        profile.request("groups.list".into(), "{}".into()),
         Err(failure("closed"))
     );
     root.open().unwrap().shutdown().unwrap();
+}
+
+#[test]
+fn a_fresh_phone_opens_without_any_group_to_join_its_first() {
+    let root = Root::new();
+    let key = Key::new();
+    let mut config = root.config(&key);
+    config.enrollments.clear();
+    let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
+    assert_eq!(
+        profile.request(
+            "groups.join.status".into(),
+            r#"{"operationId":"never-started"}"#.into()
+        ),
+        Err(failure("unknown_operation"))
+    );
+    profile.shutdown().unwrap();
 }

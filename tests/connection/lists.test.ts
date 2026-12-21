@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { ComputerStore, flushSavedLists, memoryListsCache } from '../../src/connection/computerStore'
-import { LISTS_THREAD_ID, ListsWatch, listThread, parseLists, shownStatus } from '../../src/connection/lists'
+import { LISTS_THREAD_ID, ListsWatch, isThreadUserHidden, listThread, parseLists, shownStatus } from '../../src/connection/lists'
 import { triageMatches } from '../../src/ui/sidebar/model'
 import { unreadTargets } from '../../src/ui/sidebar/batch'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
@@ -10,26 +10,12 @@ import type { ComputerLists, ComputerSession, ListsHandlers, SessionEndReason, S
 import { isUnreachable, unreachable } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
 import { newId } from '../../src/net/canonical'
-import { generateNodeKeys } from '../../src/net/keys'
-import { LeafSession } from '../../src/net/session'
-import { streamPair } from '../../src/net/stream'
-import { delegate, roster, testComputer, testUser } from '../net/fixtures'
-import { channelOf, fakeComputer, snapshotBodies, until } from './helpers'
+import { fakeComputer, snapshotBodies, until } from './helpers'
 
 async function setup() {
-  const user = testUser()
-  const computer = testComputer(user)
-  const phone = newId('node')
-  const phoneDelegation = delegate(user, phone, generateNodeKeys(), { name: 'Phone' })
-  const signedRoster = roster(user, computer.node)
-  const [a, b] = streamPair()
-  const leaf = new LeafSession(channelOf(a, computer.keys.transport.spki), {
-    identity: { user: user.user, rootKey: user.rootKey, node: phone, roster: signedRoster, delegation: phoneDelegation },
-    peerNode: computer.node,
-  })
-  const remote = fakeComputer(b, user, computer, signedRoster)
-  await remote.handshake()
-  await leaf.opened
+  const computer = { node: 'computer' }
+  const remote = fakeComputer(computer.node)
+  const leaf = remote.link
   return { session: new RealComputerSession({ nodeId: computer.node, leaf }), remote, leaf }
 }
 
@@ -70,6 +56,13 @@ describe('lists from the desktop', () => {
     expect(parseLists({ kind: 'thread' })).toBeUndefined()
   })
 
+  it('reads a thread as archived from archivedAt, or from settledAt as an older desktop names it', () => {
+    const base = { createdAt: at, updatedAt: at, order: 0, startedAt: at }
+    expect(listThread({ ...base, id: 'a', name: 'Archived', archivedAt: at })).toMatchObject({ settled: true })
+    expect(listThread({ ...base, id: 's', name: 'Archived, older desktop', settledAt: at })).toMatchObject({ settled: true })
+    expect(listThread({ ...base, id: 'o', name: 'Open' })).toMatchObject({ settled: false })
+  })
+
   it('reads hidden, bot-started, answered-as and Automation manager threads', () => {
     const base = { createdAt: at, updatedAt: at, order: 0, startedAt: at }
     const lists = parseLists(desktopLists({ threads: [
@@ -86,6 +79,32 @@ describe('lists from the desktop', () => {
     expect(m.automationManager).toBe(true)
     expect(m.hidden).toBeUndefined()
     expect(m.answeredAs).toBeUndefined()
+  })
+
+  it('reads user muted and hide settings and checks whether a hide is still active', () => {
+    const base = { createdAt: at, updatedAt: at, order: 0, startedAt: at }
+    const future = '2026-10-21T12:00:00.000Z'
+    const now = Date.parse(at)
+    expect(listThread({ ...base, id: 'm', name: 'Muted', muted: true })).toMatchObject({ muted: true })
+    expect(listThread({ ...base, id: 'm2', name: 'Bad mute', muted: 'yes' })).not.toHaveProperty('muted')
+
+    const until = listThread({ ...base, id: 'u', name: 'Until', hide: { mode: 'until', until: future } })!
+    const reply = listThread({ ...base, id: 'r', name: 'Reply', hide: { mode: 'until_reply' } })!
+    const forever = listThread({ ...base, id: 'f', name: 'Forever', hide: { mode: 'forever' } })!
+    expect(until.hide).toEqual({ mode: 'until', until: future })
+    expect(reply.hide).toEqual({ mode: 'until_reply' })
+    expect(forever.hide).toEqual({ mode: 'forever' })
+
+    expect(isThreadUserHidden(until, now)).toBe(true)
+    expect(isThreadUserHidden(until, Date.parse(future))).toBe(false)
+    expect(isThreadUserHidden(reply, Date.parse(future) + 1000)).toBe(true)
+    expect(isThreadUserHidden(forever, Date.parse(future) + 1000)).toBe(true)
+    expect(isThreadUserHidden({}, now)).toBe(false)
+
+    // Invalid hide shapes are dropped cleanly.
+    expect(listThread({ ...base, id: 'b1', name: 'Bad', hide: { mode: 'until', until: 'soon' } })).not.toHaveProperty('hide')
+    expect(listThread({ ...base, id: 'b2', name: 'Bad', hide: { mode: 'later' } })).not.toHaveProperty('hide')
+    expect(listThread({ ...base, id: 'b3', name: 'Bad', hide: 'forever' })).not.toHaveProperty('hide')
   })
 
   it('reads where a thread sits in its family', () => {
@@ -324,6 +343,7 @@ class StubSession implements ComputerSession {
   composerOptions = vi.fn()
   getThread = vi.fn()
   setThreadModel = vi.fn()
+  setThreadPermissionMode = vi.fn()
   steer = vi.fn()
   enqueue = vi.fn()
   listQueue = vi.fn()

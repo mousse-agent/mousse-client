@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, afterEach, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
-import { chatPreview, matchesThreadShow, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
+import { chatPreview, hiddenLabel, matchesThreadShow, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 import type { ComputerLists } from '../../src/connection/types'
 
@@ -302,5 +302,64 @@ describe('hidden and bot threads', () => {
     pick('Bot', 'Scout')
     expect(shown()).toEqual(['Hidden bot thread', 'Visible bot thread'])
     expect(screen.queryByText('Other computer thread')).not.toBeInTheDocument()
+  })
+})
+
+describe('user-muted and user-hidden threads', () => {
+  const now = Date.parse('2026-12-20T12:00:00.000Z')
+  const base = { createdAt: now, updatedAt: now, pinned: false, settled: false, started: true }
+  const lists: ComputerLists = {
+    projects: [{ id: 'p', name: 'proj', order: 0, pinned: false }],
+    threads: [
+      { id: 'normal', title: 'Normal thread', projectId: 'p', order: 0, ...base },
+      { id: 'muted', title: 'Muted thread', projectId: 'p', order: 1, muted: true, ...base },
+      { id: 'h-until', title: 'Snoozed thread', projectId: 'p', order: 2, hide: { mode: 'until', until: '2026-12-20T15:00:00.000Z' }, ...base },
+      { id: 'h-expired', title: 'Returned thread', projectId: 'p', order: 3, hide: { mode: 'until', until: '2026-12-20T11:00:00.000Z' }, ...base },
+      { id: 'h-reply', title: 'Reply hidden thread', projectId: 'p', order: 4, hide: { mode: 'until_reply' }, ...base },
+      { id: 'h-forever', title: 'Forever hidden thread', projectId: 'p', order: 5, hide: { mode: 'forever' }, ...base },
+      { id: 'h-bot', title: 'Bot hidden thread', projectId: 'p', order: 6, hidden: true, ...base },
+    ],
+    chats: [],
+    bots: [],
+    status: {},
+    receivedAt: now,
+  }
+
+  it('excludes user-hidden threads from default Threads and Projects lists while expired hides reappear', () => {
+    const model = sidebarModel(lists, '', 'desktop', now)
+    expect(model.threads.map((thread) => thread.id)).toEqual(['normal', 'muted', 'h-expired', 'h-bot'])
+    expect(model.byProject.get('p')!.map((thread) => thread.id)).toEqual(['normal', 'muted', 'h-expired', 'h-bot'])
+    expect(model.hidden.map((thread) => thread.id)).toEqual(['h-until', 'h-reply', 'h-forever', 'h-bot'])
+    expect(hiddenLabel({ hide: { mode: 'until', until: '2026-12-20T15:00:00.000Z' } }, 'short', now)).toBe('Hidden for 3h')
+    expect(hiddenLabel({ hide: { mode: 'until', until: '2026-12-20T15:00:00.000Z' } }, 'long', now)).toBe('Hidden for 3 hours')
+    expect(hiddenLabel({ hide: { mode: 'until_reply' } }, 'short', now)).toBe('Hidden until reply')
+    expect(hiddenLabel({ hide: { mode: 'forever' } }, 'short', now)).toBe('Hidden')
+  })
+
+  it('shows muted icon, toggles Hidden section with labels, and finds hidden threads when searching', () => {
+    vi.setSystemTime(now)
+    try {
+      render(<Sidebar lists={lists} tab="threads" onOpenThread={() => {}} onOpenChat={() => {}} />)
+      // Muted row has BellOff icon.
+      expect(within(screen.getByText('Muted thread').closest('button')!).getByLabelText('Muted')).toBeInTheDocument()
+      // Hidden threads are not in the main list.
+      expect(screen.queryByText('Snoozed thread')).not.toBeInTheDocument()
+      expect(screen.queryByText('Reply hidden thread')).not.toBeInTheDocument()
+      expect(screen.queryByText('Forever hidden thread')).not.toBeInTheDocument()
+
+      // Expand Hidden toggle.
+      fireEvent.click(screen.getByRole('button', { name: /^Hidden\s*4$/ }))
+      expect(within(screen.getByText('Snoozed thread').closest('button')!).getByText('Hidden for 3h')).toBeInTheDocument()
+      expect(within(screen.getByText('Reply hidden thread').closest('button')!).getByText('Hidden until reply')).toBeInTheDocument()
+      expect(within(screen.getByText('Forever hidden thread').closest('button')!).getByText('Hidden')).toBeInTheDocument()
+      expect(screen.getByText('Bot hidden thread')).toBeInTheDocument()
+
+      // Collapse Hidden, then search reveals matching hidden thread.
+      fireEvent.click(screen.getByRole('button', { name: /^Hidden\s*4$/ }))
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Snoozed' } })
+      expect(screen.getByText('Snoozed thread')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

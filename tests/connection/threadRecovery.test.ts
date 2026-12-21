@@ -6,6 +6,7 @@ import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import type { SessionLink } from '../../src/net/session'
+import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
 import { FakeConnection, flush, type ServerStream } from '../net/engine/harness'
 import { message, snapshotBodies } from './helpers'
 
@@ -86,12 +87,12 @@ function routedComputer() {
   }
 }
 
-function setup() {
+function setup(cache?: ReturnType<ThreadCache['scope']>) {
   const computer = routedComputer()
   const link = new RoutedSessionLink(new EngineClient(computer.connection))
   const left: string[] = []
   ;(link as unknown as { threadLeft(threadId: string): void }).threadLeft = (threadId) => left.push(threadId)
-  const session = new RealComputerSession({ nodeId: 'studio', leaf: link as unknown as SessionLink, privateThreadStreams: true })
+  const session = new RealComputerSession({ nodeId: 'studio', leaf: link as unknown as SessionLink, privateThreadStreams: true, threadCache: cache })
   return { computer, link, session, left }
 }
 
@@ -128,6 +129,32 @@ describe('recovering an open thread on its own stream', () => {
     expect(errorShown(seen)).toBe(false)
     release()
     session.close()
+  })
+
+  it('retries a transient open failure quietly instead of failing, also on Retry and while the link is connecting', async () => {
+    vi.useFakeTimers()
+    for (const code of ['deadline_exceeded', 'peer_offline', 'route_unreachable']) {
+      const { computer, session, link } = setup()
+      // A link still connecting must not hold the bounded retry forever.
+      Object.defineProperty(link, 'state', { configurable: true, get: () => 'connecting' })
+      computer.opens.push({ code }, { code })
+      const seen: Seen = []
+      const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+      await settle()
+      expect(seen.at(-1)?.state?.catchingUp).toBe(true)
+      await vi.advanceTimersByTimeAsync(CATCH_UP_RETRY_MS[0]!)
+      await settle()
+      expect(computer.log).toEqual(['open', 'open'])
+      // Retry tries again at once, without waiting the next back-off.
+      seen.at(-1)!.state!.retry!()
+      await settle()
+      const release = await opening
+      expect(computer.log.filter((entry) => entry === 'open')).toHaveLength(3)
+      expect(lastText(seen)).toEqual(['Hi'])
+      expect(errorShown(seen)).toBe(false)
+      release()
+      session.close()
+    }
   })
 
   it('stops retrying once the thread is left during the retries, and tells the link it left', async () => {
@@ -194,8 +221,27 @@ describe('recovering an open thread on its own stream', () => {
     await opening
     computer.end({ code: 'forbidden', reason: 'blocked' })
     await settle()
-    expect(errorShown(seen)).toBe(true)
+    expect(seen.at(-1)).toMatchObject({ items: [], state: { accessError: expect.stringContaining('forbidden') } })
     expect(computer.log.filter((entry) => entry === 'open')).toHaveLength(1)
+    session.close()
+  })
+
+  it('removes the saved and visible transcript when the computer refuses a restored thread', async () => {
+    vi.useFakeTimers()
+    const cache = new ThreadCache(memoryThreadCacheBackend())
+    const scope = cache.scope('engine', 'studio')
+    scope.write('t1', { stream: 'cached', head: { epoch: 1, seq: 3 }, state: { messages: [message('m1', 'user', 'Old private row')], active: false }, savedAt: 1 })
+    const { computer, session } = setup(scope)
+    computer.opens.push({ code: 'forbidden' })
+    const seen: Seen = []
+    const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+    expect(lastText(seen)).toEqual(['Old private row'])
+    expect(seen.at(-1)?.state?.fromCache).toBe(true)
+    await settle()
+    expect(seen.at(-1)).toMatchObject({ items: [], state: { accessError: expect.stringContaining('forbidden') } })
+    expect(scope.peek('t1')).toBeUndefined()
+    expect(await scope.read('t1')).toBeUndefined()
+    opening.release()
     session.close()
   })
 

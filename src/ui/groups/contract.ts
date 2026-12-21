@@ -48,6 +48,35 @@ type Methods = {
     | { action: 'member.remove'; memberId: string }
   ), Revision]
   'groups.bots': [Edit & { action: 'bot.remove'; botId: string }, Revision]
+  'groups.join.preview': [{ locator: string }, { kind: string; host: string; fingerprint: string; expires: number }]
+  'groups.join': [{ operationId: string; locator: string; displayName: string }, JoinState]
+  'groups.join.status': [{ operationId: string }, JoinState]
+  'groups.pending.list': [Group, { groupId: string; requests: JoinRequest[] }]
+  'groups.pending.decide': [Edit & { requestId: string; approve: boolean }, Revision]
+  'groups.leave': [Edit, Revision]
+  'groups.delete': [Edit, Revision]
+  'groups.commands.status': [Group & { opId: string }, { opId: string; state: string; result?: unknown }]
+  'groups.open': [Channel & { after?: string }, Page]
+  'groups.send': [Send, Channel & { clientMessageId: string; messageId: string; sequence: string }]
+}
+
+export type JoinState = { operationId: string } & (
+  | { state: 'pending'; comparison: string; expires: number }
+  | { state: 'joined'; groupId: string; memberId: string; channelId?: string }
+  | { state: 'retry' | 'cancelled' }
+  | { state: 'failed'; errorCode: string }
+)
+export type JoinRequest = { requestId: string; displayName: string; comparison: string; expires?: number }
+
+export type Message = { messageId: string; sequence: string; memberId: string; text: string }
+export type Page = Channel & { head: string; messages: Message[] }
+export type Send = Channel & { clientMessageId: string; text: string; mentions: [] }
+
+const maxMessageBytes = 16 * 1024
+// Mirrors the desktop and Spaces check: some non-space text, no lone surrogates, at most 16 KiB.
+export function messageText(value: string) {
+  return /\P{White_Space}/u.test(value) && !/\p{Cs}/u.test(value)
+    && new TextEncoder().encode(value).length <= maxMessageBytes
 }
 
 export type Method = keyof Methods
@@ -55,7 +84,8 @@ export type Input<M extends Method> = Methods[M][0]
 export type Reply<M extends Method> = Methods[M][1]
 export type Request = <M extends Method>(method: M, input: Input<M>) => Promise<Reply<M>>
 export type Availability = { sessionId: string; writable: boolean }
-export type Session = Availability & { profileId: string; request: Request; creation?: CreationSession }
+// `chat`: the profile can open channels and send (`chatV1` from native).
+export type Session = Availability & { profileId: string; request: Request; creation?: CreationSession; chat?: boolean; manage?: boolean }
 export type Changed = Group & { state: string; revision: string; unread: number }
 export type GroupsSource = {
   session(): Promise<Session | undefined>

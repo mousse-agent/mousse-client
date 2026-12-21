@@ -139,7 +139,9 @@ class MousseNetPlugin : Plugin() {
         android.util.Log.w("MousseNet", "$method failed", error)
         val detail = error.message?.takeIf { it.isNotBlank() } ?: error.toString()
         if (error is MousseNetFailure) {
-            call.reject(detail, error.code)
+            // The wait Plus asked for reaches the page as the error's `data.retryAfter`.
+            val wait = error.retryAfter
+            if (wait != null) call.reject(detail, error.code, JSObject().put("retryAfter", wait)) else call.reject(detail, error.code)
             return
         }
         call.reject("${error.javaClass.simpleName}: $detail", error.javaClass.simpleName)
@@ -174,11 +176,19 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun onNetworkChange(call: PluginCall) = run(call, "onNetworkChange")
     @PluginMethod fun perfSpans(call: PluginCall) = run(call, "perfSpans")
     @PluginMethod fun plusOpen(call: PluginCall) { if (needs(call, "url")) run(call, "plusOpen") }
+    @PluginMethod fun hostedSession(call: PluginCall) = run(call, "hostedSession")
+    @PluginMethod fun hostedRequest(call: PluginCall) = run(call, "hostedRequest")
     @PluginMethod fun plusStatus(call: PluginCall) = run(call, "plusStatus")
     @PluginMethod fun plusLinkStart(call: PluginCall) = run(call, "plusLinkStart")
     @PluginMethod fun plusLinkCode(call: PluginCall) { if (needs(call, "code")) run(call, "plusLinkCode") }
     @PluginMethod fun plusLinkCancel(call: PluginCall) = run(call, "plusLinkCancel")
     @PluginMethod fun plusUnlink(call: PluginCall) = run(call, "plusUnlink")
+    // The Mousse ID profile (mousse-plus-client profile calls).
+    @PluginMethod fun plusProfile(call: PluginCall) = run(call, "plusProfile")
+    @PluginMethod fun plusSetProfile(call: PluginCall) = run(call, "plusSetProfile")
+    @PluginMethod fun plusUploadAvatar(call: PluginCall) { if (needs(call, "data")) run(call, "plusUploadAvatar") }
+    @PluginMethod fun plusAvatarDefaults(call: PluginCall) = run(call, "plusAvatarDefaults")
+    @PluginMethod fun plusCheckUsername(call: PluginCall) { if (needs(call, "username")) run(call, "plusCheckUsername") }
     @PluginMethod fun accountStatus(call: PluginCall) = run(call, "accountStatus")
     @PluginMethod fun accountDevices(call: PluginCall) = run(call, "accountDevices")
     @PluginMethod fun accountRefresh(call: PluginCall) = run(call, "accountRefresh")

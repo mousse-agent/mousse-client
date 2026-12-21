@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
 import { ENGINE_CACHE_ACCOUNT, EngineMousseConnection } from '../../src/connection/engineConnection'
+import { botChatCache, type CachedBotChat } from '../../src/connection/botChatCache'
 import { memoryThreadCacheBackend, ThreadCache, type CachedThread } from '../../src/connection/threadCache'
 import { beginThreadOpen, markThreadOpen, resetThreadOpenTraces, threadOpenReport, threadOpenTraces } from '../../src/perf/threadOpen'
 import { message } from './helpers'
@@ -37,6 +38,49 @@ const studio: EngineComputerStatus = { identity: 'studio', name: 'Studio', kind:
 const attic: EngineComputerStatus = { identity: 'attic', name: 'Attic', kind: 'connected' }
 
 describe('engine connection saved threads', () => {
+  it('keeps bot messages across sessions only for the paired computer and drops late saves after removal', async () => {
+    const chats = botChatCache(memoryThreadCacheBackend())
+    const page: CachedBotChat = {
+      messages: [{ id: 'm1', seq: 1, at: new Date(0).toISOString(), author: 'bot', kind: 'text', text: 'Already loaded', chips: [] }],
+      hasMore: false, savedAt: 1,
+    }
+    chats.scope(ENGINE_CACHE_ACCOUNT, 'gone').write('bot', page)
+    const { plugin: p, emit } = plugin([studio, attic])
+    let onAccess!: (mine: unknown) => void
+    const openSessionLink = async (): Promise<SessionLink> => {
+      let closed: (() => void) | undefined
+      return {
+        ...link(),
+        onClose(fn) { closed = fn; return () => { closed = undefined } },
+        onAccessChange(fn) { onAccess = fn; return () => undefined },
+        close: () => closed?.(),
+      }
+    }
+    const conn = new EngineMousseConnection({ plugin: p, openSessionLink, botChatCache: chats })
+    await conn.start()
+    const first = await conn.openComputer('studio')
+    const held = first.bots!.saved
+    expect(held).toBeDefined()
+    held!.write('bot', page)
+    first.close()
+    const next = await conn.openComputer('studio')
+    expect(next).not.toBe(first)
+    expect(next.bots!.saved!.peek('bot')).toEqual(page)
+    const other = (await conn.openComputer('attic')).bots!.saved!
+    expect(await other.read('bot')).toBeUndefined()
+    const request = other.begin()
+    other.write('bot', page)
+    onAccess({ bots: 'off' })
+    other.write('bot', page, undefined, request)
+    expect(await other.read('bot')).toBeUndefined()
+    expect(await chats.scope(ENGINE_CACHE_ACCOUNT, 'gone').read('bot')).toBeUndefined()
+    emit({ revision: 2, computers: [attic, { ...studio, kind: 'removed' }] })
+    held!.write('bot', page)
+    await chats.settle()
+    expect(held!.peek('bot')).toBeUndefined()
+    expect(await chats.scope(ENGINE_CACHE_ACCOUNT, 'studio').read('bot')).toBeUndefined()
+  })
+
   it('gives sessions a saved-thread scope and draws a saved copy before any session opens', async () => {
     const cache = new ThreadCache(memoryThreadCacheBackend())
     cache.scope(ENGINE_CACHE_ACCOUNT, 'studio').write('t1', saved(['Hi', 'Hello']))

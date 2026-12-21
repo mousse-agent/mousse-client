@@ -1,6 +1,10 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
-import { interruptByVoice, setInterruptByVoice, setSpeechComputer, speechComputer } from '../../src/ui/lib/voicePrefs'
+import { EngineMousseConnection } from '../../src/connection/engineConnection'
+import type { MousseNetPluginInterface, PeerConnectionState } from '../../src/net/engine/contract'
+import { App } from '../../src/ui/App'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { setSpeechComputer, speechComputer } from '../../src/ui/lib/voicePrefs'
+import { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -31,24 +35,108 @@ describe('settings', () => {
     expect(within(accents).getByRole('radio', { name: 'Teal' })).toHaveAttribute('aria-checked', 'true')
   })
 
-  it('keeps Interrupt by voice under Voice, off by default, and remembers the choice', () => {
-    setInterruptByVoice(false)
+  it('opens offline connection details and manages routes there', async () => {
+    const plugin = {
+      listComputers: vi.fn(),
+      addListener: vi.fn(async () => ({ remove: async () => undefined })),
+      engineProtocol: vi.fn(async () => ({ protocol: '1.5', minor: 5 })),
+    } as unknown as MousseNetPluginInterface
+    const connection = new EngineMousseConnection({ plugin, openSessionLink: vi.fn(), threadCache: null })
+    vi.spyOn(connection, 'hasPairedComputers').mockReturnValue(true)
+    vi.spyOn(connection, 'listComputers').mockResolvedValue([
+      { nodeId: 'studio', name: 'Studio', kind: 'computer', online: false, enrolled: true },
+    ])
+    vi.spyOn(connection, 'connectionInfo').mockResolvedValue({ kind: 'offline', identity: 'studio', directFailed: false })
+    let peer: PeerConnectionState = {
+      identity: 'studio', name: 'Studio', generation: null, state: 'offline',
+      path: null, reason: null, appReady: false, deadline: null, candidate: null, companion: null,
+      routes: [
+        { id: 'relay', host: '', kind: 'relay', cost: 30, automatic: true, enabled: true },
+        { id: 'lan', host: '', kind: 'lan', cost: 10, automatic: true, enabled: true },
+      ],
+    }
+    let snapshot = new Map([[peer.identity, peer]])
+    const listeners = new Set<() => void>()
+    const publish = (routes: PeerConnectionState['routes']) => {
+      peer = { ...peer, routes }
+      snapshot = new Map([[peer.identity, peer]])
+      for (const listener of listeners) listener()
+    }
+    vi.spyOn(connection, 'peerSnapshot').mockImplementation(() => snapshot)
+    vi.spyOn(connection, 'onPeerStatesChange').mockImplementation((listener) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    })
+    const add = vi.spyOn(connection, 'addRoute').mockImplementation(async (_identity, kind, address) => {
+      if (kind === 'quic') throw new Error('Direct QUIC needs a relay route to find public addresses; add a relay route too')
+      publish([...peer.routes, { id: 'tunnel', host: address, kind: 'tunnel', cost: 25, enabled: true }])
+    })
+    const edit = vi.spyOn(connection, 'editRoute').mockImplementation(async (_identity, id, action) => {
+      publish(action === 'remove'
+        ? peer.routes.filter((route) => route.id !== id)
+        : peer.routes.map((route) => route.id === id ? { ...route, enabled: action === 'enable' } : route))
+    })
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings' }]} />)
+
+    const speed = await screen.findByRole('button', { name: 'Connection to Studio' })
+    expect(screen.queryByRole('button', { name: /forget/i })).not.toBeInTheDocument()
+    fireEvent.click(speed)
+    const routes = await screen.findByRole('region', { name: 'Routes' })
+    expect(screen.getByRole('button', { name: 'Forget this computer' })).toBeInTheDocument()
+    expect(within(routes).getAllByRole('listitem').map((row) => row.querySelector('strong')?.textContent)).toEqual(['LAN', 'Relay'])
+    expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
+
+    fireEvent.click(within(routes).getByRole('button', { name: 'Add route' }))
+    const form = screen.getByRole('dialog', { name: 'Add route' })
+    fireEvent.change(within(form).getByLabelText('Route kind'), { target: { value: 'quic' } })
+    await act(async () => fireEvent.click(within(form).getByRole('button', { name: 'Add route' })))
+    expect(within(form).getByRole('alert')).toHaveTextContent('Direct QUIC needs a relay route')
+    fireEvent.change(within(form).getByLabelText('Route kind'), { target: { value: 'tunnel' } })
+    const address = 'wss://studio.example.test/mousse-net/1'
+    fireEvent.change(within(form).getByLabelText('Address'), { target: { value: address } })
+    await act(async () => fireEvent.click(within(form).getByRole('button', { name: 'Add route' })))
+    expect(add).toHaveBeenCalledWith('studio', 'tunnel', address)
+
+    const toggle = within(routes).getByRole('switch', { name: `Tunnel ${address}` })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    await act(async () => fireEvent.click(toggle))
+    expect(edit).toHaveBeenCalledWith('studio', 'tunnel', 'disable')
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(within(routes).getByRole('button', { name: `Remove Tunnel ${address}` }))
+    expect(edit).toHaveBeenCalledTimes(1)
+    const confirmation = screen.getByRole('dialog', { name: 'Remove route?' })
+    await act(async () => fireEvent.click(within(confirmation).getByRole('button', { name: 'Remove route' })))
+    expect(edit).toHaveBeenCalledWith('studio', 'tunnel', 'remove')
+    expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
+  })
+
+  it('has no Interrupt by voice choice, even with one saved by an older app, since speaking over a reply always pauses it', async () => {
+    localStorage.setItem('mousse.voice.interruptByVoice', '1')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    const voice = screen.getByRole('region', { name: 'Voice' })
-    const control = within(voice).getByRole('tablist', { name: 'Interrupt by voice' })
-    expect(within(control).getByRole('tab', { name: 'Off' })).toHaveAttribute('aria-selected', 'true')
-    fireEvent.click(within(control).getByRole('tab', { name: 'On' }))
-    expect(within(control).getByRole('tab', { name: 'On' })).toHaveAttribute('aria-selected', 'true')
-    expect(interruptByVoice()).toBe(true)
-    setInterruptByVoice(false)
+    const voice = await screen.findByRole('region', { name: 'Voice' })
+    await within(voice).findByRole('radiogroup', { name: 'Speech runs on' })
+    expect(screen.queryByText('Interrupt by voice')).not.toBeInTheDocument()
+    expect(screen.queryByRole('tablist', { name: 'Interrupt by voice' })).not.toBeInTheDocument()
+    localStorage.removeItem('mousse.voice.interruptByVoice')
+  })
+
+  it('leaves out the Voice group when there is no computer to pick for speech', async () => {
+    vi.spyOn(FakeMousseConnection.prototype, 'listComputers').mockResolvedValue([])
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+
+    await screen.findByRole('heading', { level: 2, name: 'Appearance' })
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('region', { name: 'Voice' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { level: 2, name: 'Voice' })).not.toBeInTheDocument()
+    vi.restoreAllMocks()
   })
 
   it('picks the computer for speech under Voice from the paired computers, the thread\'s computer by default, and remembers it', async () => {
     setSpeechComputer(null)
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    const voice = screen.getByRole('region', { name: 'Voice' })
+    const voice = await screen.findByRole('region', { name: 'Voice' })
     const group = await within(voice).findByRole('radiogroup', { name: 'Speech runs on' })
     expect(within(group).getByRole('radio', { name: /Thread’s computer/ })).toHaveAttribute('aria-checked', 'true')
     // Only computers this phone can open: not phones, not computers it was not added to.
@@ -65,7 +153,7 @@ describe('settings', () => {
     setSpeechComputer('node-gone')
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
-    const group = await within(screen.getByRole('region', { name: 'Voice' })).findByRole('radiogroup', { name: 'Speech runs on' })
+    const group = await within(await screen.findByRole('region', { name: 'Voice' })).findByRole('radiogroup', { name: 'Speech runs on' })
     expect(within(group).getByRole('radio', { name: /Thread’s computer/ })).toHaveAttribute('aria-checked', 'true')
     setSpeechComputer(null)
   })

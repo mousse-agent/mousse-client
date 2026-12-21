@@ -6,11 +6,8 @@ import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { newId } from '../../src/net/canonical'
 import { utf8 } from '../../src/net/bytes'
 import { NetError } from '../../src/net/errors'
-import { generateNodeKeys } from '../../src/net/keys'
-import { LeafSession, type SessionLink, type StreamRecord, type SubscriptionHandlers } from '../../src/net/session'
-import { streamPair } from '../../src/net/stream'
-import { delegate, roster, testComputer, testUser } from '../net/fixtures'
-import { channelOf, fakeComputer, message, snapshotBodies, until } from './helpers'
+import type { SessionLink, StreamRecord, SubscriptionHandlers } from '../../src/net/session'
+import { fakeComputer, message, snapshotBodies, until } from './helpers'
 
 function entry(texts: string[], head = { epoch: 1, seq: 3 }, extra: Partial<CachedThread> = {}): CachedThread {
   return {
@@ -116,19 +113,9 @@ describe('thread cache', () => {
 })
 
 async function connect(cache: ThreadCacheScope) {
-  const user = testUser()
-  const computer = testComputer(user)
-  const phone = newId('node')
-  const phoneDelegation = delegate(user, phone, generateNodeKeys(), { name: 'Phone' })
-  const signedRoster = roster(user, computer.node)
-  const [a, b] = streamPair()
-  const leaf = new LeafSession(channelOf(a, computer.keys.transport.spki), {
-    identity: { user: user.user, rootKey: user.rootKey, node: phone, roster: signedRoster, delegation: phoneDelegation },
-    peerNode: computer.node,
-  })
-  const remote = fakeComputer(b, user, computer, signedRoster)
-  await remote.handshake()
-  await leaf.opened
+  const computer = { node: 'computer' }
+  const remote = fakeComputer(computer.node)
+  const leaf = remote.link
   const session = new RealComputerSession({ nodeId: computer.node, leaf, threadCache: cache })
   return { session, remote, leaf }
 }
@@ -276,7 +263,7 @@ describe('opening threads from the cache', () => {
     session.close()
   })
 
-  it('keeps the saved thread on screen when the computer cannot be asked, and forgets a deleted thread', async () => {
+  it('clears the shown and saved transcript when the computer reports a deleted thread', async () => {
     const cache = new ThreadCache(memoryThreadCacheBackend())
     const scope = cache.scope('acct', 'studio')
     scope.write('t1', entry(['Hi', 'Hello']))
@@ -285,9 +272,8 @@ describe('opening threads from the cache', () => {
     await session.openThread('t1', (items, state) => seen.push({ items, state }))
     const request = await remote.next('rpc.request')
     await remote.send({ t: 'rpc.result', id: request.id, error: { code: 'not_found', message: 'No such thread.', retryable: false } })
-    await until(() => seen.at(-1)?.items.length === 3)
-    expect(texts(seen)?.slice(0, 2)).toEqual(['Hi', 'Hello'])
-    expect(seen.at(-1)?.items[2]).toMatchObject({ role: 'system', status: 'error' })
+    await until(() => !!seen.at(-1)?.state?.accessError)
+    expect(seen.at(-1)?.items).toEqual([])
     expect(scope.peek('t1')).toBeUndefined()
     session.close()
   })

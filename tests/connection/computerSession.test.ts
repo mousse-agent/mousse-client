@@ -3,29 +3,15 @@ import { describe, expect, it, vi } from 'vitest'
 import { PATH_RETRY_MS, RealComputerSession, STOP_CHECK_DEADLINE_MS } from '../../src/connection/computerSession'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import { SteerNotReadyError } from '../../src/connection/types'
-import { isId, newId } from '../../src/net/canonical'
+import { newId } from '../../src/net/canonical'
 import { NetError } from '../../src/net/errors'
 import { sha256 } from '../../src/net/crypto'
-import { generateNodeKeys } from '../../src/net/keys'
-import { LeafSession, SNAPSHOT_DEADLINE_MS } from '../../src/net/session'
-import { streamPair } from '../../src/net/stream'
-import { delegate, roster, testComputer, testUser } from '../net/fixtures'
-import { appletReply, channelOf, fakeComputer, message, snapshotBodies, until } from './helpers'
+import { appletReply, fakeComputer, message, snapshotBodies, until } from './helpers'
 
 async function setup(options: { privateThreadStreams?: boolean; routedStop?: boolean } = {}) {
-  const user = testUser()
-  const computer = testComputer(user)
-  const phone = newId('node')
-  const phoneDelegation = delegate(user, phone, generateNodeKeys(), { name: 'Phone' })
-  const signedRoster = roster(user, computer.node)
-  const [a, b] = streamPair()
-  const leaf = new LeafSession(channelOf(a, computer.keys.transport.spki), {
-    identity: { user: user.user, rootKey: user.rootKey, node: phone, roster: signedRoster, delegation: phoneDelegation },
-    peerNode: computer.node,
-  })
-  const remote = fakeComputer(b, user, computer, signedRoster)
-  await remote.handshake()
-  await leaf.opened
+  const computer = { node: 'computer' }
+  const remote = fakeComputer(computer.node)
+  const leaf = remote.link
   let closed = 0
   const session = new RealComputerSession({ nodeId: computer.node, leaf, onClose: () => closed++, ...options })
   return { session, remote, leaf, closed: () => closed }
@@ -33,59 +19,6 @@ async function setup(options: { privateThreadStreams?: boolean; routedStop?: boo
 
 /** How long a send waits for an early failure before it counts as started (`SEND_EARLY_WINDOW_MS` in computerSession). */
 const SEND_EARLY_WINDOW_MS = 1_500
-
-describe('leaf session snapshots', () => {
-  it('lets a slow snapshot finish while chunks keep arriving, and fails one that stalls', async () => {
-    const { leaf, remote } = await setup()
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const slow = leaf.snapshot('str_slow')
-      await remote.next('snapshot.get')
-      const records = [remote.record('str_slow', 'thread.event', { n: 1 }), remote.record('str_slow', 'thread.event', { n: 2 })]
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_DEADLINE_MS - 10_000)
-      await remote.snapshotChunk('str_slow', records.slice(0, 1), false)
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_DEADLINE_MS - 10_000)
-      // Longer than the deadline in total, but never that long without a chunk.
-      await remote.snapshotChunk('str_slow', records.slice(1))
-      expect((await slow).records).toHaveLength(2)
-
-      const stalled = leaf.snapshot('str_stall')
-      const failed = expect(stalled).rejects.toMatchObject({ code: 'deadline_exceeded' })
-      await remote.next('snapshot.get')
-      await remote.snapshotChunk('str_stall', [remote.record('str_stall', 'thread.event', { n: 3 })], false)
-      await vi.advanceTimersByTimeAsync(SNAPSHOT_DEADLINE_MS + 1)
-      await failed
-    } finally {
-      vi.useRealTimers()
-      leaf.close()
-    }
-  })
-
-  it('collects a verified snapshot and shares one transfer between callers', async () => {
-    const { leaf, remote } = await setup()
-    const first = leaf.snapshot('str_a')
-    const second = leaf.snapshot('str_a')
-    expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_a' })
-    const records = [remote.record('str_a', 'thread.event', { n: 1 }), remote.record('str_a', 'thread.event', { n: 2 })]
-    await remote.snapshotChunk('str_a', records)
-    const snapshot = await first
-    expect(await second).toBe(snapshot)
-    expect(snapshot.target).toEqual({ epoch: 1, seq: 2 })
-    expect(snapshot.records.map((record) => record.envelope.body)).toEqual([{ n: 1 }, { n: 2 }])
-    leaf.close()
-  })
-
-  it('fails the session on a forged snapshot record', async () => {
-    const { leaf, remote } = await setup()
-    const pending = leaf.snapshot('str_b')
-    await remote.next('snapshot.get')
-    const record = remote.record('str_b', 'thread.event', {})
-    record.signature = new Uint8Array(64)
-    await remote.snapshotChunk('str_b', [record])
-    await expect(pending).rejects.toMatchObject({ code: 'bad_signature' })
-    expect(leaf.state).toBe('closed')
-  })
-})
 
 describe('computer session', () => {
   it('explains why an older desktop created the thread but could not return it inline', async () => {
@@ -116,12 +49,14 @@ describe('computer session', () => {
       threads: [
         { id: 't1', name: 'Old', projectId: 'p1', updatedAt: '2026-01-01T00:00:00Z' },
         { id: 't2', name: 'New', projectId: 'p1', updatedAt: '2026-02-01T00:00:00Z', pinnedAt: '2026-02-01T00:00:00Z' },
+        { id: 't0', name: 'Archived', projectId: 'p1', updatedAt: '2025-12-01T00:00:00Z', archivedAt: '2025-12-02T00:00:00Z' },
       ],
     })
     expect(listCall.params).toEqual({ projectId: 'p1' })
-    expect((await threads).map((thread) => [thread.id, thread.pinned])).toEqual([
-      ['t2', true],
-      ['t1', false],
+    expect((await threads).map((thread) => [thread.id, thread.pinned, thread.settled])).toEqual([
+      ['t2', true, false],
+      ['t1', false, false],
+      ['t0', false, true],
     ])
 
     const search = session.listThreads({ query: ' fix ' })
@@ -213,6 +148,60 @@ describe('computer session', () => {
     await last
     expect(shown()).toEqual(all.map((entry) => entry.id))
     expect(seen.at(-1)!.state?.earlier).toBeUndefined()
+    session.close()
+  })
+
+  it.each([
+    // The desktop's pages: each ends just before its cursor, 40 messages at most.
+    ['exclusive pages, as the desktop sends them', [[45, 85], [5, 45], [0, 5]]],
+    // A computer that repeats the cursor's message: the repeat is dropped.
+    ['a page that overlaps the snapshot by one', [[45, 86], [5, 45], [0, 5]]],
+  ] as const)('pages back cleanly from a 40-message, 256 KiB snapshot of a longer thread: %s', async (_, ranges) => {
+    const { session, remote } = await setup()
+    const seen: Array<{ items: ChatItem[]; state?: ThreadDisplayState }> = []
+    const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
+    await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
+    await remote.next('snapshot.get')
+    // 125 messages; the computer sends the newest 40 (about 256 KiB) and an `earlier` cursor for the other 85.
+    const all = Array.from({ length: 125 }, (_, n) => message(`m${n}`, 'assistant', `reply ${n} ${'x'.repeat(6_400)}`, 1_000 + n))
+    const snapshot = { messages: all.slice(85), earlier: { before: 'm85', count: 85 }, activeTurn: { active: false, running: false } }
+    // The desktop's cap: at most 40 messages and 256 KiB of them; one more would not fit.
+    const bytes = (rows: unknown[]) => new TextEncoder().encode(JSON.stringify(rows)).length
+    expect(bytes(snapshot.messages)).toBeLessThanOrEqual(256 * 1024)
+    expect(bytes(all.slice(84))).toBeGreaterThan(256 * 1024)
+    await remote.snapshotChunk('str_t1', snapshotBodies('t1', snapshot).map((entry) => remote.record('str_t1', entry.type, entry.body)))
+    await opening
+    await remote.next('subscribe')
+    const shown = () => seen.at(-1)!.items.map((item) => item.id)
+    expect(shown()).toEqual(['local-earlier', ...all.slice(85).map((entry) => entry.id)])
+    expect(seen.at(-1)!.state?.earlier).toEqual({ count: 85, loadable: true })
+
+    // Two pages of 40, then the last 5.
+    const pages = ranges.map(([from, to], index) => ({
+      before: `m${[85, 45, 5][index]}`,
+      body: { messages: all.slice(from, to), ...(from ? { earlier: { before: `m${from}`, count: from } } : {}) },
+    }))
+    for (const page of pages) {
+      const loading = session.loadEarlier('t1')
+      // A second scroll while a page is in flight shares the read.
+      expect(session.loadEarlier('t1')).toBeInstanceOf(Promise)
+      // A page this big is a paged reply, checked against its hash.
+      const whole = new TextEncoder().encode(JSON.stringify(page.body))
+      const parts = Math.ceil(whole.length / 48_000)
+      const hex = [...sha256(whole)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+      const id = `reply-${page.before}`
+      expect((await remote.answer('thread.messages', { paged: { id, bytes: whole.length, pages: parts, sha256: hex } })).params).toEqual({ threadId: 't1', before: page.before })
+      for (let index = 0; index < parts; index++) {
+        const part = whole.subarray(index * 48_000, (index + 1) * 48_000)
+        await remote.answer('reply.page', { index, data: Buffer.from(part).toString('base64') })
+      }
+      await loading
+    }
+    expect(shown()).toEqual(all.map((entry) => entry.id))
+    expect(new Set(shown()).size).toBe(all.length)
+    expect(seen.at(-1)!.state?.earlier).toBeUndefined()
+    // Nothing older is left: another scroll asks for nothing.
+    await session.loadEarlier('t1')
     session.close()
   })
 
@@ -466,10 +455,16 @@ describe('computer session', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(states.at(-1)?.questions ?? []).toEqual([])
 
-    // Two reads overlap: the later one's answer wins, whichever comes first, and one read never blocks another.
-    for (let i = 0; i < 2; i++) {
-      await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } } as never)
-      await remote.next('subscribe')
+    // Two reads overlap: the later answer wins even when it arrives first.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      for (let i = 0; i < 2; i++) {
+        await remote.send({ t: 'error', re: 'str_t1', error: { code: 'peer_offline', message: 'path_replaced' } })
+        await vi.advanceTimersByTimeAsync(PATH_RETRY_MS * 2 ** i)
+        await remote.next('subscribe')
+      }
+    } finally {
+      vi.useRealTimers()
     }
     const first = await remote.next('rpc.request')
     const second = await remote.next('rpc.request')
@@ -554,7 +549,6 @@ describe('computer session', () => {
 
   it('streams live deltas and answers pending questions', async () => {
     const { session, remote, leaf } = await setup()
-    expect(leaf.caps).toBeDefined()
     const seen: Array<{ items: ChatItem[]; state?: ThreadDisplayState }> = []
     const opening = session.openThread('t1', (items, state) => seen.push({ items, state }))
     await remote.answer('bridge.thread.open', { descriptor: { id: 'str_t1' }, head: { epoch: 1, seq: 3 } })
@@ -569,7 +563,6 @@ describe('computer session', () => {
     expect(seen.at(-1)?.state?.questions.map((entry) => entry.requestId)).toEqual(['q1'])
 
     // Presence is ignored; a delta for the subscribed stream shows the reply as it is written.
-    await remote.presence('str_t1')
     await remote.delta('str_t1', { threadId: 't1', type: 'thread.message', data: { threadId: 't1', message: message('m2', 'assistant', 'Wor', 2_000, { streaming: true }) } })
     await until(() => seen.at(-1)?.items.length === 2)
     expect(seen.at(-1)?.items[1]).toMatchObject({ id: 'm2', text: 'Wor', status: 'streaming' })
@@ -607,9 +600,7 @@ describe('computer session', () => {
       // A turn this phone did not start is stopped too, under a fresh id an older computer's bridge accepts.
       const elsewhere = session.abort('t1')
       const other = await remote.answer('orchestrator.abort', { ok: true })
-      const sent = other.params as { threadId: string; run: unknown }
-      expect(sent.threadId).toBe('t1')
-      expect(isId('rpc', sent.run)).toBe(true)
+      expect(other.params).toEqual({ threadId: 't1' })
       await elsewhere
 
       // Nothing was running: no error.
@@ -649,12 +640,12 @@ describe('computer session', () => {
       expect(unanswered.method).toBe('orchestrator.isTurnActive')
       await vi.advanceTimersByTimeAsync(STOP_CHECK_DEADLINE_MS)
       await silentCheck
-      expect(await remote.next('rpc.cancel')).toMatchObject({ id: unanswered.id })
+      expect(remote.cancelled(unanswered.id)).toBe(true)
 
       // An older computer refuses a Stop of another device's send (or from a phone without the chat grant) with a bare
       // `forbidden`: the phone says where to stop it.
       const theirs = session.abort('t1')
-      const theirsCheck = expect(theirs).rejects.toThrow(/didn’t let this phone stop this reply/)
+      const theirsCheck = expect(theirs).rejects.toMatchObject({ code: 'forbidden', reason: 'forbidden' })
       const refused = await remote.next('rpc.request')
       await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
       await theirsCheck
@@ -670,7 +661,7 @@ describe('computer session', () => {
 
       const stopping = session.abort('t1')
       const abort = await remote.next('rpc.request')
-      expect(abort).toMatchObject({ method: 'orchestrator.abort', params: { threadId: 't1', run: request.id } })
+      expect(abort).toMatchObject({ method: 'orchestrator.abort', params: { threadId: 't1' } })
       await remote.send({ t: 'rpc.result', id: abort.id, result: { ok: true } })
       await stopping
       await remote.send({ t: 'rpc.result', id: request.id, result: { ok: true } })
@@ -774,6 +765,21 @@ describe('computer session', () => {
     expect(message.endsWith('…')).toBe(true)
   })
 
+  it.each(['send', 'enqueue'] as const)('ends thread access when %s admission finds the thread missing', async (method) => {
+    const { session, remote } = await setup({ routedStop: true })
+    const ended = vi.fn()
+    session.onThreadAccessEnd(ended)
+    try {
+      const sending = session[method]('t1', 'Hi', { waitForAcceptance: true })
+      const request = await remote.next('rpc.request')
+      await remote.send({ t: 'rpc.result', id: request.id, error: { code: 'thread_not_found', message: 'The thread is gone.', retryable: false } })
+      await expect(sending).rejects.toMatchObject({ code: 'thread_not_found' })
+      expect(ended).toHaveBeenCalledExactlyOnceWith('t1')
+    } finally {
+      session.close()
+    }
+  })
+
   it('throws a send that fails at once', async () => {
     const { session, remote } = await setup()
     const sending = session.send('t1', 'Hi')
@@ -787,56 +793,96 @@ describe('computer session', () => {
 describe('composer controls', () => {
   it('reads the computer options and the thread model, and stores a new model on the thread', async () => {
     const { session, remote } = await setup()
-    const options = session.composerOptions('t1')
+    const options = session.composerOptions({ threadId: 't1' })
     const optionsCall = await remote.answer('composer.options', {
       providers: [
-        { id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'], speed: 'weird' }, { bad: 1 }] },
+        {
+          id: 'anthropic',
+          instanceId: 'pi:anthropic',
+          label: 'Anthropic',
+          models: [
+            { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['off', 'low', 'high'], defaultEffort: 'high', thinkingOff: false, speed: 'weird' },
+            { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+            { bad: 1 },
+          ],
+        },
+        // An account is known by its instance: a row that names none can't be chosen.
+        { id: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus' }] },
         { nope: true },
       ],
-      defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8:high' },
+      defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8', effort: 'high' },
       modes: ['plan', 'agent', 'build'],
       skills: [{ id: 's1', name: 'Review', description: 'Look', skillPath: '/secret' }],
       commands: [{ name: 'new', description: 'New', aliases: ['reset'], argsHint: '[title]' }],
     })
     expect(optionsCall.params).toEqual({ threadId: 't1' })
     expect(await options).toEqual({
-      providers: [{ id: 'anthropic', instanceId: 'pi:anthropic', label: 'Anthropic', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'] }] }],
-      defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8:high' },
+      providers: [{
+        id: 'anthropic',
+        instanceId: 'pi:anthropic',
+        label: 'Anthropic',
+        models: [
+          { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'], defaultEffort: 'high', thinkingOff: false },
+          { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: [] },
+        ],
+      }],
+      defaultModel: { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' },
       modes: ['plan', 'agent', 'build'],
       skills: [{ id: 's1', name: 'Review', description: 'Look' }],
       commands: [{ name: 'new', description: 'New', aliases: ['reset'], argsHint: '[title]' }],
     })
 
-    const details = session.getThread('t1')
-    await remote.answer('threads.get', { thread: { id: 't1', projectId: 'p1', modelOverride: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:xhigh' } } })
-    expect(await details).toEqual({ id: 't1', projectId: 'p1', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:xhigh' } })
+    // A new thread's catalog is read in its project's scope.
+    const forProject = session.composerOptions({ projectId: 'p2' })
+    expect((await remote.answer('composer.options', { providers: [] })).params).toEqual({ projectId: 'p2' })
+    await forProject
 
-    const setting = session.setThreadModel('t1', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:low' })
+    // The thread's choice comes as the computer stores it: the level apart from the model.
+    const details = session.getThread('t1')
+    await remote.answer('threads.get', { thread: { id: 't1', projectId: 'p1', modelOverride: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5', effort: 'xhigh', name: 'GPT 5.5' } } })
+    expect(await details).toEqual({ id: 't1', projectId: 'p1', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'xhigh' } })
+
+    // And goes back the same way: a listed id, and the level as `effort`.
+    const setting = session.setThreadModel('t1', { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'low' })
     const setCall = await remote.answer('threads.setModel', { ok: true })
-    expect(setCall.params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:low' } })
+    expect(setCall.params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'low' } })
     expect(setCall.idem).toBeTruthy()
     await setting
 
-    const refused = session.setThreadModel('t1', { llmProvider: 'gone', model: 'x' })
+    // Off is a level like any other; no level leaves it to the model.
+    const off = session.setThreadModel('t1', { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'off' })
+    expect((await remote.answer('threads.setModel', { ok: true })).params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'off' } })
+    await off
+    const plain = session.setThreadModel('t1', { instanceId: 'pi:openai', model: 'gpt-5.5' })
+    expect((await remote.answer('threads.setModel', { ok: true })).params).toEqual({ threadId: 't1', model: { instanceId: 'pi:openai', model: 'gpt-5.5' } })
+    await plain
+
+    // A choice without an account is no choice.
+    const unnamed = session.getThread('t1')
+    await remote.answer('threads.get', { thread: { id: 't1', modelOverride: { llmProvider: 'gemini', model: 'gemini-4-neon' } } })
+    expect((await unnamed).model).toBeUndefined()
+
+    const refused = session.setThreadModel('t1', { instanceId: 'gone', model: 'x' })
     await remote.answer('threads.setModel', { ok: false, error: 'Unknown provider instance' })
     await expect(refused).rejects.toThrow('Unknown provider instance')
     session.close()
   })
 
-  it('stages images in chunks, then sends them with the mode', async () => {
+  it('names staged images in the routed send and preserves the mode', async () => {
     const { session, remote } = await setup()
-    // The send waits out its early-failure window: jump past it instead of sleeping.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
+      const stage = `stg_${'a'.repeat(32)}`
       const data = 'A'.repeat(48 * 1024 + 8)
       const sending = session.send('t1', 'Look', { mode: 'plan', images: [{ name: 'shot.png', mimeType: 'image/png', data }] })
-      const first = await remote.answer('attachments.stage', { ok: true, received: 1, total: 2 })
-      const upload = (first.params as { upload: string }).upload
-      expect(first.params).toMatchObject({ index: 0, total: 2, name: 'shot.png', mimeType: 'image/png', data: 'A'.repeat(48 * 1024) })
-      const second = await remote.answer('attachments.stage', { ok: true, received: 2, total: 2 })
-      expect(second.params).toMatchObject({ upload, index: 1, data: 'AAAAAAAA' })
+      await remote.answer('net.info', { routed: { 'send.open': 1, 'orchestrator.send': 2 } })
+      const open = await remote.answer('send.open', { state: 'accepted', items: [{ stage, received: 0 }] })
+      expect(open.params).toMatchObject({ method: 'orchestrator.send', items: [{ size: expect.any(Number), blob: expect.stringMatching(/^blb_/) }] })
       const request = await remote.next('rpc.request')
-      expect(request).toMatchObject({ method: 'orchestrator.send', params: { threadId: 't1', content: 'Look', mode: 'plan', attachments: [upload] } })
+      expect(request).toMatchObject({
+        method: 'orchestrator.send',
+        params: { threadId: 't1', content: 'Look', mode: 'plan', stagedValues: { images: stage } },
+      })
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await sending
       session.close()
@@ -886,6 +932,7 @@ describe('composer controls', () => {
     const { session, remote } = await setup()
     // The answer lists the queue: the message is gone from it, so it already started.
     const started = session.steer('t1', 'Use the other API', { spoken: true })
+    await remote.answer('net.info', { routed: {} })
     await remote.answer('queue.enqueue', { ok: true, item: { id: 'q9' } })
     await remote.answer('queue.promoteToSteer', { ok: false, items: [] })
     await expect(started).resolves.toBeUndefined()
@@ -988,18 +1035,21 @@ describe('composer controls', () => {
     session.close()
   })
 
-  it('never sends spoken over a v1 link, whose computer may refuse keys it does not know', async () => {
+  it('leaves spoken metadata out when the routed computer does not advertise support', async () => {
     const { session, remote } = await setup()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const sending = session.send('t1', 'Said aloud', { spoken: true })
+      await remote.answer('net.info', { routed: {} })
       const send = await remote.next('rpc.request')
-      expect(send.params).toEqual({ threadId: 't1', content: 'Said aloud' })
+      expect(send.method).toBe('orchestrator.send')
+      expect(send.params).toMatchObject({ threadId: 't1', content: 'Said aloud' })
+      expect(send.params).not.toHaveProperty('spoken')
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await sending
 
       const steering = session.steer('t1', 'Faster', { spoken: true })
-      expect((await remote.answer('orchestrator.steer', { ok: true })).params).toEqual({ threadId: 't1', run: send.id, text: 'Faster' })
+      expect((await remote.answer('orchestrator.steer', { ok: true })).params).toEqual({ threadId: 't1', text: 'Faster' })
       await steering
 
       const queueing = session.enqueue('t1', 'Next', { spoken: true })
@@ -1017,12 +1067,12 @@ describe('composer controls', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const sending = session.send('t1', 'Do it')
-      const run = await remote.next('rpc.request')
+      await remote.next('rpc.request')
       await vi.advanceTimersByTimeAsync(SEND_EARLY_WINDOW_MS)
       await sending
       const steering = session.steer('t1', 'Faster')
       const steer = await remote.answer('orchestrator.steer', { ok: true })
-      expect(steer.params).toEqual({ threadId: 't1', run: run.id, text: 'Faster' })
+      expect(steer.params).toEqual({ threadId: 't1', text: 'Faster' })
       await steering
       session.close()
     } finally {

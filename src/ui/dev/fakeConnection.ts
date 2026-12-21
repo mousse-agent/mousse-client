@@ -15,7 +15,7 @@ import type {
   ComputerLists,
   ComputerSession,
   ContextUsage,
-  ModelSelection,
+  ModelChoice,
   PermissionMode,
   QueuedMessage,
   QueueEditResult,
@@ -36,6 +36,7 @@ import type {
   QuestionAnswers,
   SessionState,
   ThreadDisplayState,
+  ThreadHide,
   ThreadOpening,
   ThreadSummary
 } from '../../connection/types'
@@ -77,6 +78,13 @@ export interface FakeConnectionOptions {
    * 30 seconds, as from a computer too busy to answer.
    */
   lostBotAnswers?: boolean
+  /** How long the computer takes to answer a message sent to a bot, in ms (default 0), so a slow send can be seen. */
+  botSendMs?: number
+  /**
+   * For this long after the first message sent to a bot, in ms, the computer can't be reached: each send fails on its
+   * way and nothing is kept, so a send that fails for real, and its Retry, can be seen.
+   */
+  botSendDownMs?: number
   /**
    * How long the computer takes to set up a new thread's first turn (making its worktree) before the message shows
    * and the reply starts, in ms (default 0), as a real computer does on a large project.
@@ -208,7 +216,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
         { id: 'claude-opus-4-8:fast', label: 'Claude Opus 4.8 (fast)', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], speed: 'fast' },
         { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 @ 200K', efforts: ['low', 'medium', 'high'] },
         { id: 'claude-sonnet-4-6@1m', label: 'Claude Sonnet 4.6 @ 1M', efforts: ['low', 'medium', 'high'] },
-        { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }
+        { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: [] }
       ]
     },
     {
@@ -245,11 +253,11 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       label: 'Antigravity',
       models: [
         { id: 'gemini-3-pro', label: 'Gemini 3 Pro', efforts: ['low', 'high'] },
-        { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)' }
+        { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)', efforts: [] }
       ]
     }
   ],
-  defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8:high' },
+  defaultModel: { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' },
   modes: ['plan', 'agent', 'build'],
   permission: { defaultMode: 'accept_edits' },
   skills: [
@@ -293,7 +301,7 @@ export class FakeSession implements ComputerSession {
   /** Threads whose last turn finished and that show "Done" until their next turn. */
   private done = new Set<string>(['t-relay'])
   private waiting = new Set<string>(['t-voices'])
-  private models = new Map<string, ModelSelection>()
+  private models = new Map<string, ModelChoice>()
   private queues = new Map<string, QueuedMessage[]>([[SHOWCASE_THREAD_ID, showcaseQueue()]])
   /** The computer's speech models (dictation and read aloud). */
   readonly speech = new FakeComputerSpeech()
@@ -335,7 +343,7 @@ export class FakeSession implements ComputerSession {
   /** What `projectBranches` answers; null as a computer without the call. */
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
-  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
+  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
@@ -346,6 +354,8 @@ export class FakeSession implements ComputerSession {
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
     this.bots.uploadMs = opts.uploadMs
     this.bots.lostAnswers = opts.lostBotAnswers
+    this.bots.sendMs = opts.botSendMs
+    this.bots.downMs = opts.botSendDownMs
   }
 
   watchLists(handlers: ListsHandlers): () => void {
@@ -382,6 +392,7 @@ export class FakeSession implements ComputerSession {
         settled: !!thread.settled,
         started: !this.unstarted.has(thread.id),
         ...this.threadMenu.expiryOf(thread.id),
+        ...this.threadMenu.muteHideOf(thread.id),
         ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {})
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
@@ -552,7 +563,7 @@ export class FakeSession implements ComputerSession {
     return this.isActive(threadId)
   }
 
-  async composerOptions(): Promise<ComposerOptions> {
+  async composerOptions(_scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions> {
     await sleep(this.opts.latencyMs)
     return structuredClone(FAKE_COMPOSER_OPTIONS)
   }
@@ -572,9 +583,13 @@ export class FakeSession implements ComputerSession {
     this.permissionModes.set(threadId, mode)
   }
 
-  async setThreadModel(threadId: string, selection: ModelSelection): Promise<void> {
+  /** As the computer does: only a model the account lists, with its level apart from the id and one the model takes. */
+  async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
     await sleep(this.opts.latencyMs)
-    this.models.set(threadId, { ...selection })
+    const model = FAKE_COMPOSER_OPTIONS.providers.find((provider) => provider.instanceId === choice.instanceId)?.models.find((entry) => entry.id === choice.model)
+    if (!model) throw new NetError('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
+    if (choice.effort && choice.effort !== 'off' && !model.efforts.includes(choice.effort)) throw new NetError('bad_request', `${model.label} doesn’t take ${choice.effort}.`)
+    this.models.set(threadId, { ...choice })
   }
 
   async steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued> {
@@ -898,7 +913,9 @@ export class FakeMousseConnection implements MousseConnection {
       uploadMs: options.uploadMs ?? 0,
       startMs: options.startMs ?? 0,
       usageDemo: options.usageDemo ?? false,
-      lostBotAnswers: options.lostBotAnswers ?? false
+      lostBotAnswers: options.lostBotAnswers ?? false,
+      botSendMs: options.botSendMs ?? 0,
+      botSendDownMs: options.botSendDownMs ?? 0
     }
     if (this.opts.usageDemo) this.computers.push(...usageDemoComputers(BASE_TIME))
   }
@@ -965,6 +982,8 @@ export class FakeThreadMenu extends SessionThreadActions {
   /** The next change happens, but its answer is lost (`outcome_uncertain`), for tests. */
   uncertainNext = false
   private readonly expiry = new Map<string, { expiresAt: string; stopsRun: boolean }>()
+  private readonly muted = new Set<string>()
+  private readonly hidden = new Map<string, ThreadHide>()
   private titles = 0
 
   constructor(
@@ -984,12 +1003,22 @@ export class FakeThreadMenu extends SessionThreadActions {
     return entry ? { expiresAt: entry.expiresAt, ...(entry.stopsRun ? { expiryStopsRun: true } : {}) } : {}
   }
 
+  muteHideOf(threadId: string): { muted?: boolean; hide?: ThreadHide } {
+    const hide = this.hidden.get(threadId)
+    return {
+      ...(this.muted.has(threadId) ? { muted: true } : {}),
+      ...(hide ? { hide } : {}),
+    }
+  }
+
   /** net.info as the desktop answers it: the phone methods (`remote`) and the routed methods with their versions. */
   private info(): Record<string, unknown> {
     // `archiveGuard` off: a computer from before `threads.archive`, which takes only `threads.settle`.
     const remote = ['threads.rename', 'threads.pin', ...(this.offered.archiveGuard ? ['threads.archive'] : []), 'threads.settle']
     if (this.offered.regenerateTitle) remote.push('threads.regenerateTitle')
     if (this.offered.expiry) remote.push('threads.setExpiry')
+    if (this.offered.mute) remote.push('threads.setMute')
+    if (this.offered.hide) remote.push('threads.setHide')
     // A current desktop lists its routed methods to everyone, though a phone may call them only with `settings`.
     const routed: Record<string, number> = { 'threads.get': 1, 'threads.pin': 1, 'threads.markSeen': 1, 'threads.archive': 3 }
     return { v: 1, version: 'demo', remote, routed }
@@ -1009,7 +1038,7 @@ export class FakeThreadMenu extends SessionThreadActions {
     // Every routed method needs the computer's `settings` grant; `markSeen` here stands for a phone given it.
     if (routed && !this.offered.markSeen) throw new NetError('forbidden')
     if (method === 'routed.threads.markSeen' && !this.threads.some((entry) => entry.id === threadId)) return { ok: true, result: { seen: false } }
-    const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : undefined
+    const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : 'muted' in params ? params.muted : 'hide' in params ? params.hide : undefined
     this.calls.push({ method, threadId, ...(value !== undefined ? { value } : {}), ...(params.force === true ? { force: true as const } : {}) })
     await sleep(method === 'threads.regenerateTitle' ? (this.latencyMs > 0 ? this.latencyMs + 900 : 0) : this.latencyMs)
     if (this.failNext) {
@@ -1048,6 +1077,19 @@ export class FakeThreadMenu extends SessionThreadActions {
         const at = typeof params.expiresAt === 'string' ? params.expiresAt : null
         if (at) this.expiry.set(threadId, { expiresAt: at, stopsRun: params.stopsRun === true })
         else this.expiry.delete(threadId)
+        return done()
+      }
+      case 'threads.setMute': {
+        if (!this.offered.mute) throw new Error('unknown_method')
+        if (params.muted === true) this.muted.add(threadId)
+        else this.muted.delete(threadId)
+        return done()
+      }
+      case 'threads.setHide': {
+        if (!this.offered.hide) throw new Error('unknown_method')
+        const hide = params.hide as ThreadHide | null
+        if (hide) this.hidden.set(threadId, hide)
+        else this.hidden.delete(threadId)
         return done()
       }
     }

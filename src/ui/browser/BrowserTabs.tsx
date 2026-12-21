@@ -1,6 +1,7 @@
-// The Browser screen's tabs: which of the browser's tabs this phone shows, a new one, and Close. A computer that runs
-// shared pages keeps each view's own selection (`browser.view.tab`, `bots.browser.tab`) and says which operations it
-// takes for the browser (`tabOperations`); only those show here. An older computer's tabs are listed, never switched.
+// The Browser screen's tabs: a tab count on the bar that opens a grid of the browser's tabs, where this phone picks the
+// one it shows, opens a new one, or closes one. A computer that runs shared pages keeps each view's own selection
+// (`browser.view.tab`, `bots.browser.tab`) and says which operations it takes for the browser (`tabOperations`); only
+// those show here. An older computer's tabs are listed, never switched.
 //
 // - One operation at a time; it goes only on a live view, at once, never queued or replayed after a dropped link.
 // - Its answer is the view after it: applied at once, so the picture of the tab before is neither shown as the new one
@@ -9,8 +10,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LinkDownError } from '../../connection/types'
 import { NetError } from '../../net/errors'
-import { offeredTabOps, type BrowserSource, type BrowserState, type BrowserTabOp, type BrowserTabRequest, type LiveBrowser } from '../../connection/threadPanels'
-import { Plus, X } from '../components/icons'
+import { offeredTabOps, type BrowserPicture, type BrowserSource, type BrowserState, type BrowserTabOp, type BrowserTabRequest, type LiveBrowser } from '../../connection/threadPanels'
+import { Globe, Hand, Plus, X } from '../components/icons'
+import { IconButton } from '../components/primitives'
+import { Sheet } from '../components/Sheet'
 import type { BrowserControlHandle } from './BrowserControlBar'
 
 export interface TabOpsHandle {
@@ -190,87 +193,139 @@ export function useTabOps(
   return { offered, ...(pending ? { pending } : {}), ...(error ? { error } : {}), ...(blocked ? { blocked } : {}), run, canAnswer: Boolean(answerable) && !blocked && !pending, answerClose }
 }
 
-/** The pages an agent asks for a person on (`hostAsks`). */
-const waitingOn = (state: BrowserState): ReadonlySet<string> => new Set((state.hostAsks ?? []).map((ask) => ask.tabId))
+/** The pages an agent asks for a person on (`hostAsks`, or an older computer's ask that names its page). */
+export function waitingOn(state: BrowserState): ReadonlySet<string> {
+  const tabs = new Set((state.hostAsks ?? []).map((ask) => ask.tabId))
+  if (state.ask) tabs.add(state.ask.tabId)
+  return tabs
+}
+
+/** The agent needs a person on a tab this view doesn't show: the tab count wears a badge. */
+export function asksElsewhere(state: BrowserState): boolean {
+  return [...waitingOn(state)].some((tabId) => tabId !== state.tabId)
+}
 
 const tabName = (tab: { title: string; url: string }): string => tab.title || tab.url || 'New tab'
 
-/**
- * The tabs, as buttons this phone can use where the computer takes them: tap one to show it here, its X to close it
- * everywhere, + for a new one. With no operation offered, the same list reads only.
- */
-export function BrowserTabs({ state, ops }: { state: BrowserState; ops?: TabOpsHandle }) {
-  const offered = ops?.offered ?? new Set<BrowserTabOp>()
-  if (!offered.size) {
-    if (state.tabs.length < 2) return null
-    return (
-      <section className="m-browser__tabs" aria-label="Tabs">
-        <ul>
-          {state.tabs.map((tab) => (
-            <li key={tab.id} aria-current={tab.id === state.tabId || undefined} title={tab.url} data-waiting={waitingOn(state).has(tab.id) || undefined}>
-              {tab.title || tab.url}
-              {waitingOn(state).has(tab.id) && <span className="m-browser__tab-waiting"><span className="m-sr-only">, the agent needs you</span></span>}
-            </li>
-          ))}
-        </ul>
-      </section>
-    )
-  }
-  return <TabPicker state={state} ops={ops!} offered={offered} />
+/** The first letter of a tab's site (or title), for its card while there is no icon. */
+function initialOf(tab: { title: string; url: string }): string {
+  let host = ''
+  try { host = new URL(tab.url).hostname.replace(/^www\./i, '') } catch { /* not an address */ }
+  const letter = (host || tab.title || '?').trim().charAt(0)
+  return letter ? letter.toUpperCase() : '?'
+}
+
+/** The tab count on the bar, as a browser shows it: the number in a rounded square, and an amber badge when needed. */
+export function TabCountButton({ state, onOpen }: { state: BrowserState; onOpen(): void }) {
+  const count = Math.max(state.tabs.length, state.tab ? 1 : 0)
+  const badge = asksElsewhere(state)
+  const label = `${count} ${count === 1 ? 'tab' : 'tabs'}${badge ? ', the agent needs you on another tab' : ''}`
+  return (
+    <button type="button" className="m-browser__tabs-button" aria-label={label} title={label} aria-haspopup="dialog" onClick={onOpen}>
+      <span className="m-browser__tabs-count" aria-hidden="true">{count > 99 ? '99+' : count}</span>
+      {badge && <span className="m-browser__tabs-badge" aria-hidden="true" />}
+    </button>
+  )
 }
 
 /**
- * The picker: the tabs scroll sideways in their strip; New sits outside it. When the shown tab changes (Show, New,
- * Close, or the computer's word), that tab and its Close are scrolled fully into the strip's view: only the strip
- * moves, never the page, and nothing moves while the person browses the strip with the same tab shown.
+ * Object addresses for the last picture this view had of each tab, made while the grid shows and given up when it
+ * closes. Read once as it opens: the page's own pictures keep coming meanwhile, and the grid needs only a still.
  */
-function TabPicker({ state, ops, offered }: { state: BrowserState; ops: TabOpsHandle; offered: ReadonlySet<BrowserTabOp> }) {
-  const strip = useRef<HTMLUListElement>(null)
-  const shown = state.tabId
-  const count = state.tabs.length
-  const seen = useRef<{ shown?: string; count: number } | undefined>(undefined)
+function usePreviewUrls(open: boolean, previews: ReadonlyMap<string, BrowserPicture> | undefined): ReadonlyMap<string, string> {
+  const [urls, setUrls] = useState<ReadonlyMap<string, string>>(new Map())
+  const latest = useRef(previews)
+  latest.current = previews
   useEffect(() => {
-    const before = seen.current
-    seen.current = { ...(shown !== undefined ? { shown } : {}), count }
-    if (before && before.shown === shown && before.count === count) return
-    const list = strip.current
-    if (!list || shown === undefined) return
-    const item = [...list.querySelectorAll<HTMLElement>('li[data-tab-id]')].find((li) => li.dataset.tabId === shown)
-    if (!item) return
-    // In the strip's own scrolled coordinates.
-    const left = item.getBoundingClientRect().left - list.getBoundingClientRect().left + list.scrollLeft
-    const right = left + item.getBoundingClientRect().width
-    let next = list.scrollLeft
-    if (left < next) next = left
-    else if (right > next + list.clientWidth) next = right - list.clientWidth
-    if (next !== list.scrollLeft) list.scrollLeft = next
-  }, [shown, count])
+    if (!open || typeof URL.createObjectURL !== 'function') return undefined
+    const made = new Map<string, string>()
+    for (const [tabId, picture] of latest.current ?? []) made.set(tabId, URL.createObjectURL(new Blob([picture.bytes as BlobPart], { type: picture.type })))
+    setUrls(made)
+    return () => {
+      setUrls(new Map())
+      for (const url of made.values()) URL.revokeObjectURL(url)
+    }
+  }, [open])
+  return urls
+}
+
+export interface TabGridProps {
+  open: boolean
+  onClose(): void
+  state: BrowserState
+  /** The tab operations this phone may ask; without them the tabs are only listed. */
+  ops?: TabOpsHandle
+  /** This phone can only watch the page: no Close and no New tab. */
+  readOnly?: boolean
+  /** The last picture this view had of each tab, by its id. */
+  previews?: ReadonlyMap<string, BrowserPicture>
+}
+
+/**
+ * The tabs as a grid of cards in a bottom sheet, as a phone's browser shows them: each with its site's letter, title
+ * and the last picture this view had of it, ✕ to close it everywhere, + for a new one, an accent outline on the tab
+ * shown and an amber hand on a tab the agent needs you on. A tap shows the tab here, where the computer takes it.
+ */
+export function TabGridSheet({ open, onClose, state, ops, readOnly = false, previews }: TabGridProps) {
+  const offered = ops?.offered ?? new Set<BrowserTabOp>()
   const pending = ops?.pending
   const disabled = Boolean(pending || ops?.blocked)
   // An answer to the page's dialog comes first: the page takes nothing else meanwhile.
   const dialog = Boolean(state.dialog)
+  const waiting = waitingOn(state)
+  const urls = usePreviewUrls(open, previews)
+  const count = state.tabs.length
+  const canShow = offered.has('show') && !readOnly
+  const canClose = offered.has('close') && !readOnly
+  const canOpen = offered.has('new') && !readOnly
+  const newTab = canOpen
+    ? (
+      <IconButton label="Open a new tab" className="m-browser__grid-new" disabled={disabled || dialog} onClick={() => { ops?.run({ op: 'new', platform: 'other' }); onClose() }}>
+        <Plus size={20} />
+      </IconButton>
+    )
+    : null
   return (
-    <section className="m-browser__tabs" data-picker="" aria-label="Tabs" aria-busy={pending ? true : undefined}>
-      <div className="m-browser__tab-row">
-      <ul ref={strip}>
+    <Sheet open={open} title={`${count} ${count === 1 ? 'tab' : 'tabs'}`} onClose={onClose} swipeToClose actions={newTab}>
+      {ops && <ClosePromptNote state={state} ops={ops} />}
+      {(ops?.error || pending) && (
+        <p className="m-pr__meta m-browser__note" role="status">{pending ? (pending.op === 'close' ? 'Closing the tab…' : pending.op === 'new' ? 'Opening a tab…' : 'Showing the tab…') : ops?.error}</p>
+      )}
+      <ul className="m-browser__grid" aria-label="Tabs" aria-busy={pending ? true : undefined}>
         {state.tabs.map((tab) => {
           const name = tabName(tab)
           const current = tab.id === state.tabId
-          // The agent asks for a person on this page (any page, shown or not): the strip says so.
-          const waiting = waitingOn(state).has(tab.id)
+          const needs = waiting.has(tab.id)
+          const preview = urls.get(tab.id)
+          const opening = pending?.op === 'show' && pending.tabId === tab.id
+          const face = (
+            <>
+              <span className="m-browser__card-head">
+                <span className="m-browser__card-icon" aria-hidden="true">{initialOf(tab)}</span>
+                <span className="m-browser__card-title">{opening ? 'Opening…' : name}</span>
+              </span>
+              <span className="m-browser__card-preview" aria-hidden="true">
+                {preview ? <img src={preview} alt="" draggable={false} /> : <Globe size={28} />}
+              </span>
+              {needs && <span className="m-browser__card-badge" aria-hidden="true"><Hand size={14} /></span>}
+            </>
+          )
           return (
-            <li key={tab.id} className="m-browser__tab" data-tab-id={tab.id} aria-current={current || undefined} data-waiting={waiting || undefined}>
-              {offered.has('show')
+            <li key={tab.id} className="m-browser__card" data-tab-id={tab.id} aria-current={current || undefined} data-waiting={needs || undefined}>
+              {canShow
                 ? (
-                  <button type="button" className="m-browser__tab-show" title={tab.url} aria-pressed={current} disabled={disabled || dialog}
-                    aria-label={`${current ? `${name}, shown` : `Show ${name}`}${waiting ? ', the agent needs you' : ''}`} onClick={() => { if (!current) ops?.run({ op: 'show', tabId: tab.id }) }}>
-                    {waiting && <span className="m-browser__tab-waiting" aria-hidden="true" />}
-                    <span className="m-browser__tab-name">{pending?.op === 'show' && pending.tabId === tab.id ? 'Opening…' : name}</span>
+                  <button type="button" className="m-browser__card-show" title={tab.url} aria-pressed={current} disabled={!current && (disabled || dialog)}
+                    aria-label={`${current ? `${name}, shown` : `Show ${name}`}${needs ? ', the agent needs you' : ''}`}
+                    onClick={() => {
+                      if (!current) ops?.run({ op: 'show', tabId: tab.id })
+                      onClose()
+                    }}>
+                    {face}
                   </button>
                 )
-                : <span className="m-browser__tab-show" title={tab.url}><span className="m-browser__tab-name">{name}</span></span>}
-              {offered.has('close') && (
-                <button type="button" className="m-browser__tab-close" disabled={disabled} aria-label={`Close ${name}`} onClick={() => ops?.run({ op: 'close', tabId: tab.id })}>
+                : <div className="m-browser__card-show" title={tab.url} aria-label={`${name}${current ? ', shown' : ''}${needs ? ', the agent needs you' : ''}`} role="group">{face}</div>}
+              {canClose && (
+                <button type="button" className="m-browser__card-close" disabled={disabled} aria-label={`Close ${name}`} onClick={() => ops?.run({ op: 'close', tabId: tab.id })}>
                   <X size={14} aria-hidden="true" />
                 </button>
               )}
@@ -278,18 +333,7 @@ function TabPicker({ state, ops, offered }: { state: BrowserState; ops: TabOpsHa
           )
         })}
       </ul>
-      {/* Outside the scrolling strip: New stays at its edge, always in view. */}
-      {offered.has('new') && (
-        <button type="button" className="m-browser__tab-new" disabled={disabled || dialog} aria-label="Open a new tab" onClick={() => ops?.run({ op: 'new', platform: 'other' })}>
-          <Plus size={16} aria-hidden="true" />
-        </button>
-      )}
-      </div>
-      <ClosePromptNote state={state} ops={ops} />
-      {(ops?.error || pending) && (
-        <p className="m-pr__meta m-browser__note" role="status">{pending ? (pending.op === 'close' ? 'Closing the tab…' : pending.op === 'new' ? 'Opening a tab…' : 'Showing the tab…') : ops?.error}</p>
-      )}
-    </section>
+    </Sheet>
   )
 }
 
@@ -298,7 +342,7 @@ function TabPicker({ state, ops, offered }: { state: BrowserState; ops: TabOpsHa
  * for its tab, without showing that tab; a close the page did not answer in time, or that was given up, did not close
  * the tab, and only the person's own Try again asks again.
  */
-function ClosePromptNote({ state, ops }: { state: BrowserState; ops: TabOpsHandle }) {
+export function ClosePromptNote({ state, ops }: { state: BrowserState; ops: TabOpsHandle }) {
   const prompt = state.closePrompt
   if (!prompt) return null
   const tab = state.tabs.find((entry) => entry.id === prompt.tabId)

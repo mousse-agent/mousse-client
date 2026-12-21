@@ -1,6 +1,7 @@
-// The Browser screen's picture-in-picture (Android): a button beside Full screen that shrinks the app to a floating window
-// of the live page, and the same on leaving the app (Home, another app) while a live page shows. While in PiP the
-// screen shows only the page. No input is possible there; a held control goes back to the agent after its idle time.
+// The Browser screen's picture-in-picture (Android): an item in the ⋮ menu that shrinks the app to a floating window of
+// the live page, and the same on leaving the app (Home, another app) while a live page shows. While in PiP the screen
+// shows only the page. No input is possible there; a held control stays as it was taken (one taken with the switch has
+// no idle time) until the window leaves the screen.
 import { useEffect, useState } from 'react'
 import { pipSupported, setAutoPip, useInPictureInPicture, type PipAspect } from '../lib/pictureInPicture'
 

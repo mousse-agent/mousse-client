@@ -229,7 +229,7 @@ pub(crate) fn record(
 
 /// The longest note [`record`] keeps.
 #[cfg_attr(not(feature = "quic"), allow(dead_code))]
-const RECORD_NOTE: usize = 640;
+pub(crate) const RECORD_NOTE: usize = 640;
 
 fn set_note(id: u64, note: &str) {
     with_span(id, |span| span.note = Some(cut(note, 48)));
@@ -441,7 +441,7 @@ pub fn perf_report() -> String {
         .join("\n")
 }
 
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     let mut end = text.len().min(max);
     while !text.is_char_boundary(end) {
         end -= 1;

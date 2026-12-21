@@ -97,6 +97,11 @@ export interface ComputerSpeech {
   startRecording(): SpeechRecordingUpload
   /** Reads `markdown` aloud with the computer's voice; clips arrive as they are made. */
   speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void>
+  /**
+   * Asks the computer to load its dictation and read aloud models now, so the first turn of voice chat does not wait
+   * for them. Best effort, never awaited: any failure, or a computer too old to know it, is ignored.
+   */
+  warm?(): void
 }
 
 type Rpc = (method: string, params: unknown, options?: RpcOptions) => Promise<unknown>
@@ -390,6 +395,11 @@ export class LeafComputerSpeech implements ComputerSpeech {
 
   startRecording(): SpeechRecordingUpload {
     return new RecordingUpload(this.rpc)
+  }
+
+  warm(): void {
+    // `{ ok: false }` and an older computer's `forbidden` mean the same here: nothing to warm.
+    for (const kind of ['dictation', 'readAloud'] as const) void this.rpc('speech.warm', { kind }).catch(() => undefined)
   }
 
   async speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void> {

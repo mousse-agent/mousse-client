@@ -14,7 +14,7 @@ use mousse_net_core::{
 use mousse_net_io::{rng::os_rng, store::hex, SystemClock};
 use mousse_phone_net::{
     EngineComputersChanged, IdentityError, PairingUpdate, PhoneNetEngine, PhoneNetEvents,
-    PlatformIdentitySigner, PlusEvent, PlusEvents,
+    PlatformIdentitySigner, PlusEvent, PlusEvents, SpacesError,
 };
 use mousse_plus_client::{
     no_log,
@@ -128,6 +128,7 @@ fn link_computer(standin: &PlusStandIn) -> String {
             Settings::default(),
             no_log(),
             tx,
+            mousse_plus_client::system_resolver(),
         )
         .unwrap()
         .unwrap();
@@ -193,7 +194,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
 
     let status = engine.plus_open(standin.url()).unwrap();
     assert_eq!(status.url.as_deref(), Some(standin.url().as_str()));
-    assert!(!status.linked);
+    assert!(!status.linked());
     wait_for("signed out", || {
         engine.account_status().state == "signed_out"
     });
@@ -236,9 +237,45 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
         .unwrap();
     assert_eq!(approved.linked_account.as_deref(), Some("ana@example.com"));
     let status = engine.plus_status();
-    assert!(status.linked);
+    assert!(status.linked());
     assert_eq!(status.linked_account.as_deref(), Some("ana@example.com"));
     assert_eq!(status.link, None);
+
+    let groups: serde_json::Value =
+        serde_json::from_str(&engine.hosted_session().unwrap()).unwrap();
+    let session = groups["sessionId"].as_str().unwrap().to_string();
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _inside = rt.enter();
+        assert!(engine
+            .hosted_request(session.clone(), "groups.list".into(), "{}".into())
+            .is_err());
+    }
+    let list = engine
+        .hosted_request(session.clone(), "groups.list".into(), "{}".into())
+        .unwrap();
+    assert_eq!(list, r#"{"groups":[]}"#);
+    assert!(engine
+        .hosted_request(session.clone(), "groups.pass.supply".into(), "{}".into())
+        .is_err());
+    // The app sends Group requests at once (creation checks `groups.info` and
+    // `groups.channels.info` together): each waits its turn, none is `busy`.
+    let together = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    together.wait();
+                    engine.hosted_request(session.clone(), "groups.list".into(), "{}".into())
+                })
+            })
+            .collect();
+        for call in calls {
+            assert_eq!(call.join().unwrap().as_deref(), Ok(r#"{"groups":[]}"#));
+        }
+    });
 
     // The account: the phone posts its statement and lists the computer.
     wait_for("account active", || {
@@ -267,7 +304,7 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     // once, by the name the app gave, and dialled; the stand-in computer
     // keeps no relay slot, so it never comes online.
     let short = engine.account_short_id();
-    assert_eq!(short.len(), 16, "{short}");
+    assert_eq!(short.len(), 6, "{short}");
     assert!(short.chars().all(|c| c.is_ascii_hexdigit()), "{short}");
     assert!(matches!(
         engine.account_connect("not hex".into(), "Desk".into()),
@@ -315,9 +352,37 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
         .unwrap();
     assert!(listed(&engine).is_some());
 
-    // Unlink: Plus forgets the phone, and the account view empties.
-    engine.plus_unlink(None).unwrap();
-    assert!(!engine.plus_status().linked);
+    // Unlink: Plus forgets the phone, and the account view empties. Group
+    // requests sent meanwhile finish or end `closed`, never `busy`, and none
+    // holds the unlink up.
+    let together = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    together.wait();
+                    engine.hosted_request(session.clone(), "groups.list".into(), "{}".into())
+                })
+            })
+            .collect();
+        together.wait();
+        engine.plus_unlink(None).unwrap();
+        for call in calls {
+            let result = call.join().unwrap();
+            assert!(
+                result.as_deref() == Ok(r#"{"groups":[]}"#)
+                    || result
+                        == Err(SpacesError::Failed {
+                            code: "closed".into()
+                        }),
+                "{result:?}"
+            );
+        }
+    });
+    assert!(engine
+        .hosted_request(session, "groups.list".into(), "{}".into())
+        .is_err());
+    assert!(!engine.plus_status().linked());
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());
     assert!(
@@ -365,7 +430,7 @@ fn a_fresh_engine_reopens_the_saved_plus_for_the_returned_code() {
     // The first call, as Android makes it on a cold return: the returned
     // code reopens the saved Plus itself.
     second.plus_link_returned(code).unwrap();
-    wait_for("linked", || second.plus_status().linked);
+    wait_for("linked", || second.plus_status().linked());
     assert_eq!(
         second.plus_status().url.as_deref(),
         Some(standin.url().as_str())
@@ -439,7 +504,7 @@ fn sign_in(engine: &PhoneNetEngine, standin: &PlusStandIn) {
         .is_some());
     let code = standin.handoff_code(&link.user_code).unwrap();
     engine.plus_link_code(code, None).unwrap();
-    wait_for("linked", || engine.plus_status().linked);
+    wait_for("linked", || engine.plus_status().linked());
 }
 
 fn account_of(engine: &PhoneNetEngine) -> [u8; 16] {
@@ -526,12 +591,12 @@ fn injected_and_replayed_return_codes_cannot_spoil_a_sign_in() {
     let over = engine.plus_link_returned(right.clone()).unwrap_err();
     assert_eq!(plus_error(&over), "code_dropped");
     engine.plus_link_code(right.clone(), None).unwrap();
-    wait_for("linked", || engine.plus_status().linked);
+    wait_for("linked", || engine.plus_status().linked());
 
     // Replayed after the sign-in: nothing is pending, nothing changes.
     let replayed = engine.plus_link_returned(right).unwrap_err();
     assert_eq!(plus_error(&replayed), "no_link");
-    assert!(engine.plus_status().linked);
+    assert!(engine.plus_status().linked());
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -573,7 +638,7 @@ fn each_plus_url_keeps_its_own_key_and_account_state() {
     }
 
     let status = engine.plus_open(b.url()).unwrap();
-    assert!(!status.linked);
+    assert!(!status.linked());
     engine.plus_link_start(None).unwrap();
     let folders = url_folders(&dir);
     assert_eq!(folders.len(), 2);
@@ -590,7 +655,7 @@ fn each_plus_url_keeps_its_own_key_and_account_state() {
     );
 
     let status = engine.plus_open(a.url()).unwrap();
-    assert!(status.linked, "the first URL is still linked");
+    assert!(status.linked(), "the first URL is still linked");
     wait_for("account active again", || {
         engine.account_status().state == "active"
     });
@@ -800,7 +865,7 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
             .count()
     };
     assert_eq!(approved(), 0, "the closed client stopped polling");
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
 
     // The browser brings A's code back: A opens again and links, and the app
     // hears that the Plus status changed (it reads the new URL's).
@@ -816,7 +881,7 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
     engine.plus_link_returned(code).unwrap();
     assert_eq!(engine.plus_status().url.as_deref(), Some(a.url().as_str()));
     assert!(statuses() > before, "a status notice for the switch");
-    wait_for("linked at A", || engine.plus_status().linked);
+    wait_for("linked at A", || engine.plus_status().linked());
     // The event follows the status; it comes once (from the client opened
     // again, never from the closed one too).
     wait_for("approved event", || approved() >= 1);
@@ -828,7 +893,7 @@ fn a_returned_code_finds_the_plus_url_whose_sign_in_waits() {
     assert_eq!(plus_error(&start), "plus_switched");
     let unlink = engine.plus_unlink(Some(b.url())).unwrap_err();
     assert_eq!(plus_error(&unlink), "plus_switched");
-    assert!(engine.plus_status().linked, "A stays linked");
+    assert!(engine.plus_status().linked(), "A stays linked");
     // Every URL's folder names its URL.
     for folder in url_folders(&dir) {
         assert!(folder.join("url").is_file(), "{folder:?}");
@@ -917,21 +982,27 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
         .unwrap();
     let code = standin.handoff_code(&link.user_code).unwrap();
     engine.plus_link_code(code, None).unwrap();
-    wait_for("linked", || engine.plus_status().linked);
-    wait_for("account active", || engine.account_status().state == "active");
+    wait_for("linked", || engine.plus_status().linked());
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
 
     standin.unlink_endpoint(endpoint);
     engine.account_refresh().unwrap();
     wait_for("the account refused", || {
         engine.account_status().state == "signed_out"
     });
-    assert!(engine.plus_status().linked, "Plus has not said so yet");
-    // Refused, not merely holding no link: the app signs out on this.
-    assert_eq!(engine.account_status().why.as_deref(), Some("refused"));
+    wait_for("the Plus link cleared locally", || {
+        !engine.plus_status().linked()
+    });
 
+    // Sign out is idempotent after the Stage 1 link coordinator cleared the link.
     engine.plus_unlink(None).unwrap();
-    assert!(!engine.plus_status().linked);
-    assert_eq!(engine.plus_status().url.as_deref(), Some(standin.url().as_str()));
+    assert!(!engine.plus_status().linked());
+    assert_eq!(
+        engine.plus_status().url.as_deref(),
+        Some(standin.url().as_str())
+    );
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(engine.account_devices().is_empty());
     // The event comes through the client's event pump.
@@ -947,7 +1018,7 @@ fn sign_out_works_here_when_plus_already_unlinked_the_phone() {
     drop(engine);
     let engine = engine_with(&dir, key);
     engine.plus_open(standin.url()).unwrap();
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
     sign_in(&engine, &standin);
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
@@ -967,7 +1038,7 @@ fn sign_out_works_here_when_plus_fails_the_unlink() {
     sign_in(&engine, &standin);
     standin.fail_next("/v1/endpoint/unlink", "internal", 500, None);
     engine.plus_unlink(None).unwrap();
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
     assert_eq!(engine.account_status().state, "signed_out");
     assert!(seen.plus.lock().unwrap().iter().any(|e| e.kind == "link"
         && e.state.as_deref() == Some("unlinked")
@@ -975,7 +1046,149 @@ fn sign_out_works_here_when_plus_fails_the_unlink() {
     drop(engine);
     let engine = engine_with(&dir, key);
     engine.plus_open(standin.url()).unwrap();
-    assert!(!engine.plus_status().linked);
+    assert!(!engine.plus_status().linked());
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Mousse ID profile through the engine: read, the live name check,
+/// Plus's refusals, a save of a name and a default picture in one write, an
+/// upload, the default pictures, a write meant for another Plus URL, and a
+/// Plus with no profiles yet (404), which reads as `profile_unavailable`.
+#[test]
+fn the_profile_calls_reach_plus_and_name_their_plus_url() {
+    use mousse_plus_client::proto;
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let dir = sandbox("profile");
+    let (engine, _key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    // Not signed in yet.
+    assert_eq!(
+        plus_error(&engine.plus_profile(None).unwrap_err()),
+        "not_linked"
+    );
+    sign_in(&engine, &standin);
+
+    let first = engine.plus_profile(None).unwrap();
+    assert_eq!(first.username, None);
+
+    // The live check: free, taken with a suggestion, reserved, and outside
+    // the rule (not asked).
+    assert!(engine.plus_check_username("ada".into()).unwrap().available);
+    standin.take_username("grace");
+    let taken = engine.plus_check_username("grace".into()).unwrap();
+    assert!(!taken.available);
+    assert_eq!(taken.reason.as_deref(), Some("taken"));
+    assert_eq!(taken.suggestion.as_deref(), Some("grace1"));
+    let reserved = engine.plus_check_username("admin".into()).unwrap();
+    assert_eq!(reserved.reason.as_deref(), Some("reserved"));
+    assert_eq!(
+        engine
+            .plus_check_username("Bob".into())
+            .unwrap()
+            .reason
+            .as_deref(),
+        Some("invalid")
+    );
+
+    // Refusals keep Plus's words; a name outside the rule isn't sent.
+    let taken = engine
+        .plus_set_profile(Some("grace".into()), None, None)
+        .unwrap_err();
+    assert_eq!(plus_error(&taken), "taken");
+    let bad = engine
+        .plus_set_profile(Some("Bob".into()), None, None)
+        .unwrap_err();
+    assert_eq!(plus_error(&bad), "username_invalid");
+
+    // A write naming another Plus URL changes nothing.
+    let elsewhere = engine
+        .plus_set_profile(
+            Some("ada".into()),
+            None,
+            Some("https://plus.example.test".into()),
+        )
+        .unwrap_err();
+    assert_eq!(plus_error(&elsewhere), "plus_switched");
+    assert_eq!(engine.plus_profile(None).unwrap().username, None);
+    // So does an upload, and a read for another Plus URL fails instead of
+    // answering this one's profile; a read naming this one answers it.
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+    let elsewhere = engine
+        .plus_upload_avatar(png.to_vec(), Some("https://plus.example.test".into()))
+        .unwrap_err();
+    assert_eq!(plus_error(&elsewhere), "plus_switched");
+    assert!(standin.last_avatar().is_none());
+    let elsewhere = engine
+        .plus_profile(Some("https://plus.example.test".into()))
+        .unwrap_err();
+    assert_eq!(plus_error(&elsewhere), "plus_switched");
+    assert_eq!(
+        engine.plus_profile(Some(standin.url())).unwrap().username,
+        None
+    );
+
+    // The name and a default picture in one write, on this URL.
+    let defaults = engine.plus_avatar_defaults().unwrap();
+    let ids: Vec<&str> = defaults.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, mousse_plus_client::standin::STANDIN_AVATARS);
+    let pick = defaults[0].clone();
+    let saved = engine
+        .plus_set_profile(
+            Some("ada".into()),
+            Some(pick.id.clone()),
+            Some(standin.url()),
+        )
+        .unwrap();
+    assert_eq!(saved.username.as_deref(), Some("ada"));
+    assert_eq!(saved.avatar_url.as_deref(), Some(pick.url.as_str()));
+    assert!(saved.revision > first.revision);
+
+    // An upload: a PNG by its first bytes; anything else is refused here.
+    let url = engine
+        .plus_upload_avatar(png.to_vec(), Some(standin.url()))
+        .unwrap();
+    assert!(!url.is_empty());
+    assert_eq!(standin.last_avatar().unwrap().1, png.to_vec());
+    assert_eq!(
+        engine.plus_profile(None).unwrap().avatar_url.as_deref(),
+        Some(url.as_str())
+    );
+    let gif = engine
+        .plus_upload_avatar(b"GIF89a".to_vec(), None)
+        .unwrap_err();
+    assert_eq!(plus_error(&gif), "avatar_type");
+
+    // A Plus with no profiles yet answers 404: `profile_unavailable`.
+    standin.fail_next(proto::PROFILE_PATH, "not_found", 404, None);
+    assert_eq!(
+        plus_error(&engine.plus_profile(None).unwrap_err()),
+        "profile_unavailable"
+    );
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An upload Plus turns away while it is busy decoding others (503
+/// `unavailable`) carries the wait Plus asked for, so the app can say it.
+#[test]
+fn a_busy_upload_says_how_long_to_wait() {
+    use mousse_plus_client::proto;
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    let dir = sandbox("profile-busy");
+    let (engine, _key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    standin.fail_next(proto::AVATAR_PATH, "unavailable", 503, Some(5));
+    let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+    let busy = engine.plus_upload_avatar(png.to_vec(), None).unwrap_err();
+    assert!(
+        matches!(&busy, mousse_phone_net::EngineError::Plus { code, retry_after, .. }
+            if code == "unavailable" && *retry_after == Some(5)),
+        "{busy:?}"
+    );
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -19,7 +19,8 @@ import type { Envelope, StreamHead, StreamRecord, StreamSnapshot, SubscriptionHa
 import { PIPE_PRIORITY, type EngineConnection, type EngineLabel, type EngineStream, type PipePriority } from './contract'
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
 
-export const ENGINE_FEATURES = ['one-way'] as const
+export const ACCESS_CHANGES_FEATURE = 'access-changes'
+export const ENGINE_FEATURES = ['one-way', ACCESS_CHANGES_FEATURE] as const
 
 /**
  * What this app says of itself in its hello: the phone app's version and the platform it runs on, so the computer
@@ -68,6 +69,12 @@ export const ENGINE_LIMITS = {
   uploadIdleMs: 60_000,
   snapshotIdleMs: 60_000,
   blobChunkBytes: 48 * 1024,
+  /**
+   * How much an upload writes before it waits for the native side to read it (`Channel.drained`). The native side reads
+   * a stream's bytes only as fast as they go out; without the wait the phone read a large file and queued it in the
+   * WebView all at once (over 20 MB of a 44 MB file), in long bursts that held up the page.
+   */
+  sendAheadBytes: 1024 * 1024,
   /**
    * A stream the computer refused unread (no room there for another yet) opens again after this wait, doubled at each
    * further refusal up to `refusedRetryMaxMs`, as the desktop's own client does (`refusedStreamRetryFirstMs`).
@@ -130,6 +137,8 @@ export class Channel {
   private readonly endListeners = new Set<(reason?: string) => void>()
   private ended = false
   private writable = true
+  /** Bytes written since the native side last read all this stream wrote (`drained`). */
+  private ahead = 0
   constructor(readonly stream: EngineStream) {
     stream.onData((bytes) => {
       for (const listener of [...this.byteListeners]) listener()
@@ -151,10 +160,19 @@ export class Channel {
   }
   send(header: EngineMessage['header'], parts: readonly Uint8Array[] = []): void {
     if (!this.writable) throw new NetError('peer_offline')
-    this.stream.write(encodeMessage(header, parts))
+    const bytes = encodeMessage(header, parts)
+    this.ahead += bytes.byteLength
+    this.stream.write(bytes)
   }
+  /**
+   * Waits until the stream is open and, after every `sendAheadBytes` written, until the native side has read them: a
+   * large upload is read from the file only as fast as it goes out, and the page gets a turn between.
+   */
   async drained(): Promise<void> {
     await this.stream.ready?.()
+    if (this.ahead < ENGINE_LIMITS.sendAheadBytes || !this.stream.drained) return
+    this.ahead = 0
+    await this.stream.drained()
   }
   onMessage(listener: (message: EngineMessage) => void): void {
     this.listeners.add(listener)
@@ -298,10 +316,10 @@ export class EngineClient {
     try {
       prepared = proof ? await this.bounded(proof.prepare(peer), left()) : undefined
     } catch (error) {
-      // Nothing to prove with (an engine without enrollments, a store that can't be read): a plain hello. A hello
-      // that ran out of time or lost its link ends here.
-      if (error instanceof NetError && (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'revoked')) throw error
-      prepared = undefined
+      // Only an explicit undefined opts into a legacy hello. A failed local read must never look like a
+      // downgrade by a pinned peer, or allow a candidate to become ready without checking its proof.
+      if (error instanceof NetError) throw error
+      throw new NetError('route_unreachable', 'This phone could not prepare its computer proof.')
     }
     const proving = prepared ? { ...prepared, challenge: newChallenge() } : undefined
     let channel: Channel | undefined
@@ -381,7 +399,33 @@ export class EngineClient {
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
+    this.connection.markAppReady?.()
     return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(computer ? { computer } : {}) }
+  }
+
+  watchAccessChanges(changed: () => void, ended: () => void): () => void {
+    const channel = new Channel(this.connection.open('mousse.hello'))
+    let live = true
+    channel.onMessage(({ header }) => {
+      if (live && header.t === 'access.changed') changed()
+    })
+    channel.onEnd(() => {
+      if (!live) return
+      live = false
+      channel.end()
+      ended()
+    })
+    try {
+      channel.send({ t: 'access.watch' })
+    } catch (error) {
+      live = false
+      channel.reset('cancelled')
+      throw error
+    }
+    return () => {
+      live = false
+      channel.end()
+    }
   }
 
   /** `work`, or `deadline_exceeded` after `ms`, or the link's loss if the connection closes first. */

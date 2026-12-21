@@ -136,6 +136,28 @@ describe('staged image sends over an engine pairing', () => {
     session.close()
   })
 
+  it.each(['send', 'enqueue'] as const)('cancels the bulk upload and skips admission when a %s loses its grant', async (method) => {
+    const remote = owner()
+    const grant = new AbortController()
+    let upload: ServerStream | undefined
+    const { session } = open((stream, message) => {
+      remote.handler(stream, message)
+      if (message.header.t === 'bytes') {
+        upload = stream
+        grant.abort()
+      }
+    })
+    try {
+      await expect(session[method]('t1', 'Synthetic attachment', { images: [IMAGE], signal: grant.signal })).rejects.toMatchObject({ code: 'cancelled' })
+      expect(upload?.resetReason).toBe('cancelled')
+      expect(upload?.received.map(({ header }) => header.t)).not.toContain('commit')
+      expect(remote.puts).toHaveLength(1)
+      expect(remote.calls.map((call) => call.method)).toEqual(['net.info', 'routed.send.open'])
+    } finally {
+      session.close()
+    }
+  })
+
   it('keeps the message’s own key on every attempt, so a retry goes on as the same send', async () => {
     const remote = owner({ held: [40_000] })
     const { session } = open(remote.handler)

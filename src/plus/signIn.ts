@@ -2,6 +2,7 @@
 // work (it waits for the browser, takes the code the app link brings back and tells how it ended); this is what the
 // person sees meanwhile.
 import type { PlusLinkStart, PlusLinkState, PlusPendingLink, PlusStatus } from '../net/engine/contract'
+import { plusLinked } from '../net/engine/contract'
 
 export type SignInStep =
   /** The first screen: Sign in with Mousse Plus, or pair with a code instead. */
@@ -46,7 +47,7 @@ export function linkOf(pending: PlusPendingLink): PlusLinkStart {
 
 /** Where the screen starts: waiting again when a sign-in is still pending (the app restarted while the browser was open). */
 export function initialSignIn(status?: PlusStatus): SignInStep {
-  if (status?.link && !status.linked) return { step: 'waiting', link: linkOf(status.link), entering: false, submitting: false }
+  if (status?.link && !plusLinked(status)) return { step: 'waiting', link: linkOf(status.link), entering: false, submitting: false }
   return { step: 'welcome' }
 }
 

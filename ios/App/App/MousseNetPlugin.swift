@@ -11,7 +11,9 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "MousseNetPlugin"
     public let jsName = "MousseNet"
     public let pluginMethods: [CAPPluginMethod] = [
-        "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
+        "plusOpen", "plusStatus", "plusLinkStart", "plusLinkCode", "plusLinkCancel", "plusUnlink", "accountStatus",
+        "accountDevices", "accountRefresh", "accountConnect", "accountDisconnect", "accountShortId",
+        "hostedSession", "hostedRequest", "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
         "reaches", "forgetComputer", "proofContext", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
         "cancelPairing", "onForeground", "onBackground", "onNetworkChange", "perfSpans",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
@@ -71,7 +73,19 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
             } catch is CancellationError {
                 call.reject("cancelled", "cancelled")
             } catch {
-                call.reject(error.localizedDescription, String(describing: type(of: error)))
+                #if canImport(mousse_phone_netFFI)
+                switch error {
+                case EngineError.Plus(let code, let detail, _): call.reject(detail, code)
+                case EngineError.Pairing(let code), EngineError.Identity(let code), SpacesError.Failed(let code):
+                    call.reject(code, code)
+                case EngineError.NotFound: call.reject("not_found", "not_found")
+                case EngineError.NotRunning: call.reject("not_running", "not_running")
+                case EngineError.Io(let detail): call.reject(detail, "io")
+                default: call.reject("unavailable", "unavailable")
+                }
+                #else
+                call.reject("unavailable", "unavailable")
+                #endif
             }
             self?.finished(id)
         }
@@ -87,6 +101,20 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func start(_ call: CAPPluginCall) { run(call, "start") }
+    @objc func plusOpen(_ call: CAPPluginCall) { run(call, "plusOpen", needs: ["url"]) }
+    @objc func plusStatus(_ call: CAPPluginCall) { run(call, "plusStatus") }
+    @objc func plusLinkStart(_ call: CAPPluginCall) { run(call, "plusLinkStart") }
+    @objc func plusLinkCode(_ call: CAPPluginCall) { run(call, "plusLinkCode", needs: ["code"]) }
+    @objc func plusLinkCancel(_ call: CAPPluginCall) { run(call, "plusLinkCancel") }
+    @objc func plusUnlink(_ call: CAPPluginCall) { run(call, "plusUnlink") }
+    @objc func accountDevices(_ call: CAPPluginCall) { run(call, "accountDevices") }
+    @objc func accountRefresh(_ call: CAPPluginCall) { run(call, "accountRefresh") }
+    @objc func accountConnect(_ call: CAPPluginCall) { run(call, "accountConnect", needs: ["identity", "name"]) }
+    @objc func accountDisconnect(_ call: CAPPluginCall) { run(call, "accountDisconnect", needs: ["identity"]) }
+    @objc func accountShortId(_ call: CAPPluginCall) { run(call, "accountShortId") }
+    @objc func accountStatus(_ call: CAPPluginCall) { run(call, "accountStatus") }
+    @objc func hostedSession(_ call: CAPPluginCall) { run(call, "hostedSession") }
+    @objc func hostedRequest(_ call: CAPPluginCall) { run(call, "hostedRequest") }
     @objc func stop(_ call: CAPPluginCall) { run(call, "stop") }
     @objc func engineProtocol(_ call: CAPPluginCall) { run(call, "engineProtocol") }
     @objc func bytePathEndpoint(_ call: CAPPluginCall) { run(call, "bytePathEndpoint") }
@@ -126,7 +154,31 @@ final class MousseNetHost: @unchecked Sendable {
     static let available = true
     private var engine: PhoneNetEngine?
 
-    private final class Events: PhoneNetEvents, @unchecked Sendable {
+    private final class Events: PhoneNetEvents, PlusEvents, @unchecked Sendable {
+        func plusChanged(event: PlusEvent) {
+            let fields: [String: Any?] = [
+                "kind": event.kind, "state": event.state, "linkedAccount": event.linkedAccount,
+                "since": event.since, "alreadyUnlinked": event.alreadyUnlinked,
+            ]
+            if let json = Self.encode(fields.compactMapValues { $0 }) {
+                MousseNetHost.shared.onEvent?("plusChanged", json)
+            }
+        }
+        func accountChanged() { MousseNetHost.shared.onEvent?("accountChanged", "{}") }
+        static func link(_ code: String, _ page: String, _ expires: UInt64, _ browser: String?) -> [String: Any] {
+            var result: [String: Any] = ["userCode": code, "verifyUrl": page, "expiresAt": expires]
+            result["browserUrl"] = browser
+            return result
+        }
+        static func status(_ status: PlusStatus) -> String? {
+            let fields: [String: Any?] = [
+                "url": status.url, "state": status.state, "linkedAccount": status.linkedAccount,
+                "link": status.link.map { link($0.userCode, $0.verifyUrl, $0.expiresAt, $0.browserUrl) },
+                "linkResult": status.linkResult, "plan": status.plan, "periodEndsAt": status.periodEndsAt,
+                "fetchedAt": status.fetchedAt, "since": status.since,
+            ]
+            return encode(fields.compactMapValues { $0 })
+        }
         func computersChanged(event: EngineComputersChanged) {
             if let json = Self.encode(Self.computersDict(event)) {
                 MousseNetHost.shared.onEvent?("computersChanged", json)
@@ -177,6 +229,7 @@ final class MousseNetHost: @unchecked Sendable {
             webviewOrigin: "capacitor://localhost",
             events: Events()
         )
+        made.setPlusListener(listener: Events())
         made.setLocalNetworkBrowser(browser: MousseNetLanBrowser.shared)
         engine = made
         return made
@@ -197,6 +250,49 @@ final class MousseNetHost: @unchecked Sendable {
         func optional(_ key: String) -> String? { options[key] as? String }
         let work = Task<String?, Error> {
             switch method {
+            case "plusOpen":
+                return Events.status(try engine.plusOpen(url: text("url")))
+            case "plusStatus":
+                return Events.status(engine.plusStatus())
+            case "plusLinkStart":
+                let link = try engine.plusLinkStart(url: optional("url"))
+                return Events.encode(Events.link(link.userCode, link.verifyUrl, link.expiresAt, link.browserUrl))
+            case "plusLinkCode":
+                try engine.plusLinkCode(code: text("code"), url: optional("url"))
+                return nil
+            case "plusLinkReturned":
+                try engine.plusLinkReturned(code: text("code"))
+                return nil
+            case "plusLinkCancel":
+                try engine.plusLinkCancel(url: optional("url"))
+                return nil
+            case "plusUnlink":
+                try engine.plusUnlink(url: optional("url"))
+                return nil
+            case "accountDevices":
+                return Events.encode(["devices": engine.accountDevices().map {
+                    ["identity": $0.identity, "endpoint": $0.endpoint, "kind": $0.kind, "platform": $0.platform]
+                }])
+            case "accountRefresh":
+                try engine.accountRefresh()
+                return nil
+            case "accountConnect":
+                try engine.accountConnect(identity: text("identity"), name: text("name"))
+                return nil
+            case "accountDisconnect":
+                try engine.accountDisconnect(identity: text("identity"))
+                return nil
+            case "accountShortId":
+                return Events.encode(["shortId": engine.accountShortId()])
+            case "accountStatus":
+                let account = engine.accountStatus()
+                let fields: [String: Any?] = ["state": account.state, "why": account.why, "account": account.account,
+                    "epoch": account.epoch, "sequence": account.sequence, "notAfter": account.notAfter]
+                return Events.encode(fields.compactMapValues { $0 })
+            case "hostedSession":
+                return try engine.hostedSession()
+            case "hostedRequest":
+                return try engine.hostedRequest(sessionId: text("sessionId"), method: text("method"), inputJson: text("inputJson"))
             case "start":
                 let res = try engine.start()
                 return Events.encode([

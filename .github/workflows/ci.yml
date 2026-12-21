@@ -109,3 +109,32 @@ jobs:
           name: android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  ios:
+    name: iOS simulator build
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync ios
+      - run: bash scripts/build-rust-ios.sh
+        env:
+          CARGO_BUILD_JOBS: 4
+      - name: Build unsigned simulator app
+        working-directory: ios/App
+        run: >
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - run: bash scripts/check-ios-groups.sh
+      - run: cd ios/App/build/Build/Products/Debug-iphonesimulator && zip -qr App.app.zip App.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-app
+          path: ios/App/build/Build/Products/Debug-iphonesimulator/App.app.zip

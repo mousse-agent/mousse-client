@@ -10,6 +10,7 @@ import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter, type BotPageTab, type BotPanel, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
 import { usePlus } from '../hooks/plus'
+import { AccountLine } from '../components/ProfileAvatar'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import { AccountComputerList } from './AccountComputersScreen'
 import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
@@ -55,6 +56,7 @@ import { showToast } from '../toast/toastStore'
 import { MarkdownWebLinkOpener } from '../timeline/Markdown'
 import { openLink } from '../timeline/actions'
 import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
+import { plusLinked } from '../../net/engine/contract'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -147,7 +149,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
   // Discover phone Groups even when there is no computer to supply the dock.
   // Chats keeps this same subscription and sheet as computer lists come and go.
-  const directory = useGroups(tab === 'chats' || (!!computers.data && !lists))
+  const directory = useGroups(tab === 'chats' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
   const showDock = !!lists || !!directory?.session.creation
   // Polled lists carry no bots: while any computer's lists are polled, an empty Bots section can't say none are shared.
   const botsUnknown = sources.some((source) => views.get(source.nodeId)?.listsState === 'polling')
@@ -346,7 +348,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     computerState = computers.error
       ? <><Notice>{computers.error}</Notice><Button onClick={reload}>Try again</Button></>
       : <div className="m-loading"><Spinner label="Loading" /></div>
-  } else if (!sidebar && connection.accounts && plus.status?.linked && enrolled.every((computer) => {
+  } else if (!sidebar && connection.accounts && plusLinked(plus.status) && enrolled.every((computer) => {
     const link = views.get(computer.nodeId)?.link
     return !computer.online && link !== 'error' && link !== 'closed' && !!connection.accounts?.has(computer.nodeId)
   })) {
@@ -358,7 +360,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         <h2 id="home-computers-title" className="m-home-computers__title">Your computers</h2>
         <AccountComputerList
           accounts={connection.accounts}
-          email={plus.status.linkedAccount}
+          account={<AccountLine profile={plus.profile} email={plus.status?.linkedAccount} settled={plus.profileSettled} />}
           onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
           onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
         />
@@ -583,8 +585,14 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const computer = useComputer(nodeId)
   const { link, lists, session, store } = computer
   const connection = useConnection()
-  const connecting = !session && link !== 'removed' && link !== 'error' && link !== 'closed'
-  const saved = useSavedThread(connection, nodeId, threadId, connecting)
+  const liveThread = useRef<{ store: typeof store; threadId: string; session: ComputerSession; grant?: number }>()
+  if (session) liveThread.current = { store, threadId, session, grant: computer.grant }
+  else if (!computer.unreachable) liveThread.current = undefined
+  const held = liveThread.current
+  const threadSession = session ?? (held?.store === store && held.threadId === threadId && held.grant === computer.grant ? held.session : undefined)
+  const connecting = link === 'idle' || link === 'connecting'
+  const saved = useSavedThread(connection, nodeId, threadId, !threadSession && (connecting || !!computer.unreachable))
+  const connectionNotice = <ConnectionNotice name={name} view={computer} onRetry={() => store.retry()} />
   const unseen = lists?.status[threadId]?.state === 'completed'
   const runStatus = shownStatus(lists?.threads.find((thread) => thread.id === threadId), lists?.status[threadId])
   useEffect(() => {
@@ -716,32 +724,26 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
         <Button onClick={() => router.reset()}>Back to threads</Button>
       </div></div>
     )
-  } else if (session) {
+  } else if (threadSession) {
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = (
       <MarkdownWebLinkOpener.Provider value={openWebLink}>
-        <ThreadView session={session} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: botBanner, ...(runStatus ? { status: runStatus } : {}) }} />
+        <ThreadView key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: <>{botBanner}{connectionNotice}</>, ...(runStatus ? { status: runStatus } : {}) }} />
       </MarkdownWebLinkOpener.Provider>
     )
-  } else if (connecting && saved?.length) {
-    body = <SavedThreadPreview threadId={threadId} items={saved} computerName={name} />
+  } else if (saved?.length) {
+    body = <SavedThreadPreview threadId={threadId} items={saved} computerName={name} connecting={connecting} />
   } else {
-    const failed = link === 'error' || link === 'closed'
     body = (
       <div className="m-scroll"><div className="m-content">
-        {failed ? (
-          <>
-            <Notice>{lostMessage(name, computer)}</Notice>
-            <Button onClick={() => store.retry()}>Try again</Button>
-          </>
-        ) : <div className="m-loading"><Spinner label={`Connecting to ${name}`} /><span>Connecting to {name}…</span></div>}
+        {connecting && <div className="m-loading"><Spinner label={`Connecting to ${name}`} /><span>Connecting to {name}…</span></div>}
       </div></div>
     )
   }
 
-  const bar = session && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}</>
+  const bar = threadSession && link !== 'removed' ? null : <><TopBar leading={back} title={title} subtitle={subtitle} trailing={actions} />{botBanner}{connectionNotice}</>
   // While the page is open the thread under it is out of reach: no taps, focus or screen reader. A page that can't show
-  // (the computer's connection dropped) leaves the thread, and its Try again, in reach until it can.
+  // (the computer's connection dropped) leaves the thread and its connection notice in reach.
   const threadLayer = <div className="thread-screen__chat" {...(panel && page ? { inert: '', 'aria-hidden': true } : {})}>{bar}{body}</div>
   if (wide) return <div className="thread-screen" ref={screen as RefObject<HTMLDivElement>}>{threadLayer}{page}</div>
   return (

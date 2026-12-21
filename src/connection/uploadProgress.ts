@@ -47,15 +47,16 @@ export function uploadProgress(key: string): UploadProgress | undefined {
   return progress.get(key)
 }
 
-/** How far it has come as a whole percent, or undefined before anything is known. */
 /** Every send going up now, by its key. */
 export function uploadsNow(): ReadonlyMap<string, UploadProgress> {
   return progress
 }
 
+/** Keep the first fraction distinct from preparation, then update only at whole percentages. */
 export function uploadPercent(value: UploadProgress | undefined): number | undefined {
-  if (!value || !value.total) return undefined
-  return Math.min(100, Math.floor((value.sent / value.total) * 100))
+  if (!value?.sent || !value.total) return undefined
+  const percent = (value.sent / value.total) * 100
+  return percent < 1 ? percent : Math.min(100, Math.floor(percent))
 }
 
 export function subscribeUploads(listener: () => void): () => void {

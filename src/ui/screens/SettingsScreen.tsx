@@ -1,3 +1,4 @@
+import { ProfileAvatar } from '../components/ProfileAvatar'
 import { HiddenEmail } from '../components/HiddenEmail'
 import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isEngineConnection } from '../../connection/createEngineConnection'
@@ -10,7 +11,7 @@ import { AlertTriangle, Bot, Check, ChevronLeft, CircleGauge, ChevronRight, Exte
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
-import { interruptByVoice, setInterruptByVoice, setSpeechComputer, speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
+import { setSpeechComputer, speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { SendModeChoice } from '../components/SendModeChoice'
 import { Collapse } from '../components/Collapse'
 import { showToast } from '../toast/toastStore'
@@ -22,10 +23,11 @@ import { usePlus } from '../hooks/plus'
 import { PlusAddressField } from '../components/PlusAddressField'
 import { PLUS_DASHBOARD_URL, isHostedPlus } from '../../plus/plusAddress'
 import { plusErrorText } from '../../plus/plusApi'
-import type { AccountDevice, PlusStatus } from '../../net/engine/contract'
+import type { AccountDevice, PeerConnectionState, PlusStatus } from '../../net/engine/contract'
+import { plusLinked } from '../../net/engine/contract'
 import { openLink } from '../timeline/actions'
 import { useAccountComputers } from './AccountComputersScreen'
-import { accountComputerName } from '../../connection/accountComputers'
+import { accountComputerLabel } from '../../connection/engineConnection'
 import { reportProblem } from '../reports/reportStore'
 import { ANONYMOUS_LINE } from '../reports/ReportSheet'
 import '../theme/plus.css'
@@ -112,54 +114,41 @@ function MessagesSection() {
 }
 
 /**
- * Voice on this phone, as the desktop's Settings › Pill › Voice: whether speaking over a reply cuts it short, and
- * which computer turns speech into text and reads aloud. A computer that is gone shows as the thread's computer.
+ * Voice on this phone: which computer turns speech into text and reads aloud. A computer that is gone shows as the
+ * thread's computer. With no computer to pick, there is nothing to set and the group is not shown.
  */
 function VoiceSection({ computers }: { computers?: Computer[] }) {
-  const interrupt = useSyncExternalStore(subscribeVoicePrefs, interruptByVoice, interruptByVoice)
   const picked = speechComputerIn(useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer), computers)
   const choices = (computers ?? []).filter((device) => device.kind === 'computer' && device.enrolled)
   const options = [{ nodeId: null as string | null, name: 'Thread’s computer', detail: 'The computer of the open thread or bot.' }, ...choices.map((device) => ({ nodeId: device.nodeId as string | null, name: device.name, detail: lastSeen(device) }))]
+  if (choices.length === 0) return null
   return (
     <SettingsGroup title="Voice" icon={Mic}>
-      {choices.length > 0 && (
-        <SettingsRow
-          title="Speech runs on"
-          description="Dictation, read aloud and voice chat use this computer. If it can’t help, the thread’s computer does."
-        >
-          <div className="m-set-choices" role="radiogroup" aria-label="Speech runs on">
-            {options.map((option) => {
-              const selected = option.nodeId === picked
-              return (
-                <button
-                  key={option.nodeId ?? 'thread'}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  className="m-set-choice"
-                  onClick={() => setSpeechComputer(option.nodeId)}
-                >
-                  <span className="m-set-choice__text">
-                    <span className="m-set-choice__name">{option.name}</span>
-                    <span className="m-set-choice__detail">{option.detail}</span>
-                  </span>
-                  {selected && <Check size={16} strokeWidth={2.4} aria-hidden="true" />}
-                </button>
-              )
-            })}
-          </div>
-        </SettingsRow>
-      )}
       <SettingsRow
-        title="Interrupt by voice"
-        description="Talk over a reply to stop it."
+        title="Speech runs on"
+        description="Dictation, read aloud and voice chat use this computer. If it can’t help, the thread’s computer does."
       >
-        <Segmented<'on' | 'off'>
-          label="Interrupt by voice"
-          value={interrupt ? 'on' : 'off'}
-          onChange={(next) => setInterruptByVoice(next === 'on')}
-          options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
-        />
+        <div className="m-set-choices" role="radiogroup" aria-label="Speech runs on">
+          {options.map((option) => {
+            const selected = option.nodeId === picked
+            return (
+              <button
+                key={option.nodeId ?? 'thread'}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className="m-set-choice"
+                onClick={() => setSpeechComputer(option.nodeId)}
+              >
+                <span className="m-set-choice__text">
+                  <span className="m-set-choice__name">{option.name}</span>
+                  <span className="m-set-choice__detail">{option.detail}</span>
+                </span>
+                {selected && <Check size={16} strokeWidth={2.4} aria-hidden="true" />}
+              </button>
+            )
+          })}
+        </div>
       </SettingsRow>
     </SettingsGroup>
   )
@@ -264,6 +253,18 @@ function SettingsRow({ title, description, leading, control, children, testId }:
   )
 }
 
+const noPeerSnapshot = () => undefined
+const noPeerSubscription = () => () => undefined
+
+const connectionPaths: Record<NonNullable<PeerConnectionState['path']>, string> = {
+  lan: 'Local network',
+  tailnet: 'Private network',
+  public: 'Direct address',
+  tunnel: 'Tunnel',
+  quic: 'Direct QUIC',
+  relay: 'Relay',
+}
+
 /**
  * The paired computers and, signed in to Mousse ID, the account's computers this phone hasn't connected to yet (with
  * Connect on each), with Pair a computer as the way to add one.
@@ -273,27 +274,19 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   const router = useRouter()
   const plus = usePlus()
   const engine = isEngineConnection(connection)
-  const account = useAccountComputers(plus.status?.linked ? connection.accounts : undefined)
-  const [forgetting, setForgetting] = useState<string>()
-  async function forget(nodeId: string) {
-    if (!isEngineConnection(connection)) return
-    setForgetting(nodeId)
-    try {
-      await connection.forgetComputer(nodeId)
-      computers.reload()
-    } catch (cause) {
-      showToast({ key: 'forget-computer', tone: 'error', message: `Could not forget this computer: ${cause instanceof Error && cause.message ? cause.message : String(cause)}` })
-    } finally {
-      setForgetting(undefined)
-    }
-  }
+  const account = useAccountComputers(plusLinked(plus.status) ? connection.accounts : undefined)
+  const peers = useSyncExternalStore(
+    engine ? connection.onPeerStatesChange : noPeerSubscription,
+    engine ? connection.peerSnapshot : noPeerSnapshot,
+  )
+  useEffect(() => connection.onComputersChange?.(computers.reload), [connection, computers.reload])
   const list = computers.data ?? []
   const desktops = list.filter((device) => device.kind === 'computer')
   const phones = list.filter((device) => device.kind === 'phone')
   // An account computer this phone connected to is in the list above already.
   const notConnected = (account.devices ?? []).filter((device) => !list.some((computer) => computer.nodeId === device.identity))
   const accountRow = (device: AccountDevice) => {
-    const name = accountComputerName(device)
+    const name = accountComputerLabel(device)
     const platform = device.platform.trim()
     return (
       <SettingsRow
@@ -309,23 +302,27 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   }
   const row = (device: Computer) => {
     const Icon = device.kind === 'phone' ? Smartphone : Monitor
-    const detail = device.kind === 'computer' && !device.enrolled ? `${lastSeen(device)} · not added` : lastSeen(device)
+    const peer = peers?.get(device.nodeId)
+    const online = peer ? peer.state === 'connected' : device.online
+    const detail = peer?.path ? `Online · ${connectionPaths[peer.path]}`
+      : peer?.state === 'connecting' ? 'Connecting…'
+      : peer?.reason === 'awaiting_approval' ? 'Waiting for Allow'
+      : peer?.reason === 'update_needed' ? 'Update needed'
+      : peer?.reason === 'access_denied' ? 'Access denied'
+      : device.kind === 'computer' && !device.enrolled ? `${lastSeen(device)} · not added` : lastSeen(device)
     return (
-      <SettingsRow
-        key={device.nodeId}
-        leading={<span className="m-row__icon"><Icon /><StatusDot state={device.online ? 'online' : 'offline'} /></span>}
-        title={device.name}
-        description={detail}
-        control={
-          engine && device.kind === 'computer' ? (
-            !device.online ? (
-              <Button variant="danger" busy={forgetting === device.nodeId} onClick={() => void forget(device.nodeId)}>Forget</Button>
-            ) : <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
+      <div key={device.nodeId}>
+        <SettingsRow
+          leading={<span className="m-row__icon"><Icon /><StatusDot state={online ? 'online' : 'offline'} /></span>}
+          title={device.name}
+          description={detail}
+          control={engine && device.kind === 'computer' && (
+            <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
               <CircleGauge size={20} />
             </IconButton>
-          ) : undefined
-        }
-      />
+          )}
+        />
+      </div>
     )
   }
   return (
@@ -376,7 +373,9 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
   const connection = useConnection()
   const router = useRouter()
   const [signingOut, setSigningOut] = useState(false)
-  const plan = status.linked ? plusPlanText(status) : undefined
+  const plan = plusLinked(status) ? plusPlanText(status) : undefined
+  // Null where this engine has no profiles yet: the card shows the account as before.
+  const profile = plusLinked(status) ? plus.profile ?? undefined : undefined
 
   async function signOut() {
     if (!plus.api) return
@@ -398,24 +397,36 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
     <SettingsGroup
       title="Account"
       icon={UserCircle}
-      after={status.linked
+      after={plusLinked(status)
         ? <Button variant="danger" block icon={<LogOut />} busy={signingOut} onClick={() => void signOut()}>Sign out</Button>
         : <Button variant="primary" block onClick={() => router.push({ name: 'plusSignIn' })}>Sign in with Mousse ID</Button>}
     >
+      {/* The account by its picture and Mousse ID; the email shows here only, scrambled until the eye is tapped. */}
       <SettingsRow
-        leading={<MousseLogo size={28} />}
-        title="Mousse ID"
+        leading={profile ? <ProfileAvatar profile={profile} size={36} /> : <MousseLogo size={28} />}
+        title={profile?.username ?? 'Mousse ID'}
         description={
           <span className="m-plus-card__email">
-            {status.linked
+            {plusLinked(status)
               ? status.linkedAccount ? <HiddenEmail email={status.linkedAccount} /> : 'Signed in'
               : 'Not signed in · using paired computers'}
           </span>
         }
         testId="plus-account"
       />
+      {profile && (
+        <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'profile', ...(profile.username ? {} : { choose: true }) })} data-testid="plus-profile">
+          <span className="m-set-row__main">
+            <span className="m-set-row__text">
+              <span className="m-set-row__title">{profile.username ? 'Mousse ID and picture' : 'Choose your Mousse ID'}</span>
+              <span className="m-set-row__desc">How your computers and the people you share with see you.</span>
+            </span>
+            <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
+          </span>
+        </button>
+      )}
       {plan && <SettingsRow title="Plan" control={<span className="m-set-row__value" data-testid="plus-plan">{plan}</span>} />}
-      {status.linked && connection.accounts && (
+      {plusLinked(status) && connection.accounts && (
         <button type="button" className="m-set-row m-set-row--link" onClick={() => router.push({ name: 'computers' })} data-testid="plus-computers">
           <span className="m-set-row__main">
             <span className="m-set-row__text">
@@ -427,7 +438,7 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
         </button>
       )}
       {/* The account shown is on the Plus it was linked through, not the address kept for the next sign-in. */}
-      {status.linked && isHostedPlus(status.url) && (
+      {plusLinked(status) && isHostedPlus(status.url) && (
         <button type="button" className="m-set-row m-set-row--link" onClick={() => void openLink(PLUS_DASHBOARD_URL)}>
           <span className="m-set-row__main">
             <span className="m-set-row__text">
