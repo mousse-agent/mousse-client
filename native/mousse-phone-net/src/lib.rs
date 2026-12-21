@@ -233,6 +233,10 @@ pub struct ParsedPairingInput {
     /// DNS-SD instances to browse for (`_mousse._tcp`); report them with
     /// [`PhoneNetEngine::update_pairing_discovery`].
     pub discovery_instances: Vec<String>,
+    /// An in-person ticket's host short device id (16 hex digits). A pasted
+    /// or opened link of it pairs only once the person compared this with the
+    /// host's screen and the app passes it to `start_pairing` as `confirmed`.
+    pub host_device: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -764,6 +768,7 @@ impl PhoneNetEngine {
             port: None,
             error: None,
             discovery_instances: Vec::new(),
+            host_device: None,
         };
         let link = text
             .split(['#', '?'])
@@ -777,6 +782,7 @@ impl PhoneNetEngine {
                 parsed.kind = if link { "link" } else { "qr" }.into();
                 parsed.requires_code = details.needs_code;
                 parsed.discovery_instances = details.discovery_instances;
+                parsed.host_device = pairing::in_person_host(text);
                 return parsed;
             }
             Err(error) if link => {
@@ -802,19 +808,23 @@ impl PhoneNetEngine {
     }
 
     /// Pair from a QR code or `mousse://pair#` link. `scanned` is true only for
-    /// the in-app scanner: an in-person invitation is refused from a link.
+    /// the in-app scanner. An in-person invitation that came as a link (pasted,
+    /// or opened from another app) pairs only with `confirmed`: its host's short
+    /// device id (`ParsedPairingInput::host_device`) the person compared with
+    /// the host's screen. Without it, or with another id, it is refused.
     pub fn start_pairing(
         &self,
         raw: String,
         code: Option<String>,
         device_name: Option<String>,
         scanned: bool,
+        confirmed: Option<String>,
     ) -> Result<String, EngineError> {
         let code = code.map(Zeroizing::new);
         let arrival = if scanned {
             InvitationArrival::InAppScan
         } else {
-            InvitationArrival::LinkOrPaste
+            pairing::link_arrival(&raw, confirmed.as_deref())
         };
         let name = device_name.unwrap_or_else(|| self.device_name.clone());
         let attempt = self.pairing.clone().start_invitation(raw, arrival, name)?;

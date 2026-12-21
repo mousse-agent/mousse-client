@@ -680,8 +680,8 @@ export class EngineMousseConnection implements MousseConnection {
     return this.plugin.parsePairingInput({ raw })
   }
 
-  startPairing(raw: string, code?: string, scanned = false): Promise<{ attemptId: string }> {
-    return this.span('pair.start', '', () => this.plugin.startPairing({ raw, ...(code ? { code } : {}), scanned, ...(this.deviceName ? { deviceName: this.deviceName } : {}) }))
+  startPairing(raw: string, code?: string, scanned = false, confirmed?: string): Promise<{ attemptId: string }> {
+    return this.span('pair.start', '', () => this.plugin.startPairing({ raw, ...(code ? { code } : {}), scanned, ...(confirmed ? { confirmed } : {}), ...(this.deviceName ? { deviceName: this.deviceName } : {}) }))
   }
 
   pairWithIp(host: string, code: string, port?: number): Promise<{ attemptId: string }> {

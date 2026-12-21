@@ -360,6 +360,7 @@ final class MousseNetHost: @unchecked Sendable {
                 if let v = p.host { d["host"] = v }
                 if let v = p.port { d["port"] = Int(v) }
                 if let v = p.error { d["error"] = v }
+                if let v = p.hostDevice { d["hostDevice"] = v }
                 return Events.encode(d)
             case "startPairing":
                 MousseNetLanBrowser.asked = true
@@ -368,7 +369,8 @@ final class MousseNetHost: @unchecked Sendable {
                     raw: text("raw"),
                     code: optional("code"),
                     deviceName: optional("deviceName"),
-                    scanned: scanned
+                    scanned: scanned,
+                    confirmed: optional("confirmed")
                 )
                 return Events.encode(["attemptId": id])
             case "pairWithIp":

@@ -104,6 +104,10 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
     } catch (error: EngineException.Plus) {
         // Mousse Plus failures reject with their contract code (`PlusErrorCode`), and the wait Plus asked for.
         throw MousseNetFailure(error.code, error.detail, error.retryAfter?.toLong())
+    } catch (error: EngineException.Pairing) {
+        // A pairing refused before anything was dialled rejects with its code (`scan_in_app`, `invalid_invitation`,
+        // ...), as on iOS, so the page can say what to do instead of showing the exception.
+        throw MousseNetFailure(error.code, error.code)
     }
 
     private fun dispatch(method: String, options: JSONObject): String? {
@@ -128,7 +132,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 val scanned = options.optBoolean("scanned", false)
                 val raw = text("raw")
                 val instances = runCatching { engine.parsePairingInput(raw).discoveryInstances.toSet() }.getOrDefault(emptySet())
-                val attemptId = engine.startPairing(raw, optional("code"), optional("deviceName"), scanned)
+                val attemptId = engine.startPairing(raw, optional("code"), optional("deviceName"), scanned, optional("confirmed"))
                 if (instances.isNotEmpty()) {
                     discoveries[attemptId] = MousseNetPairingDiscovery(appContext, instances) { name, addresses ->
                         engine.updatePairingDiscovery(attemptId, name, addresses)
@@ -265,6 +269,7 @@ private fun ParsedPairingInput.toJson() = JSONObject()
         host?.let { put("host", it) }
         port?.let { put("port", it.toInt()) }
         error?.let { put("error", it) }
+        hostDevice?.let { put("hostDevice", it) }
     }
 
 private fun PairingUpdate.toJson() = JSONObject()
