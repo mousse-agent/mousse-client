@@ -8,6 +8,7 @@ import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
 import { GroupSettings, type Write } from './GroupSettings'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
+import { YourDevices } from './YourDevices'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import type { Directory } from './useGroups'
 
@@ -57,6 +58,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [deniedTerminal, setDeniedTerminal] = useState(false)
   const [retry, setRetry] = useState<() => void>()
   const pending = useRef(false)
   const live = useRef(false)
@@ -89,16 +91,40 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
 
   useEffect(() => {
     let active = true
+    setDeniedTerminal(false)
+    if (summary.discovered) {
+      // Opening a discovered-only Group enrolls a hardware device key on demand.
+      // Terminal access_denied stops cleanly without retrying.
+      void request('groups.info', { groupId }).then(info => {
+        if (!active || !current()) return
+        reload({ groupId: info.groupId || groupId })
+      }, reason => {
+        if (!active || !current()) return
+        const code = (reason as { code?: string } | null)?.code
+        if (code === 'access_denied') {
+          setDeniedTerminal(true)
+          setError('Access denied. This device is no longer allowed in this Group.')
+        } else {
+          setError('Could not open this Group.')
+        }
+      })
+      return () => { active = false }
+    }
     void details(request, summary, target).then(result => {
       if (!active || !current()) return
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
       setData(result)
+      const watchIds = result.channel ? [result.channel.channelId] : result.group.channels.slice(0, 8).map(c => c.channelId)
+      if (watchIds.length > 0) void directory.session.watch?.(groupId, watchIds).catch(() => {})
     }, reason => {
       if (!active || !current()) return
       if (reason?.code === 'stale_revision' || reason?.code === 'access_denied') failure(reason)
       else setError('Could not load these details.')
     })
-    return () => { active = false }
+    return () => {
+      active = false
+      void directory.session.unwatch?.(groupId).catch(() => {})
+    }
   }, [directory.current, summary, target])
 
   const write: Write = action => {
@@ -177,6 +203,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           <ChannelChat group={group} channel={channel} request={request} writable={directory.status === 'ready'} />
         )}
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
+        {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
           <>
             <div className="mg-card">
@@ -209,7 +236,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           <div tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
             {retry && <Button disabled={!writable} onClick={retry}>Try again</Button>}
-            {!data && <Button onClick={() => retryCreate ? directory.refresh() : reload(target)}>Try again</Button>}
+            {!data && !deniedTerminal && <Button onClick={() => retryCreate ? directory.refresh() : reload(target)}>Try again</Button>}
           </div>
         )}
         {!data && !error && <p role="status">Loading…</p>}
