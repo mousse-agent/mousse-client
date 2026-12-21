@@ -12,6 +12,7 @@ import * as native from '../../src/ui/groups/native'
 import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
 import { plusLinked } from '../../src/net/engine/contract'
+import { pairLinks } from '../../src/ui/links/pairLinks'
 
 const browser = vi.hoisted(() => ({ open: vi.fn(async (_options: { url: string }) => undefined), close: vi.fn(async () => undefined) }))
 vi.mock('@capacitor/browser', () => ({ Browser: browser }))
@@ -88,6 +89,15 @@ describe('the first screen', () => {
     expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
+  })
+
+  it('a pairing link that opened the app goes to pairing, not sign-in', async () => {
+    pairLinks.open('mousse://pair#code1')
+    const plugin = engineApp(async () => ({ state: 'unlinked', fetchedAt: 0 }))
+    plugin.parsePairingInput.mockResolvedValue({ kind: 'link', requiresCode: true })
+    expect(await screen.findByLabelText('Pairing code')).toBeInTheDocument()
+    expect(plugin.parsePairingInput).toHaveBeenCalledWith({ raw: 'mousse://pair#code1' })
+    expect(screen.queryByRole('button', { name: 'Sign in with Mousse ID' })).not.toBeInTheDocument()
   })
 
   it('offers Groups beside idle pairing when Plus is unavailable and keeps pairing exclusive once started', async () => {

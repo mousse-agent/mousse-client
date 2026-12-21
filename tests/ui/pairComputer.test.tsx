@@ -1,13 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
-import { PairComputerScreen, typedIpCode } from '../../src/ui/screens/PairComputerScreen'
+import { PairComputerScreen, pairingFailureText, typedIpCode } from '../../src/ui/screens/PairComputerScreen'
+import { isPairLink, listenForPairLinks, pairLinks } from '../../src/ui/links/pairLinks'
 import { ConnectionSpeedScreen, connectionLines } from '../../src/ui/screens/ConnectionSpeedScreen'
 import type { SessionLink } from '../../src/net/session'
 import type { BootStorage } from '../../src/connection/bootCache'
 import type { EngineComputerStatus, EngineComputersChangedEvent, EngineConnectionInfo, EnginePerfSpan, EngineReach, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  pairLinks.take()
+  delete document.documentElement.dataset.keyboard
+})
 
 function memoryStorage(): BootStorage & { data: Map<string, string> } {
   const data = new Map<string, string>()
@@ -30,8 +35,10 @@ function fakePlugin(computers: EngineComputerStatus[] = [], minor = 4) {
     probeDirectNow: vi.fn(async (o: unknown) => void calls.push(['probe', o])),
     parsePairingInput: vi.fn(async ({ raw }: { raw: string }) => {
       if (raw.startsWith('mousse://pair#code')) return { kind: 'link' as const, requiresCode: true, computerName: 'Studio' }
+      // An in-person code (what Let a device in shows and copies): the engine names its computer's id.
+      if (raw.includes('#inperson')) return { kind: 'link' as const, requiresCode: false, hostDevice: '0a1b2c3d4e5f6071' }
       if (raw.startsWith('mousse://pair')) return { kind: 'qr' as const, requiresCode: false, computerName: 'Studio' }
-      return { kind: 'invalid' as const, requiresCode: false, error: 'Not a pairing link.' }
+      return { kind: 'invalid' as const, requiresCode: false, error: 'invalid_invitation' }
     }),
     startPairing: vi.fn(async (o: unknown) => { calls.push(['startPairing', o]); return { attemptId: `a${++attempt}` } }),
     pairWithIp: vi.fn(async (o: unknown) => { calls.push(['pairWithIp', o]); return { attemptId: `a${++attempt}` } }),
@@ -114,7 +121,7 @@ describe('PairComputerScreen', () => {
     render(<PairComputerScreen connection={conn} canScan={false} />)
     fireEvent.change(screen.getByLabelText('Pairing link'), { target: { value: 'hello' } })
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    expect(await screen.findByText('Not a pairing link.')).toBeInTheDocument()
+    expect(await screen.findByText('This link is not valid or has expired. Make a new one on the computer.')).toBeInTheDocument()
   })
 
   it('pairs with an IP address and can cancel', async () => {
@@ -561,22 +568,148 @@ describe('ConnectionSpeedScreen', () => {
 })
 
 describe('pairing failure text', () => {
-  it('always shows the raw code and any message', async () => {
-    const { pairingFailureText } = await import('../../src/ui/screens/PairComputerScreen')
-    expect(pairingFailureText('no_route')).toMatch(/same Wi-Fi.*code=no_route/)
-    expect(pairingFailureText('weird_case', 'boom')).toBe('boom code=weird_case')
-    expect(pairingFailureText()).toMatch(/code=unknown/)
+  it('is one plain sentence that says what to do, never a raw code', () => {
+    const codes = ['invalid_invitation', 'scan_in_app', 'own_device', 'invalid_address', 'invalid_code', 'no_route', 'unreachable', 'not_found', 'not_mousse', 'forbidden_address', 'needs_update', 'attempts_exhausted', 'wrong_code', 'declined', 'not_authorized', 'disconnected', 'storage', 'busy', 'internal', 'Pairing', 'weird_case']
+    for (const code of [...codes, undefined]) {
+      const text = pairingFailureText(code)
+      expect(text).toMatch(/^[A-Z].*\.$/)
+      expect(text).not.toMatch(/code=|_|Pairing:/)
+    }
+    expect(pairingFailureText('no_route')).toMatch(/same Wi-Fi/)
+    expect(pairingFailureText('weird_case')).toBe(pairingFailureText())
   })
 })
 
 describe('PairComputerScreen failure', () => {
-  it('shows the engine error code when pairing fails', async () => {
+  it('says what went wrong in plain words when pairing fails', async () => {
     const { conn, emitPairing } = setup()
     await conn.start()
     render(<PairComputerScreen connection={conn} canScan scanQr={async () => 'mousse://pair#abc'} />)
     fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }))
     await waitFor(() => expect(screen.getByText('Connecting…')).toBeInTheDocument())
     act(() => emitPairing({ attemptId: 'a1', phase: 'failed', errorCode: 'no_route' }))
-    expect(screen.getByText(/code=no_route/)).toBeInTheDocument()
+    expect(screen.getByText(pairingFailureText('no_route'))).toBeInTheDocument()
+    expect(screen.queryByText(/code=/)).not.toBeInTheDocument()
+  })
+
+  it('never shows the raw error when the engine refuses a link before dialling', async () => {
+    const { conn, plugin } = setup()
+    await conn.start()
+    // As Android rejected it on rc.7: the exception's name as the code, its text as the message.
+    plugin.startPairing.mockRejectedValueOnce(Object.assign(new Error('Pairing: code=scan_in_app'), { code: 'Pairing' }))
+    render(<PairComputerScreen connection={conn} canScan scanQr={async () => 'mousse://pair#abc'} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }))
+    expect(await screen.findByText('Pairing failed.')).toBeInTheDocument()
+    expect(screen.queryByText(/code=|scan_in_app/)).not.toBeInTheDocument()
+    expect(screen.getByText(pairingFailureText())).toBeInTheDocument()
+  })
+})
+
+describe('an in-person link that was not scanned', () => {
+  it('pastes, shows the computer’s id to compare, and pairs with the id confirmed', async () => {
+    const { conn, plugin, emitPairing } = setup()
+    await conn.start()
+    const onPaired = vi.fn()
+    render(<PairComputerScreen connection={conn} canScan onPaired={onPaired} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Paste link' }))
+    fireEvent.change(screen.getByLabelText('Pairing link'), { target: { value: 'mousse://pair?n=Studio#inperson' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Is this the right computer?')).toBeInTheDocument()
+    expect(screen.getByLabelText('Computer id')).toHaveTextContent('0a1b 2c3d 4e5f 6071')
+    expect(screen.getByText(/The link names Studio/)).toBeInTheDocument()
+    // Nothing is sent before the person compared the id.
+    expect(plugin.startPairing).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'The ids match, pair' }))
+    await waitFor(() => expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair?n=Studio#inperson', scanned: false, confirmed: '0a1b2c3d4e5f6071' }))
+    act(() => emitPairing({ attemptId: 'a1', phase: 'awaiting_approval', computerName: 'Studio' }))
+    expect(screen.getByText('Waiting for Allow on Studio')).toBeInTheDocument()
+    act(() => emitPairing({ attemptId: 'a1', phase: 'paired', identity: 'id-s', computerName: 'Studio' }))
+    expect(onPaired).toHaveBeenCalledWith('id-s', 'Studio')
+  })
+
+  it('goes back without pairing when the ids differ', async () => {
+    const { conn, plugin } = setup()
+    await conn.start()
+    render(<PairComputerScreen connection={conn} canScan={false} />)
+    fireEvent.change(screen.getByLabelText('Pairing link'), { target: { value: 'mousse://pair#inperson' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeInTheDocument()
+    expect(plugin.startPairing).not.toHaveBeenCalled()
+  })
+
+  it('pairs straight away when scanned with the in-app scanner', async () => {
+    const { conn, plugin } = setup()
+    await conn.start()
+    render(<PairComputerScreen connection={conn} canScan scanQr={async () => 'mousse://pair#inperson'} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Scan QR code' }))
+    await waitFor(() => expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair#inperson', scanned: true }))
+  })
+})
+
+describe('a pairing link opened from outside the app', () => {
+  it('pairs as a pasted link does, whether it came before or after the screen opened', async () => {
+    const { conn, plugin } = setup()
+    await conn.start()
+    pairLinks.open('mousse://pair?n=Studio#inperson')
+    render(<PairComputerScreen connection={conn} canScan />)
+    expect(await screen.findByText('Is this the right computer?')).toBeInTheDocument()
+    expect(pairLinks.peek()).toBeUndefined()
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    act(() => pairLinks.open('mousse://pair#code1'))
+    expect(await screen.findByLabelText('Pairing code')).toBeInTheDocument()
+    expect(plugin.parsePairingInput).toHaveBeenLastCalledWith({ raw: 'mousse://pair#code1' })
+  })
+
+  it('hears the link that started the app once, and each one opened while it runs, but no other links', async () => {
+    let opened: ((event: { url: string }) => void) | undefined
+    const app = {
+      getLaunchUrl: vi.fn(async () => ({ url: 'mousse://pair?n=Studio#launch' })),
+      addListener: vi.fn(async (_name: string, listener: (event: { url: string }) => void) => {
+        opened = listener
+        return { remove: async () => undefined }
+      }),
+    }
+    const stop = listenForPairLinks(app as never)
+    await waitFor(() => expect(pairLinks.peek()).toBe('mousse://pair?n=Studio#launch'))
+    pairLinks.take()
+    listenForPairLinks(app as never)()
+    expect(app.getLaunchUrl).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(opened).toBeDefined())
+    opened!({ url: 'mousse://thread/abc' })
+    expect(pairLinks.peek()).toBeUndefined()
+    opened!({ url: 'mousse://pair#next' })
+    expect(pairLinks.peek()).toBe('mousse://pair#next')
+    stop()
+    expect(isPairLink('MOUSSE://PAIR#x')).toBe(true)
+    expect(isPairLink('mousse://pairing')).toBe(false)
+  })
+})
+
+describe('the keyboard on the pairing screen', () => {
+  it('keeps the Pair button in sight when the keyboard opens over a field', async () => {
+    const { conn } = setup()
+    await conn.start()
+    const scrolled: Element[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this) }
+    try {
+      render(<PairComputerScreen connection={conn} canScan />)
+      fireEvent.click(screen.getByRole('button', { name: 'Pair with IP' }))
+      const host = await screen.findByLabelText('Host or IP')
+      host.focus()
+      document.documentElement.dataset.keyboard = 'open'
+      const pair = screen.getByRole('button', { name: 'Pair' })
+      await waitFor(() => expect(scrolled).toContain(pair))
+      // The field typed in is brought back into sight last, in case both do not fit.
+      expect(scrolled.at(-1)).toBe(host)
+      // Moving to the next field with the keyboard still up keeps the button in sight too.
+      scrolled.length = 0
+      const code = screen.getByLabelText('Code')
+      act(() => code.focus())
+      expect(scrolled).toEqual([pair, code])
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 })

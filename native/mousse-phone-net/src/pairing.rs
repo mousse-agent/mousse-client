@@ -19,7 +19,7 @@ use mousse_net_io::{
     },
     conn::local_minor,
     pipe::{route_from_addr, route_uri, AddrClass, AddrPolicy, LocalRoute, Route},
-    store::{hex, FlowRecordStore, PeerRecord},
+    store::{hex, short_id, FlowRecordStore, PeerRecord},
     Connection, Limits, NetError, SystemClock,
 };
 use std::{
@@ -876,6 +876,34 @@ fn ticket_input(
     Ok((ticket, arrival))
 }
 
+/// The short device id (wire 10.1: the first 8 bytes of the key's fingerprint, 16 hex digits) of an in-person
+/// ticket's host, for the person to compare with the host's screen before a link of it may pair. None for any
+/// other input.
+pub(crate) fn in_person_host(input: &str) -> Option<String> {
+    let (ticket, _) = ticket_input(input.to_owned(), InvitationArrival::InAppScan).ok()?;
+    (ticket.kind == InvitationKind::InPerson).then(|| short_id(&ticket.host_identity))
+}
+
+/// How a ticket that was not scanned arrived. A link whose in-person host the person confirmed (`confirmed`: the
+/// short device id they compared with the host's screen, however spaced or cased) counts as scanned, as the
+/// desktop helper's `join` with `confirmed` does (wire 10.1). Anything else is a link, which an in-person ticket
+/// cannot pair from.
+pub(crate) fn link_arrival(input: &str, confirmed: Option<&str>) -> InvitationArrival {
+    match (in_person_host(input), confirmed) {
+        (Some(host), Some(typed)) if same_device(typed, &host) => InvitationArrival::InAppScan,
+        _ => InvitationArrival::LinkOrPaste,
+    }
+}
+
+fn same_device(typed: &str, id: &str) -> bool {
+    let typed: String = typed
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    typed == id
+}
+
 fn instances(ticket: &Ticket) -> Vec<String> {
     ticket
         .routes
@@ -928,5 +956,73 @@ mod paired_addresses_tests {
             paired_addresses(vec![tunnel.clone()], &ticket, &tunnel),
             [tunnel]
         );
+    }
+}
+
+#[cfg(test)]
+mod link_arrival_tests {
+    use super::{in_person_host, link_arrival, InvitationArrival};
+    use mousse_net_core::{
+        identity::SoftwareKey,
+        pairing::{InvitationId, InvitationKind, Ticket, TicketSecret, TICKET_VERSION},
+        UnixTime,
+    };
+    use mousse_net_io::{rng::os_rng, store::short_id};
+
+    fn link(kind: InvitationKind) -> (String, String) {
+        let host = SoftwareKey::generate(&mut os_rng()).public_key();
+        let ticket = Ticket {
+            version: TICKET_VERSION,
+            kind,
+            host_identity: host.clone(),
+            invitation: InvitationId([7; 16]),
+            secret: TicketSecret::from_bytes([9; 16]),
+            expires_at: UnixTime(u64::MAX / 2),
+            routes: vec!["tcp://192.168.1.20:47100".into()],
+        };
+        (
+            format!("mousse://pair?n=Studio#{}", ticket.to_fragment()),
+            short_id(&host),
+        )
+    }
+
+    /// A pasted or opened in-person link pairs once the person confirmed its
+    /// host's id, however they spaced or cased it, and never with another id
+    /// or none (wire 10.1).
+    #[test]
+    fn a_confirmed_in_person_link_counts_as_scanned() {
+        let (raw, id) = link(InvitationKind::InPerson);
+        assert_eq!(in_person_host(&raw).as_deref(), Some(id.as_str()));
+        assert_eq!(id.len(), 16);
+        assert_eq!(link_arrival(&raw, Some(&id)), InvitationArrival::InAppScan);
+        let grouped = id
+            .to_uppercase()
+            .as_bytes()
+            .chunks(4)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            link_arrival(&raw, Some(&grouped)),
+            InvitationArrival::InAppScan
+        );
+        assert_eq!(link_arrival(&raw, None), InvitationArrival::LinkOrPaste);
+        let (_, other) = link(InvitationKind::InPerson);
+        assert_eq!(
+            link_arrival(&raw, Some(&other)),
+            InvitationArrival::LinkOrPaste
+        );
+    }
+
+    /// A send link has no host id to confirm: it pairs with its code.
+    #[test]
+    fn a_send_link_has_no_host_to_confirm() {
+        let (raw, id) = link(InvitationKind::SendLink);
+        assert_eq!(in_person_host(&raw), None);
+        assert_eq!(
+            link_arrival(&raw, Some(&id)),
+            InvitationArrival::LinkOrPaste
+        );
+        assert_eq!(in_person_host("not a link"), None);
     }
 }

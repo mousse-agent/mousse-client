@@ -159,6 +159,11 @@ export interface ParsedPairingInput {
   host?: string
   port?: number
   error?: string
+  /**
+   * An in-person code's computer: its short device id (16 hex digits). Pasted or opened as a link, it pairs only once
+   * the person compared this with the computer's screen; `startPairing` then sends it as `confirmed`.
+   */
+  hostDevice?: string
 }
 
 export type PairingPhase =
@@ -436,7 +441,7 @@ export interface MousseNetPluginInterface {
   proofContext?(options: { identity: string }): Promise<{ endpoint: string; enrollment: string }>
   probeDirectNow(options: { identity: string }): Promise<void>
   parsePairingInput(options: { raw: string }): Promise<ParsedPairingInput>
-  startPairing(options: { raw: string; code?: string; deviceName?: string; /** True when the link came from the in-app QR scanner; required for in-person codes. */ scanned?: boolean }): Promise<{ attemptId: string }>
+  startPairing(options: { raw: string; code?: string; deviceName?: string; /** True when the link came from the in-app QR scanner; required for in-person codes. */ scanned?: boolean; /** An in-person link's `hostDevice`, once the person compared it with the computer's screen. */ confirmed?: string }): Promise<{ attemptId: string }>
   pairWithIp(options: { host: string; port?: number; code: string; deviceName?: string }): Promise<{ attemptId: string }>
   cancelPairing(options: { attemptId: string }): Promise<void>
   onForeground(): Promise<void>

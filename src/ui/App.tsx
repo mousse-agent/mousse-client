@@ -28,6 +28,8 @@ import { suggestUsername } from '../plus/profile'
 import { AccountComputersScreen, AccountConnectScreen } from './screens/AccountComputersScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
+import { listenForPairLinks, usePendingPairLink } from './links/pairLinks'
+import { Capacitor } from '@capacitor/core'
 import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
 import { Button, MousseLogo } from './components/primitives'
 import { ToastHost } from './toast/ToastHost'
@@ -185,6 +187,18 @@ function AccountComputersRoute() {
   )
 }
 
+/** A pairing link opened from outside the app, once the app is open: the pairing screen comes up and takes it. */
+function PairLinkOpener() {
+  const connection = useConnection()
+  const router = useRouter()
+  const link = usePendingPairLink()
+  const onPairScreen = router.route.name === 'pair'
+  useEffect(() => {
+    if (link && !onPairScreen && isEngineConnection(connection)) router.push({ name: 'pair' })
+  }, [link, onPairScreen, connection, router])
+  return null
+}
+
 /** A paired computer or a linked account admits Home. Groups has its own opt-in screen. */
 function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   const connection = useConnection()
@@ -210,11 +224,16 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
     wasLinked.current = linked
   }, [linked])
 
-  const app = <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /></MousseLinksProvider></RouterProvider>
+  const app = <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /><PairLinkOpener /></MousseLinksProvider></RouterProvider>
   const engine = isEngineConnection(connection)
   const plusApi = plus.status === null ? undefined : plus.api
 
   const admitted = entered || connection.hasPairedComputers() || (linked && !signingIn)
+  // A pairing link opened before the app is open: the pairing screen takes it, in place of the sign-in screen.
+  const pairLink = usePendingPairLink()
+  useEffect(() => {
+    if (pairLink && engine && !admitted) setPairing(true)
+  }, [pairLink, engine, admitted])
   const checking = !!plusApi && plus.status === undefined
   const { entry, directory } = useGroupsEntry(!admitted && !checking)
   const groupsButton = useRef<HTMLButtonElement>(null)
@@ -343,6 +362,8 @@ function useWideMarker(): void {
 export function App({ connection, initialRoutes, plus, reports }: AppProps) {
   // Android's stretch at the ends of the lists (iOS bounces them itself).
   useOverscrollStretch()
+  // Pairing links opened from outside the app, whichever screen is up (links/pairLinks.ts).
+  useEffect(() => (Capacitor.isNativePlatform() ? listenForPairLinks() : undefined), [])
   // A phone turned sideways keeps one pane: the styles follow the same rule as the screens.
   useWideMarker()
   return (
