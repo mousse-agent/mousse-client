@@ -14,6 +14,7 @@
 | Personal bots | Full remote | `bots.*` (chat, cards, held action reviews, quick-reply asks/questions/reminders, slash commands, Find in chat, presence/tasks/menu/memory/About sheets, per-permission switches, rename/look, empty-page mascot, New bot in steps: look, what it does, computer, models, sandbox, devices, review). Computer-only features (`bots.model.*`, `bots.files.*`, `bots.browser.*`, `bots.chat.react`, `secrets.*`, applets, prompt/device/delete/clear/forget/reset) are not exposed remotely by MMS |
 | Channel activity/configuration | Full core | `channels.*` |
 | Providers, MCP, skills and settings | Full core | `providers.*`, `mcp.*`, `skills.*`, `settings.*`; credentials remain write-only |
+| Error reports | Anonymous only | Report a problem (Settings) and Report on errors send a cleaned draft the person sees first to Mousse Plus (`POST /v1/reports`), which files it as its bot; Your reports lists them with Revoke. No filing from the person's own GitHub account; GitHub's prefilled page is the fallback when Mousse can't take it |
 | Offline/reconnect and event replay | Full | Reconnecting SSE, last event ID, reset snapshot reload, lifecycle suspension |
 | Browser tabs / native browser view | Not applicable | The system browser is used for Mousse ID sign-in and links |
 | Electron windows, titlebar, restart, OS dialogs | Clearly unavailable | Intentionally excluded by the MMS protocol |

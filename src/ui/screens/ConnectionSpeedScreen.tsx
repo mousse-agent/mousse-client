@@ -77,6 +77,17 @@ export function perfReport(engine: EnginePerfSpan[], js: JsPerfSpan[]): string {
   return rows.join('\n')
 }
 
+/**
+ * The connection part of Copy diagnostics: the computer, its status, the path lines and the saved reaches, with every
+ * relay address that may not show replaced by the relay's name. A problem report adds it (cleaned again) when the
+ * person includes diagnostics.
+ */
+export function connectionCopyLines(name: string, info: EngineConnectionInfo | undefined, reaches: readonly EngineReach[]): string {
+  const reachLines = reaches.map((r) => `reach ${r.kind} ${reachText(r)}${r.last ? ' (last)' : ''}`)
+  const status = `status ${info ? info.kind : 'unknown'}`
+  return withoutRelayAddresses([name, status, ...connectionLines(info), ...reachLines].join('\n'), reaches)
+}
+
 async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text)
 }
@@ -222,11 +233,12 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
 
   const diagnosticReaches = reachesFailed ? undefined : reaches
   const plain = (text: string) => redactConnectionDiagnostics(text, diagnosticReaches ?? [])
-  const lines = connectionLines(info && {
+  const copyInfo = info && {
     ...info,
     relayKind: statusFailed ? undefined : info.relayKind,
     directProblem: directProblem?.raw === info.directProblem ? directProblem?.redacted : undefined,
-  }).map(plain)
+  }
+  const lines = connectionLines(copyInfo).map(plain)
 
   useLayoutEffect(() => {
     const reachLines = reaches?.map((r) => `reach ${r.kind} ${reachText(r)}${r.last ? ' (last)' : ''}`) ?? []
