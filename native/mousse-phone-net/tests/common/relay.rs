@@ -7,9 +7,7 @@ use mousse_net_core::{
     grants::OwnerRef,
     identity::{PublicKey, SoftwareKey},
     pairing::{Arrival, CpaceExchangeFactory, InvitationKind, Ticket},
-    relay::{
-        machine::AuthorizedKey, proof::RelayClientKey, RelayId, RelayLimits,
-    },
+    relay::{machine::AuthorizedKey, proof::RelayClientKey, RelayId, RelayLimits},
     route_select::{Way, WaySet},
     time::UnixTime,
 };
@@ -32,10 +30,6 @@ pub async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) ->
     tokio::time::timeout(WAIT, fut)
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"))
-}
-
-pub fn signer() -> SharedSigner {
-    Arc::new(SoftwareKey::generate(&mut os_rng()))
 }
 
 pub fn relay_key() -> Arc<RelayClientKey> {

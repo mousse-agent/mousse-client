@@ -6,17 +6,22 @@
 mod relay_fixture;
 
 use super::*;
-use mousse_net_core::{relay::RelayId, relay_endpoint::RelayEndpoint};
+use mousse_net_core::{identity::SoftwareKey, relay::RelayId, relay_endpoint::RelayEndpoint};
 use mousse_net_io::{
     pool::{TargetHealth, COOL_OFF, STAGGER},
-    Limits, ManualClock,
+    rng::os_rng,
+    Limits, ManualClock, SharedSigner,
 };
-use relay_fixture::{paired_host, relay_key, signer, TestRelay};
+use relay_fixture::{paired_host, relay_key, TestRelay};
 use std::{
     net::SocketAddr,
     sync::atomic::{AtomicUsize, Ordering},
 };
 use tokio::{net::TcpListener, task::JoinHandle};
+
+fn signer() -> SharedSigner {
+    Arc::new(SoftwareKey::generate(&mut os_rng()))
+}
 
 /// Takes every connection and forwards nothing; counts them.
 struct StallProxy {

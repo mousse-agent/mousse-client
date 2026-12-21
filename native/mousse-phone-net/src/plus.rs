@@ -12,20 +12,14 @@
 //! same Plus key.
 
 use std::{
-    collections::HashSet,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
 };
 
-use mousse_net_core::{
-    identity::{PublicKey, SoftwareKey},
-    relay::proof::RelayId,
-    relay_endpoint::RelayEndpoint,
-};
+use mousse_net_core::identity::SoftwareKey;
 use mousse_net_io::{
     rng::os_rng,
     store::{hex, write_atomic_checked},
@@ -33,15 +27,15 @@ use mousse_net_io::{
 };
 use mousse_plus_client::account_client::AccountClient;
 use mousse_plus_client::{
-    client::ReturnTarget, proto::FleetEntry, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Returned, Settings,
+    client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Returned, Settings,
 };
 use serde_json::Value as Json;
 use sha2::{Digest, Sha256};
-use tokio::{sync::mpsc, time};
+use tokio::sync::mpsc;
 
 use crate::account::PhoneAccount;
 use crate::identity::MobileIdentity;
-use crate::{routes::RelayDestination, secret_file, EngineRelayKind};
+use crate::secret_file;
 
 /// The Plus folder, inside the engine's sandbox: the saved URL, and a
 /// folder per Plus URL ([`url_folder`]).
@@ -406,32 +400,6 @@ fn forget_link_in(dir: &Path) -> Result<(), PlusFailure> {
     }
 }
 
-const FLEET_REFRESH: Duration = Duration::from_secs(300);
-const FLEET_RETRY: Duration = Duration::from_secs(30);
-const FLEET_READ_WITHIN: Duration = Duration::from_secs(10);
-
-/// Match the same relay ID and advertised endpoint that the helper reads from Plus.
-fn fleet_destinations(entries: Vec<FleetEntry>) -> HashSet<RelayDestination> {
-    entries
-        .into_iter()
-        .filter_map(|entry| {
-            let key = PublicKey::from_sec1(&entry.identity_key).ok()?;
-            Some((RelayId::of(&key), entry.endpoints))
-        })
-        .flat_map(|(relay, endpoints)| {
-            endpoints
-                .into_iter()
-                .filter_map(move |endpoint| RelayEndpoint::parse(&endpoint).map(|parsed| (relay, parsed)))
-        })
-        .collect()
-}
-
-struct RelayFleet {
-    link: [u8; 16],
-    read_after: time::Instant,
-    destinations: HashSet<RelayDestination>,
-}
-
 struct Opened {
     url: String,
     dir: PathBuf,
@@ -440,7 +408,6 @@ struct Opened {
     /// The client role of account trust (reaching the account's computers
     /// with no pairing), opened on first use.
     client: Mutex<Option<Arc<AccountClient>>>,
-    relay_fleet: Arc<Mutex<Option<RelayFleet>>>,
     pump: tokio::task::JoinHandle<()>,
 }
 
@@ -679,7 +646,6 @@ impl PhonePlus {
             plus,
             account,
             client: Mutex::new(None),
-            relay_fleet: Arc::new(Mutex::new(None)),
             pump,
         })
     }
@@ -973,52 +939,6 @@ impl PhonePlus {
         Ok((made, opened.url.clone()))
     }
 
-    /// Classify the live relay for connection details without making the dial wait.
-    pub(crate) fn relay_kind(&self, destination: &RelayDestination) -> Option<EngineRelayKind> {
-        if !self.foreground.load(Ordering::SeqCst) {
-            return None;
-        }
-        let opened = self.opened.lock().unwrap();
-        let opened = opened.as_ref()?;
-        let link = opened.plus.endpoint_id()?;
-        let now = time::Instant::now();
-        let mut fleet = opened.relay_fleet.lock().unwrap();
-        if let Some(fleet) = fleet
-            .as_ref()
-            .filter(|fleet| fleet.link == link && now < fleet.read_after)
-        {
-            return fleet
-                .destinations
-                .contains(destination)
-                .then_some(EngineRelayKind::Mousse);
-        }
-
-        let runtime = crate::pairing::runtime().ok()?;
-        let read_after = now + FLEET_RETRY;
-        *fleet = Some(RelayFleet {
-            link,
-            read_after,
-            destinations: HashSet::new(),
-        });
-        let cached = opened.relay_fleet.clone();
-        let plus = opened.plus.clone();
-        runtime.spawn(async move {
-            let Ok(Ok(entries)) = time::timeout(FLEET_READ_WITHIN, plus.relays()).await else {
-                return;
-            };
-            let mut cached = cached.lock().unwrap();
-            if let Some(fleet) = cached.as_mut().filter(|fleet| {
-                fleet.link == link
-                    && fleet.read_after == read_after
-                    && plus.endpoint_id() == Some(link)
-            }) {
-                fleet.destinations = fleet_destinations(entries);
-                fleet.read_after = time::Instant::now() + FLEET_REFRESH;
-            }
-        });
-        None
-    }
-
     /// The account of the open client, for reads: None when Plus is off or
     /// can't be reopened.
     pub(crate) fn account(&self) -> Option<Arc<PhoneAccount>> {
@@ -1065,50 +985,6 @@ impl PhonePlus {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_the_current_links_fleet_can_name_the_live_relay() {
-        use mousse_plus_client::standin::PlusStandIn;
-
-        let standin = PlusStandIn::start();
-        standin.set_browser_returns(false);
-        let key = SoftwareKey::generate(&mut os_rng());
-        let sandbox = crate::identity::tests::Sandbox::new();
-        let identity = sandbox.open(key.public_key(), key);
-        let phone = PhonePlus::new(identity, &sandbox.0);
-        phone.open(&standin.url()).unwrap();
-        let link = phone.link_start(None).unwrap();
-        assert!(standin.approve(link.browser_url.as_ref().unwrap()).is_some());
-        phone
-            .link_code(&standin.handoff_code(&link.user_code).unwrap(), None)
-            .unwrap();
-        let wait_until = |ready: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(8);
-            while !ready() {
-                assert!(std::time::Instant::now() < deadline, "fixture timed out");
-                std::thread::sleep(Duration::from_millis(25));
-            }
-        };
-        wait_until(&|| phone.status().linked());
-
-        let relay_key = SoftwareKey::generate(&mut os_rng()).public_key();
-        let relay = RelayId::of(&relay_key);
-        standin.set_relays(vec![(
-            *relay_key.as_bytes(),
-            "test".into(),
-            vec!["192.0.2.12:443".into()],
-            0,
-        )]);
-        let endpoint = RelayEndpoint::parse("192.0.2.12:443").unwrap();
-        let active = (relay, endpoint.clone());
-        wait_until(&|| phone.relay_kind(&active) == Some(EngineRelayKind::Mousse));
-        assert_eq!(phone.relay_kind(&(RelayId([0; 32]), endpoint)), None);
-        let other = RelayEndpoint::parse("192.0.2.12:8443").unwrap();
-        assert_eq!(phone.relay_kind(&(relay, other)), None);
-
-        phone.open(&PlusStandIn::start().url()).unwrap();
-        assert_eq!(phone.relay_kind(&active), None);
-    }
 
     /// Plus on two addresses, the first one dead: the phone's requests go
     /// to the other at once, with no wait on the dead one.

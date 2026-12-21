@@ -11,15 +11,14 @@ use std::{
 };
 
 use mousse_net_core::{
-    account::{
-        AccountId, AccountKind, AgreementKey, EndpointId, MemberStatement, PairSecret, SignedMember,
-    },
+    account::{AccountId, AccountKind, AgreementKey, EndpointId, MemberStatement, SignedMember},
     identity::SoftwareKey,
+    pairmail::PairSecret,
 };
 use mousse_net_io::{rng::os_rng, store::hex, SystemClock};
 use mousse_phone_net::{
-    EngineComputersChanged, EngineRelayKind, IdentityError, PairingUpdate, PhoneNetEngine, PhoneNetEvents,
-    PlatformIdentitySigner, PlusEvent, PlusEvents, SpacesError,
+    EngineComputersChanged, EngineRelayKind, IdentityError, PairingUpdate, PhoneNetEngine,
+    PhoneNetEvents, PlatformIdentitySigner, PlusEvent, PlusEvents, SpacesError,
 };
 use mousse_plus_client::{
     no_log,
@@ -584,9 +583,7 @@ fn relay_kind_through(region: &str) -> Option<EngineRelayKind> {
         expires_at: now + 3600,
         routes: vec![ManifestRoute {
             relay_key,
-            endpoints: vec![
-                RelayEndpoint::parse(&relay.running().local_addr.to_string()).unwrap(),
-            ],
+            endpoints: vec![RelayEndpoint::parse(&relay.running().local_addr.to_string()).unwrap()],
             handle: registered.handle,
             region: region.into(),
         }],
@@ -614,6 +611,7 @@ fn relay_kind_through(region: &str) -> Option<EngineRelayKind> {
     });
     let info = info.unwrap();
     assert_eq!(info.path.as_deref(), Some("relay"));
+    assert_eq!(standin.request_count("/v1/relays"), 0);
     drop(engine);
     drop((registered, relay));
     let _ = std::fs::remove_dir_all(&dir);

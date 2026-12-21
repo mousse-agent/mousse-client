@@ -128,7 +128,7 @@ export interface EngineConnectionInfo {
   identity: string
   kind: EngineComputerStatusKind
   path?: EngineConnectionPath
-  /** Kind of the active relay when verified by the engine. */
+  /** `mousse`: the computer's signed manifest lists the active relay as a Mousse relay. */
   relayKind?: 'mousse'
   connectMs?: number
   directFailed: boolean

@@ -2,10 +2,11 @@ use crate::{
     direct::{self, LanFinder, LocalNetworkBrowser, MobileDirectKind, MobileDirectProblem},
     pairing::{hello, runtime},
     quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
-    routes::{self, RelayDestination, RelayPath},
+    routes::{self, RelayPath},
     session_routes::{self, AddRouteKind, AlternateRoute, ConfiguredRoutes, RouteEdit},
     transfers::{self, Busy, Running},
-    CallFailureKind, ComputerStatus, ComputerStatusKind, MobileIdentity, PairingError,
+    CallFailureKind, ComputerStatus, ComputerStatusKind, EngineRelayKind, MobileIdentity,
+    PairingError,
 };
 use mousse_net_core::mux::PriorityClass;
 use mousse_net_core::route_select::{self, Backoff, Link as RouteLink, Selector, Step, Way};
@@ -1018,16 +1019,16 @@ impl MobileSessions {
     pub(crate) fn connection_details(
         &self,
         identity: String,
-    ) -> Option<(MobileConnectionInfo, Option<RelayDestination>)> {
+    ) -> Option<(MobileConnectionInfo, Option<EngineRelayKind>)> {
         let state = self.book.state.lock().unwrap();
         let link = state.workers.get(&identity)?.link.borrow();
-        let relay = link
+        let relay_kind = link
             .connection
             .as_ref()
             .and_then(|app| app.bulk.as_ref())
             .filter(|_| link.path == Some(MobileConnectionPath::Relay))
-            .map(|bulk| bulk.path.dial.destination());
-        Some((link.info(identity), relay))
+            .and_then(|bulk| bulk.path.dial.kind());
+        Some((link.info(identity), relay_kind))
     }
 
     pub async fn next_statuses(&self, after_revision: u64) -> SessionStatuses {
