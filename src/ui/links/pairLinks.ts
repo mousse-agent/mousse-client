@@ -38,48 +38,60 @@ export function usePendingPairLink(): string | undefined {
 }
 
 type AppLinks = Pick<typeof CapacitorApp, 'getLaunchUrl' | 'addListener'>
-type Source = 'launch' | 'opened'
 
 /**
- * How long after one source brings a link the other may bring the same tap again. On Android, Capacitor answers
- * getLaunchUrl with the intent that started the app and also replays it as a retained appUrlOpen.
+ * How soon after the app starts listening Capacitor's copy of the launch link arrives. On Android it answers
+ * getLaunchUrl with the intent that started the app and also replays that intent as a retained appUrlOpen, which
+ * reaches the listener as soon as it is added. A tap the person makes again takes far longer than this.
  */
-const ECHO_MS = 10_000
+const REPLAY_MS = 2_000
 
 let launchTaken = false
-let lastArrival: { url: string; source: Source; at: number } | undefined
 
-/**
- * One tap on a pairing link, from either source. The same link from the other source soon after is the same tap
- * (Android's replay of the launch intent) and is dropped once; any other repeat is a new tap and opens again.
- */
-export function pairLinkArrived(url: string | undefined, source: Source, now = Date.now()): void {
-  if (!isPairLink(url)) return
-  const link = url.trim()
-  const last = lastArrival
-  if (last && last.url === link && last.source !== source && now - last.at < ECHO_MS) {
-    lastArrival = undefined
-    return
-  }
-  lastArrival = { url: link, source, at: now }
-  pairLinks.open(link)
-}
-
-/** For tests: forget the launch link and the last arrival, as a new app run would. */
-export function resetPairLinkArrivals(): void {
+/** For tests: forget that the launch link was read, as a new app run would. */
+export function resetPairLinkLaunch(): void {
   launchTaken = false
-  lastArrival = undefined
 }
 
 /**
  * Hears pairing links: the one that started the app (once per app run: Capacitor keeps answering getLaunchUrl with
  * it) and each one opened while the app runs. Other links are left to MousseLinks.
+ *
+ * The launch link counts once. Its copy from the other source (the replayed appUrlOpen, or the getLaunchUrl answer
+ * when the replay came first) is dropped, once, and only at startup; any other open of the same link is a new tap.
  */
-export function listenForPairLinks(app: AppLinks = CapacitorApp): () => void {
-  if (!launchTaken) {
-    launchTaken = true
-    void app.getLaunchUrl().then((launch) => pairLinkArrived(launch?.url, 'launch'), () => undefined)
+export function listenForPairLinks(app: AppLinks = CapacitorApp, now: () => number = Date.now): () => void {
+  const startup = !launchTaken
+  launchTaken = true
+  const replayUntil = now() + REPLAY_MS
+  // The launch link as the first source brought it, while its copy from the other source may still come.
+  let launch: { url: string; from: 'launch' | 'opened' } | undefined
+  let launchAnswered = !startup
+  const open = (url: string | undefined) => { if (isPairLink(url)) pairLinks.open(url.trim()) }
+
+  if (startup) {
+    void app.getLaunchUrl().then((answer) => {
+      launchAnswered = true
+      const url = answer?.url?.trim()
+      if (launch?.from === 'opened') {
+        const replayed = launch.url === url
+        launch = undefined
+        if (replayed) return
+      }
+      if (isPairLink(url) && now() <= replayUntil) launch = { url, from: 'launch' }
+      open(url)
+    }, () => { launchAnswered = true })
   }
-  const handle = app.addListener('appUrlOpen', ({ url }) => pairLinkArrived(url, 'opened'))
+  const handle = app.addListener('appUrlOpen', ({ url }) => {
+    const link = url?.trim()
+    if (startup && now() <= replayUntil) {
+      if (launch?.from === 'launch' && launch.url === link) {
+        launch = undefined
+        return
+      }
+      if (!launchAnswered && !launch && isPairLink(link)) launch = { url: link, from: 'opened' }
+    }
+    open(link)
+  })
   return () => { void handle.then((listener) => listener.remove()) }
 }

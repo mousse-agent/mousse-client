@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { Capacitor } from '@capacitor/core'
 import type { PairingPhase, PairingUpdateEvent } from '../../net/engine/contract'
 import type { EngineMousseConnection } from '../../connection/engineConnection'
-import { useKeyboardOpen } from '../hooks/useVisualViewport'
 import { pairLinks, usePendingPairLink } from '../links/pairLinks'
 import { Button, Field, IconButton, MousseLogo, Notice, Spinner } from '../components/primitives'
 import { ChevronLeft, CircleCheck, Link2, Monitor, QrCode } from '../components/icons'
@@ -69,6 +68,9 @@ const FAILURE_REASONS: Record<string, string> = {
   storage: 'This phone could not save the pairing. Try again.',
   busy: 'The computer is pairing another device. Wait a moment, then try again.',
 }
+
+/** The one pairing form on screen at a time, which the footer's buttons submit. */
+const FORM_ID = 'm-pair-form'
 
 const UNKNOWN_FAILURE = 'Pairing did not finish. Try again, or make a new link on the computer.'
 
@@ -147,7 +149,6 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
   const [progress, setProgress] = useState<Progress>()
   const [confirming, setConfirming] = useState<Confirming>()
   const attemptRef = useRef<string>()
-  const screenRef = useRef<HTMLElement>(null)
   const pairedRef = useRef(onPaired)
   pairedRef.current = onPaired
 
@@ -301,143 +302,153 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
     void useRaw(raw)
   }, [openedLink, inFlight, busy])
 
-  // With the keyboard up, the form's button (Pair, Continue) stays at the bottom of what shows (pairing.css,
-  // .m-pair__submit), and the field typed in stays in sight above it: when the keyboard opens, on each field focused,
-  // and whenever the visible area changes size again (a turn of the phone, another keyboard height).
-  const keyboardOpen = useKeyboardOpen()
+  // The screen is a scroll area over a footer that holds the form's buttons (Pair, Continue), so the two cannot
+  // overlap however small the visible area gets (pairing.css). When the scroll area changes size (the keyboard opens,
+  // the phone turns, the keyboard changes height), the field being typed in is brought back into sight in it.
+  const scrollRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const screen = screenRef.current
-    if (!keyboardOpen || !screen) return
-    const reveal = () => {
+    const area = scrollRef.current
+    if (!area || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
       const field = document.activeElement
-      if (field instanceof HTMLElement && field.closest('form') && screen.contains(field)) field.scrollIntoView?.({ block: 'nearest' })
-    }
-    reveal()
-    const viewport = window.visualViewport
-    screen.addEventListener('focusin', reveal)
-    viewport?.addEventListener('resize', reveal)
-    window.addEventListener('resize', reveal)
-    return () => {
-      screen.removeEventListener('focusin', reveal)
-      viewport?.removeEventListener('resize', reveal)
-      window.removeEventListener('resize', reveal)
-    }
-  }, [keyboardOpen])
+      if (field instanceof HTMLElement && field.closest('form') && area.contains(field)) field.scrollIntoView?.({ block: 'nearest' })
+    })
+    observer.observe(area)
+    return () => observer.disconnect()
+  }, [])
+
+  const groups = !busy && !link && !host && !port && !ipCode ? groupsEntry : null
+  // The buttons of the form on screen, kept below the scroll area. They submit it through `form`.
+  const footer = progress || confirming ? null : needsCode ? (
+    <>
+      <Button type="submit" form={FORM_ID} variant="primary" block disabled={!SIX_DIGITS.test(code)}>Pair</Button>
+      <Button block variant="ghost" onClick={reset}>Back</Button>
+    </>
+  ) : mode === 'link' ? (
+    <>
+      <Button type="submit" form={FORM_ID} variant="primary" block busy={busy} disabled={!link.trim()}>Continue</Button>
+      {groups && <div className="m-pair__aside">{groups}</div>}
+    </>
+  ) : mode === 'ip' && ipReady ? (
+    <>
+      <Button type="submit" form={FORM_ID} variant="primary" block busy={busy} disabled={!host.trim() || !ipCodeComplete(ipCode)}>Pair</Button>
+      {groups && <div className="m-pair__aside">{groups}</div>}
+    </>
+  ) : null
 
   return (
-    <main ref={screenRef} className="m-screen m-pair">
+    <main className="m-screen m-pair">
       {/* Opened from Settings: Back returns there, as on every other pushed screen. */}
       {onClose && <IconButton label="Back" className="m-pair__back" onClick={onClose}><ChevronLeft size={22} /></IconButton>}
-      <div className="m-pair__panel">
-        <div className="m-pair__brand">
-          <MousseLogo size={30} />
-          <h1>Pair a computer</h1>
-          <p>On the other computer, choose Let a device in.</p>
-        </div>
+      <div ref={scrollRef} className="m-pair__scroll">
+        <div className="m-pair__panel">
+          <div className="m-pair__brand">
+            <MousseLogo size={30} />
+            <h1>Pair a computer</h1>
+            <p>On the other computer, choose Let a device in.</p>
+          </div>
 
-        {progress ? (
-          <section className="m-pair__progress" aria-live="polite" data-phase={progress.phase}>
-            {inFlight && <Spinner size={22} />}
-            {progress.phase === 'paired' && <CircleCheck size={28} />}
-            <p className="m-pair__status">
-              {progress.phase === 'connecting' && 'Connecting…'}
-              {progress.phase === 'awaiting_approval' && `Waiting for Allow on ${progress.computerName ?? 'the other computer'}`}
-              {progress.phase === 'paired' && `Paired with ${progress.computerName ?? 'your computer'}`}
-              {progress.phase === 'failed' && 'Pairing failed.'}
-              {progress.phase === 'cancelled' && 'Cancelled.'}
-            </p>
-            {progress.phase === 'failed' && <Notice>{pairingFailureText(progress.errorCode)}</Notice>}
-            {inFlight && <Button block onClick={() => void onCancel()}>Cancel</Button>}
-            {(progress.phase === 'failed' || progress.phase === 'cancelled') && <Button block variant="primary" onClick={reset}>Try again</Button>}
-            {progress.phase === 'paired' && onClose && <Button block variant="primary" onClick={onClose}>Done</Button>}
-          </section>
-        ) : confirming ? (
-          <section className="m-pair__confirm" aria-labelledby="m-pair-confirm-title">
-            <p id="m-pair-confirm-title" className="m-pair__status">Is this the right computer?</p>
-            <p className="m-pair__confirm-text">
-              {confirming.name ? <>The link names {confirming.name}. </> : null}
-              On that computer, Let a device in shows its id. Check that all 16 characters match.
-            </p>
-            <p className="m-pair__device-id" aria-label="Computer id">{groupedDeviceId(confirming.hostDevice)}</p>
-            <Button block variant="primary" onClick={onConfirm}>The ids match, pair</Button>
-            <Button block variant="ghost" onClick={reset}>Back</Button>
-            <p className="m-pair__confirm-text">If they differ, the link was changed on its way. Go back and scan the QR code instead.</p>
-          </section>
-        ) : needsCode ? (
-          <form className="m-form" onSubmit={onSubmitCode} noValidate>
-            <Field label="Code" hint="Type the 6-digit code shown on the other computer.">
-              <input
-                className="m-input m-pair__code"
-                aria-label="Pairing code"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                value={code}
-                onChange={(event) => setCode(digitsOnly(event.target.value))}
-              />
-            </Field>
-            {attemptsRemaining !== undefined && (
-              <Notice tone="info">That code didn’t work. {attemptsRemaining} {attemptsRemaining === 1 ? 'attempt' : 'attempts'} left.</Notice>
-            )}
-            {error && <Notice>{error}</Notice>}
-            <div className="m-pair__submit"><Button type="submit" variant="primary" block disabled={!SIX_DIGITS.test(code)}>Pair</Button></div>
-            <Button block variant="ghost" onClick={reset}>Back</Button>
-          </form>
-        ) : (
-          <>
-            <div className="m-pair__modes" role="group" aria-label="How to pair">
-              {canScan && <Button block variant="primary" icon={<QrCode size={18} />} onClick={() => void onScan()}>Scan QR code</Button>}
-              <Button block icon={<Link2 size={18} />} aria-pressed={mode === 'link'} onClick={() => { setError(undefined); setMode('link') }}>Paste link</Button>
-              <Button block icon={<Monitor size={18} />} aria-pressed={mode === 'ip'} onClick={() => { setError(undefined); setMode('ip') }}>Pair with IP</Button>
-            </div>
+          {progress ? (
+            <section className="m-pair__progress" aria-live="polite" data-phase={progress.phase}>
+              {inFlight && <Spinner size={22} />}
+              {progress.phase === 'paired' && <CircleCheck size={28} />}
+              <p className="m-pair__status">
+                {progress.phase === 'connecting' && 'Connecting…'}
+                {progress.phase === 'awaiting_approval' && `Waiting for Allow on ${progress.computerName ?? 'the other computer'}`}
+                {progress.phase === 'paired' && `Paired with ${progress.computerName ?? 'your computer'}`}
+                {progress.phase === 'failed' && 'Pairing failed.'}
+                {progress.phase === 'cancelled' && 'Cancelled.'}
+              </p>
+              {progress.phase === 'failed' && <Notice>{pairingFailureText(progress.errorCode)}</Notice>}
+              {inFlight && <Button block onClick={() => void onCancel()}>Cancel</Button>}
+              {(progress.phase === 'failed' || progress.phase === 'cancelled') && <Button block variant="primary" onClick={reset}>Try again</Button>}
+              {progress.phase === 'paired' && onClose && <Button block variant="primary" onClick={onClose}>Done</Button>}
+            </section>
+          ) : confirming ? (
+            <section className="m-pair__confirm" aria-labelledby="m-pair-confirm-title">
+              <p id="m-pair-confirm-title" className="m-pair__status">Is this the right computer?</p>
+              <p className="m-pair__confirm-text">
+                {confirming.name ? <>The link names {confirming.name}. </> : null}
+                On that computer, Let a device in shows its id. Check that all 16 characters match.
+              </p>
+              <p className="m-pair__device-id" aria-label="Computer id">{groupedDeviceId(confirming.hostDevice)}</p>
+              <Button block variant="primary" onClick={onConfirm}>The ids match, pair</Button>
+              <Button block variant="ghost" onClick={reset}>Back</Button>
+              <p className="m-pair__confirm-text">If they differ, the link was changed on its way. Go back and scan the QR code instead.</p>
+            </section>
+          ) : needsCode ? (
+            <form id={FORM_ID} className="m-form" onSubmit={onSubmitCode} noValidate>
+              <Field label="Code" hint="Type the 6-digit code shown on the other computer.">
+                <input
+                  className="m-input m-pair__code"
+                  aria-label="Pairing code"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={code}
+                  onChange={(event) => setCode(digitsOnly(event.target.value))}
+                />
+              </Field>
+              {attemptsRemaining !== undefined && (
+                <Notice tone="info">That code didn’t work. {attemptsRemaining} {attemptsRemaining === 1 ? 'attempt' : 'attempts'} left.</Notice>
+              )}
+              {error && <Notice>{error}</Notice>}
+            </form>
+          ) : (
+            <>
+              <div className="m-pair__modes" role="group" aria-label="How to pair">
+                {canScan && <Button block variant="primary" icon={<QrCode size={18} />} onClick={() => void onScan()}>Scan QR code</Button>}
+                <Button block icon={<Link2 size={18} />} aria-pressed={mode === 'link'} onClick={() => { setError(undefined); setMode('link') }}>Paste link</Button>
+                <Button block icon={<Monitor size={18} />} aria-pressed={mode === 'ip'} onClick={() => { setError(undefined); setMode('ip') }}>Pair with IP</Button>
+              </div>
 
-            {mode === 'link' && (
-              <form className="m-form" onSubmit={onSubmitLink} noValidate>
-                <Field label="Pairing link">
-                  <input
-                    className="m-input"
-                    aria-label="Pairing link"
-                    placeholder="mousse://pair…"
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    value={link}
-                    onChange={(event) => setLink(event.target.value)}
-                  />
-                </Field>
-                {error && <Notice>{error}</Notice>}
-                <div className="m-pair__submit"><Button type="submit" variant="primary" block busy={busy} disabled={!link.trim()}>Continue</Button></div>
-              </form>
-            )}
-
-            {mode === 'ip' && (
-              ipReady ? (
-                <form className="m-form" onSubmit={onSubmitIp} noValidate>
-                  <div className="m-pair__row">
-                    <Field label="Host or IP">
-                      <input className="m-input" aria-label="Host or IP" placeholder="192.168.1.20" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={host} onChange={(event) => setHost(event.target.value)} />
-                    </Field>
-                    <Field label="Port">
-                      <input className="m-input m-pair__port" aria-label="Port" placeholder="Optional" inputMode="numeric" value={port} onChange={(event) => setPort(event.target.value.replace(/\D/g, '').slice(0, 5))} />
-                    </Field>
-                  </div>
-                  <Field label="Code" hint="The 12-character code shown on the other computer.">
-                    <input className="m-input m-pair__code" aria-label="IP pairing code" placeholder="XXXX-XXXX-XXXX" autoCapitalize="characters" autoCorrect="off" autoComplete="off" spellCheck={false} maxLength={IP_CODE_LENGTH + 2} value={ipCode} onChange={(event) => setIpCode(typedIpCode(event.target.value))} />
+              {mode === 'link' && (
+                <form id={FORM_ID} className="m-form" onSubmit={onSubmitLink} noValidate>
+                  <Field label="Pairing link">
+                    <input
+                      className="m-input"
+                      aria-label="Pairing link"
+                      placeholder="mousse://pair…"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={link}
+                      onChange={(event) => setLink(event.target.value)}
+                    />
                   </Field>
                   {error && <Notice>{error}</Notice>}
-                  <div className="m-pair__submit"><Button type="submit" variant="primary" block busy={busy} disabled={!host.trim() || !ipCodeComplete(ipCode)}>Pair</Button></div>
                 </form>
-              ) : (
-                <Notice tone="info">{minor === undefined ? 'Checking networking…' : 'Update networking to pair with an IP address.'}</Notice>
-              )
-            )}
+              )}
 
-            {mode === 'choose' && error && <Notice>{error}</Notice>}
-            {!busy && !link && !host && !port && !ipCode && groupsEntry}
-          </>
-        )}
+              {mode === 'ip' && (
+                ipReady ? (
+                  <form id={FORM_ID} className="m-form" onSubmit={onSubmitIp} noValidate>
+                    <div className="m-pair__row">
+                      <Field label="Host or IP">
+                        <input className="m-input" aria-label="Host or IP" placeholder="192.168.1.20" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={host} onChange={(event) => setHost(event.target.value)} />
+                      </Field>
+                      <Field label="Port">
+                        <input className="m-input m-pair__port" aria-label="Port" placeholder="Optional" inputMode="numeric" value={port} onChange={(event) => setPort(event.target.value.replace(/\D/g, '').slice(0, 5))} />
+                      </Field>
+                    </div>
+                    <Field label="Code" hint="The 12-character code shown on the other computer.">
+                      <input className="m-input m-pair__code" aria-label="IP pairing code" placeholder="XXXX-XXXX-XXXX" autoCapitalize="characters" autoCorrect="off" autoComplete="off" spellCheck={false} maxLength={IP_CODE_LENGTH + 2} value={ipCode} onChange={(event) => setIpCode(typedIpCode(event.target.value))} />
+                    </Field>
+                    {error && <Notice>{error}</Notice>}
+                  </form>
+                ) : (
+                  <Notice tone="info">{minor === undefined ? 'Checking networking…' : 'Update networking to pair with an IP address.'}</Notice>
+                )
+              )}
 
+              {mode === 'choose' && error && <Notice>{error}</Notice>}
+              {!footer && groups}
+            </>
+          )}
+
+        </div>
       </div>
+      {footer && <div className="m-pair__footer">{footer}</div>}
     </main>
   )
 }
