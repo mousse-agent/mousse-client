@@ -32,9 +32,12 @@ export function roster(group: GroupInfo) {
     people: group.members.map(m => ({
       id: m.memberId, name: m.name, detail: m.role, self: m.memberId === group.myMemberId,
     })),
-    bots: group.bots.map(b => ({
-      id: b.botId, name: b.name, detail: `${b.online ? 'Online' : 'Offline'} · ${owners.get(b.ownerMemberId)}`, self: false,
-    })),
+    bots: group.bots.map(b => {
+      const status = b.inactive || b.active === false ? 'Inactive' : b.online ? 'Online' : 'Offline'
+      return {
+        id: b.botId, name: b.name, detail: `${status} · ${owners.get(b.ownerMemberId)}`, self: false,
+      }
+    }),
   }
 }
 
