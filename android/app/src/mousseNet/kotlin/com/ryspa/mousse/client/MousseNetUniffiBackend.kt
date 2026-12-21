@@ -2,6 +2,7 @@ package com.ryspa.mousse.client
 
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -60,7 +61,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             MousseNetKeys(),
             directory.absolutePath,
             deviceName,
-            null,
+            deviceSource(context),
             "https://localhost",
             object : PhoneNetEvents {
                 override fun computersChanged(event: EngineComputersChanged) {
@@ -204,6 +205,24 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
         }
     }
 }
+
+/**
+ * What this phone's Plus device mark is made from: `ANDROID_ID`, one per signing key, OS user and
+ * device, which outlives cleared app data and a reinstall. Its UTF-8 bytes stay on the phone (Plus
+ * gets only a hash) and are never logged. Null when there is none to trust: then no mark goes.
+ */
+private fun deviceSource(context: Context): ByteArray? {
+    val id = try {
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+    } catch (_: Exception) {
+        null
+    }
+    if (id.isNullOrEmpty() || id == SHARED_ANDROID_ID) return null
+    return id.toByteArray(Charsets.UTF_8)
+}
+
+/** The `ANDROID_ID` many old emulators and devices share, so it tells no phone apart. */
+private const val SHARED_ANDROID_ID = "9774d56d682e549c"
 
 private fun BytePathEndpoint.toJson() = JSONObject()
     .put("url", url)
