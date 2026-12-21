@@ -76,6 +76,14 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             },
         )
         engine.setLocalNetworkBrowser(MousseNetLanBrowser(context))
+        engine.setHostedKeyStore(MousseHostedKeys())
+        engine.setGroupsListener(
+            object : uniffi.mousse_phone_net.GroupsEvents {
+                override fun groupsChanged(eventJson: String) {
+                    events.groupsChanged(eventJson)
+                }
+            },
+        )
         engine.setPlusListener(
             object : PlusEvents {
                 override fun plusChanged(event: PlusEvent) {
@@ -149,6 +157,15 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
             "plusOpen" -> engine.plusOpen(text("url")).toJson().toString()
             "hostedSession" -> engine.hostedSession()
             "hostedRequest" -> engine.hostedRequest(text("sessionId"), text("method"), text("inputJson"))
+            "hostedWatch" -> {
+                val array = options.optJSONArray("channelIds") ?: JSONArray()
+                val channels = (0 until array.length()).map { array.getString(it) }
+                engine.hostedWatch(text("sessionId"), text("groupId"), channels)
+            }
+            "hostedUnwatch" -> {
+                engine.hostedUnwatch(text("sessionId"), text("groupId"))
+                null
+            }
             "plusStatus" -> engine.plusStatus().toJson().toString()
             "plusLinkStart" -> engine.plusLinkStart(optional("url")).toJson().toString()
             "plusLinkCode" -> { engine.plusLinkCode(text("code"), optional("url")); null }

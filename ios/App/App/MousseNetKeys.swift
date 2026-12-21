@@ -74,4 +74,133 @@ func mousseNetDirectory() throws -> URL {
     try directory.setResourceValues(values)
     return directory
 }
+
+/// Hardware-backed device keys for NEW hosted Group enrollments only.
+/// Uses Secure Enclave P-256 on device and a file-protected P-256 key on the simulator.
+/// Never touches the engine identity key or private-server keys in MousseGroupsKeys.
+final class MousseHostedKeys: PlatformHostedKeyStore, @unchecked Sendable {
+    private static let lock = NSLock()
+    private static let prefix = "hosted-v1-"
+    private let directory: URL
+
+    init(root: URL) throws {
+        var dir = root.appendingPathComponent("hosted-keys", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        self.directory = dir
+    }
+
+    private func fileURL(for alias: String) throws -> URL {
+        guard alias.hasPrefix(Self.prefix) else {
+            throw SpacesError.Failed(code: "signer_unavailable")
+        }
+        let body = alias.dropFirst(Self.prefix.count)
+        let parts = body.split(separator: "-", omittingEmptySubsequences: false)
+        let isLowerHex: (Substring) -> Bool = { s in
+            s.allSatisfy { $0.isASCII && ($0.isNumber || ("a"..."f").contains($0)) }
+        }
+        guard parts.count == 2, parts[0].count == 32, parts[1].count == 16,
+              isLowerHex(parts[0]), isLowerHex(parts[1]) else {
+            throw SpacesError.Failed(code: "signer_unavailable")
+        }
+        return directory.appendingPathComponent(alias)
+    }
+
+    #if targetEnvironment(simulator)
+    private func loadKey(alias: String) throws -> P256.Signing.PrivateKey {
+        let url = try fileURL(for: alias)
+        let saved: Data
+        do {
+            saved = try Data(contentsOf: url)
+        } catch {
+            throw SpacesError.Failed(code: "signer_unavailable")
+        }
+        do {
+            return try P256.Signing.PrivateKey(rawRepresentation: saved)
+        } catch {
+            throw SpacesError.Failed(code: "signer_unavailable")
+        }
+    }
+    #else
+    private func loadKey(alias: String) throws -> SecureEnclave.P256.Signing.PrivateKey {
+        let url = try fileURL(for: alias)
+        let saved: Data
+        do {
+            saved = try Data(contentsOf: url)
+        } catch {
+            throw SpacesError.Failed(code: "signer_unavailable")
+        }
+        do {
+            return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: saved)
+        } catch {
+            throw SpacesError.Failed(code: "signer_unavailable")
+        }
+    }
+    #endif
+
+    func createKey(spaceId: Data) throws -> HostedKeyCreated {
+        guard spaceId.count == 16 else {
+            throw SpacesError.Failed(code: "invalid_request")
+        }
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        var nonce = Data(count: 8)
+        let status = nonce.withUnsafeMutableBytes { buf in
+            SecRandomCopyBytes(kSecRandomDefault, 8, buf.baseAddress!)
+        }
+        guard status == errSecSuccess else {
+            throw SpacesError.Failed(code: "storage_unavailable")
+        }
+        let hexSpace = spaceId.map { String(format: "%02x", $0) }.joined()
+        let hexNonce = nonce.map { String(format: "%02x", $0) }.joined()
+        let alias = "\(Self.prefix)\(hexSpace)-\(hexNonce)"
+        let url = try fileURL(for: alias)
+        do {
+            #if targetEnvironment(simulator)
+            let key = P256.Signing.PrivateKey()
+            try key.rawRepresentation.write(to: url, options: [.atomic, .completeFileProtection])
+            return HostedKeyCreated(alias: alias, publicKeySec1: key.publicKey.x963Representation)
+            #else
+            guard let access = SecAccessControlCreateWithFlags(
+                nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, nil
+            ) else {
+                throw SpacesError.Failed(code: "storage_unavailable")
+            }
+            let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
+            try key.dataRepresentation.write(to: url, options: [.atomic, .completeFileProtection])
+            return HostedKeyCreated(alias: alias, publicKeySec1: key.publicKey.x963Representation)
+            #endif
+        } catch let error as SpacesError {
+            throw error
+        } catch {
+            throw SpacesError.Failed(code: "storage_unavailable")
+        }
+    }
+
+    func publicKeySec1(alias: String) throws -> Data {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return try loadKey(alias: alias).publicKey.x963Representation
+    }
+
+    func signDer(alias: String, record: Data) throws -> Data {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        let key = try loadKey(alias: alias)
+        do {
+            return try key.signature(for: record).derRepresentation
+        } catch {
+            throw SpacesError.Failed(code: "signer_unavailable")
+        }
+    }
+
+    func deleteKey(alias: String) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        guard let url = try? fileURL(for: alias) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+}
 #endif
