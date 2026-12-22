@@ -3,7 +3,8 @@ import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net
 // One computer as the phone's screens see it: the shared session, its connection state, and the
 // lists (projects, threads, chats, run status). Lists come from memory first, then from what the
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
-import type { ComputerLists, ComputerSession, ListsState, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
+import type { LiveState } from '../net/liveReader'
+import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
 import { isComputerAccessLoss, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
@@ -16,6 +17,7 @@ import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
 import { liveApi } from './liveApi'
+import { accessEnded } from './liveViews'
 
 export type LinkState = 'idle' | 'connecting' | 'open' | 'closed' | 'removed' | 'error'
 
@@ -31,8 +33,8 @@ export interface ComputerView {
   /** Changes when the previous grant ends, even if a new one is ready before the screen next draws. */
   grant?: number
   lists?: ComputerLists
-  /** Where the shown lists come from: none yet, saved on this phone, or the computer. */
-  listsState: ListsState | 'none' | 'saved'
+  /** Where the lists' live view stands. Until it is live, the lists shown are the last known ones. */
+  listsState: LiveState
   /**
    * Set while a link that was open has been reconnecting for longer than `RECONNECTING_HINT_MS`: screens may show a
    * small "Reconnecting…" line. Shorter blips never set it.
@@ -59,7 +61,9 @@ export interface ListsCache {
   clearAccount(accountId: string): void
 }
 
-const PREFIX = 'mousse.lists.v1'
+const PREFIX = 'mousse.lists.v2'
+/** Lists saved by the app before live views: removed, never read. */
+const OLD_PREFIX = 'mousse.lists.v1:'
 const keyOf = (accountId: string, nodeId: string) => `${PREFIX}:${accountId}:${nodeId}`
 
 function validLists(value: unknown): value is ComputerLists {
@@ -152,14 +156,22 @@ function watchAppHidden(): void {
 
 /** A cache in the webview's localStorage, which Capacitor keeps across app starts. Never throws. */
 export function storageListsCache(storage: Storage | undefined = safeLocalStorage()): ListsCache {
+  const removeAll = (prefix: string): void => {
+    try {
+      const keys = Array.from({ length: storage?.length ?? 0 }, (_, index) => storage!.key(index))
+      for (const key of keys) if (key?.startsWith(prefix)) storage!.removeItem(key)
+    } catch {
+      // Nothing to clean up.
+    }
+  }
+  removeAll(OLD_PREFIX)
   return {
     read(accountId, nodeId) {
       try {
         const text = storage?.getItem(keyOf(accountId, nodeId))
         if (!text) return undefined
         const value: unknown = JSON.parse(text)
-        // Lists saved before bots were listed have none; saved bots are read again like fresh ones, so a
-        // bot saved by an older build in another shape can't reach the UI.
+        // Saved bots are read again like fresh ones, so one saved by an older build in another shape can't reach the UI.
         return validLists(value) ? { ...value, bots: parseBots(value.bots) } : undefined
       } catch {
         return undefined
@@ -179,20 +191,7 @@ export function storageListsCache(storage: Storage | undefined = safeLocalStorag
         // Nothing to clean up.
       }
     },
-    clearAccount(accountId) {
-      try {
-        if (!storage) return
-        const prefix = `${PREFIX}:${accountId}:`
-        const keys: string[] = []
-        for (let index = 0; index < storage.length; index++) {
-          const key = storage.key(index)
-          if (key?.startsWith(prefix)) keys.push(key)
-        }
-        for (const key of keys) storage.removeItem(key)
-      } catch {
-        // Nothing to clean up.
-      }
-    },
+    clearAccount: (accountId) => removeAll(`${PREFIX}:${accountId}:`),
   }
 }
 
@@ -298,6 +297,8 @@ export class ComputerStore {
   private lastSaveAt = -Infinity
   /** The latest lists from the computer: what is saved. */
   private confirmed?: ComputerLists
+  /** Threads archived too long ago for the live lists, once `loadArchived` read them: they show among the others. */
+  private older: ListThread[] = []
   private attempts = 0
   private opening = 0
   /** An open started by `connect` has not settled yet. */
@@ -377,7 +378,7 @@ export class ComputerStore {
       }
     })
     const saved = options.cache.read(options.accountId, options.nodeId)
-    this.current = { nodeId: options.nodeId, link: 'idle', listsState: saved ? 'saved' : 'none', ...(saved ? { lists: saved } : {}) }
+    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', ...(saved ? { lists: saved } : {}) }
     this.offPeer = followPeerState(options.nodeId, (peer, supervised) => this.nativeState(peer, supervised))
   }
 
@@ -419,7 +420,6 @@ export class ComputerStore {
       error: peer?.reason === 'update_needed' ? 'Update Mousse on this computer to connect.'
         : peer?.reason === 'access_denied' ? 'This computer denied access.'
         : undefined,
-      listsState: this.current.lists ? 'saved' : 'none',
     })
   }
 
@@ -575,8 +575,10 @@ export class ComputerStore {
     const before = lists?.threads.find((thread) => thread.id === threadId)
     if (!lists || !before) return () => undefined
     const after = { ...before, ...patch }
+    this.older = this.older.map((thread) => (thread.id === threadId ? after : thread))
     this.set({ lists: { ...lists, threads: lists.threads.map((thread) => (thread.id === threadId ? after : thread)) } })
     return () => {
+      this.older = this.older.map((thread) => (thread === after ? before : thread))
       const now = this.current.lists
       // Only while the row still shows this change: newer lists, or a newer change on the phone, already say how it is.
       if (now && now.threads.find((thread) => thread.id === threadId) === after && now.receivedAt === lists.receivedAt)
@@ -618,6 +620,7 @@ export class ComputerStore {
     clearTimeout(this.hintTimer)
     this.flushSave()
     this.detach()
+    this.unfollowLists()
     this.answers.cancelAll()
     this.secrets.cancelAll()
     this.outbox.clear(new LinkDownError())
@@ -761,9 +764,11 @@ export class ComputerStore {
       isBotRead,
     )
     const bots = this.botsApi
-    // The bots' browsers, through the same layer: their reads wait for the link like the other bot reads.
+    // The bots' browsers, through the same layer: their reads wait for the link like the other bot reads. A chat that is
+    // followed goes on over the next link by itself (`LiveViews`).
+    const follow: ComputerBots['follow'] = (botId, onChat) => this.latestSession()!.bots!.follow(botId, onChat)
     this.botsView ??= new Proxy(bots, {
-      get: (target, prop) => (prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
+      get: (target, prop) => (prop === 'follow' ? follow : prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
     })
     return this.botsView
   }
@@ -840,27 +845,13 @@ export class ComputerStore {
       this.closed(session.endReason() ?? 'ended', session.endMessage?.(), session.endCode?.())
       return
     }
-    const stopLists = session.watchLists({
-      lists: (lists) => {
-        if (this.attached?.session !== session) return
-        this.set({ lists, listsState: this.current.listsState === 'polling' ? 'polling' : 'live' })
-        this.confirmed = lists
-        this.save()
-      },
-      state: (state, error) => {
-        if (this.attached?.session !== session) return
-        // Keep showing the lists already on screen while the computer is read again.
-        if (state === 'loading') return
-        this.set({ listsState: state === 'error' && this.current.lists ? this.current.listsState : state, error: state === 'error' ? error?.message : undefined })
-      },
-    })
     const stopState = session.onStateChange((state) => {
       if (state === 'closed' && this.attached?.session === session) this.closed(session.endReason() ?? 'ended', session.endMessage?.(), session.endCode?.())
     })
     const stopAccess = session.onThreadAccessEnd?.((threadId) => {
       if (this.attached?.session === session) this.withdrawThread(threadId)
     })
-    this.attached = { session, stop: () => { stopLists(); stopState(); stopAccess?.() } }
+    this.attached = { session, stop: () => { stopState(); stopAccess?.() } }
     this.lastSession = session
     // The waits and the quiet window start over only once the link has proven it stays up: one that
     // drops right after opening (a relay or computer closing it again) would otherwise loop every second.
@@ -872,6 +863,63 @@ export class ComputerStore {
       this.notBefore = 0
     }, this.options.stableOpenMs ?? STABLE_OPEN_MS)
     this.set({ link: 'open', session, error: undefined, unreachable: undefined })
+    // Before the last session lets go of them: the lists' view goes on over this one.
+    const before = this.stopLists
+    this.stopLists = session.watchLists(this.listsHandlers)
+    before?.()
+  }
+
+  /** Follows the lists over whichever session there is, also while the link is down: they stay as they are then. */
+  private readonly listsHandlers: ListsHandlers = {
+    lists: (lists) => {
+      if (lists === this.confirmed) return
+      this.confirmed = lists
+      this.set({ lists: this.withOlder(lists) })
+      this.save()
+    },
+    state: (state, error) => {
+      if (state !== 'refused') return this.set({ listsState: state })
+      const gone = accessEnded(error as NetError | undefined)
+      if (gone) this.forgetLists()
+      this.set({
+        listsState: state,
+        error: gone ? 'it doesn’t let this phone see them. Allow it in Mousse there (Settings, Devices).' : 'update Mousse on it.',
+        ...(gone ? { lists: undefined } : {}),
+      })
+    },
+  }
+  private stopLists?: () => void
+
+  /** Reads the archived threads the live lists leave out (archived long ago), for the Archived section and a search. */
+  async loadArchived(): Promise<void> {
+    const older = await this.latestSession()?.archivedThreads()
+    const lists = this.current.lists
+    if (!older || !lists) return
+    const before = new Set(this.older.map((thread) => thread.id))
+    this.older = older
+    this.set({ lists: this.withOlder({ ...lists, threads: lists.threads.filter((thread) => !before.has(thread.id)) }) })
+  }
+
+  private withOlder(lists: ComputerLists): ComputerLists {
+    if (!this.older.length) return lists
+    const listed = new Set(lists.threads.map((thread) => thread.id))
+    this.older = this.older.filter((thread) => !listed.has(thread.id))
+    return { ...lists, threads: [...lists.threads, ...this.older] }
+  }
+
+  private unfollowLists(): void {
+    this.stopLists?.()
+    this.stopLists = undefined
+  }
+
+  /** Nothing of the computer's lists stays on the phone, nor is a waiting save written after this. */
+  private forgetLists(): void {
+    clearTimeout(this.saveTimer)
+    this.saveTimer = undefined
+    dirtyStores.delete(this)
+    this.confirmed = undefined
+    this.older = []
+    this.options.cache.remove(this.options.accountId, this.options.nodeId)
   }
 
   private detach(): void {
@@ -887,9 +935,8 @@ export class ComputerStore {
     const wasOpen = this.current.link === 'open'
     this.detach()
     if (reason === 'removed' || isComputerAccessLoss(code)) return this.endAccess()
-    const listsState = this.current.lists ? 'saved' : 'none'
     if (this.supervised && reason !== 'lost') {
-      this.set({ link: 'closed', session: undefined, error: message, listsState, unreachable: undefined })
+      this.set({ link: 'closed', session: undefined, error: message, unreachable: undefined })
       return
     }
     this.triedGeneration = undefined
@@ -900,12 +947,12 @@ export class ComputerStore {
     // A link lost while it was still opening stays inside the window already running, if any.
     if (reason === 'lost') {
       if (wasOpen) this.quietUntil ??= Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
-      if (this.quietRetry({ session: undefined, listsState, unreachable: true })) return
+      if (this.quietRetry({ session: undefined, unreachable: true })) return
     }
     // The window, now over, is kept until a link stays up or the user retries: a link that keeps
     // flapping stays reported instead of starting a fresh quiet window on its next short open.
     const hold = this.holdForQuota(code)
-    this.set({ link: 'closed', session: undefined, error: message, listsState, unreachable: reason === 'lost' ? true : undefined })
+    this.set({ link: 'closed', session: undefined, error: message, unreachable: reason === 'lost' ? true : undefined })
     this.scheduleRetry(hold)
   }
 
@@ -919,17 +966,13 @@ export class ComputerStore {
     this.retryTimer = undefined
     this.detach()
     this.options.drop()
-    // Nothing waiting may write the removed computer's lists back when a hide or pause flushes saves.
-    clearTimeout(this.saveTimer)
-    this.saveTimer = undefined
-    dirtyStores.delete(this)
-    this.confirmed = undefined
-    this.options.cache.remove(this.options.accountId, this.options.nodeId)
+    this.unfollowLists()
+    this.forgetLists()
     this.lastSession = undefined
     this.outbox.clear(new LinkDownError('This computer removed this phone.'))
     this.answers.cancelAll()
     this.secrets.cancelAll()
-    this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'none', unreachable: undefined, grant: this.grant })
+    this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'loading', unreachable: undefined, grant: this.grant })
   }
 
   /**

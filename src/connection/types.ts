@@ -16,6 +16,7 @@ import type { ThreadActions } from './threadActions'
 import type { ThreadPicture } from './threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
 import type { AttachedFileEntry } from './attachedFilesMarker'
+import type { LiveState } from '../net/liveReader'
 
 export type ComputerKind = 'computer' | 'phone'
 
@@ -108,8 +109,6 @@ export interface ListThread {
   expiresAt?: string
   /** At that time a running turn is stopped too; kept when the time changes. */
   expiryStopsRun?: boolean
-  /** Kept out of the sidebar by the agent or bot that started it (`Thread.hidden`). */
-  hidden?: boolean
   /** Notifications muted for this thread by the user (`Thread.muted`). */
   muted?: boolean
   /** Kept out of the sidebar by the user (`Thread.hide`). */
@@ -152,12 +151,9 @@ export interface ComputerLists {
   receivedAt: number
 }
 
-/** How the lists reach the phone: following the computer live, asked for every few seconds (older desktops), or failing. */
-export type ListsState = 'loading' | 'live' | 'polling' | 'error'
-
 export interface ListsHandlers {
   lists(lists: ComputerLists): void
-  state?(state: ListsState, error?: Error): void
+  state?(state: LiveState, error?: Error): void
 }
 
 export type ChatRole = 'user' | 'assistant' | 'tool' | 'system'
@@ -442,21 +438,15 @@ export interface ThreadDisplayState {
   pause?: RunPause
   /** Older messages of a long thread still on the computer; `loadable` when `loadEarlier` can fetch them. */
   earlier?: { count: number; loadable: boolean }
-  /** The computer turned the open away for now (`rate_limited`): what shows stays, and the phone tries again quietly. */
-  catchingUp?: boolean
-  /** While catching up: tries again now instead of waiting for the next quiet retry. */
-  retry?: () => void
-  /** A saved projection, still waiting for a current snapshot or the end of replay. */
-  fromCache?: boolean
+  /** The messages waiting to go after this turn, once the computer has said. */
+  queue?: QueuedMessage[]
+  /** Where its live view is; absent while what shows is what the computer shows. */
+  live?: LiveState
+  /** The computer answered but could not give the thread: why, in words. */
+  problem?: string
   /** The computer withdrew access to this thread. All saved and live rows are gone. */
   accessError?: string
 }
-
-/**
- * An open of a thread: settles with its release once the thread shows, or fails for good. `release` leaves the thread
- * at any time, also while the open or its retries are still running, which stops them.
- */
-export type ThreadOpening = Promise<() => void> & { release(): void }
 
 /**
  * The model a thread runs on, exactly as the computer stores it on the thread (`modelOverride`) and takes it in
@@ -692,7 +682,8 @@ export interface ComputerSession {
    * the folder glyph. Computers that do not answer it, or refuse this phone, give null too.
    */
   projectIcon?(projectId: string): Promise<string | null>
-  listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]>
+  /** Every archived thread. The live lists leave out those archived more than 30 days ago. */
+  archivedThreads(): Promise<ListThread[]>
   /** `baseBranch`: the branch a new worktree starts from; none means the project folder's own branch. */
   /** `clientRequestId`: the call's idempotency key, the same on every attempt, so a call tried again makes one thread. */
   createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary>
@@ -708,10 +699,10 @@ export interface ComputerSession {
    */
   openProject?(path: string): Promise<OpenProjectResult>
   /**
-   * Calls onItems with the full item list, and the thread's display state when the session knows
-   * it, on open and after every change. Returns an unsubscribe.
+   * Follows a thread: calls onItems with the full item list and the thread's display state at once, with what the phone
+   * has saved of it until the computer answers, and after every change. Returns an unsubscribe.
    */
-  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): ThreadOpening
+  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): () => void
   /**
    * Reads the page of messages before the oldest one an open thread shows (`state.earlier`), and shows it. `limit`
    * asks for a bigger page than the computer's default (up to `SEEK_PAGE_LIMIT`, `ui/lib/seekEarlier.ts`).
@@ -733,8 +724,8 @@ export interface ComputerSession {
   cancelPausedRun?(threadId: string, runId: string): Promise<void>
   isTurnActive(threadId: string): Promise<boolean>
   /**
-   * Follows the computer's projects, threads, chats and their run status. Calls `lists` with the
-   * current lists right away when known, then after every change. Returns an unsubscribe.
+   * Follows the computer's projects, threads, chats and bots. Calls `lists` with the current lists right away when
+   * known, then after every change. Returns an unsubscribe.
    */
   watchLists(handlers: ListsHandlers): () => void
   /**

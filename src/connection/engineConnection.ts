@@ -25,7 +25,7 @@ import { ACCESS_CHANGES_FEATURE, EngineClient } from '../net/engine/client'
 import { LoopbackPipeClient } from '../net/engine/pipe'
 import { publishPeerStates } from '../net/engine/peerState'
 import { appComputerIdentity, phoneProofPort, withoutPairing } from './computerProofPort'
-import { HeldThreads } from '../net/engine/heldThreads'
+import { LiveViews } from './liveViews'
 import { plusErrorCode, pluginPlusApi, type PlusApi } from '../plus/plusApi'
 import {
   accountComputerName,
@@ -64,8 +64,7 @@ const accessRefused = (reason: unknown) => reason === 'access_denied' || reason 
 
 export interface EngineConnectionDeps {
   plugin: MousseNetPluginInterface
-  /** `held`: the computer's held thread streams, the same for every session to it. */
-  openSessionLink: (identity: string, held: HeldThreads) => Promise<SessionLink>
+  openSessionLink: (identity: string) => Promise<SessionLink>
   deviceName?: string
   bootStorage?: BootStorage
   now?: () => number
@@ -101,9 +100,9 @@ const MAX_JS_SPANS = 50
 
 export class EngineMousseConnection implements MousseConnection {
   private readonly plugin: MousseNetPluginInterface
-  private readonly openLink: (identity: string, held: HeldThreads) => Promise<SessionLink>
-  /** Each computer's held thread streams: they outlive a session, so a reconnect still closes the ones left. */
-  private readonly held = new Map<string, HeldThreads>()
+  private readonly openLink: (identity: string) => Promise<SessionLink>
+  /** Each computer's live views: they outlive a session, and go on over the next one. */
+  private readonly views = new Map<string, LiveViews>()
   private readonly deviceName?: string
   private readonly storage?: BootStorage
   private readonly forgotten?: (identity: string) => void | Promise<void>
@@ -263,6 +262,7 @@ export class EngineMousseConnection implements MousseConnection {
       if (state.state === 'removed' || accessRefused(state.reason)) this.endAccess(identity)
       else if (state.state === 'connected' && previous?.get(identity)?.state !== 'connected') this.accessAvailable(identity)
     }
+    this.tellViews((identity) => peers.get(identity)?.state)
     for (const [identity, session] of this.sessions) {
       const current = peers.get(identity)
       if (!current || (session.generation != null && current.generation !== session.generation)) {
@@ -310,18 +310,18 @@ export class EngineMousseConnection implements MousseConnection {
     client.close()
   }
 
-  private async openPeer(identity: string, generation: string, pipe: LoopbackPipeClient, held: HeldThreads): Promise<SessionLink> {
+  private async openPeer(identity: string, generation: string, pipe: LoopbackPipeClient): Promise<SessionLink> {
     const proved = this.proved.take(generation)
     if (proved) {
       const { client, hello } = proved
-      return new RoutedSessionLink(client, { held, accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
+      return new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
     }
     const conn = pipe.connectionAt(identity, generation)
     const client = new EngineClient(conn)
     try {
       const about = { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
       const hello = await client.hello(this.deviceName ?? 'Phone', undefined, about, this.proofFor(identity))
-      return new RoutedSessionLink(client, { held, accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
+      return new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
     } catch (error) {
       client.close()
       throw error
@@ -355,6 +355,7 @@ export class EngineMousseConnection implements MousseConnection {
       if (c.kind === 'removed' || accessRefused(c.reason)) this.endAccess(c.identity)
       else if (!this.peerStates && c.kind === 'connected' && previous.get(c.identity)?.kind !== 'connected') this.accessAvailable(c.identity)
     }
+    if (!this.peerStates) this.tellViews((identity) => this.computers.get(identity)?.kind)
     // The engine's own list is the truth: a computer no longer paired keeps nothing on the phone.
     if (force) {
       const kept = new Set([...this.computers.keys(), ...this.accountComputers.map((c) => c.identity)])
@@ -615,12 +616,10 @@ export class EngineMousseConnection implements MousseConnection {
       if (this.sessions.get(nodeId)?.opening === opening) this.sessions.delete(nodeId)
     }
     opening = this.span('session.open', nodeId, async () => {
-      let held = this.held.get(nodeId)
-      if (!held) this.held.set(nodeId, (held = new HeldThreads()))
       const pipe = this.control
       const leaf = await (generation && pipe?.isOpen()
-        ? this.openPeer(nodeId, generation, pipe, held)
-        : this.openLink(nodeId, held))
+        ? this.openPeer(nodeId, generation, pipe)
+        : this.openLink(nodeId))
       const entry = this.sessions.get(nodeId)
       const active = this.peerStates?.get(nodeId)?.generation
       if (entry?.opening !== opening
@@ -633,7 +632,7 @@ export class EngineMousseConnection implements MousseConnection {
       const session = new RealComputerSession({
         nodeId,
         leaf,
-        privateThreadStreams: true,
+        views: this.viewsOf(nodeId),
         routedStop: true,
         endReason: (error) =>
           error instanceof NetError && isComputerAccessLoss(error.code) ? 'removed' : isUnreachable(error) ? 'lost' : 'ended',
@@ -654,6 +653,20 @@ export class EngineMousseConnection implements MousseConnection {
       else forget()
     })
     return opening
+  }
+
+  /** Offline is what the engine says of a computer, never a link that dropped; one it does not list now says nothing. */
+  private tellViews(stateOf: (identity: string) => EngineComputerStatus['kind'] | undefined): void {
+    for (const [identity, views] of this.views) {
+      const state = stateOf(identity)
+      if (state) views.setOnline(state !== 'offline' && state !== 'removed')
+    }
+  }
+
+  private viewsOf(nodeId: string): LiveViews {
+    let views = this.views.get(nodeId)
+    if (!views) this.views.set(nodeId, (views = new LiveViews()))
+    return views
   }
 
   /** The saved copy's items: from memory at once when held there, else read from the phone's storage. */
@@ -701,7 +714,8 @@ export class EngineMousseConnection implements MousseConnection {
     if (this.accessEnded.has(identity)) return
     this.accessEnded.add(identity)
     this.dropSession(identity)
-    this.forgetHeld(identity)
+    this.views.get(identity)?.close()
+    this.views.delete(identity)
     void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
     void this.botChats?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
     for (const listener of this.accessListeners) listener(identity, 'ended')
@@ -742,11 +756,6 @@ export class EngineMousseConnection implements MousseConnection {
 
   probeDirectNow(identity: string): Promise<void> {
     return this.span('probe.direct', identity, () => this.plugin.probeDirectNow({ identity }))
-  }
-
-  private forgetHeld(identity: string): void {
-    this.held.get(identity)?.clear()
-    this.held.delete(identity)
   }
 
   async forgetComputer(identity: string): Promise<void> {
