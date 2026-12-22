@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can dictate a reply again: the microphone stays until you type, then slides away.
 - Opening the app no longer sometimes says "Lost the connection" to a computer that is there until you tap Try again.
 - In voice chat, a reply can put an email or other long text in the chat without reading it aloud.
 - When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.

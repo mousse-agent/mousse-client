@@ -961,13 +961,14 @@ html[data-theme='light'] .m-composer--inline { --composer-raised-shadow: var(--u
 .m-composer--inline .m-composer__icon { flex: none; width: 44px; height: 48px; border-radius: 24px; }
 .m-composer--inline .m-composer__icon::after { inset: 0; }
 .m-composer--inline .m-composer__icon > svg { width: 20px; height: 20px; }
-/* While the keyboard is up for the field, the microphone slides out and gives the text its room (the keyboard has
-   its own); it comes back as the keyboard goes. Send stays beside the field. */
-.m-composer--inline .m-composer__dictate {
+/* The microphone stays while the text is empty, keyboard up or down, so a reply can be dictated. Once the text has
+   words (data-away, Composer.tsx) it slides out and gives the text its room; it comes back when the text is emptied or
+   sent. Send stays beside the field. */
+.m-composer__dictate {
   overflow: hidden;
   transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;
 }
-html[data-keyboard='open'] .m-composer--inline .m-composer__field:focus-within .m-composer__dictate {
+.m-composer .m-composer__dictate[data-away] {
   width: 0;
   opacity: 0;
   transform: translateX(16px);
@@ -976,8 +977,8 @@ html[data-keyboard='open'] .m-composer--inline .m-composer__field:focus-within .
   transition: width 200ms ease, opacity 120ms ease, transform 200ms ease, visibility 0s linear 200ms;
 }
 @media (prefers-reduced-motion: reduce) {
-  .m-composer--inline .m-composer__dictate,
-  html[data-keyboard='open'] .m-composer--inline .m-composer__field:focus-within .m-composer__dictate { transition: none; }
+  .m-composer__dictate,
+  .m-composer .m-composer__dictate[data-away] { transition: none; }
 }
 /* Send: its own 48 circle, 4 from the field. Empty it is a quiet raised circle (voice chat while idle); ready, the
    accent gradient; Stop is the accent square on the raised circle. */

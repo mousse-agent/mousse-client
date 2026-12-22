@@ -369,11 +369,16 @@ describe('bots', () => {
       expect(screen.getByRole('group', { name: 'logo.svg' })).toHaveTextContent('logo.svg')
       expect(screen.getByRole('button', { name: 'Remove logo.svg' })).toBeInTheDocument()
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      // Files without words leave the box empty: the microphone stays, and Send can send them.
+      expect(within(field as HTMLElement).getByRole('button', { name: 'Voice input' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
 
       // Removing one gives its thumbnail back; the other files go with the message.
       fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }))
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:thumb')
       fireEvent.change(input, { target: { value: 'Summarize this' } })
+      // Words: the microphone steps aside, as in a thread.
+      expect(within(field as HTMLElement).queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       const session = await waitFor(() => {
         const value = (connection as unknown as { lastSession?: { bots: { sent: Array<{ text: string; files?: string[] }> } } }).lastSession
@@ -383,6 +388,7 @@ describe('bots', () => {
       expect(session.bots.sent).toHaveLength(1)
       expect(screen.queryByRole('button', { name: 'Remove notes.pdf' })).not.toBeInTheDocument()
       await waitFor(() => expect([...document.querySelectorAll('.bot-file-pill')].map((pill) => pill.textContent)).toEqual(expect.arrayContaining(['notes.pdf', 'logo.svg'])))
+      expect(within(field as HTMLElement).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     })
 
     it('leaves out a file over the computer’s limit in the bot composer, with that limit, and takes a large video below it', async () => {

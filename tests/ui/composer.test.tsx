@@ -255,7 +255,11 @@ describe('composer controls', () => {
     // Many attachments stay in one row that scrolls sideways, so they never push the text box off a short screen.
     const css = readFileSync('src/ui/theme/app.css', 'utf8')
     expect(css).toMatch(/\.m-composer__attachments:has\(\.m-tile\) \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
+    // A picture alone leaves the box empty: the microphone stays beside Send, which can send it.
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     type('What is wrong here?')
+    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
     expect(session().sent[0]).toMatchObject({
@@ -311,7 +315,7 @@ describe('composer controls', () => {
     expect(session().sent[0].options).toEqual({ mode: { type: 'skill', skillId: 'skill-review' } })
   })
 
-  it('queues a message while a turn runs and runs it after, with no send mode button and the microphone still there', async () => {
+  it('queues a message while a turn runs and runs it after, with no send mode button and the microphone there while the box is empty', async () => {
     // The phone once kept Steer per thread: such a choice is no longer read.
     localStorage.setItem('mousse.composer.steerThreads.v1', JSON.stringify(['node-studio.t-voices']))
     // A clock that runs on its own but can be pushed on, so the reply streams out at once instead of tick by tick.
@@ -326,7 +330,8 @@ describe('composer controls', () => {
     expect(within(form).queryByRole('button', { name: /^Send mode/ })).not.toBeInTheDocument()
     expect(within(form).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     type('Second')
-    expect(within(form).getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    // Words in the box: the microphone steps aside for them.
+    expect(within(form).queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     expect(within(queue).getByText('Second')).toBeInTheDocument()
