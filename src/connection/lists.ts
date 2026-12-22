@@ -5,7 +5,7 @@ import { applyLists, type ListsState } from '../net/liveLists'
 import type { LiveState } from '../net/liveReader'
 import { accessEnded, type LiveModel } from './liveViews'
 import { parseBots } from './bots'
-import type { ComputerLists, ListChat, ListProject, ListThread, RunState, ThreadHide, ThreadStatus } from './types'
+import type { ComputerLists, ListChat, ListProject, ListsHandlers, ListThread, RunState, ThreadHide, ThreadStatus } from './types'
 
 const RUN_STATES = new Set<RunState>(['processing', 'awaiting_input', 'completed', 'failed', 'waiting', 'paused'])
 
@@ -249,18 +249,13 @@ export function parseLists(value: unknown, receivedAt = Date.now()): ComputerLis
   }
 }
 
-export interface ListsListener {
-  lists(lists: ComputerLists): void
-  state?(state: LiveState, error?: Error): void
-}
-
 /** A computer's lists for whoever follows them (`liveViews.ts`). */
 export class FollowedLists implements LiveModel {
   current?: ComputerLists
   live: LiveState = 'loading'
   private held?: ListsState
   private error?: NetError
-  private readonly listeners = new Set<ListsListener>()
+  private readonly listeners = new Set<ListsHandlers>()
 
   /** `kept` is told the threads the lists have whenever some may have left them. */
   constructor(private readonly kept?: (threadIds: ReadonlySet<string>) => void) {}
@@ -288,7 +283,7 @@ export class FollowedLists implements LiveModel {
     for (const listener of [...this.listeners]) listener.state?.(state, error)
   }
 
-  add(listener: ListsListener): () => void {
+  add(listener: ListsHandlers): () => void {
     this.listeners.add(listener)
     if (this.current) listener.lists(this.current)
     listener.state?.(this.live, this.error)

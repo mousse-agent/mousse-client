@@ -17,7 +17,7 @@ import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
 import { liveApi } from './liveApi'
-import { accessEnded } from './liveViews'
+import { accessEnded, viewFailed } from './liveViews'
 
 export type LinkState = 'idle' | 'connecting' | 'open' | 'closed' | 'removed' | 'error'
 
@@ -35,6 +35,8 @@ export interface ComputerView {
   lists?: ComputerLists
   /** Where the lists' live view stands. Until it is live, the lists shown are the last known ones. */
   listsState: LiveState
+  /** Why the computer does not give the lists, in words that follow "Could not load threads from Studio: ". */
+  listsError?: string
   /**
    * Set while a link that was open has been reconnecting for longer than `RECONNECTING_HINT_MS`: screens may show a
    * small "Reconnecting…" line. Shorter blips never set it.
@@ -878,12 +880,13 @@ export class ComputerStore {
       this.save()
     },
     state: (state, error) => {
-      if (state !== 'refused') return this.set({ listsState: state })
-      const gone = accessEnded(error as NetError | undefined)
+      const gone = state === 'refused' && accessEnded(error)
       if (gone) this.forgetLists()
       this.set({
         listsState: state,
-        error: gone ? 'it doesn’t let this phone see them. Allow it in Mousse there (Settings, Devices).' : 'update Mousse on it.',
+        listsError: gone
+          ? 'it doesn’t let this phone see them. Allow it in Mousse there (Settings, Devices).'
+          : state === 'refused' ? 'update Mousse on it.' : viewFailed(error) ? 'it could not read them.' : undefined,
         ...(gone ? { lists: undefined } : {}),
       })
     },
@@ -972,7 +975,7 @@ export class ComputerStore {
     this.outbox.clear(new LinkDownError('This computer removed this phone.'))
     this.answers.cancelAll()
     this.secrets.cancelAll()
-    this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'loading', unreachable: undefined, grant: this.grant })
+    this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'loading', listsError: undefined, unreachable: undefined, grant: this.grant })
   }
 
   /**

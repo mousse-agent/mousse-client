@@ -16,6 +16,7 @@ import type { ThreadActions } from './threadActions'
 import type { ThreadPicture } from './threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
 import type { AttachedFileEntry } from './attachedFilesMarker'
+import type { NetError } from '../net/errors'
 import type { LiveState } from '../net/liveReader'
 
 export type ComputerKind = 'computer' | 'phone'
@@ -153,7 +154,7 @@ export interface ComputerLists {
 
 export interface ListsHandlers {
   lists(lists: ComputerLists): void
-  state?(state: LiveState, error?: Error): void
+  state?(state: LiveState, error?: NetError): void
 }
 
 export type ChatRole = 'user' | 'assistant' | 'tool' | 'system'

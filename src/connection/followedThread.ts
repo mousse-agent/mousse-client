@@ -5,8 +5,8 @@ import type { LiveBatch } from '../net/live'
 import type { LiveState } from '../net/liveReader'
 import { newId } from '../net/canonical'
 import { markThreadOpen } from '../perf/threadOpen'
-import { accessEnded, type LiveModel } from './liveViews'
-import { isUnreachable, type ChatItem, type ThreadDisplayState } from './types'
+import { accessEnded, viewFailed, type LiveModel } from './liveViews'
+import type { ChatItem, ThreadDisplayState } from './types'
 import { ThreadProjection } from './threadProjection'
 import type { CachedThread, ThreadCacheScope } from './threadCache'
 
@@ -68,7 +68,7 @@ export class FollowedThread implements LiveModel {
     this.live = state
     if (state === 'refused' && accessEnded(error)) return this.withdraw()
     // A computer out of reach is what the connection notice says; anything else is said here.
-    this.problem = state === 'refused' ? TOO_OLD : error && error.code !== 'rate_limited' && !isUnreachable(error) ? 'The computer could not read it.' : undefined
+    this.problem = state === 'refused' ? TOO_OLD : viewFailed(error) ? 'The computer could not read it.' : undefined
     this.emit()
   }
 

@@ -5,10 +5,14 @@ import { subjectKey, type LiveBatch, type LiveChange, type LiveSubject } from '.
 import { LiveReader, type LiveState } from '../net/liveReader'
 import type { NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
+import { isUnreachable } from './types'
 
 const NO_ACCESS = new Set(['forbidden', 'policy_denied', 'stream_unknown', 'revoked', 'computer_forbidden', 'computer_not_used'])
 /** Whether a view ended because this phone may not read it (any more), or it is gone: nothing of it stays here then. */
 export const accessEnded = (error: NetError | undefined): boolean => error !== undefined && NO_ACCESS.has(error.code)
+
+/** Whether the computer answered that it could not give a view: neither busy nor out of reach, which pass by themselves. */
+export const viewFailed = (error: NetError | undefined): boolean => error !== undefined && error.code !== 'rate_limited' && !isUnreachable(error)
 
 /** What a view shows, as its batches make it. */
 export interface LiveModel {

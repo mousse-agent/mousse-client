@@ -231,6 +231,7 @@ class StubSession implements ComputerSession {
   contextUsage = vi.fn()
   watchLists(handlers: ListsHandlers) { this.handlers.add(handlers); return () => { this.handlers.delete(handlers) } }
   push(lists: ComputerLists) { for (const handler of this.handlers) { handler.lists(lists); handler.state?.('live') } }
+  fail(code: string) { for (const handler of this.handlers) handler.state?.('loading', new NetError(code)) }
   refuse(code: string) { for (const handler of this.handlers) handler.state?.('refused', new NetError(code)) }
   close(reason: SessionEndReason = 'ended', message?: string) { for (const handler of this.handlers) handler.state?.('catching_up'); this.reason = reason; this.message = message; this.current = 'closed'; for (const listener of this.listeners) listener('closed') }
 }
@@ -736,9 +737,21 @@ describe('what the lists leave out, and lists taken away', () => {
     session.push(parseLists(desktopLists())!)
     store.flushSave()
     session.refuse('forbidden')
-    expect(store.view()).toMatchObject({ link: 'open', listsState: 'refused', error: expect.stringContaining('doesn’t let this phone see them') })
+    expect(store.view()).toMatchObject({ link: 'open', listsState: 'refused', listsError: expect.stringContaining('doesn’t let this phone see them') })
     expect(store.view().lists).toBeUndefined()
     expect(cache.read('acct', 'node')).toBeUndefined()
+    store.dispose()
+  })
+
+  it('says when the computer cannot read its lists, and not while it is only busy or out of reach', async () => {
+    const { session, store } = await open()
+    session.fail('rate_limited')
+    session.fail('peer_offline')
+    expect(store.view()).not.toHaveProperty('listsError')
+    session.fail('internal')
+    expect(store.view()).toMatchObject({ link: 'open', listsState: 'loading', listsError: 'it could not read them.' })
+    session.push(parseLists(desktopLists())!)
+    expect(store.view()).not.toHaveProperty('listsError')
     store.dispose()
   })
 
@@ -746,7 +759,7 @@ describe('what the lists leave out, and lists taken away', () => {
     const { session, store, ids } = await open()
     session.push(parseLists(desktopLists())!)
     session.refuse('not_supported')
-    expect(store.view()).toMatchObject({ listsState: 'refused', error: 'update Mousse on it.' })
+    expect(store.view()).toMatchObject({ listsState: 'refused', listsError: 'update Mousse on it.' })
     expect(ids()).toEqual(['t1', 'ct'])
     store.dispose()
   })
