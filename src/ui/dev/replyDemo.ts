@@ -11,6 +11,29 @@ export function replyDemoOn(): boolean {
   return typeof location !== 'undefined' && new URLSearchParams(location.search).has('replies')
 }
 
+/** Whether the demo answers with a draft in a chat-only block, which voice chat leaves out (`?chatOnly`). */
+export function chatOnlyDemoOn(): boolean {
+  return typeof location !== 'undefined' && new URLSearchParams(location.search).has('chatOnly')
+}
+
+export const CHAT_ONLY_REPLY = `I’ve put the email in chat. Want me to send it?
+
+\`\`\`chat-only
+**Subject:** Lunch on Friday
+
+Hi Sam,
+
+Friday works for me. A few things before we meet:
+
+- The table is booked for one o’clock.
+- Bring the drawings if they are ready.
+- Tell me if anyone else is coming.
+
+---
+
+Thanks, and see you then.
+\`\`\``
+
 const PLAN_LINES = [
   'Here’s how I’ll sort your inbox each morning:',
   '1. Read the mail that came in overnight.',

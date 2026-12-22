@@ -238,6 +238,8 @@ export interface ChatItem {
   id: string
   role: ChatRole
   text: string
+  /** What voice chat says of a reply with chat-only text, which `text` shows with the rest (chatOnly.ts). */
+  voiceText?: string
   createdAt: number
   status?: 'streaming' | 'done' | 'error'
   toolName?: string

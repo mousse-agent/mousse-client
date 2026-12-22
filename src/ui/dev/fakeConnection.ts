@@ -1,7 +1,8 @@
 // A deterministic, in-memory MousseConnection for development, screenshots and
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
-import { replyDemoOn, replyDemoThreadItems } from './replyDemo'
+import { replyWords } from '../../connection/chatOnly'
+import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoOn, replyDemoThreadItems } from './replyDemo'
 import type { AccountComputersApi } from '../../connection/accountComputers'
 import { registerQuote } from '../lib/composerQuotes'
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
@@ -280,6 +281,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
 }
 
 function replyFor(text: string): string {
+  if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
   const { quotes, words } = demoQuotesOf(text)
   if (quotes.length) {
     const more = quotes.length > 1 ? ` and ${quotes.length - 1} more passage${quotes.length > 2 ? 's' : ''}` : ''
@@ -877,20 +879,20 @@ export class FakeSession implements ComputerSession {
         clearInterval(timer)
         this.streams.delete(threadId)
         this.runIds.delete(threadId)
-        item.text = fullText
+        Object.assign(item, replyWords(fullText))
         item.status = 'done'
         const thread = this.threads.find((entry) => entry.id === threadId)
         if (thread) thread.active = false
         this.done.add(threadId)
         const chat = this.chats.find((entry) => entry.threadId === threadId)
-        if (chat) Object.assign(chat, { preview: fullText, updatedAt: Date.now() })
+        if (chat) Object.assign(chat, { preview: item.text, updatedAt: Date.now() })
         this.emit(threadId)
         this.emitLists()
         this.drain(threadId)
         return
       }
       index += 2
-      item.text = words.slice(0, index).join('')
+      Object.assign(item, replyWords(words.slice(0, index).join(''), true))
       this.emit(threadId)
     }, this.opts.tickMs)
     this.streams.set(threadId, timer)
