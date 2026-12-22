@@ -90,6 +90,8 @@ export interface FakeConnectionOptions {
    * and the reply starts, in ms (default 0), as a real computer does on a large project.
    */
   startMs?: number
+  /** How long the read aloud voice takes for each character, in ms (default 0: a moment), so a read lasts as a real one. */
+  speakMsPerChar?: number
   /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
   /** The Plus account's computers (`fakeAccounts.ts`). */
@@ -304,7 +306,7 @@ export class FakeSession implements ComputerSession {
   private models = new Map<string, ModelChoice>()
   private queues = new Map<string, QueuedMessage[]>([[SHOWCASE_THREAD_ID, showcaseQueue()]])
   /** The computer's speech models (dictation and read aloud). */
-  readonly speech = new FakeComputerSpeech()
+  readonly speech: FakeComputerSpeech
   /** The owner's bots on this computer. */
   readonly bots: FakeBots
   /** The computer's limits (`usage.limits`), in the Usage tab's demo. */
@@ -344,6 +346,7 @@ export class FakeSession implements ComputerSession {
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
+    this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
@@ -912,6 +915,7 @@ export class FakeMousseConnection implements MousseConnection {
       sendMs: options.sendMs ?? options.latencyMs ?? 250,
       uploadMs: options.uploadMs ?? 0,
       startMs: options.startMs ?? 0,
+      speakMsPerChar: options.speakMsPerChar ?? 0,
       usageDemo: options.usageDemo ?? false,
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,

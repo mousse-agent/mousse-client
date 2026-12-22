@@ -289,3 +289,8 @@
 }
 .m-read-aloud-bar__button:active { background: var(--ui-pressed); }
 .m-read-aloud-bar__button:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+/* The question before the first voice chat on Android (VoicePillSheet). */
+.m-voice-pill-ask { display: grid; gap: 10px; padding-bottom: 8px; font-size: 14px; line-height: 1.45; color: var(--text-secondary); }
+.m-voice-pill-ask p { margin: 0; }
+.m-voice-pill-ask__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

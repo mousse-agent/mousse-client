@@ -39,3 +39,44 @@ export function setSpeechComputer(nodeId: string | null): void {
   }
   for (const listener of listeners) listener()
 }
+
+const PILL_KEY = 'mousse.voice.pill'
+let pillCached: boolean | undefined
+
+/** Whether voice chat shows its floating pill over other apps (Android); on until turned off. */
+export function voicePill(): boolean {
+  if (pillCached === undefined) {
+    try {
+      pillCached = globalThis.localStorage?.getItem(PILL_KEY) !== 'off'
+    } catch {
+      pillCached = true
+    }
+  }
+  return pillCached
+}
+
+export function setVoicePill(on: boolean): void {
+  pillCached = on
+  try {
+    globalThis.localStorage?.setItem(PILL_KEY, on ? 'on' : 'off')
+  } catch {
+    // As above: the choice holds until the app closes.
+  }
+  for (const listener of listeners) listener()
+}
+
+/** The person has chosen about the pill: in Settings, or in the question before the first voice chat. */
+export function voicePillChosen(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(PILL_KEY) != null
+  } catch {
+    // Never ask again and again where the answer cannot be kept.
+    return true
+  }
+}
+
+/** Reads the choices from storage again; tests start clean. */
+export function resetVoicePrefs(): void {
+  speechCached = undefined
+  pillCached = undefined
+}

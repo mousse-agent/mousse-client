@@ -7,6 +7,8 @@ import { readAloud } from '../../src/ui/speech/readAloud'
 import { SpeechError } from '../../src/connection/speech'
 import { CANNOT_DICTATE_MESSAGE, NO_COMPUTER_MESSAGE, NO_SPEECH_MESSAGE, useDictation } from '../../src/ui/speech/useDictation'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { resetBackgroundVoice, type BackgroundAction, type BackgroundSpeech } from '../../src/ui/speech/backgroundVoice'
+import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
 
 const thread = (threadId: string) => [
   { name: 'home' as const },
@@ -56,9 +58,33 @@ beforeEach(() => {
 afterEach(() => {
   setSendModeWhileReplying('queue')
   readAloud.stop()
+  resetBackgroundVoice()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+
+function see(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+}
+
+/** A phone that keeps speech going off screen: what its notification says, and its buttons. */
+function backgroundPhone() {
+  let shown: BackgroundSpeech | null = null
+  let press: (action: BackgroundAction) => void = () => undefined
+  localStorage.setItem('mousse.voice.pill', 'on')
+  localStorage.setItem('mousse.voice.notificationsAsked', '1')
+  resetVoicePrefs()
+  resetBackgroundVoice({
+    prepare: async () => undefined,
+    show: async (speech) => { shown = speech; return true },
+    hide: () => { shown = null },
+    pillAccess: async () => ({ supported: true, allowed: true }),
+    allowPill: async () => ({ supported: true, allowed: true }),
+    onAction: (listener) => { press = listener },
+  })
+  return { label: () => shown?.label ?? null, press: (action: BackgroundAction) => act(() => press(action)) }
+}
 
 async function open(threadId = 't-voices', fake: { tickMs?: number } = {}) {
   const { connection } = renderApp({ signedIn: true, routes: thread(threadId), ...fake })
@@ -781,6 +807,28 @@ describe('read aloud on the phone', () => {
     fireEvent.click(within(bar).getByRole('button', { name: 'Stop reading' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Read aloud' })).not.toBeInTheDocument())
   })
+
+  it('goes on reading when the app is hidden on a phone that keeps it going, controlled from the notification', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const phone = backgroundPhone()
+    const session = await open()
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
+    const replies = (await screen.findAllByTestId('chat-item')).filter((item) => item.dataset.role === 'assistant')
+    fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
+    await waitFor(() => expect(phone.label()).toBe('Playing'))
+
+    see('hidden')
+    expect(readAloud.get().status).toBe('playing')
+    phone.press('pause')
+    expect(phone.label()).toBe('Paused')
+    phone.press('resume')
+    await waitFor(() => expect(phone.label()).toBe('Playing'))
+    phone.press('stop')
+    expect(readAloud.get().status).toBe('idle')
+    expect(phone.label()).toBeNull()
+    see('visible')
+  })
 })
 
 /** The microphone's loudness as the voice chat meter reads it, set by the test. */
@@ -842,6 +890,36 @@ describe('voice chat on the phone', () => {
     expect(await screen.findByLabelText('Message')).toBeInTheDocument()
     expect(trackStop).toHaveBeenCalled()
   }, 20_000)
+
+  it('goes on when the app is hidden on a phone that keeps it going, with Mute and End from outside, and ends otherwise', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    micLevel = 0
+    const phone = backgroundPhone()
+    const session = await open('t-voice-chat')
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await waitFor(() => expect(phone.label()).toBe('Listening'))
+
+    see('hidden')
+    expect(screen.getByText('Voice chat: Listening')).toBeInTheDocument()
+    phone.press('mute')
+    expect(phone.label()).toBe('Muted')
+    phone.press('unmute')
+    expect(phone.label()).toBe('Listening')
+    phone.press('end')
+    expect(phone.label()).toBeNull()
+    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
+    expect(trackStop).toHaveBeenCalled()
+    see('visible')
+
+    resetBackgroundVoice()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await screen.findByText('Voice chat: Listening')
+    see('hidden')
+    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
+    see('visible')
+  })
 
   it('steers what was said into a running reply when Settings says Steer, and queues it otherwise', async () => {
     vi.stubGlobal('AudioContext', FakeAudioContext)

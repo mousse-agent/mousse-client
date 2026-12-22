@@ -18,6 +18,7 @@ public class MousseNetEventSlotTest {
         @Override public void pairingUpdate(String json) { heard.add("pairingUpdate " + json); }
         @Override public void plusChanged(String json) { heard.add("plusChanged " + json); }
         @Override public void accountChanged() { heard.add("accountChanged"); }
+        @Override public void groupsChanged(String json) { heard.add("groupsChanged " + json); }
     }
 
     @Test

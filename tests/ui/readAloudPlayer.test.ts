@@ -146,6 +146,66 @@ describe('the clip player between clips', () => {
   })
 })
 
+describe('a clip the phone pauses (a call, another app that plays)', () => {
+  const clip = (): SpeechClip => ({ index: 0, bytes: new Uint8Array(4), mimeType: 'audio/wav', rate: 1 })
+  /** One clip playing, as the phone's audio element: `phone` pauses it or lets it go on. */
+  async function playing(events: { playing(): void; done(): void; held?(): void }) {
+    vi.useFakeTimers()
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    const state = { paused: true, ended: false }
+    let audio!: HTMLMediaElement
+    vi.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockImplementation(() => state.paused)
+    vi.spyOn(HTMLMediaElement.prototype, 'ended', 'get').mockImplementation(() => state.ended)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
+      audio = this
+      state.paused = false
+      return Promise.resolve()
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => { state.paused = true })
+    const player = new ClipPlayer(events)
+    player.push(clip())
+    await vi.advanceTimersByTimeAsync(0)
+    const phone = {
+      pauses(ended = false) { state.paused = true; state.ended = ended; audio.onpause?.(new Event('pause')) },
+      letsGoOn() { state.paused = false; audio.onplay?.(new Event('play')) },
+    }
+    return { player, phone, play }
+  }
+
+  it('says it is held, and playing again once the phone lets it go on', async () => {
+    const events = { playing: vi.fn(), done: vi.fn(), held: vi.fn() }
+    const { phone } = await playing(events)
+    events.playing.mockClear()
+    phone.pauses()
+    expect(events.held).toHaveBeenCalledTimes(1)
+    phone.letsGoOn()
+    expect(events.playing).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes on when the person resumes it first', async () => {
+    const { phone, player, play } = await playing({ playing: vi.fn(), done: vi.fn(), held: vi.fn() })
+    phone.pauses()
+    player.resume()
+    expect(play).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes neither the person’s own pause nor the pause at a clip’s end for the phone’s', async () => {
+    const events = { playing: vi.fn(), done: vi.fn(), held: vi.fn() }
+    const { phone, player } = await playing(events)
+    phone.pauses(true)
+    expect(events.held).not.toHaveBeenCalled()
+    phone.letsGoOn()
+    player.pause()
+    phone.pauses()
+    events.playing.mockClear()
+    // The phone's audio coming back never undoes the person's pause.
+    phone.letsGoOn()
+    expect(events.held).not.toHaveBeenCalled()
+    expect(events.playing).not.toHaveBeenCalled()
+  })
+})
+
 describe('read aloud during voice chat', () => {
   it('stops what is being read and ignores taps until voice chat ends', () => {
     const spoken: string[] = []

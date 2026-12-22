@@ -11,6 +11,7 @@ import { Endpointer, VOICE_TICK_MS, type EndpointerOptions } from './voiceActivi
 import { VoiceCues, type CueTiming } from './voiceCues'
 import type { VoiceMic } from './voiceMic'
 import { microphoneError, NO_SPEECH_MESSAGE } from './useDictation'
+import { steadyInterval } from '../lib/steadyTimer'
 
 export type VoicePhase = 'off' | 'starting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error'
 
@@ -232,7 +233,8 @@ export class VoiceModeController {
   private readonly bargeIn: Endpointer
   private readonly now: () => number
   private mic: VoiceMic | null = null
-  private ticker: ReturnType<typeof setInterval> | null = null
+  /** Stops reading the microphone. */
+  private ticker: (() => void) | null = null
   private noticeTimer: ReturnType<typeof setTimeout> | null = null
   private conversation: VoiceConversation | null = null
   private transcription: AbortController | null = null
@@ -339,7 +341,7 @@ export class VoiceModeController {
       if (id === this.session) this.fail(microphoneError(cause))
       return
     }
-    this.ticker = setInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
+    this.ticker = steadyInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
     this.listen()
   }
 
@@ -772,7 +774,7 @@ export class VoiceModeController {
     this.stopReplyVoice()
     this.transcription?.abort()
     this.transcription = null
-    if (this.ticker) clearInterval(this.ticker)
+    this.ticker?.()
     this.ticker = null
     this.mic?.close()
     this.mic = null

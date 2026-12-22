@@ -60,6 +60,10 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   reached the computer starts the quiet window again. While one goes up or waits to be tried again, the app keeps running in the
   background (`uploadKeepAlive`: on Android a foreground service with a "Sending" notification, during which the
   engine keeps its connections as on screen).
+- **Voice chat and read aloud.** On Android they go on off screen and with the phone locked
+  (`src/ui/speech/backgroundVoice.ts`, `MousseVoiceService`): a foreground service with a notification that controls
+  them, during which the engine keeps its connections as on screen. It starts only while the app is on screen. Where
+  nothing keeps them going (iOS, the web build), leaving the app pauses read aloud and ends voice chat.
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
   is down.
 

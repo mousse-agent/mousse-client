@@ -224,9 +224,10 @@ internal object MousseNetEngine {
      */
     fun lifecycle(engine: MousseNetBackend, method: String, done: (Result<String?>) -> Unit = {}) {
         synchronized(this) {
-            if (method == "onBackground" && held) {
-                // Sends with files are on their way (MousseUploadService): connections stay as in the foreground,
-                // and the app goes to the background only once they are done.
+            if (method == "onBackground" && holders.isNotEmpty()) {
+                // Sends with files are on their way (MousseUploadService), or voice chat or read aloud goes on
+                // (MousseVoiceService): connections stay as in the foreground, and the app goes to the background
+                // only once they are done.
                 deferredBackground = engine
                 done(Result.success(null))
                 return
@@ -242,24 +243,25 @@ internal object MousseNetEngine {
     private var lastSent = "onForeground"
     private var lastEngine: MousseNetBackend? = null
 
-    /** Whether MousseUploadService holds the engine in the foreground. */
-    private var held = false
+    /** The services that hold the engine in the foreground now, by name. */
+    private val holders = mutableSetOf<String>()
 
     /** The background the app went to while held, sent once the hold ends. */
     private var deferredBackground: MousseNetBackend? = null
 
     /**
-     * While sends with files go up in the background, the engine keeps its connections and direct path as in the
-     * foreground: its background grace would otherwise close them midway (after 20 s). A background that
-     * arrived meanwhile is sent when the hold ends.
+     * While [holder] works in the background (sends with files, voice chat, read aloud), the engine keeps its
+     * connections and direct path as in the foreground: its background grace would otherwise close them midway (after
+     * 20 s). A background that arrived meanwhile is sent when the last hold ends.
      */
     @Synchronized
-    fun holdForeground(hold: Boolean) {
-        if (held == hold) return
-        held = hold
+    fun holdForeground(holder: String, hold: Boolean) {
+        val before = holders.isNotEmpty()
+        if (hold) holders.add(holder) else holders.remove(holder)
+        if (holders.isNotEmpty() == before) return
         if (hold) {
             // The app went to the background just before the hold began: bring the engine back to the foreground
-            // now, so its grace does not close the send's connections, and go to the background once the hold ends.
+            // now, so its grace does not close the connections in use, and go to the background once the hold ends.
             val engine = lastEngine
             if (lastSent == "onBackground" && engine != null) {
                 deferredBackground = engine

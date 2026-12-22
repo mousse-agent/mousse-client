@@ -6,6 +6,7 @@ import { SpeechModelSheet } from './SpeechModelSheet'
 import { SpeechWave } from './SpeechWave'
 import { openVoiceMic } from './voiceMic'
 import { VoiceModeController, type VoiceConversation, type VoiceState } from './voiceMode'
+import { beforeVoiceChat, offerSpeech, type BackgroundSpeech } from './backgroundVoice'
 import { showToast } from '../toast/toastStore'
 import './speech.css'
 
@@ -49,13 +50,22 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
     readAloud.setBlocked(true)
     return () => readAloud.setBlocked(false)
   }, [voiceOn])
-  // The microphone is let go when the app goes to the background.
+  // It goes on off screen where the phone can keep it going; elsewhere leaving the app lets the microphone go.
   useEffect(() => {
     if (!controller) return undefined
-    const onHide = () => { if (document.visibilityState === 'hidden') controller.exit() }
-    document.addEventListener('visibilitychange', onHide)
-    return () => document.removeEventListener('visibilitychange', onHide)
+    return offerSpeech({
+      subscribe: controller.subscribe,
+      get: () => backgroundSpeech(controller.get()),
+      act: (action) => {
+        if (action === 'end') controller.exit()
+        else if ((action === 'mute' || action === 'unmute') && controller.get().muted !== (action === 'mute')) controller.toggleMute()
+      },
+      leave: controller.exit,
+    })
   }, [controller])
+  /** The conversation on screen, so a start that waited for an answer never begins in another one. */
+  const here = useRef({})
+  useEffect(() => () => { here.current = {} }, [controller, conversationKey])
 
   return {
     available: !!controller,
@@ -65,7 +75,13 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
     start: () => {
       if (!controller) return
       readAloud.stop()
-      void controller.start()
+      const settled = beforeVoiceChat()
+      if (!settled) {
+        void controller.start()
+        return
+      }
+      const from = here.current
+      void settled.then(() => { if (here.current === from) void controller.start() })
     },
   }
 }
@@ -83,6 +99,19 @@ const PHASE_TEXT: Record<VoiceState['phase'], string> = {
 function statusText(state: VoiceState): string {
   if (state.muted && state.phase === 'listening') return 'Muted'
   return PHASE_TEXT[state.phase]
+}
+
+/** Voice chat for the notification and the pill, once it holds the microphone (the phone keeps nothing going before that). */
+function backgroundSpeech(state: VoiceState): BackgroundSpeech | null {
+  if (state.phase === 'off' || state.phase === 'starting' || state.phase === 'error') return null
+  return {
+    kind: 'voiceChat',
+    status: state.phase,
+    label: statusText(state),
+    muted: state.muted,
+    heard: state.heard,
+    ...(state.notice ? { note: state.notice } : {}),
+  }
 }
 
 /** The line under the status: what was heard, what was said, or a hint. */
