@@ -101,15 +101,19 @@ async function open(threadId = 't-voices', fake: { tickMs?: number } = {}) {
  * Dictation into words already in the box. The microphone steps aside once the box has words, so this starts it the
  * way a phone still can: from Retry under the text, after the microphone was refused once with the box empty.
  */
-async function retryInto(box: HTMLTextAreaElement, value: string, selection?: [number, number]) {
+async function retryInto(box: HTMLTextAreaElement, value: string, selection?: [number, number], typed?: () => Promise<void>) {
   getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
   const alert = await screen.findByRole('alert')
   fireEvent.change(box, { target: { value } })
   expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+  await typed?.()
+  // With a selection the box is focused there; without one it is not (the refusal gave it the focus back).
   if (selection) {
     box.focus()
     box.setSelectionRange(...selection)
+  } else {
+    box.blur()
   }
   fireEvent.click(within(alert).getByRole('button', { name: 'Retry microphone' }))
 }
@@ -191,15 +195,16 @@ describe('dictation on the phone', () => {
     expect(session.speech.recordings).toEqual([2500])
     expect(trackStop).toHaveBeenCalled()
 
-    // The model is known now: the next tap records at once. Cancel throws the recording away and keeps the text.
-    fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } })
+    // The model is known now: the next tap records at once. Cancel throws the recording away and keeps the text
+    // (spaces alone, which keep the microphone).
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: '  ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
     expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
     expect(session.speech.recordings).toHaveLength(1)
-    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(screen.getByLabelText('Message')).toHaveValue('  ')
   })
 
   it('downloads a local model on the computer from the chooser and shows its progress', async () => {
@@ -282,13 +287,17 @@ describe('dictation on the phone', () => {
     const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/app.css'), 'utf8')
     // No rule takes it away for the keyboard: only words in the box do.
     for (const rule of css.match(/[^{}]*\.m-composer__dictate[^{}]*\{/g) ?? []) expect(rule).not.toMatch(/data-keyboard|focus-within/)
-    const away = /\.m-composer \.m-composer__dictate\[data-away\] \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    // Away it is disabled too: its rule outranks a disabled icon's dimming (.m-composer--inline .m-composer__icon:disabled),
+    // so it fades all the way out, and with no padding it narrows all the way to nothing.
+    const away = /\.m-composer \.m-composer__icon\.m-composer__dictate\[data-away\] \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(css).toMatch(/\.m-composer--inline \.m-composer__icon:disabled,/)
     expect(away).toMatch(/width: 0;/)
+    expect(away).toMatch(/opacity: 0;/)
     expect(away).toMatch(/visibility: hidden;/)
     expect(away).toMatch(/pointer-events: none;/)
     expect(away).toMatch(/transition: width 200ms ease/)
-    expect(css).toMatch(/\.m-composer__dictate \{\s*overflow: hidden;\s*transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;/)
-    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.m-composer__dictate,\s*\.m-composer \.m-composer__dictate\[data-away\] \{ transition: none; \}/)
+    expect(css).toMatch(/\.m-composer__dictate \{\s*padding: 0;\s*overflow: hidden;\s*transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;/)
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.m-composer__dictate,\s*\.m-composer \.m-composer__icon\.m-composer__dictate\[data-away\] \{ transition: none; \}/)
   })
 
   it('dictates a reply with the keyboard up: the quote stays, the recorder stays as words come, and it goes as a reply', async () => {
@@ -329,6 +338,9 @@ describe('dictation on the phone', () => {
 
     act(() => finish('Thanks, that fixed it'))
     await waitFor(() => expect(box).toHaveValue('Thanks, that fixed it'))
+    // The keyboard was up, so the box has the focus back with the keyboard still allowed.
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(box).not.toHaveAttribute('inputmode')
     // Dictation over, the words are in: the microphone is out of the way, and the quote is still there.
     expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
@@ -370,6 +382,8 @@ describe('dictation on the phone', () => {
     expect(chip).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
     await waitFor(() => expect(box).toHaveValue(FAKE_TRANSCRIPT))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(box).not.toHaveAttribute('inputmode')
     expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
     expect(screen.getByRole('status', { name: /^Replying to / })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -505,7 +519,7 @@ describe('dictation on the phone', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    await retryInto(box, '/')
+    await retryInto(box, '/', undefined, async () => { expect(await screen.findByRole('listbox', { name: 'Commands' })).toBeInTheDocument() })
     await screen.findByRole('group', { name: 'Recording' })
     // The command list goes, so no pick can change the text or send.
     expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
