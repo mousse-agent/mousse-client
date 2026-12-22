@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   EngineComputerStatus,
   EngineComputersChangedEvent,
@@ -9,6 +9,7 @@ import type { SessionLink } from '../../src/net/session'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { BOOT_CACHE_KEY, BOOT_CACHE_MAX_BYTES, encodeBootCache, readBootCache, writeBootCache, type BootStorage } from '../../src/connection/bootCache'
 import type { MousseConnection } from '../../src/connection/types'
+import { fakeEngine, peer } from './fakeEngine'
 
 const shortcuts = vi.hoisted(() => ({ forgotten: [] as Array<[string, boolean]> }))
 vi.mock('../../src/ui/share/shareShortcuts', async (original) => ({
@@ -66,6 +67,8 @@ function fakeLink(): SessionLink {
 
 const studio: EngineComputerStatus = { identity: 'id-studio', name: 'Studio', kind: 'connected' }
 
+afterEach(() => void vi.unstubAllGlobals())
+
 describe('EngineMousseConnection', () => {
   it('lists paired computers without an account', async () => {
     const { plugin, emitComputers } = fakePlugin([studio, { identity: 'id-old', name: 'Old', kind: 'removed' }])
@@ -106,6 +109,7 @@ describe('EngineMousseConnection', () => {
   it('opens a fresh session after the same computer is paired again', async () => {
     const { plugin, emitPairing } = fakePlugin([studio])
     const open = vi.fn(async () => fakeLink())
+    fakeEngine([peer('id-studio')])
     const conn = new EngineMousseConnection({ plugin, openSessionLink: open, bootStorage: memoryStorage() })
     await conn.start()
     const before = await conn.openComputer('id-studio')
@@ -117,12 +121,14 @@ describe('EngineMousseConnection', () => {
 
   it('tells of a computer paired again once the engine lists it, so a session can open to it', async () => {
     const { plugin, emitPairing, emitComputers } = fakePlugin([{ ...studio, kind: 'removed' }])
+    const engine = fakeEngine([])
     const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
     await conn.start()
     const paired = vi.fn()
     conn.onComputerPaired(paired)
     emitPairing({ attemptId: 'a1', phase: 'paired', identity: 'id-studio', computerName: 'Studio' })
     expect(paired).not.toHaveBeenCalled()
+    engine.list([peer('id-studio')])
     emitComputers({ revision: 2, computers: [studio] })
     expect(paired).toHaveBeenCalledExactlyOnceWith('id-studio')
     await expect(conn.openComputer('id-studio')).resolves.toBeDefined()
@@ -133,6 +139,7 @@ describe('EngineMousseConnection', () => {
   it('opens a paired computer once over the injected session link', async () => {
     const { plugin } = fakePlugin([studio])
     const open = vi.fn(async () => fakeLink())
+    fakeEngine([peer('id-studio')])
     const conn = new EngineMousseConnection({ plugin, openSessionLink: open, bootStorage: memoryStorage() })
     await conn.start()
     const a = await conn.openComputer('id-studio')

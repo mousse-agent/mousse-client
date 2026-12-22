@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen } from '@testing-library/react'
 import type { EngineComputerStatus, MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
@@ -7,6 +7,7 @@ import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import { memoryListsCache } from '../../src/connection/computerStore'
 import type { BootStorage } from '../../src/connection/bootCache'
 import { ConnectionProvider, useComputer } from '../../src/ui/hooks/connection'
+import { fakeEngine, peer } from '../connection/fakeEngine'
 
 const studio: EngineComputerStatus = { identity: 'id-studio', name: 'Studio', kind: 'connected' }
 
@@ -65,13 +66,19 @@ function Link() {
   return <output aria-label="link">{useComputer('id-studio').link}</output>
 }
 
-afterEach(cleanup)
+let connection: EngineMousseConnection
+afterEach(async () => {
+  cleanup()
+  await connection.stop()
+  vi.unstubAllGlobals()
+})
 
 describe('a computer that removed this phone', () => {
   async function setup() {
     const { plugin, paired } = fakePlugin()
     const links: ReturnType<typeof link>[] = []
-    const connection = new EngineMousseConnection({
+    fakeEngine([peer('id-studio')])
+    connection = new EngineMousseConnection({
       plugin,
       openSessionLink: async () => { links.push(link()); return links.at(-1)!.link },
       bootStorage: memoryStorage(),

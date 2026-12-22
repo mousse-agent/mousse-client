@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EngineComputerStatus, MousseNetPluginInterface } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
 import { NetError } from '../../src/net/errors'
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
+import { RealComputerSession } from '../../src/connection/computerSession'
 import { ComputerStore, memoryListsCache } from '../../src/connection/computerStore'
+import { isUnreachable } from '../../src/connection/types'
 import type { BootStorage } from '../../src/connection/bootCache'
+import { fakeEngine, peer } from './fakeEngine'
 
 const studio: EngineComputerStatus = { identity: 'id-studio', name: 'Studio', kind: 'connected' }
 
@@ -53,9 +56,16 @@ function closeableLink() {
   return { link: link as unknown as SessionLink, drop }
 }
 
-async function setup(openLink: () => Promise<SessionLink>) {
+/** A session with no engine behind it: the store itself then handles the return to the app. */
+const bare = async (openLink: () => Promise<SessionLink>) => new RealComputerSession({
+  nodeId: 'id-studio', leaf: await openLink(), endReason: (error) => (isUnreachable(error) ? 'lost' : 'ended'),
+})
+
+async function setup(openLink: () => Promise<SessionLink>, engine = true) {
+  fakeEngine([peer('id-studio')])
   const conn = new EngineMousseConnection({ plugin: plugin(), openSessionLink: openLink, bootStorage: memoryStorage() })
-  await conn.start()
+  if (engine) await conn.start()
+  stop = () => conn.stop()
   const store = new ComputerStore({
     nodeId: 'id-studio',
     accountId: 'engine',
@@ -63,13 +73,19 @@ async function setup(openLink: () => Promise<SessionLink>) {
     reconnectDelaysMs: [1_000],
     quietReconnectMs: 10_000,
     drop: () => undefined,
-    open: () => conn.openComputer('id-studio'),
+    open: () => (engine ? conn.openComputer('id-studio') : bare(openLink)),
   })
   const links: string[] = []
   store.subscribe(() => links.push(store.view().link))
   await vi.advanceTimersByTimeAsync(0)
   return { store, links }
 }
+
+let stop: () => Promise<void> = async () => undefined
+afterEach(async () => {
+  await stop()
+  vi.unstubAllGlobals()
+})
 
 describe('engine session drops', () => {
   it('reconnects quietly when the engine reports the computer unreachable', async () => {
@@ -132,7 +148,7 @@ describe('engine session drops', () => {
         if (!first) { first = closeableLink(); return first.link }
         if (!reachable) throw new NetError('peer_offline', 'The other computer stopped answering.')
         return closeableLink().link
-      })
+      }, false)
       first!.drop(new NetError('peer_offline', 'The other computer stopped answering.'))
       // Away in another app for a minute: the quiet window is over and the failure shows.
       await vi.advanceTimersByTimeAsync(60_000)
@@ -161,7 +177,7 @@ describe('engine session drops', () => {
       const { store } = await setup(async () => {
         if (!first) { first = closeableLink(); return first.link }
         throw new NetError('peer_offline', 'The other computer stopped answering.')
-      })
+      }, false)
       first!.drop(new NetError('peer_offline', 'The other computer stopped answering.'))
       // Network notifications every few seconds for a minute.
       for (let i = 0; i < 20; i++) {
