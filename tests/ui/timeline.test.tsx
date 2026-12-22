@@ -90,7 +90,6 @@ describe('timeline', () => {
     const display: ThreadDisplayState = {
       questions: [
         { requestId: 'q1', questions: [{ id: 'color', prompt: 'Which colour?', options: [{ id: 'red', label: 'Red' }, { id: 'blue', label: 'Blue' }] }] },
-        { requestId: 'q2', questions: [{ id: 'approval', prompt: 'Create quick action "Deploy"?', options: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }] }] },
       ],
     }
     render(<Timeline items={items} display={display} active={false} onApprovePlan={approve} onAnswer={answer} onDismiss={dismiss} />)
@@ -99,36 +98,15 @@ describe('timeline', () => {
     expect(approve).toHaveBeenCalledWith('1. Step')
     expect(await screen.findByText('Approved')).toBeInTheDocument()
 
-    const [question, approval] = screen.getAllByTestId('question-prompt')
+    const question = screen.getByTestId('question-prompt')
     const send = within(question).getByRole('button', { name: 'Send' })
     expect(send).toBeDisabled()
     fireEvent.click(within(question).getByRole('radio', { name: /Blue/ }))
     fireEvent.click(send)
     expect(answer).toHaveBeenCalledWith('q1', { color: 'blue' })
 
-    fireEvent.click(within(approval).getByRole('button', { name: 'Dismiss' }))
-    expect(dismiss).toHaveBeenCalledWith('q2')
-    fireEvent.click(within(approval).getByRole('button', { name: 'Reject' }))
-    expect(answer).toHaveBeenCalledWith('q2', { approval: 'reject' })
-  })
-
-  it('shows what an approval would run apart, with equal choices, and sends one answer for a double tap', async () => {
-    let release: () => void = () => undefined
-    const answer = vi.fn(() => new Promise<void>((resolve) => { release = resolve }))
-    const display: ThreadDisplayState = {
-      questions: [{ requestId: 'q3', questions: [{ id: 'approval', prompt: 'Run a command?\nrm -rf build\nnpm run build', options: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }] }] }],
-    }
-    render(<Timeline items={[]} display={display} active={false} onAnswer={answer} />)
-    const card = screen.getByTestId('question-prompt')
-    expect(within(card).getByText('Run a command?')).toBeInTheDocument()
-    expect(within(card).getByLabelText('Details').textContent).toBe('rm -rf build\nnpm run build')
-    const approve = within(card).getByRole('button', { name: 'Approve' })
-    expect(approve.className).toBe(within(card).getByRole('button', { name: 'Reject' }).className)
-    fireEvent.click(approve)
-    fireEvent.click(approve)
-    expect(answer).toHaveBeenCalledTimes(1)
-    release()
-    await waitFor(() => expect(approve).toBeEnabled())
+    fireEvent.click(within(question).getByRole('button', { name: 'Dismiss' }))
+    expect(dismiss).toHaveBeenCalledWith('q1')
   })
 
   it('shows live and end states', () => {

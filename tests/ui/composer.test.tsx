@@ -5,6 +5,7 @@ import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { takeBack } from '../../src/ui/state/router'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { APPROVAL_SETTLE_MS } from '../../src/ui/timeline/ApprovalDock'
 import { LinkDownError, SteerNotReadyError, type PendingQuestions } from '../../src/connection/types'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
@@ -481,10 +482,13 @@ describe('composer controls', () => {
       fake.questions.set('t-voices', [{ requestId: 'ask-1', questions: [{ id: 'approval', prompt: 'Run a command on the computer?', options: [{ id: 'approve', label: 'Approve' }] }] }])
       fake.emit('t-voices')
     })
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+    await new Promise((resolve) => setTimeout(resolve, APPROVAL_SETTLE_MS + 20))
+    fireEvent.click(approve)
     await screen.findByText('Sending…')
     await waitFor(() => expect(answering).toHaveBeenCalled())
 
+    fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }))
     type('Never mind, skip the release')
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     await waitFor(() => expect(screen.queryByText('Sending…')).not.toBeInTheDocument())

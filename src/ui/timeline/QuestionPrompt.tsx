@@ -1,12 +1,11 @@
-// Questions and approvals the computer is waiting on, answered like the desktop's
+// Questions the computer is waiting on (an approval is ApprovalDock.tsx), answered like the desktop's
 // ComposerQuestionModal: one question at a time, options as A/B/C choices, a typed answer,
 // Back / Next / Submit, and dismiss. Answers use option ids, or the typed text.
-import { useEffect, useRef, useState } from 'react'
-import type { PendingQuestion, PendingQuestions, QuestionAnswers } from '../../connection/types'
-import type { AnswerStatus } from '../../connection/answerSender'
-import { answerNoticeTone, describeAnswerOutcome } from '../lib/answerOutcome'
+import { useEffect, useState } from 'react'
+import type { PendingQuestion, QuestionAnswers } from '../../connection/types'
 import { Check, MessageQuestion, X } from './icons'
 import { Spinner } from './ToolCards'
+import { AnswerNotice, useAnswer, type RequestProps } from './useAnswer'
 
 function initial(questions: PendingQuestion[]): QuestionAnswers {
   const answers: QuestionAnswers = {}
@@ -33,37 +32,15 @@ export function resolveAnswers(questions: PendingQuestion[], answers: QuestionAn
   return out
 }
 
-/** An approval's first line says what it asks; the rest is what it would run, shown apart as code. */
-export function approvalParts(prompt: string): { title: string; detail?: string } {
-  const [title = '', ...rest] = prompt.trim().split('\n')
-  const detail = rest.join('\n').trim()
-  return { title, ...(detail ? { detail } : {}) }
-}
-
 const letter = (index: number) => String.fromCharCode(65 + (index % 26))
 
-export interface QuestionPromptProps {
-  pending: PendingQuestions
-  onAnswer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
-  onDismiss?: (requestId: string) => Promise<void>
-  /** The answer on its way, or why it did not go through: the request still waits then (`AnswerSender`). */
-  status?: AnswerStatus
-  /** The computer's name, for "Not sent yet: <computer> is offline". */
-  computerName?: string
-}
-
-export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerName }: QuestionPromptProps) {
+export function QuestionPrompt(request: RequestProps) {
+  const { pending, onAnswer, onDismiss, status, computerName } = request
   const total = pending.questions.length
   const [step, setStep] = useState(0)
   const [answers, setAnswers] = useState<QuestionAnswers>(() => initial(pending.questions))
   const [customs, setCustoms] = useState<Record<string, string>>({})
-  const [tapped, setTapped] = useState(false)
-  /** Set at once on a tap, before `tapped` draws, so a quick second tap sends nothing. */
-  const sending = useRef(false)
-  // On its way: from this card's tap, or from one before this card was drawn again (the thread was opened again).
-  const busy = tapped || !!status?.sending
-  const notice = !busy && status?.outcome ? describeAnswerOutcome(status.outcome, computerName) : null
-  const tone = status?.outcome ? answerNoticeTone(status.outcome) : 'status'
+  const { busy, submit } = useAnswer(request)
 
   useEffect(() => {
     setStep(0)
@@ -74,21 +51,8 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerN
   const index = Math.min(step, Math.max(total - 1, 0))
   const question = pending.questions[index]
   if (!question) return null
-  const isApproval = total === 1 && question.id === 'approval'
   const last = index >= total - 1
   const canAnswer = !!onAnswer
-
-  const submit = async (values: QuestionAnswers) => {
-    if (!onAnswer || sending.current || status?.sending) return
-    sending.current = true
-    setTapped(true)
-    try {
-      await onAnswer(pending.requestId, values)
-    } finally {
-      sending.current = false
-      setTapped(false)
-    }
-  }
 
   const choose = (optionId: string) => {
     if (question.allowMultiple) {
@@ -110,10 +74,10 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerN
   }
 
   return (
-    <section className="m-tl-question" data-testid="question-prompt" aria-label={isApproval ? 'Approval needed' : 'Questions from the computer'}>
+    <section className="m-tl-question" data-testid="question-prompt" aria-label="Questions from the computer">
       <header className="m-tl-question__header">
         <MessageQuestion size={16} />
-        <span className="m-tl-question__title">{isApproval ? 'Approval needed' : 'Question'}</span>
+        <span className="m-tl-question__title">Question</span>
         {total > 1 && (
           <span className="m-tl-question__steps" aria-label={`Question ${index + 1} of ${total}`}>
             {pending.questions.map((entry, at) => (
@@ -134,91 +98,56 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerN
           </button>
         )}
       </header>
-      {isApproval ? (
-        <ApprovalPrompt prompt={question.prompt} />
-      ) : (
-        <p className="m-tl-question__prompt">{question.prompt}</p>
-      )}
-      {isApproval ? (
-        // Equal, neutral choices in the computer's order, none suggested: an approval is read, then decided.
-        <div className="m-tl-question__approval">
-          {question.options.map((option) => (
+      <p className="m-tl-question__prompt">{question.prompt}</p>
+      {question.options.length > 0 && (
+        <div className="m-tl-question__options" role={question.allowMultiple ? 'group' : 'radiogroup'}>
+          {question.options.map((option, at) => (
             <button
               key={option.id}
               type="button"
-              className="m-tl-question__decide"
+              role={question.allowMultiple ? 'checkbox' : 'radio'}
+              aria-checked={selected(option.id)}
+              className={`m-tl-question__option${selected(option.id) ? ' m-tl-question__option--on' : ''}`}
               disabled={!canAnswer || busy}
-              onClick={() => void submit({ [question.id]: option.id })}
+              onClick={() => choose(option.id)}
             >
-              {option.label}
+              <span className="m-tl-question__badge">{selected(option.id) ? <Check size={12} /> : letter(at)}</span>
+              <span>{option.label}</span>
             </button>
           ))}
         </div>
-      ) : (
-        <>
-          {question.options.length > 0 && (
-            <div className="m-tl-question__options" role={question.allowMultiple ? 'group' : 'radiogroup'}>
-              {question.options.map((option, at) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  role={question.allowMultiple ? 'checkbox' : 'radio'}
-                  aria-checked={selected(option.id)}
-                  className={`m-tl-question__option${selected(option.id) ? ' m-tl-question__option--on' : ''}`}
-                  disabled={!canAnswer || busy}
-                  onClick={() => choose(option.id)}
-                >
-                  <span className="m-tl-question__badge">{selected(option.id) ? <Check size={12} /> : letter(at)}</span>
-                  <span>{option.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
-          <input
-            className="m-tl-question__custom"
-            type="text"
-            placeholder={question.options.length ? 'Or type your own answer' : 'Type your answer'}
-            value={customs[question.id] ?? ''}
-            disabled={!canAnswer || busy}
-            onChange={(event) => setCustoms((current) => ({ ...current, [question.id]: event.target.value }))}
-          />
-          <div className="m-tl-question__nav">
-            {index > 0 && (
-              <button type="button" className="m-tl-question__back" disabled={busy} onClick={() => setStep(index - 1)}>
-                Back
-              </button>
-            )}
-            {last ? (
-              <button
-                type="button"
-                className="m-tl-question__submit"
-                disabled={!canAnswer || busy || !pending.questions.every((entry) => answered(entry, answers[entry.id], customs[entry.id]))}
-                onClick={() => void submit(resolveAnswers(pending.questions, answers, customs))}
-              >
-                {busy && <Spinner />}
-                {busy ? 'Sending…' : 'Send'}
-              </button>
-            ) : (
-              <button type="button" className="m-tl-question__submit" disabled={busy} onClick={() => setStep(index + 1)}>
-                Next
-              </button>
-            )}
-          </div>
-        </>
       )}
-      {isApproval && busy && <p className="m-tl-question__note" role="status">Sending…</p>}
-      {notice && <p className={`m-tl-question__notice m-tl-question__notice--${tone}`} role={tone}>{notice}</p>}
-      {!canAnswer && <p className="m-tl-question__note">Answer this on the computer.</p>}
+      <input
+        className="m-tl-question__custom"
+        type="text"
+        placeholder={question.options.length ? 'Or type your own answer' : 'Type your answer'}
+        value={customs[question.id] ?? ''}
+        disabled={!canAnswer || busy}
+        onChange={(event) => setCustoms((current) => ({ ...current, [question.id]: event.target.value }))}
+      />
+      <div className="m-tl-question__nav">
+        {index > 0 && (
+          <button type="button" className="m-tl-question__back" disabled={busy} onClick={() => setStep(index - 1)}>
+            Back
+          </button>
+        )}
+        {last ? (
+          <button
+            type="button"
+            className="m-tl-question__submit"
+            disabled={!canAnswer || busy || !pending.questions.every((entry) => answered(entry, answers[entry.id], customs[entry.id]))}
+            onClick={() => void submit(resolveAnswers(pending.questions, answers, customs))}
+          >
+            {busy && <Spinner />}
+            {busy ? 'Sending…' : 'Send'}
+          </button>
+        ) : (
+          <button type="button" className="m-tl-question__submit" disabled={busy} onClick={() => setStep(index + 1)}>
+            Next
+          </button>
+        )}
+      </div>
+      <AnswerNotice busy={busy} status={status} computerName={computerName} canAnswer={canAnswer} />
     </section>
-  )
-}
-
-function ApprovalPrompt({ prompt }: { prompt: string }) {
-  const { title, detail } = approvalParts(prompt)
-  return (
-    <>
-      <p className="m-tl-question__prompt">{title}</p>
-      {detail && <pre className="m-tl-question__detail" aria-label="Details">{detail}</pre>}
-    </>
   )
 }

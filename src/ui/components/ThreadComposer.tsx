@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { flushSync } from 'react-dom'
 import { noteSentTo } from '../share/shareShortcuts'
 import type { ComputerSession, SendOptions, SteerOptions } from '../../connection/types'
 import { isLinkDown, isSteerNotReady, isUnreachable, LinkDownError } from '../../connection/types'
@@ -25,6 +26,8 @@ import { keepPastedKey, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
 import { Composer, type ComposerKeyHint, type ComposerControls, type SendExtras, type SendResult } from './Composer'
 import { Notice } from './primitives'
+import { ApprovalBar, ApprovalDock } from '../timeline/ApprovalDock'
+import { isApprovalRequest } from '../timeline/approvalPrompt'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
 import { sendVoiceTurn } from '../speech/voiceTurn'
@@ -332,6 +335,11 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     stop: () => void thread.stop(),
   }, scope)
 
+  const draftLength = useCallback((length: number) => {
+    setDrafted(length > 0)
+    onDraftLength?.(length)
+  }, [onDraftLength])
+
   const newThread = (title: string) => {
     void attempt(async () => {
       if (!connected) throw new LinkDownError()
@@ -340,11 +348,45 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     })
   }
 
+  // An approval takes the message box's place. The box waits behind it with its draft, and comes back with a bar for the
+  // request above it when the person wants to write, or was writing as the request came.
+  const approvals = thread.loading && connected ? [] : thread.display.questions.filter(isApprovalRequest)
+  const approval = approvals[0]
+  const place = useRef<HTMLDivElement>(null)
+  const inUse = useRef(false)
+  const [drafted, setDrafted] = useState(false)
+  const [folded, setFolded] = useState<{ id?: string; bar: boolean }>({ bar: false })
+  const field = () => place.current?.querySelector('textarea')
+  if (folded.id !== approval?.requestId) {
+    const element = field()
+    const typing = !!element && document.activeElement === element && (document.documentElement.dataset.keyboard === 'open' || !!element.value.trim())
+    // The next of several requests stays where the last one was.
+    setFolded({ id: approval?.requestId, bar: !!approval && (folded.id !== undefined ? folded.bar : typing || inUse.current) })
+  }
+  const away = !!approval && !folded.bar && !voice.open
+  const toBox = () => setFolded({ id: approval?.requestId, bar: true })
+  const write = () => {
+    // Drawn at once: the keyboard comes up only for a box in sight, within the tap.
+    flushSync(toBox)
+    field()?.focus()
+  }
+
   return (
-    <>
+    <div ref={place} className="m-thread__box">
       {(error ?? settings.error) && <Notice>{error ?? settings.error}</Notice>}
+      {approval && (folded.bar
+        ? <ApprovalBar pending={approval} count={approvals.length} onOpen={() => setFolded({ id: approval.requestId, bar: false })} />
+        : <ApprovalDock key={approval.requestId} pending={approval} count={approvals.length} onAnswer={thread.answer} onDismiss={thread.dismiss}
+            status={thread.answerStatus[approval.requestId]} computerName={computerName} draft={drafted} {...(voice.open ? {} : { onWrite: write })}
+          />)}
       {voice.open ? <VoiceChatBar voice={voice} speech={speech} /> : <Composer
         active={active}
+        away={away}
+        inUse={inUse}
+        onWanted={(why) => {
+          toBox()
+          if (why === 'reply') requestAnimationFrame(() => field()?.focus())
+        }}
         draftKey={scope}
         prefill={prefill}
         controls={controls}
@@ -359,11 +401,11 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         }}
         sendMode={options ? sendMode : undefined}
         onNewThread={newThread}
-        onDraftLength={onDraftLength}
+        onDraftLength={draftLength}
         keyHint={keyHint}
         oneRow
       />}
-    </>
+    </div>
   )
 }
 
