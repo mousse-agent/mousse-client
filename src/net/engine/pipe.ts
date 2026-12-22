@@ -283,7 +283,7 @@ export class LoopbackPipeClient {
     private readonly options: LoopbackPipeOptions = {},
   ) {}
 
-  /** Opens the loopback socket; resolves once it is open. */
+  /** Opens the loopback socket; resolves once it is open, and when supervised once the engine's first list is here. */
   connect(): Promise<void> {
     if (this.socket) return Promise.reject(new NetError('conflict', 'Already connected.'))
     const factory = this.options.webSocketFactory ?? ((url: string) => new WebSocket(url) as unknown as PipeSocket)
@@ -292,26 +292,30 @@ export class LoopbackPipeClient {
     socket.binaryType = 'arraybuffer'
     this.socket = socket
     return new Promise<void>((resolve, reject) => {
-      let opened = false
+      let ready = false
       // A socket that never opens (a frozen WebView, an engine that is not up) must not hang its caller.
       const timer = setTimeout(() => {
-        if (opened) return
+        if (ready) return
         reject(new NetError('route_unreachable', 'The loopback pipe did not open in time.'))
         this.close('connect_timeout')
       }, this.options.connectTimeoutMs ?? PIPE_CONNECT_MS)
-      socket.onopen = () => {
+      const done = () => {
         clearTimeout(timer)
-        opened = true
-        if (this.options.supervise) this.send({ op: PIPE_OP.WATCH_PEERS })
+        ready = true
         resolve()
+      }
+      socket.onopen = () => {
+        if (!this.options.supervise) return done()
+        this.onPeerSnapshot(done)
+        this.send({ op: PIPE_OP.WATCH_PEERS })
       }
       socket.onerror = () => {
         clearTimeout(timer)
-        if (!opened) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
+        if (!ready) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
       }
       socket.onclose = (event) => {
         clearTimeout(timer)
-        if (!opened) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
+        if (!ready) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
         this.teardown(event.reason || 'pipe_closed')
       }
       socket.onmessage = (event) => {

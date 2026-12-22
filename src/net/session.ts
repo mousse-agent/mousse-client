@@ -41,13 +41,12 @@ export interface SessionLink {
   /** Follows a live view of the computer on this link (`LiveReader`); throws while the link is not open. */
   view(subject: LiveSubject, handlers: LiveViewHandlers): LiveOpened
   close(error?: Error): void
+  /** Told what the computer lets this phone do each time that changes, and once at first; `undefined` when it could not be read. */
+  onAccessChange?(listener: (mine: unknown) => void): () => void
   /**
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
-  readonly generation?: string
-  /** Told what the computer lets this phone do each time that changes, and once at first; `undefined` when it could not be read. */
-  onAccessChange?(listener: (mine: unknown) => void): () => void
   stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void, signal?: AbortSignal): Promise<Record<string, string>>
   /**
    * `stageValues` with more values in the same send (`raw`), sent as they are and named by the call itself (a thread
