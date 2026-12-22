@@ -1,7 +1,8 @@
 // Bots for the demo build (VITE_FAKE_CONNECTION=1) and the UI tests: two bots with a chat each, an
 // open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message. Juno also shows
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
-import { replyDemoBotChat, replyDemoOn } from './replyDemo'
+import { replyWords } from '../../connection/chatOnly'
+import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoBotChat, replyDemoOn } from './replyDemo'
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { NetError } from '../../net/errors'
@@ -60,6 +61,7 @@ export function demoQuotesOf(text: string): { quotes: string[]; words: string } 
 }
 
 function demoBotReply(text: string): string {
+  if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
   // Asking for a long answer gets one taller than the screen, to see how a long reply lands.
   if (/\blong answer\b/i.test(text)) {
     return Array.from({ length: 14 }, (_, index) => `${index + 1}. Part ${index + 1} of the long answer. It runs on for a few lines, so the reply is taller than the screen and shows where the chat lands when it comes in.`).join('\n\n')
@@ -364,7 +366,7 @@ export class FakeBots implements ComputerBots {
     this.changed()
     setTimeout(() => {
       if (!entry.bot.chat) return
-      this.push(entry, { author: 'bot', kind: 'text', text: demoBotReply(text), chips: [{ icon: 'memory', text: 'Remembered', highlight: 'your request' }], replyTo: { id: message.id, author: 'owner', text } })
+      this.push(entry, { author: 'bot', kind: 'text', ...replyWords(demoBotReply(text)), chips: [{ icon: 'memory', text: 'Remembered', highlight: 'your request' }], replyTo: { id: message.id, author: 'owner', text } })
       const { chat: _chat, activity: _activity, status: _status, ...rest } = entry.bot
       entry.bot = { ...rest, state: entry.bot.work?.length ? 'working' : 'idle', stateText: '', lastOutcome: 'ok' }
       this.changed()

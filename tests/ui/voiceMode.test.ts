@@ -4,7 +4,7 @@ import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
 import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
-import { MAX_PIECE_CHARS, PAUSE_MS, QUIET_END_MS, speakableEnd, splitSpeech, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_BYTES, PAUSE_MS, QUIET_END_MS, speakableEnd, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
 
 describe('end of speech', () => {
@@ -52,6 +52,10 @@ describe('speakable text', () => {
     ['First paragraph', 0, null],
     ['First.\n\nSecond, still being writ', 0, 'First.', 'paragraph'],
     ['Sure thing. And then', 0, 'Sure thing.', 'sentence'],
+    // A blank line ends a paragraph, before anything follows it (a chat-only block does not show here).
+    ['Here it is.\n', 0, null],
+    ['Here it is.\n\n', 0, 'Here it is.', 'paragraph'],
+    ['Here it is.\n\n', 11, null],
     ['Really? Yes! And', 0, 'Really? Yes!', 'sentence'],
     // A break counts once the next word starts: until then a dot may be a decimal point.
     ['Sure thing.', 0, null],
@@ -69,6 +73,12 @@ describe('speakable text', () => {
     [fenced, 0, 'Intro.', 'paragraph'],
     [fenced, 7, null],
     ['```\nx. y\n```\n\nAfter it. More', 0, '```\nx. y\n```\n\nAfter it.', 'sentence'],
+    // A longer fence closes only on its own kind: the one inside it is part of the block.
+    ['Intro.\n\n````md\n```\nx. y\n```\nMore. And', 0, 'Intro.', 'paragraph'],
+    // A code block indented deeper, in a nested list, is not cut either.
+    ['Steps.\n\n1. Run:\n\n    ```\n    x. y\n\n    z', 0, 'Steps.\n\n1. Run:', 'paragraph'],
+    // A code block left open on a list item ends with the list.
+    ['Steps.\n\n- ```\n  x. y\n\nAfter the list. More', 0, 'Steps.\n\n- ```\n  x. y\n\nAfter the list.', 'sentence'],
     ['Run `a. b` now', 0, null],
     ['Run `npm test`. Then', 0, 'Run `npm test`.', 'sentence'],
     ['See [the docs. Here](https://example.com) too', 0, null],
@@ -326,13 +336,18 @@ describe('voice chat', () => {
     failing.voice.exit()
   })
 
-  it('splits a long reply into pieces the computer can read', async () => {
-    expect(splitSpeech('One. Two. Three.', 10)).toEqual(['One. Two.', 'Three.'])
+  it('reads a long reply in pieces the computer can read, with a code block always whole', async () => {
+    const ctx = setup()
+    await ctx.voice.start()
+    await speakTurn(ctx)
     const long = `${'word '.repeat(1500)}end.`
-    const pieces = splitSpeech(long)
+    const code = `\`\`\`js\n${'call(). '.repeat(600)}\n\`\`\``
+    ctx.reply('r1', `${long}\n\n${code}`, false)
+    await waitFor(() => expect(ctx.speech.spoken.at(-1)).toBe(code))
+    const pieces = ctx.speech.spoken.slice(0, -1)
     expect(pieces.length).toBeGreaterThan(1)
-    expect(pieces.every((piece) => piece.length <= MAX_PIECE_CHARS)).toBe(true)
-    expect(pieces.join(' ')).toBe(long.trim().replace(/\s+/g, ' '))
+    expect(pieces.every((piece) => piece.length <= MAX_PIECE_BYTES)).toBe(true)
+    expect(pieces.join(' ')).toBe(long)
   })
 
   it('stops the voice on tap while the reply goes on, and Stop reply stops the reply too', async () => {
