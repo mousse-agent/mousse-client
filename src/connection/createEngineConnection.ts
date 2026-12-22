@@ -1,63 +1,18 @@
 import { followNetwork } from './followNetwork'
-// Wires the native MousseNet control-plane plugin, the loopback binary WebSocket pipe,
-// TS EngineClient, RoutedSessionLink, and EngineMousseConnection into one ready-to-use connection.
-import type { HeldThreads } from '../net/engine/heldThreads'
+// Wires the native MousseNet plugin, the app's computer key and pins, and EngineMousseConnection into one
+// ready-to-use connection, and tells the engine when the app or the network changes.
 import { App as CapacitorApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import { Network } from '@capacitor/network'
 import { followForeground } from '../ui/lib/pictureInPicture'
-import { NetError } from '../net/errors'
-import type { SessionLink } from '../net/session'
-import { ACCESS_CHANGES_FEATURE } from '../net/engine/client'
-import {
-  EngineClient,
-  LoopbackPipeClient,
-  PIPE_CONN_STATE,
-  RoutedSessionLink,
-  type BytePathEndpoint,
-  type EngineConnection,
-  type HelloAbout,
-  type HelloProofPort,
-  type MousseNetPluginInterface,
-  type PipeSocketFactory,
-} from '../net/engine'
-import { appComputerIdentity, appComputerPins, phoneProofPort, withoutPairing } from './computerProofPort'
+import type { MousseNetPluginInterface } from '../net/engine'
+import { appComputerIdentity, appComputerPins } from './computerProofPort'
 import { EngineMousseConnection } from './engineConnection'
-import { unreachable, type MousseConnection } from './types'
-
-// The engine's connect attempt is bounded at 10 s (OPEN_WITHIN): never give up inside one.
-const CONNECT_WAIT_MS = 10_000
-
-/**
- * Whether the app is on screen. A wait for a computer runs its clock only while it is: in the background Android
- * freezes timers and the engine does not dial, so a wait started there would end minutes later on return.
- */
-export class ForegroundGate {
-  private listeners = new Set<(active: boolean) => void>()
-  constructor(private current = true) {}
-  get active(): boolean {
-    return this.current
-  }
-  set(active: boolean): void {
-    if (active === this.current) return
-    this.current = active
-    for (const listener of [...this.listeners]) listener(active)
-  }
-  onChange(listener: (active: boolean) => void): () => void {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
-}
+import type { MousseConnection } from './types'
 
 export interface CreateEngineConnectionOptions {
   plugin: MousseNetPluginInterface
   deviceName?: string
-  webSocketFactory?: PipeSocketFactory
-  connectWaitMs?: number
-  /** What the hello says of this app; the app's own version and platform by default. */
-  about?: HelloAbout
-  /** The hello's computer proof; this app's computer key and pins by default. */
-  proof?: HelloProofPort
 }
 
 export function isEngineConnection(connection: MousseConnection): connection is EngineMousseConnection {
@@ -65,127 +20,29 @@ export function isEngineConnection(connection: MousseConnection): connection is 
 }
 
 /**
- * Waits until `pipe` reports an open connection for `identity`, or rejects on removal/timeout. The timeout runs only
- * while `gate` is active, and starts over in full on each return to the foreground.
- */
-export function waitForPeerConnection(
-  pipe: LoopbackPipeClient,
-  identity: string,
-  timeoutMs: number,
-  gate: ForegroundGate = new ForegroundGate(),
-): Promise<EngineConnection> {
-  const existing = pipe.connection(identity)
-  if (existing?.isOpen()) return Promise.resolve(existing)
-  const latest = pipe.connState(identity)
-  if (latest?.state === PIPE_CONN_STATE.REMOVED) {
-    return Promise.reject(new NetError('revoked', 'This computer removed this phone. Forget it and pair again.'))
-  }
-  return new Promise<EngineConnection>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const arm = () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        cleanup()
-        reject(unreachable(new NetError('peer_offline', 'Could not reach this computer in time.')))
-      }, timeoutMs)
-    }
-    if (gate.active) arm()
-    const offGate = gate.onChange((active) => {
-      if (active) arm()
-      else clearTimeout(timer)
-    })
-    const offState = pipe.onConnState((event) => {
-      if (event.peer !== identity) return
-      if (event.state === PIPE_CONN_STATE.CONNECTED) {
-        const conn = pipe.connection(identity)
-        if (conn?.isOpen()) {
-          cleanup()
-          resolve(conn)
-        }
-      } else if (event.state === PIPE_CONN_STATE.REMOVED) {
-        cleanup()
-        reject(new NetError('revoked', 'This computer removed this phone. Forget it and pair again.'))
-      }
-    })
-    const offClose = pipe.onClose(() => {
-      cleanup()
-      reject(unreachable(new NetError('peer_offline', 'The local engine pipe closed.')))
-    })
-    const cleanup = () => {
-      clearTimeout(timer)
-      offGate()
-      offState()
-      offClose()
-    }
-  })
-}
-
-export { withoutPairing } from './computerProofPort'
-
-/**
- * Starts the native mousse-net engine and connects the loopback binary WebSocket.
+ * Starts the native mousse-net engine and the connection over it.
  * Throws if the native engine library isn't bundled in this build.
  */
 export async function createNativeEngineConnection(
   options: CreateEngineConnectionOptions,
 ): Promise<EngineMousseConnection> {
-  const { plugin, deviceName = 'Phone', webSocketFactory, connectWaitMs = CONNECT_WAIT_MS } = options
-  const about = options.about ?? { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
-  let pipe: LoopbackPipeClient | undefined
-  let pipeConnecting: Promise<LoopbackPipeClient> | undefined
-  let endpoint: BytePathEndpoint | undefined
-  const gate = new ForegroundGate()
-  const proof = options.proof ?? phoneProofPort({ plugin, ...appComputerIdentity(plugin), log: (line) => console.info(`[mousse] ${line}`) })
-
-  const ensurePipe = async (): Promise<LoopbackPipeClient> => {
-    if (pipe?.isOpen()) return pipe
-    pipeConnecting ??= (async () => {
-      const target = endpoint ?? (await plugin.bytePathEndpoint())
-      endpoint = target
-      const next = new LoopbackPipeClient(target, { webSocketFactory })
-      await next.connect()
-      next.onClose(() => {
-        if (pipe === next) pipe = undefined
-      })
-      pipe = next
-      return next
-    })().finally(() => {
-      pipeConnecting = undefined
-    })
-    return pipeConnecting
-  }
-
-  const openSessionLink = async (identity: string, held: HeldThreads): Promise<SessionLink> => {
-    const activePipe = await ensurePipe()
-    const conn = await waitForPeerConnection(activePipe, identity, connectWaitMs, gate)
-    const client = new EngineClient(conn)
-    const answer = await client.hello(deviceName, undefined, about, connection.isAccountComputer(identity) ? withoutPairing(proof) : proof)
-    return new RoutedSessionLink(client, { held, accessChanges: answer.features.includes(ACCESS_CHANGES_FEATURE), ...(answer.computer ? { computer: answer.computer } : {}) })
-  }
-
+  const { plugin, deviceName = 'Phone' } = options
   const connection = new EngineMousseConnection({
     plugin,
-    openSessionLink,
     deviceName,
     forgotten: (identity) => appComputerPins().forget(identity),
   })
-  const started = await plugin.start()
-  endpoint = started.bytePath
-  if (!options.proof) {
-    // Links that name a computer by its id read the pins before any hello; the computer key loads (or is made, when
-    // nothing is paired) before any pairing can be saved.
-    void appComputerPins().load()
-    void appComputerIdentity(plugin).identity.load()
-  }
+  await plugin.start()
+  // Links that name a computer by its id read the pins before any hello; the computer key loads (or is made, when
+  // nothing is paired) before any pairing can be saved.
+  void appComputerPins().load()
+  void appComputerIdentity(plugin).identity.load()
   await connection.start()
-  // Open the loopback binary socket immediately so CONN_STATE updates stream in ahead of first tap.
-  void ensurePipe().catch(() => undefined)
 
   if (Capacitor.isNativePlatform()) {
     // A picture-in-picture window on screen (Android) counts as the foreground: the app is paused there but its page
     // still streams. Off screen (the screen turned off, the window closed), the app is in the background again.
     const setActive = followForeground((foreground) => {
-      gate.set(foreground)
       void (foreground ? plugin.onForeground() : plugin.onBackground()).catch(() => undefined)
     })
     void CapacitorApp.addListener('appStateChange', ({ isActive }) => setActive(isActive))

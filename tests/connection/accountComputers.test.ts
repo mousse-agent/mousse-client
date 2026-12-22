@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ACCOUNT_COMPUTERS_KEY,
   accountComputerName,
@@ -13,9 +13,9 @@ import { ComputerPins } from '../../src/connection/computerPins'
 import { PhoneComputerIdentity } from '../../src/connection/computerIdentity'
 import { EngineClient } from '../../src/net/engine/client'
 import { FakeConnection } from '../net/engine/harness'
-import { withoutPairing } from '../../src/connection/createEngineConnection'
 import type { AccountDevice, EngineComputerStatus, MousseNetPluginInterface, PlusChangedEvent } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
+import { fakeEngine, peer } from './fakeEngine'
 
 vi.mock('../../src/ui/share/shareShortcuts', async (original) => ({
   ...(await original<typeof import('../../src/ui/share/shareShortcuts')>()),
@@ -112,9 +112,11 @@ function plugin(options: { connectFails?: string; paired?: boolean; slowConnect?
   }
 }
 
-function connection(p: MousseNetPluginInterface, storage = memoryStorage()) {
-  return new EngineMousseConnection({ plugin: p, openSessionLink: async () => ({}) as SessionLink, bootStorage: memoryStorage(), threadCache: null, accountStorage: storage })
+function connection(p: MousseNetPluginInterface, storage = memoryStorage(), openSessionLink = async () => ({}) as SessionLink) {
+  return new EngineMousseConnection({ plugin: p, openSessionLink, bootStorage: memoryStorage(), threadCache: null, accountStorage: storage })
 }
+
+afterEach(() => void vi.unstubAllGlobals())
 
 describe('EngineMousseConnection account computers', () => {
   it('connects with no pairing, keeps the computer, and adds it again before the next start lists computers', async () => {
@@ -136,6 +138,30 @@ describe('EngineMousseConnection account computers', () => {
     await again.start()
     expect(second.order).toEqual([`connect ${DESK}`, 'list'])
     expect(again.accounts.status(DESK)).toEqual({ identity: DESK, name: 'Mac', kind: 'offline', reason: 'awaiting_approval' })
+  })
+
+  it('keeps the session that opened while Connect was still finishing', async () => {
+    const { plugin: p } = plugin()
+    const engine = fakeEngine([])
+    const close = vi.fn()
+    const conn = connection(p, memoryStorage(), async () => ({
+      state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close,
+    }) as unknown as SessionLink)
+    await conn.start()
+    let answer!: () => void
+    const asked = new Promise<void>((resolve) => { answer = resolve })
+    p.accountConnect.mockImplementationOnce(async () => {
+      // The Plus URL is read once more after the engine took the computer.
+      p.plusStatus.mockImplementationOnce(async () => { await asked; return { url: 'https://api.mousse.work', state: 'connected' } })
+    })
+    const connected = conn.accounts.connect(DESK, 'Mac')
+    await vi.waitFor(() => expect(p.accountConnect).toHaveBeenCalled())
+    engine.list([peer(DESK)])
+    const session = await conn.openComputer(DESK)
+    answer()
+    await connected
+    expect(await conn.openComputer(DESK)).toBe(session)
+    expect(close).not.toHaveBeenCalled()
   })
 
   it('forgets an account computer by disconnecting it (a pairing forget is only tried)', async () => {
@@ -223,48 +249,46 @@ describe('EngineMousseConnection account computers', () => {
 })
 
 describe('the hello to an account computer', () => {
-  for (const path of ['candidate', 'legacy']) {
-    it(`${path} sends nothing while paired key storage is locked and prepares proof on retry`, async () => {
-      const { plugin: p } = plugin({ paired: true })
-      p.proofContext = async () => ({ endpoint: 'phone', enrollment: 'paired' })
-      let key: string | null = null
-      let locked = true
-      const identity = new PhoneComputerIdentity({
-        readKey: async () => {
-          if (locked) throw new Error('locked')
-          return key
-        },
-        writeKey: async (value) => { key = value },
-        readRecord: async () => null,
-        writeRecord: async () => undefined,
-      }, { hasPairings: async () => true })
-      const pins = new ComputerPins({ read: async () => null, write: async () => undefined })
-      const spy = vi.spyOn(ports, 'appComputerIdentity').mockReturnValue({ identity, pins })
-      try {
-        const conn = connection(p)
-        await conn.start()
-        await conn.accounts.connect(DESK, 'Mac')
-        expect(conn.isAccountComputer(DESK)).toBe(true)
-        const proof = path === 'candidate' ? conn['proofFor'](DESK) : withoutPairing(ports.phoneProofPort({ plugin: p, identity, pins }))
-        const link = Object.assign(new FakeConnection((stream) => stream.send({ t: 'hello', name: 'Mac' })), { peer: DESK, markAppReady: vi.fn() })
-        await expect(new EngineClient(link).hello('Phone', undefined, undefined, proof)).rejects.toMatchObject({ code: 'route_unreachable' })
-        expect(link.opened).toHaveLength(0)
-        expect(link.markAppReady).not.toHaveBeenCalled()
-        locked = false
-        await expect(proof.prepare(DESK)).resolves.toMatchObject({ enrollment: 'paired' })
-        p.proofContext = async () => { throw new Error('not found') }
-        await expect(proof.prepare(DESK)).rejects.toThrow('not found')
-        for (const code of ['NotFound', 'not_found']) {
-          p.proofContext = async () => { throw Object.assign(new Error(), { code }) }
-          const account = Object.assign(new FakeConnection((stream) => stream.send({ t: 'hello', name: 'Mac' })), { peer: DESK })
-          await expect(new EngineClient(account).hello('Phone', undefined, undefined, proof)).resolves.toMatchObject({ name: 'Mac' })
-          expect(account.opened[0]!.server.received[0]!.header.computer).toBeUndefined()
-        }
-      } finally {
-        spy.mockRestore()
+  it('sends nothing while paired key storage is locked and prepares proof on retry', async () => {
+    const { plugin: p } = plugin({ paired: true })
+    p.proofContext = async () => ({ endpoint: 'phone', enrollment: 'paired' })
+    let key: string | null = null
+    let locked = true
+    const identity = new PhoneComputerIdentity({
+      readKey: async () => {
+        if (locked) throw new Error('locked')
+        return key
+      },
+      writeKey: async (value) => { key = value },
+      readRecord: async () => null,
+      writeRecord: async () => undefined,
+    }, { hasPairings: async () => true })
+    const pins = new ComputerPins({ read: async () => null, write: async () => undefined })
+    const spy = vi.spyOn(ports, 'appComputerIdentity').mockReturnValue({ identity, pins })
+    try {
+      const conn = connection(p)
+      await conn.start()
+      await conn.accounts.connect(DESK, 'Mac')
+      expect(conn.isAccountComputer(DESK)).toBe(true)
+      const proof = conn['proofFor'](DESK)
+      const link = Object.assign(new FakeConnection((stream) => stream.send({ t: 'hello', name: 'Mac' })), { peer: DESK, markAppReady: vi.fn() })
+      await expect(new EngineClient(link).hello('Phone', undefined, undefined, proof)).rejects.toMatchObject({ code: 'route_unreachable' })
+      expect(link.opened).toHaveLength(0)
+      expect(link.markAppReady).not.toHaveBeenCalled()
+      locked = false
+      await expect(proof.prepare(DESK)).resolves.toMatchObject({ enrollment: 'paired' })
+      p.proofContext = async () => { throw new Error('not found') }
+      await expect(proof.prepare(DESK)).rejects.toThrow('not found')
+      for (const code of ['NotFound', 'not_found']) {
+        p.proofContext = async () => { throw Object.assign(new Error(), { code }) }
+        const account = Object.assign(new FakeConnection((stream) => stream.send({ t: 'hello', name: 'Mac' })), { peer: DESK })
+        await expect(new EngineClient(account).hello('Phone', undefined, undefined, proof)).resolves.toMatchObject({ name: 'Mac' })
+        expect(account.opened[0]!.server.received[0]!.header.computer).toBeUndefined()
       }
-    })
-  }
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })
 
 describe('signing out with only account computers', () => {

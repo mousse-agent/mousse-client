@@ -1,12 +1,13 @@
 // The account-free connection: paired computers come from the mousse-net engine (via the
-// MousseNetPlugin control plane), and each opened computer rides a SessionLink built by an
-// injected factory.
+// MousseNetPlugin control plane), and each opened computer rides a SessionLink over the connection
+// the engine names for it.
 import { ProvedCandidates } from './provedCandidates'
 import { forgetShareComputer } from '../ui/share/shareShortcuts'
 import type {
   AccountDevice,
   BytePathEndpoint,
   EngineComputerStatus,
+  EngineConnection,
   EngineConnectionInfo,
   EnginePerfSpan,
   EngineReach,
@@ -64,8 +65,11 @@ const accessRefused = (reason: unknown) => reason === 'access_denied' || reason 
 
 export interface EngineConnectionDeps {
   plugin: MousseNetPluginInterface
-  /** `held`: the computer's held thread streams, the same for every session to it. */
-  openSessionLink: (identity: string, held: HeldThreads) => Promise<SessionLink>
+  /**
+   * Opens a session on the connection the engine names; the app's hello by default. `held`: the computer's held
+   * thread streams, the same for every session to it.
+   */
+  openSessionLink?: (connection: EngineConnection, held: HeldThreads) => Promise<SessionLink>
   deviceName?: string
   bootStorage?: BootStorage
   now?: () => number
@@ -101,7 +105,7 @@ const MAX_JS_SPANS = 50
 
 export class EngineMousseConnection implements MousseConnection {
   private readonly plugin: MousseNetPluginInterface
-  private readonly openLink: (identity: string, held: HeldThreads) => Promise<SessionLink>
+  private readonly openLink: (connection: EngineConnection, held: HeldThreads) => Promise<SessionLink>
   /** Each computer's held thread streams: they outlive a session, so a reconnect still closes the ones left. */
   private readonly held = new Map<string, HeldThreads>()
   private readonly deviceName?: string
@@ -118,8 +122,12 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly pairedListeners = new Set<(nodeId: string) => void>()
   /** Computers paired again whose new pairing is not told yet: the engine does not list them yet. */
   private readonly newlyPaired = new Set<string>()
-  private readonly sessions = new Map<string, { generation: string | null | undefined; opening: Promise<ComputerSession> }>()
+  private readonly sessions = new Map<string, { generation: string; opening: Promise<ComputerSession> }>()
+  /** Each computer's dropped session until it has closed: the next open waits for it (`dropSession`). */
+  private readonly leaving = new Map<string, Promise<void>>()
   private control?: LoopbackPipeClient
+  /** Settles once `control` brought the engine's first list, or closed without it. */
+  private listed?: Promise<void>
   private controlEndpoint?: BytePathEndpoint
   private peerStates?: Map<string, PeerConnectionState>
   private readonly candidates = new Set<string>()
@@ -150,7 +158,7 @@ export class EngineMousseConnection implements MousseConnection {
   constructor(deps: EngineConnectionDeps) {
     this.plugin = deps.plugin
     this.plus = pluginPlusApi(deps.plugin)
-    this.openLink = deps.openSessionLink
+    this.openLink = deps.openSessionLink ?? ((connection, held) => this.sayHello(connection, held))
     this.deviceName = deps.deviceName
     this.storage = deps.bootStorage
     this.forgotten = deps.forgotten
@@ -176,10 +184,8 @@ export class EngineMousseConnection implements MousseConnection {
   start(): Promise<void> {
     this.started ??= this.span('engine.start', '', async () => {
       const started = await this.plugin.start()
-      if (started.minor >= 5 && typeof WebSocket === 'function') {
-        this.controlEndpoint = started.bytePath
-        this.ensurePeerControl()
-      }
+      this.controlEndpoint = started.bytePath
+      this.ensurePeerControl()
       this.handles.push(await this.plugin.addListener('computersChanged', (event) => {
         this.ensurePeerControl()
         this.applyComputers(event.revision, event.computers)
@@ -241,6 +247,8 @@ export class EngineMousseConnection implements MousseConnection {
       if (this.control !== pipe) return
       this.control = undefined
       this.candidates.clear()
+      // Their clients closed with the pipe.
+      this.proved.retain(new Set())
       if (this.peerStates) {
         this.peerStates = undefined
         publishPeerStates(undefined)
@@ -250,7 +258,8 @@ export class EngineMousseConnection implements MousseConnection {
     }
     pipe.onClose(lost)
     pipe.onPeerSnapshot((snapshot) => this.applyPeerStates(pipe, snapshot))
-    void pipe.connect().catch(() => { pipe.close(); lost() })
+    this.listed = pipe.connect()
+    void this.listed.catch(() => { pipe.close(); lost() })
   }
 
   private applyPeerStates(pipe: LoopbackPipeClient, snapshot: PeerSnapshot): void {
@@ -265,7 +274,7 @@ export class EngineMousseConnection implements MousseConnection {
     }
     for (const [identity, session] of this.sessions) {
       const current = peers.get(identity)
-      if (!current || (session.generation != null && current.generation !== session.generation)) {
+      if (current?.generation !== session.generation) {
         this.dropSession(identity)
       }
     }
@@ -290,7 +299,7 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   private proofFor(identity: string) {
-    const port = phoneProofPort({ plugin: this.plugin, ...appComputerIdentity(this.plugin) })
+    const port = phoneProofPort({ plugin: this.plugin, ...appComputerIdentity(this.plugin), log: (line) => console.info(`[mousse] ${line}`) })
     return this.isAccountComputer(identity) ? withoutPairing(port) : port
   }
 
@@ -316,11 +325,14 @@ export class EngineMousseConnection implements MousseConnection {
       const { client, hello } = proved
       return new RoutedSessionLink(client, { held, accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
     }
-    const conn = pipe.connectionAt(identity, generation)
-    const client = new EngineClient(conn)
+    return this.openLink(pipe.connectionAt(identity, generation), held)
+  }
+
+  private async sayHello(connection: EngineConnection, held: HeldThreads): Promise<SessionLink> {
+    const client = new EngineClient(connection)
     try {
       const about = { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
-      const hello = await client.hello(this.deviceName ?? 'Phone', undefined, about, this.proofFor(identity))
+      const hello = await client.hello(this.deviceName ?? 'Phone', undefined, about, this.proofFor(connection.peer))
       return new RoutedSessionLink(client, { held, accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
     } catch (error) {
       client.close()
@@ -465,7 +477,6 @@ export class EngineMousseConnection implements MousseConnection {
         if (otherUrl) throw Object.assign(new Error('Mousse Plus changed while connecting. Try Connect again.'), { code: 'plus_changed' })
         throw Object.assign(new Error('This phone isn’t signed in to Mousse ID.'), { code: 'not_linked' })
       }
-      this.dropSession(identity)
       const saved = loadAccountUrl(this.accountStorage)
       if (url !== undefined && url !== saved) {
         // The first computer of another Plus URL: the old URL's ones are not this account's.
@@ -535,10 +546,17 @@ export class EngineMousseConnection implements MousseConnection {
     return this.accounts.has(identity)
   }
 
+  /**
+   * Lets go of the computer's session. One still saying its hello ends that first: the computer refuses another hello on
+   * the connection meanwhile, and closing it closes every stream the app has there.
+   */
   private dropSession(identity: string) {
     const session = this.sessions.get(identity)
+    if (!session) return
     this.sessions.delete(identity)
-    void session?.opening.then((s) => s.close(), () => undefined)
+    const left = session.opening.then((s) => s.close(), () => undefined)
+    this.leaving.set(identity, left)
+    void left.then(() => { if (this.leaving.get(identity) === left) this.leaving.delete(identity) })
   }
 
   // --- Perf ---
@@ -604,32 +622,38 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   async openComputer(nodeId: string): Promise<ComputerSession> {
+    // Only the engine's list says which connection a computer is on. A session opened before it would be opened again
+    // when it comes, and the computer refuses a second hello on a connection while the first is under way.
+    if (!this.peerStates) {
+      this.ensurePeerControl()
+      await this.listed
+    }
     if (this.accessEnded.has(nodeId)) throw new NetError('revoked', 'This phone no longer has access to the computer.')
     if (!(this.peerStates ?? this.computers).has(nodeId)) throw new Error('This computer is not paired.')
+    const pipe = this.control
     const generation = this.peerStates?.get(nodeId)?.generation
+    if (!pipe || !generation) throw new NetError('peer_offline', 'This computer is not connected.')
     const existing = this.sessions.get(nodeId)
-    if (existing && (existing.generation === generation || generation === undefined && !this.peerStates)) return existing.opening
+    if (existing?.generation === generation) return existing.opening
     if (existing) this.dropSession(nodeId)
+    const leaving = this.leaving.get(nodeId)
     let opening: Promise<ComputerSession>
+    const changed = () => unreachable(new NetError('peer_offline', 'The computer changed connection while opening.'))
     const forget = () => {
       if (this.sessions.get(nodeId)?.opening === opening) this.sessions.delete(nodeId)
     }
     opening = this.span('session.open', nodeId, async () => {
+      if (leaving) {
+        await leaving
+        if (this.sessions.get(nodeId)?.opening !== opening) throw changed()
+      }
       let held = this.held.get(nodeId)
       if (!held) this.held.set(nodeId, (held = new HeldThreads()))
-      const pipe = this.control
-      const leaf = await (generation && pipe?.isOpen()
-        ? this.openPeer(nodeId, generation, pipe, held)
-        : this.openLink(nodeId, held))
-      const entry = this.sessions.get(nodeId)
-      const active = this.peerStates?.get(nodeId)?.generation
-      if (entry?.opening !== opening
-        || (generation != null && leaf.generation !== generation)
-        || (active != null && leaf.generation !== active)) {
+      const leaf = await this.openPeer(nodeId, generation, pipe, held)
+      if (this.sessions.get(nodeId)?.opening !== opening) {
         leaf.close()
-        throw unreachable(new NetError('peer_offline', 'The computer changed connection while opening.'))
+        throw changed()
       }
-      entry.generation = leaf.generation ?? generation
       const session = new RealComputerSession({
         nodeId,
         leaf,
