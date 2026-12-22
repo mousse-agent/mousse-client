@@ -76,6 +76,70 @@ describe('RoutedSessionLink', () => {
     expect(watch?.ended).toBe(true)
   })
 
+  it.each([
+    ['', true],
+    [', also when what it may do now cannot be read', false],
+  ])('goes on with a thread left open once the computer turned this phone off and on again%s', async (_, readable) => {
+    let watch!: ServerStream
+    let blocked = false
+    let readAccess = 0
+    const views: ServerStream[] = []
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+    const say = (seq: number, id: string) => bytes([{ type: 'thread.message', data: { message: { id, role: 'assistant', content: `Text of ${id}`, timestamp: '2026-12-22T10:00:00.000Z' } } }])
+    const connection = new FakeConnection((stream, { header }) => {
+      if (header.t === 'hello') stream.send({ t: 'hello', name: 'Desktop', features: ['access-changes'] })
+      if (header.t === 'access.watch') {
+        watch = stream
+        stream.send({ t: 'access.changed' })
+      }
+      if (header.method === 'bridge.access.mine') {
+        readAccess += 1
+        if (blocked || readable) stream.send({ t: 'result', result: { blocked } })
+        else stream.send({ t: 'error', error: { code: 'internal' } })
+      }
+      if (header.t === 'view') {
+        views.push(stream)
+        if (blocked) stream.send({ t: 'end', error: { code: 'forbidden' } })
+        else stream.send({ t: 'batch', run: 'r1', seq: 1, full: true }, [bytes({ messages: [] })])
+      }
+    })
+    const client = new EngineClient(connection)
+    const hello = await client.hello('Phone')
+    const session = new RealComputerSession({ nodeId: 'desktop', leaf: new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE) }) })
+    const shown: string[] = []
+    const errors: Array<string | undefined> = []
+    const stop = session.openThread('t1', (items, state) => {
+      shown.splice(0, shown.length, ...items.map((item) => JSON.stringify(item)))
+      errors.push(state?.accessError)
+    })
+    try {
+      await flush()
+      expect(views).toHaveLength(1)
+
+      blocked = true
+      views[0]!.send({ t: 'end', error: { code: 'forbidden' } })
+      watch.send({ t: 'access.changed' })
+      await flush()
+      expect(errors.at(-1)).toBeTruthy()
+      // Asked while it is off, it would only be refused again.
+      expect(readAccess).toBeGreaterThan(0)
+      expect(views).toHaveLength(1)
+
+      blocked = false
+      watch.send({ t: 'access.changed' })
+      await flush()
+      expect(views).toHaveLength(2)
+      expect(views[1]!.received[0]!.header).toEqual({ t: 'view', kind: 'thread', threadId: 't1' })
+      expect(errors.at(-1)).toBeUndefined()
+      views[1]!.send({ t: 'batch', run: 'r1', seq: 2 }, [say(2, 'after')])
+      await flush()
+      expect(shown.join()).toContain('Text of after')
+    } finally {
+      stop()
+      session.close()
+    }
+  })
+
   it('unwraps ok replies and passes bot replies through', async () => {
     const { connection, link } = make((stream, message) => {
       const method = message.header.method as string

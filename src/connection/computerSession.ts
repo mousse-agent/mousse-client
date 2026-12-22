@@ -392,6 +392,8 @@ export class RealComputerSession implements ComputerSession {
       this.panels.invalidateAccess()
       const saved = this.bots.saved
       if (isObject(mine) && mine.bots === 'off' && saved) void saved.refused(saved.begin())
+      // While it is blocked every view would be refused again.
+      if (!isObject(mine) || mine.blocked !== true) this.views.accessChanged()
     })
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'

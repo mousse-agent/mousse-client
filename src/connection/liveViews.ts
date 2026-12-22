@@ -75,6 +75,11 @@ export class LiveViews {
     }
   }
 
+  /** What this phone may do on the computer changed: what was refused is asked for again, and what waits goes on now. */
+  accessChanged(): void {
+    for (const view of [...this.views.values()]) view.reader.statusChanged()
+  }
+
   /** Follows `subject` until `release`; one followed already is shared. One that waits or was refused is asked for again now. */
   follow<M extends LiveModel>(subject: LiveSubject, make: () => M): { model: M; release(): void } {
     const key = subjectKey(subject)

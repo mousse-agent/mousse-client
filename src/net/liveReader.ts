@@ -15,7 +15,7 @@ export type LiveState =
   | 'catching_up'
   /** The computer is offline (its status says so, nothing else does). */
   | 'offline'
-  /** The computer does not let this device read it. Asked again only by `retry`, or when the computer comes back. */
+  /** The computer does not let this device read it. Asked again only by `retry`, or by `statusChanged`. */
   | 'refused'
 
 export interface LiveOpened {
@@ -83,7 +83,7 @@ export class LiveReader {
     this.connect()
   }
 
-  /** The computer's status changed. */
+  /** The computer's status changed, or what this device may do there. */
   statusChanged(): void {
     if (this.closed) return
     if (!this.options.online()) {

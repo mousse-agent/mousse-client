@@ -46,6 +46,7 @@ export interface SessionLink {
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
    */
   readonly generation?: string
+  /** Told what the computer lets this phone do each time that changes, and once at first; `undefined` when it could not be read. */
   onAccessChange?(listener: (mine: unknown) => void): () => void
   stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void, signal?: AbortSignal): Promise<Record<string, string>>
   /**

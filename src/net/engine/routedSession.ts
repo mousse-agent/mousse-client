@@ -301,7 +301,12 @@ export class RoutedSessionLink implements SessionLink {
         this.access = read
         void read.then(
           (mine) => { if (this.access === read && this.stateValue === 'open') listener(mine) },
-          () => { if (this.access === read) this.access = undefined },
+          () => {
+            if (this.access !== read) return
+            this.access = undefined
+            // It changed all the same: only what to is not known.
+            if (this.stateValue === 'open') listener(undefined)
+          },
         )
       }, () => { this.access = undefined })
       return () => {

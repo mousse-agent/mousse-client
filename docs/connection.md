@@ -37,7 +37,8 @@ then only what changed. The desktop's `docs/plans/live-views.md` says how it wor
   (`terminals.ts`). Screens that follow the same thing share one.
 - A view has one state: `loading`, `live`, `catching_up`, `offline` (only the computer's own status says so) or
   `refused`. One that could not be given is asked for again after 1 second, then longer, up to a minute. A refused one
-  is asked for again when a screen follows it anew.
+  is asked for again when a screen follows it anew, on a new link, and as soon as the computer says that what this
+  phone may do there changed (`onAccessChange`): a thread left open goes on by itself once the phone is let in again.
 - A view nobody follows closes at once. The last 4 keep what they show, so coming back to one is instant.
 - The copy saved on the phone (`threadCache.ts`, `botChatCache.ts`) shows until the computer answers. A view never goes
   on from it: the whole state replaces it.

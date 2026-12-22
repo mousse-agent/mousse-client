@@ -182,6 +182,21 @@ describe('the live views of one computer', () => {
     expect(first.opened[1]!.after).toBeUndefined()
   })
 
+  it('asks a refused view again once what this phone may do changed, and leaves one that is shown alone', async () => {
+    const { views, first, model } = await following()
+    const other = views.follow({ kind: 'thread', threadId: 't1' }, () => new Told())
+    await settle()
+    first.opened[0]!.handlers.batch(full(3))
+    first.opened[1]!.handlers.ended(new NetError('forbidden'))
+    expect(other.model.states.at(-1)).toBe('refused')
+    views.accessChanged()
+    await settle()
+    expect(first.opened.map((view) => view.subject.kind)).toEqual(['lists', 'thread', 'thread'])
+    first.opened[2]!.handlers.batch(full(1))
+    expect(other.model.states.at(-1)).toBe('live')
+    expect(model.states).toEqual(['live'])
+  })
+
   it('tells who hears a view of its notices, and each time notices may have been missed', async () => {
     const { views, first } = await following()
     const heard: string[] = []
