@@ -207,7 +207,7 @@ pub struct EngineConnectionInfo {
     pub kind: String,
     /// `direct` or `relay`.
     pub path: Option<String>,
-    /// Active relay kind, when verified against the account’s relay fleet.
+    /// Whose relay is active, by the computer's signed manifest.
     pub relay_kind: Option<EngineRelayKind>,
     pub connect_ms: Option<u32>,
     pub direct_failed: bool,
@@ -359,7 +359,6 @@ fn info_of(
             }
             .into()
         }),
-        // Manifest v1 contains both account and owner-configured routes, without a source tag.
         relay_kind,
         connect_ms: info.connect_ms,
         direct_failed: info.direct_failed,
@@ -715,11 +714,10 @@ impl PhoneNetEngine {
     }
 
     pub fn connection_info(&self, identity: String) -> Result<EngineConnectionInfo, EngineError> {
-        let (info, relay) = self
+        let (info, relay_kind) = self
             .sessions()?
             .connection_details(identity)
             .ok_or(EngineError::NotFound)?;
-        let relay_kind = relay.and_then(|destination| self.plus.relay_kind(&destination));
         Ok(info_of(info, relay_kind))
     }
 

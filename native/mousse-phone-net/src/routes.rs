@@ -1,4 +1,4 @@
-use crate::session_routes::AlternateRoute;
+use crate::{session_routes::AlternateRoute, EngineRelayKind};
 use mousse_net_core::route_select::Way;
 use mousse_net_core::{
     identity::PublicKey,
@@ -7,10 +7,10 @@ use mousse_net_core::{
     pairing::Ticket,
     relay::{
         msg::{Class, RELAY_MESSAGE_MAX},
-        proof::{invitation_tag, RelayClientKey, RelayId},
+        proof::{invitation_tag, RelayClientKey},
     },
     relay_endpoint::{
-        decode_keys_answer, derive_key, encode_keys_request, RelayEndpoint, RelayRoute, CALLER_KEY_INFO,
+        decode_keys_answer, derive_key, encode_keys_request, RelayRoute, CALLER_KEY_INFO,
     },
     ErrorCode,
 };
@@ -346,7 +346,16 @@ enum RelayAuth {
     Account(Arc<ComputerAccess>),
 }
 
-pub(crate) type RelayDestination = (RelayId, RelayEndpoint);
+/// Whose relay `route` is, by the manifest its computer signed: a computer
+/// lists a Mousse relay with the region Plus gives every relay it runs, and a
+/// relay its owner added with none.
+fn relay_kind(manifest: &Manifest, route: &RelayRoute) -> Option<EngineRelayKind> {
+    manifest
+        .routes
+        .iter()
+        .any(|entry| !entry.region.is_empty() && entry.routes().contains(route))
+        .then_some(EngineRelayKind::Mousse)
+}
 
 /// One relay route with the credentials it is dialled with.
 #[derive(Clone)]
@@ -356,8 +365,13 @@ pub(crate) struct RelayDial {
 }
 
 impl RelayDial {
-    pub(crate) fn destination(&self) -> RelayDestination {
-        (self.route.relay, self.route.endpoint.clone())
+    /// Whose relay this is. A paired route comes from the pairing ticket, which
+    /// names only relays the computer's owner added.
+    pub(crate) fn kind(&self) -> Option<EngineRelayKind> {
+        match &self.auth {
+            RelayAuth::Account(access) => relay_kind(access.manifest(), &self.route),
+            RelayAuth::Paired(..) => None,
+        }
     }
 
     pub(crate) fn row_id(&self) -> String {

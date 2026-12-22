@@ -2,6 +2,9 @@
 //! sign-in through the browser with the app's return link, the account
 //! device list, and unlink.
 
+#[path = "common/relay.rs"]
+mod relay_fixture;
+
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -10,11 +13,12 @@ use std::{
 use mousse_net_core::{
     account::{AccountId, AccountKind, AgreementKey, EndpointId, MemberStatement, SignedMember},
     identity::SoftwareKey,
+    pairmail::PairSecret,
 };
 use mousse_net_io::{rng::os_rng, store::hex, SystemClock};
 use mousse_phone_net::{
-    EngineComputersChanged, IdentityError, PairingUpdate, PhoneNetEngine, PhoneNetEvents,
-    PlatformIdentitySigner, PlusEvent, PlusEvents, SpacesError,
+    EngineComputersChanged, EngineRelayKind, IdentityError, PairingUpdate, PhoneNetEngine,
+    PhoneNetEvents, PlatformIdentitySigner, PlusEvent, PlusEvents, SpacesError,
 };
 use mousse_plus_client::{
     no_log,
@@ -419,10 +423,8 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
 #[test]
 fn an_account_computer_whose_manifest_lists_a_front_is_still_dialled() {
     use mousse_net_core::{
-        account::pair_secret,
         cbor::{self, Value},
         manifest::{Envelope, MANIFEST_DOMAIN},
-        pairmail,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -454,14 +456,7 @@ fn an_account_computer_whose_manifest_lists_a_front_is_still_dialled() {
 
     // The computer writes its slot for this phone: its manifest, signed by
     // it, as a helper that still listed fronts wrote it.
-    let phone = standin
-        .account_statements(account_of(&engine))
-        .into_iter()
-        .filter_map(|env| SignedMember::decode(&env).ok())
-        .map(|m| m.statement().clone())
-        .find(|m| m.identity != desk.identity)
-        .expect("the phone's statement");
-    let secret = pair_secret(&agreement, &phone, &desk).unwrap();
+    let secret = phone_secret(&standin, &engine, &agreement, &desk);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -493,12 +488,7 @@ fn an_account_computer_whose_manifest_lists_a_front_is_still_dialled() {
         signature: identity.sign_raw(&record),
         record,
     };
-    let sealed = pairmail::seal(
-        &secret.slot_key(),
-        mousse_net_io::rng::random_bytes::<24>(),
-        &pairmail::slot_plaintext(&envelope.encode(), &[0; pairmail::INBOX_ID_LEN]),
-    );
-    standin.overwrite_slot(secret.slot_id(), 1, sealed);
+    put_slot(&standin, &secret, &envelope.encode());
 
     engine.start().unwrap();
     engine.on_foreground().unwrap();
@@ -508,6 +498,133 @@ fn an_account_computer_whose_manifest_lists_a_front_is_still_dialled() {
     });
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The secret the computer `desk` shares with the signed-in phone.
+fn phone_secret(
+    standin: &PlusStandIn,
+    engine: &PhoneNetEngine,
+    agreement: &AgreementKey,
+    desk: &MemberStatement,
+) -> PairSecret {
+    let phone = standin
+        .account_statements(account_of(engine))
+        .into_iter()
+        .filter_map(|env| SignedMember::decode(&env).ok())
+        .map(|m| m.statement().clone())
+        .find(|m| m.identity != desk.identity)
+        .expect("the phone's statement");
+    mousse_net_core::account::pair_secret(agreement, &phone, desk).unwrap()
+}
+
+/// Write the computer's directory slot for the phone: its signed manifest.
+fn put_slot(standin: &PlusStandIn, secret: &PairSecret, manifest: &[u8]) {
+    use mousse_net_core::pairmail;
+
+    let sealed = pairmail::seal(
+        &secret.slot_key(),
+        mousse_net_io::rng::random_bytes::<24>(),
+        &pairmail::slot_plaintext(manifest, &[0; pairmail::INBOX_ID_LEN]),
+    );
+    standin.overwrite_slot(secret.slot_id(), 1, sealed);
+}
+
+/// The relay kind the app is given once a signed-in phone is connected to an
+/// account computer through a relay the computer's manifest lists in `region`.
+/// Plus refuses its relay list to the phone, as it does to every client app.
+fn relay_kind_through(region: &str) -> Option<EngineRelayKind> {
+    use mousse_net_core::{
+        account::caller_key,
+        manifest::{Envelope, Manifest, ManifestRoute},
+        relay::proof::RelayClientKey,
+        relay_endpoint::RelayEndpoint,
+    };
+    use mousse_net_io::{Caller, Limits, ManualClock};
+
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    standin.refuse_path("/v1/relays", Some("forbidden"));
+    let (identity, agreement, desk) = link_computer_keys(&standin);
+    let computer = hex(identity.public_key().as_bytes());
+    let dir = sandbox("relay-kind");
+    let (engine, phone_key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    wait_for("account active", || {
+        engine.account_status().state == "active"
+    });
+    let secret = phone_secret(&standin, &engine, &agreement, &desk);
+
+    // The computer lets this phone in and is registered on a real relay.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (relay, relay_key, registered) = rt.block_on(async {
+        let caller = Caller::new(
+            Arc::new(phone_key),
+            Arc::new(ManualClock::new()),
+            Limits::DEFAULT,
+        );
+        let host = relay_fixture::paired_host(Arc::new(identity.clone()), &caller).await;
+        let relay = relay_fixture::TestRelay::start().await;
+        let key = relay.identity_key();
+        let registered = relay
+            .register(&host, &RelayClientKey::new(caller_key(&secret)))
+            .await;
+        (relay, key, registered)
+    });
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let record = Manifest {
+        host: identity.public_key(),
+        sequence: 1,
+        issued_at: now,
+        expires_at: now + 3600,
+        routes: vec![ManifestRoute {
+            relay_key,
+            endpoints: vec![RelayEndpoint::parse(&relay.running().local_addr.to_string()).unwrap()],
+            handle: registered.handle,
+            region: region.into(),
+        }],
+    }
+    .encode()
+    .unwrap();
+    let envelope = Envelope {
+        signature: identity.sign_raw(&record),
+        record,
+    };
+    put_slot(&standin, &secret, &envelope.encode());
+
+    engine.start().unwrap();
+    engine.on_foreground().unwrap();
+    engine
+        .account_connect(computer.clone(), "Desk".into())
+        .unwrap();
+    let mut info = None;
+    wait_for("a session through the relay", || {
+        info = engine
+            .connection_info(computer.clone())
+            .ok()
+            .filter(|info| info.kind == "connected");
+        info.is_some()
+    });
+    let info = info.unwrap();
+    assert_eq!(info.path.as_deref(), Some("relay"));
+    assert_eq!(standin.request_count("/v1/relays"), 0);
+    drop(engine);
+    drop((registered, relay));
+    let _ = std::fs::remove_dir_all(&dir);
+    info.relay_kind
+}
+
+/// Plus answers `forbidden` when a phone asks for its relays, so the phone
+/// tells a Mousse relay by the manifest its computer signed: Mousse relays
+/// are listed with their region, the owner's own relays with none.
+#[test]
+fn a_phone_plus_refuses_its_relays_to_still_names_a_mousse_relay() {
+    assert_eq!(relay_kind_through("us"), Some(EngineRelayKind::Mousse));
+    assert_eq!(relay_kind_through(""), None);
 }
 
 /// A killed app that the browser brings back still finds its sign-in: the
