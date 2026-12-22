@@ -108,6 +108,7 @@ describe('EngineMousseConnection', () => {
 
   it('tells a connected computer that it is forgotten before the engine lets go of it, and forgets one it cannot tell', async () => {
     const { plugin, calls } = fakePlugin([studio])
+    fakeEngine([peer('id-studio')])
     const conn = new EngineMousseConnection({
       plugin, bootStorage: memoryStorage(),
       openSessionLink: async () => ({ ...fakeLink(), sayForgotten: async () => { await Promise.resolve(); calls.push(['told', undefined]) } }),
@@ -143,6 +144,7 @@ describe('EngineMousseConnection', () => {
     expect(told()).toEqual(['forget'])
 
     const away = fakePlugin([{ ...studio, kind: 'offline' }])
+    fakeEngine([peer('id-studio', { state: 'offline', generation: null })])
     const other = new EngineMousseConnection({ plugin: away.plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
     await other.start()
     await other.forgetComputer('id-studio')
