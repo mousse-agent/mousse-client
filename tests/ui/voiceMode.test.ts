@@ -500,6 +500,8 @@ describe('voice chat', () => {
     await waitFor(() => expect(ctx.players[0].paused).toBe(true))
     ctx.mic.level = 0
     await waitFor(() => expect(ctx.voice.get().notice).toBe('Dictation failed: The computer is busy.'))
+    // The lock screen shows the note without the computer's own words.
+    expect(ctx.voice.get().shortNotice).toBe('Dictation failed')
     expect(ctx.voice.get().phase).toBe('speaking')
     expect(ctx.players[0]).toMatchObject({ paused: false, stopped: false })
     ctx.voice.exit()

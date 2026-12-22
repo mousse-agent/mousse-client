@@ -111,8 +111,12 @@ class MousseVoiceService : Service() {
     }
 
     override fun onDestroy() {
-        // Android stopped it by itself: nothing goes on any more.
-        if (instance === this) hide(this)
+        // Android stopped it by itself: the page hears that nothing keeps it going any more.
+        if (instance === this) {
+            val going = current != null
+            hide(this)
+            if (going) MousseVoicePlugin.act("refused")
+        }
         unregisterReceiver(noisy)
         stayAwake(false)
         session?.release()

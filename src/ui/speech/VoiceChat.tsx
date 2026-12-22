@@ -10,7 +10,7 @@ import { beforeVoiceChat, offerSpeech, type BackgroundSpeech } from './backgroun
 import { showToast } from '../toast/toastStore'
 import './speech.css'
 
-const OFF_STATE: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null }
+const OFF_STATE: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, shortNotice: null, error: null, chooser: null, preparing: null }
 const noSubscribe = () => () => undefined
 const offState = () => OFF_STATE
 
@@ -110,7 +110,7 @@ function backgroundSpeech(state: VoiceState): BackgroundSpeech | null {
     label: statusText(state),
     muted: state.muted,
     heard: state.heard,
-    ...(state.notice ? { note: state.notice } : {}),
+    ...(state.shortNotice ? { note: state.shortNotice } : {}),
   }
 }
 

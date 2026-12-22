@@ -97,7 +97,7 @@ function takeSink(next: BackgroundSink | undefined): void {
   })
 }
 
-/** The phone did not let it go on: off screen it stops now, as it would have on leaving. */
+/** The phone did not let it go on, or stopped it: off screen it stops now, as it would have on leaving. */
 function refused(): void {
   shown = null
   if (hidden()) leave()
@@ -133,6 +133,21 @@ function update(): void {
 
 function onVisibility(): void {
   if (hidden()) leave()
+  // What began in the moment before the app was back on screen can be kept going now.
+  else update()
+}
+
+/** Settles once the app is on screen: a page of Android's can answer a moment before that. */
+function onScreen(): Promise<void> {
+  if (!hidden()) return Promise.resolve()
+  return new Promise((resolve) => {
+    const check = () => {
+      if (hidden()) return
+      document.removeEventListener('visibilitychange', check)
+      resolve()
+    }
+    document.addEventListener('visibilitychange', check)
+  })
 }
 
 let unfollow: (() => void) | undefined
@@ -181,17 +196,21 @@ function takeFirst(key: string): boolean {
   }
 }
 
+/** What is being settled now, for a second tap meanwhile. */
+let settling: Promise<void> | undefined
+
 /**
  * What to settle before voice chat starts, the first time: whether to show the pill, and leave for the notification.
  * Undefined when there is nothing to ask, so voice chat starts at once.
  */
 export function beforeVoiceChat(): Promise<void> | undefined {
+  if (settling) return settling
   const service = theSink()
   if (!service) return undefined
   const askPill = !voicePillChosen()
   const prepare = takeFirst(PREPARED_KEY)
   if (!askPill && !prepare) return undefined
-  return (async () => {
+  const mine = (async () => {
     if (askPill) {
       const access = await service.pillAccess()
       if (access.supported && !access.allowed) {
@@ -202,7 +221,10 @@ export function beforeVoiceChat(): Promise<void> | undefined {
       }
     }
     if (prepare) await service.prepare()
-  })()
+    await onScreen()
+  })().finally(() => { if (settling === mine) settling = undefined })
+  settling = mine
+  return mine
 }
 
 /**
@@ -239,5 +261,6 @@ export function useVoicePill(): { supported: boolean; on: boolean; set(on: boole
 export function resetBackgroundVoice(next?: BackgroundSink): void {
   shown = null
   question = null
+  settling = undefined
   takeSink(next)
 }

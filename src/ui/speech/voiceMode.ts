@@ -26,6 +26,8 @@ export interface VoiceState {
   said: string
   /** A short note that goes away (nothing heard, nothing to read aloud). */
   notice: string | null
+  /** `notice` without the computer's own words: what the notification shows, as anyone can read it on the lock screen. */
+  shortNotice: string | null
   /** Why voice chat stopped, in words for the person. */
   error: string | null
   /** A model is missing on the computer: the chooser for it is open. */
@@ -101,7 +103,7 @@ const BARGE_IN: Partial<EndpointerOptions> = { speechLevel: 0.35, speechStartMs:
  */
 const HELD_TAKE_MS = 1500
 
-const OFF: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null }
+const OFF: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, shortNotice: null, error: null, chooser: null, preparing: null }
 
 /** The longest piece read in one request: short pieces start sooner and stay far inside the 40 KiB limit. */
 export const MAX_PIECE_CHARS = 3000
@@ -278,12 +280,12 @@ export class VoiceModeController {
     for (const listener of this.listeners) listener()
   }
 
-  private showNotice(message: string): void {
+  private showNotice(message: string, short = message): void {
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
-    this.set({ notice: message })
+    this.set({ notice: message, shortNotice: short })
     this.noticeTimer = setTimeout(() => {
       this.noticeTimer = null
-      this.set({ notice: null })
+      this.set({ notice: null, shortNotice: null })
     }, NOTICE_VISIBLE_MS)
   }
 
@@ -520,14 +522,14 @@ export class VoiceModeController {
       if (!mine()) return
       this.transcription = null
       if (verifying && this.resumeHeld()) {
-        this.showNotice(`Dictation failed: ${errorMessage(cause)}`)
+        this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
         return
       }
       if (cause instanceof SpeechError && cause.code === 'no_model') {
         this.set({ chooser: 'dictation', partial: '' })
         return
       }
-      this.showNotice(`Dictation failed: ${errorMessage(cause)}`)
+      this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
       this.listen()
     }
   }
@@ -671,7 +673,7 @@ export class VoiceModeController {
       done: () => this.replyVoiceEnded(turn),
       failed: (error) => {
         if (this.turn !== turn) return
-        this.showNotice(errorMessage(error))
+        this.showNotice(errorMessage(error), 'Read aloud failed')
         this.replyVoiceEnded(turn)
       },
     }))
@@ -703,7 +705,7 @@ export class VoiceModeController {
           this.set({ chooser: 'readAloud' })
           return
         }
-        this.showNotice(`Read aloud failed: ${errorMessage(cause)}`)
+        this.showNotice(`Read aloud failed: ${errorMessage(cause)}`, 'Read aloud failed')
         this.replyVoiceEnded(turn)
       },
     )

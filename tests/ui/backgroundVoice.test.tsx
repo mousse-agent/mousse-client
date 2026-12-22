@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { beforeVoiceChat, offerSpeech, resetBackgroundVoice, type BackgroundAction, type BackgroundSink, type BackgroundSpeech, type PillAccess, type SpeechSource } from '../../src/ui/speech/backgroundVoice'
 import { VoicePillSheet } from '../../src/ui/speech/VoicePillSheet'
-import { resetVoicePrefs, setVoicePill, voicePill } from '../../src/ui/lib/voicePrefs'
+import { resetVoicePrefs, setVoicePill, voicePill, voicePillChosen } from '../../src/ui/lib/voicePrefs'
 import { installMatchMedia } from './helpers'
 
 /** The phone: keeps what it was told, and answers as the test says. */
@@ -104,6 +104,17 @@ describe('speech in the background', () => {
     expect(log).toEqual([])
   })
 
+  it('keeps going what began a moment before the app was back on screen', () => {
+    const { log, sink } = phone()
+    resetBackgroundVoice(sink)
+    const chat = speaker('voiceChat')
+    offer(chat.source)
+    see('hidden')
+    chat.say('listening')
+    see('visible')
+    expect(log.at(-1)).toMatchObject({ status: 'listening' })
+  })
+
   it('stops what the phone refused to keep going, at once off screen and on leaving otherwise', async () => {
     const refusing = phone({ shows: false })
     resetBackgroundVoice(refusing.sink)
@@ -200,6 +211,38 @@ describe('the first voice chat', () => {
     await act(async () => { await beforeVoiceChat() })
     expect(log).toEqual(['prepare'])
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('asks once for two quick taps, and settles both', async () => {
+    const { log, sink } = phone({ access: { supported: true, allowed: false } })
+    resetBackgroundVoice(sink)
+    render(<VoicePillSheet />)
+    const settled = Promise.all([beforeVoiceChat(), beforeVoiceChat()])
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the pill' }))
+    await act(async () => { await settled })
+    expect(log).toEqual(['allowPill', 'prepare'])
+  })
+
+  it('waits until the app is back on screen, where the phone lets it begin', async () => {
+    const { sink } = phone()
+    resetBackgroundVoice(sink)
+    const settled = vi.fn()
+    see('hidden')
+    void beforeVoiceChat()!.then(settled)
+    await settle()
+    await settle()
+    expect(settled).not.toHaveBeenCalled()
+    see('visible')
+    await settle()
+    expect(settled).toHaveBeenCalled()
+  })
+
+  it('does not ask again when the choice could not be stored', () => {
+    const store = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+    setVoicePill(false)
+    store.mockRestore()
+    expect(localStorage.getItem('mousse.voice.pill')).toBeNull()
+    expect(voicePillChosen()).toBe(true)
   })
 
   it('has nothing to ask where the phone keeps nothing going', () => {
