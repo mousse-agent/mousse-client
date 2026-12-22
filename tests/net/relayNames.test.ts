@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isMousseRelayHost, reachText, withoutRelayAddresses } from '../../src/net/relayNames'
+import { isMousseRelayHost, reachText, redactConnectionDiagnostics, withoutRelayAddresses } from '../../src/net/relayNames'
 import type { EngineReach } from '../../src/net/engine/contract'
 
 const relay = (host: string): EngineReach => ({ kind: 'relay', host, last: false })
@@ -73,5 +73,10 @@ describe('relay names', () => {
     const reaches = [relay('[2001:db8::5]:443'), { kind: 'network' as const, host: '[2001:db8::5:6]:47100', last: false }]
     expect(withoutRelayAddresses('relay [2001:db8::5]:443 and 2001:db8::5; direct [2001:db8::5:6]:47100 and 2001:db8::5:6', reaches))
       .toBe('relay relay and relay; direct [2001:db8::5:6]:47100 and 2001:db8::5:6')
+  })
+
+  it('hides addresses in diagnostics, but never the time of day', () => {
+    expect(redactConnectionDiagnostics('Since 8:02:44 PM, connected; 20:02:44 via 2001:db8::5, [::1]:443 and 203.0.113.5:443', []))
+      .toBe('Since 8:02:44 PM, connected; 20:02:44 via Address hidden, Address hidden and Address hidden')
   })
 })
