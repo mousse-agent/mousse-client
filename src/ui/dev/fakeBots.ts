@@ -244,7 +244,7 @@ const parentOf = (path: string): string | null => {
   return path.slice(0, path.lastIndexOf('/')) || null
 }
 
-/** The bot shown at Use on its computer: its sandbox, files and system instructions need Full access there. */
+/** The bot shown at Use on its computer: its sandbox, files and system instructions need Full control there. */
 const USE_ONLY = 'bot-inbox'
 const DEMO_SYSTEM_TEXT = 'You are a personal bot in Mousse. Reply in plain words, keep to what your owner allows, and ask before you reach for anything new.'
 
@@ -859,7 +859,7 @@ export class FakeBots implements ComputerBots {
 
   async setModelSlots(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot> {
     const entry = this.find(botId)
-    if (botId === 'bot-inbox') throw new Error('Give this phone Full access to bots on the computer to change this.')
+    if (botId === 'bot-inbox') throw new Error('Give this phone Full control on the computer to change this.')
     this.slots.set(botId, { ...this.slots.get(botId), ...slots })
     this.changed()
     return { ...entry.bot }

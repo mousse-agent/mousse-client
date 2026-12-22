@@ -371,7 +371,7 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
           <div className="m-pair__brand">
             <MousseLogo size={30} />
             <h1>Pair a computer</h1>
-            <p>On the other computer, choose Let a device in.</p>
+            <p>On the other computer, open Settings, Devices, Add a device.</p>
           </div>
 
           {progress ? (
@@ -395,10 +395,10 @@ export function PairComputerScreen({ connection, onPaired, onClose, groupsEntry,
               <p id="m-pair-confirm-title" className="m-pair__status">Is this the right computer?</p>
               <p className="m-pair__confirm-text">
                 {confirming.name ? <>The link names {confirming.name}. </> : null}
-                On that computer, Let a device in shows its id. Check that all 16 characters match.
+                On that computer, Add a device shows its ID. Check that all 16 characters match.
               </p>
               <p className="m-pair__device-id" aria-label="Computer id">{groupedDeviceId(confirming.hostDevice)}</p>
-              <Button block variant="primary" onClick={onConfirm}>The ids match, pair</Button>
+              <Button block variant="primary" onClick={onConfirm}>The IDs match, pair</Button>
               <Button block variant="ghost" onClick={reset}>Back</Button>
               <p className="m-pair__confirm-text">If they differ, the link was changed on its way. Go back and scan the QR code instead.</p>
             </section>

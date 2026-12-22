@@ -235,7 +235,7 @@ describe('NewBotSheet', () => {
     expect(within(list).getByRole('radio', { name: /NAS/ })).toBeDisabled()
     expect(within(list).getByRole('radio', { name: /NAS/ })).toHaveTextContent('Offline')
     expect(within(list).getByRole('radio', { name: /Work PC/ })).toBeDisabled()
-    expect(within(list).getByRole('radio', { name: /Work PC/ })).toHaveTextContent('Full access')
+    expect(within(list).getByRole('radio', { name: /Work PC/ })).toHaveTextContent('Full control')
     // Picking another computer reads its models.
     fireEvent.click(within(list).getByRole('radio', { name: /Studio/ }))
     expect(within(list).getByRole('radio', { name: /Studio/ })).toHaveAttribute('aria-checked', 'true')

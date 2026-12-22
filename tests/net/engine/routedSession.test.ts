@@ -121,17 +121,20 @@ describe('RoutedSessionLink', () => {
       watch.send({ t: 'access.changed' })
       await flush()
       expect(errors.at(-1)).toBeTruthy()
-      // Asked while it is off, it would only be refused again.
       expect(readAccess).toBeGreaterThan(0)
-      expect(views).toHaveLength(1)
+      // Asked once more, since the refusal may be from before a change; while it is off, no more than that.
+      expect(views).toHaveLength(2)
+      watch.send({ t: 'access.changed' })
+      await flush()
+      expect(views).toHaveLength(2)
 
       blocked = false
       watch.send({ t: 'access.changed' })
       await flush()
-      expect(views).toHaveLength(2)
-      expect(views[1]!.received[0]!.header).toEqual({ t: 'view', kind: 'thread', threadId: 't1' })
+      expect(views).toHaveLength(3)
+      expect(views[2]!.received[0]!.header).toEqual({ t: 'view', kind: 'thread', threadId: 't1' })
       expect(errors.at(-1)).toBeUndefined()
-      views[1]!.send({ t: 'batch', run: 'r1', seq: 2 }, [say(2, 'after')])
+      views[2]!.send({ t: 'batch', run: 'r1', seq: 2 }, [say(2, 'after')])
       await flush()
       expect(shown.join()).toContain('Text of after')
     } finally {

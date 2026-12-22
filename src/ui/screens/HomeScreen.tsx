@@ -385,6 +385,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         ? [{ computer, view }]
         : []
     })
+    const shutOut = enrolled.filter((computer) => views.get(computer.nodeId)?.link === 'removed')
     const connecting = enrolled.some((computer) => {
       const link = views.get(computer.nodeId)?.link
       const view = views.get(computer.nodeId)
@@ -398,8 +399,13 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
             <RetryButton nodeId={computer.nodeId} />
           </div>
         ))}
+        {shutOut.length < enrolled.length && shutOut.map((computer) => (
+          <Notice key={computer.nodeId}>{`${computer.name} doesn’t let this phone in. Pair it again in Settings to see its threads.`}</Notice>
+        ))}
         {connecting
           ? <div className="m-loading"><Spinner label="Connecting to your computers" /><span>Connecting…</span></div>
+          : shutOut.length === enrolled.length
+          ? <EmptyState title={shutOut.length === 1 ? `${shutOut[0].name} doesn’t let this phone in` : 'Your computers don’t let this phone in'} body="It was removed there. Pair it again in Settings to see your threads." />
           : !failed.length && <EmptyState title="Your computers are offline" body="Open Mousse on one of them to see its threads." />}
       </>
     )

@@ -67,7 +67,7 @@ describe('bots.model.get', () => {
     expect(parseModels('nope')).toBeUndefined()
   })
 
-  it('says Full access is needed only for bots_full_needed; any other refusal fails', async () => {
+  it('says Full control is needed only for bots_full_needed; any other refusal fails', async () => {
     const refuse = (reason: string) => new SessionBots(async () => { throw refusal(reason) })
     await expect(refuse('bots_full_needed').models('b')).resolves.toEqual({ needsFull: true })
     await expect(refuse('bots_off').models('b')).rejects.toBeInstanceOf(Error)
@@ -86,7 +86,7 @@ describe('bots.model.get', () => {
     }, expect.objectContaining({ idem: expect.any(String) }))
     // A phone below Full access is told what to change on the computer.
     await expect(new SessionBots(async () => { throw refusal('bots_full_needed') }).setModelSlots('b', { talk: { instanceId: 'cc', model: 'm' } }))
-      .rejects.toThrow('Give this phone Full access to bots on the computer to change this.')
+      .rejects.toThrow('Give this phone Full control on the computer to change this.')
   })
 })
 
@@ -399,7 +399,7 @@ describe('Bot page → Models and usage', () => {
 
   it('says Full access is needed below Full, and leaves out what the computer can’t say', async () => {
     const { unmount } = page(new FakeBots(() => undefined), 'bot-inbox')
-    expect(await screen.findByText(/Full access on the computer to see and change its models/)).toBeInTheDocument()
+    expect(await screen.findByText(/Full control on the computer to see and change its models/)).toBeInTheDocument()
     unmount()
     page(Object.assign(new FakeBots(() => undefined), { models: undefined, talkUsage: undefined }), 'bot-release')
     await screen.findByRole('tabpanel')
@@ -422,6 +422,6 @@ describe('Bot page → Models and usage', () => {
     expect(screen.queryByRole('region', { name: 'Runs on' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: /^Usage left/ })).not.toBeInTheDocument()
     await act(async () => releaseModels({ needsFull: true }))
-    expect(screen.getByRole('region', { name: 'Runs on' })).toHaveTextContent('Full access')
+    expect(screen.getByRole('region', { name: 'Runs on' })).toHaveTextContent('Full control')
   })
 })
