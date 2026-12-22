@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
 import type { ChatItem, ComputerSession, QueuedMessage } from '../../connection/types'
-import { isSteerNotReady } from '../../connection/types'
+import { canReorderQueued, isSteerNotReady } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
-import { landedSteerCopies, queueItemsOnTheWay, steerOnTheWay, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
+import { landedSteerCopies, listedSteer, movesIntoReply, queueItemsOnTheWay, steerOnTheWay, STEER_SETTLE_MS, unreadSteers, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { showToast } from '../toast/toastStore'
 
 const QUEUE_POLL_MS = 4_000
@@ -25,7 +25,7 @@ export interface QueueHold {
 export interface ThreadQueue {
   /**
    * The messages waiting, in order; one still on its way to the computer shows last, busy. A message moved into the
-   * running reply (`steering`) is not among them: the thread shows it there.
+   * running reply (`movesIntoReply`) is not among them: the thread shows it there. It is only while no reply can draw it.
    */
   items: QueuedMessage[]
   busyIds: ReadonlySet<string>
@@ -42,8 +42,8 @@ export interface ThreadQueue {
   /** Sends the message into the running reply now (or starts it when nothing runs); it leaves the list at once. */
   steer(itemId: string): void
   /**
-   * Steers sent from here that the thread does not show yet: drawn at the end of the running reply from the moment
-   * they are sent (`withSteersOnTheWay`), until the computer's copy arrives.
+   * Steers the thread does not show yet, drawn at the end of the running reply (`withSteersOnTheWay`) until the
+   * computer's copy arrives: those sent from here, from the moment they are sent, and any the computer lists as unread.
    */
   steersOnTheWay: SteerOnTheWay[]
   /**
@@ -245,20 +245,18 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       .filter((steer) => !landed.has(steer.key))
       .map((steer) => ({ ...steer, known: [...steer.known, ...used.filter((id) => !steer.known.includes(id))] })))
   }, [onTheWay, rows, active, dropSteer])
-  // A message sent now that the queue lists as waiting again after it was moved into the reply (a Stop put it back
-  // first in the queue): it shows there again at once.
+  // A message the queue lists as waiting again after it was moved into the reply (the reply ended or was stopped before
+  // it read the message): it shows there again at once.
   const seenSteering = useRef(new Set<string>())
   useEffect(() => {
-    for (const item of listed) if (item.state === 'steering') seenSteering.current.add(item.id)
-    for (const steer of onTheWay) {
-      if (!steer.itemId) continue
-      const item = listed.find((entry) => entry.id === steer.itemId)
-      if (item?.state === 'pending' && seenSteering.current.has(item.id)) {
-        seenSteering.current.delete(item.id)
-        dropSteer(steer.key)
+    for (const item of listed) {
+      if (movesIntoReply(item)) seenSteering.current.add(item.id)
+      else if (item.state === 'pending' && seenSteering.current.delete(item.id)) {
+        dropSteer(`item:${item.id}`)
+        setHidden((current) => (current.has(item.id) ? new Set([...current].filter((id) => id !== item.id)) : current))
       }
     }
-  }, [listed, onTheWay, dropSteer])
+  }, [listed, dropSteer])
 
   const steer = (itemId: string) => {
     // A second tap while the first is on its way sends nothing more, nor one (from the list or its menu) while the
@@ -313,24 +311,28 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     })
   }
 
-  // A message moved into the running reply (`steering`) shows in the thread, where the computer wrote its copy as it
-  // took it, not here too; nor does one a steer drawn in the reply stands for.
-  const onTheWayIds = useMemo(() => queueItemsOnTheWay(onTheWay, listed), [onTheWay, listed])
-  const items = useMemo(
-    () => [...listed.filter((item) => !hidden.has(item.id) && item.state !== 'steering' && !onTheWayIds.has(item.id)), ...optimistic],
-    [listed, hidden, onTheWayIds, optimistic],
-  )
+  // Each message shows once: in the thread once its copy is there, at the end of the running reply while it is on its
+  // way into it (as drawn when it was sent from here, else from the list), and here otherwise.
+  const takesSteer = thread.takesSteer
+  const { items, steersOnTheWay } = useMemo(() => {
+    const drawn = queueItemsOnTheWay(onTheWay, listed)
+    const unread = unreadSteers(listed, rows).filter((item) => !drawn.has(item.id))
+    const inReply = new Map(takesSteer ? unread.flatMap((item) => { const steer = listedSteer(item, rows); return steer ? [[item.id, steer] as const] : [] }) : [])
+    const shows = (item: QueuedMessage) => (movesIntoReply(item) ? unread.includes(item) && !inReply.has(item.id) : !hidden.has(item.id) && !drawn.has(item.id))
+    return { items: [...listed.filter(shows), ...optimistic], steersOnTheWay: inReply.size ? [...inReply.values(), ...onTheWay] : onTheWay }
+  }, [listed, rows, takesSteer, hidden, onTheWay, optimistic])
 
-  // Up or down past the message shown next to it: messages the queue does not show (moving into the reply) keep their
-  // place in the order sent to the computer.
+  // Up or down past the message shown next to it. The order sent to the computer has every message whose place can
+  // change, also those the queue does not show, and no other: it refuses one with a message the reply has already.
   const move = (itemId: string, delta: -1 | 1) => {
-    const visible = items.filter((entry) => !isOptimisticQueueItem(entry)).map((entry) => entry.id)
+    const visible = items.filter((entry) => !isOptimisticQueueItem(entry) && canReorderQueued(entry)).map((entry) => entry.id)
     const neighbor = visible[visible.indexOf(itemId) + delta]
     if (!visible.includes(itemId) || !neighbor) return
     const ids = listed.map((entry) => entry.id).filter((id) => id !== itemId)
     ids.splice(ids.indexOf(neighbor) + (delta > 0 ? 1 : 0), 0, itemId)
     setListed(ids.map((id) => listed.find((entry) => entry.id === id)!))
-    void run(() => session.reorderQueue(threadId, ids))
+    const fixed = new Set(listed.filter((entry) => !canReorderQueued(entry)).map((entry) => entry.id))
+    void run(() => session.reorderQueue(threadId, ids.filter((id) => !fixed.has(id))))
   }
 
   const saveEdit = (item: QueuedMessage, text: string) => {
@@ -372,7 +374,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     refresh,
     enqueue,
     steer,
-    steersOnTheWay: onTheWay,
+    steersOnTheWay,
     beginSteer,
     endSteer,
     remove,

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ChatItem, ComputerSession, QueuedMessage } from '../../src/connection/types'
-import { landedSteers, queueItemsOnTheWay, replyTakesSteer, steerOnTheWay, withSteersOnTheWay, type SteerOnTheWay } from '../../src/ui/lib/steersOnTheWay'
+import { landedSteers, queueItemsOnTheWay, replyTakesSteer, STEER_SETTLE_MS, steerOnTheWay, withSteersOnTheWay, type SteerOnTheWay } from '../../src/ui/lib/steersOnTheWay'
 import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 
 const steerLanded = (steer: SteerOnTheWay, items: readonly ChatItem[]) => landedSteers([steer], items).has(steer.key)
@@ -78,7 +78,7 @@ describe('steers on their way', () => {
     const list = [queued('a', 'First'), queued('s', 'Steering in', 'steering'), queued('b', 'Second')]
     const reorderQueue = vi.fn(async () => undefined)
     const session = { nodeId: 'n', listQueue: async () => list.map((item) => ({ ...item })), reorderQueue } as unknown as ComputerSession
-    const { result } = renderHook(() => useThreadQueue(session, 't', true))
+    const { result } = renderHook(() => useThreadQueue(session, 't', true, null, { items: thread, takesSteer: true }))
     await waitFor(() => expect(result.current.items.map((item) => item.id)).toEqual(['a', 'b']))
     act(() => result.current.move('b', -1))
     expect(result.current.items.map((item) => item.id)).toEqual(['b', 'a'])
@@ -159,5 +159,117 @@ describe('a message sent now again after an earlier try came back to the queue',
     act(() => hook.result.current.steer('q'))
     await act(async () => { await Promise.resolve() })
     expect(hook.result.current.steersOnTheWay?.map((steer) => steer.key)).toEqual(['item:q'])
+  })
+})
+
+describe('a steer the reply has and has not read yet, which the computer still lists (`claimed`)', () => {
+  const steer = (id: string, content: string, state: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ ...queued(id, content, state), intent: 'steer', ...extra })
+  /** The queue as the computer lists it, and the thread with what is drawn at the end of its reply. */
+  const open = (first: QueuedMessage[], extra: Partial<ComputerSession> = {}) => {
+    const computer = { listing: first }
+    const session = { nodeId: 'node', listQueue: vi.fn(async () => computer.listing), state: () => 'open', ...extra } as unknown as ComputerSession
+    const hook = renderHook(({ items, takesSteer, active }) => useThreadQueue(session, 't', active, null, { items, takesSteer }), { initialProps: { items: thread, takesSteer: true, active: true } })
+    const lists = (next: QueuedMessage[]) => act(async () => { computer.listing = next; hook.result.current.refresh(); await Promise.resolve(); await Promise.resolve() })
+    const waiting = () => hook.result.current.items.map((item) => item.content)
+    const inReply = (items: ChatItem[] = thread) => withSteersOnTheWay(items, hook.result.current.steersOnTheWay).filter((item) => item.steering).map((item) => item.text)
+    return { hook, lists, waiting, inReply }
+  }
+  const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve() })
+
+  it('shows once, in the reply, when it was typed here', async () => {
+    const { hook, lists, waiting, inReply } = open([])
+    await settle()
+    let key: string | undefined
+    act(() => { key = hook.result.current.beginSteer('Bruh') })
+    await lists([steer('q1', 'Bruh', 'claimed')])
+    act(() => hook.result.current.endSteer(key!, true))
+    expect(inReply()).toEqual(['Bruh'])
+    expect(waiting()).toEqual([])
+
+    // Read: the computer writes its copy under the queued message's id. A list read before that changes nothing.
+    const read: ChatItem[] = [...thread, { id: 'q1', role: 'user', kind: 'message', text: 'Bruh', createdAt: at + 6000, status: 'done', steered: true }]
+    hook.rerender({ items: read, takesSteer: true, active: true })
+    await settle()
+    expect(inReply(read)).toEqual([])
+    expect(waiting()).toEqual([])
+    // Nor once the reply ends with that old list still here.
+    hook.rerender({ items: read, takesSteer: false, active: false })
+    expect(waiting()).toEqual([])
+  })
+
+  it('stays in the reply as long as it waits there, however long that is', async () => {
+    vi.useFakeTimers()
+    try {
+      const { hook, lists, waiting, inReply } = open([])
+      await settle()
+      let key: string | undefined
+      act(() => { key = hook.result.current.beginSteer('Bruh') })
+      await lists([steer('q1', 'Bruh', 'claimed')])
+      act(() => hook.result.current.endSteer(key!, true))
+      await act(async () => { await vi.advanceTimersByTimeAsync(STEER_SETTLE_MS + 1000) })
+      expect(inReply()).toEqual(['Bruh'])
+      expect(waiting()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows in the reply when it was sent from another device', async () => {
+    const { waiting, inReply } = open([steer('q1', 'From the desk', 'claimed'), steer('q2', 'And this', 'steering'), queued('q3', 'Later')])
+    await waitFor(() => expect(waiting()).toEqual(['Later']))
+    expect(inReply()).toEqual(['From the desk', 'And this'])
+  })
+
+  it('shows under the agent that sent it, without the header around its words', async () => {
+    const { hook } = open([steer('q1', '[Message from an agent in thread "Build" (t9), not from the user.]\n\nUse the new port.\n[End of message from an agent]', 'claimed')])
+    await waitFor(() => expect(hook.result.current.steersOnTheWay).toHaveLength(1))
+    expect(withSteersOnTheWay(thread, hook.result.current.steersOnTheWay).at(-1)).toMatchObject({ text: 'Use the new port.', agent: { threadId: 't9', title: 'Build' }, steering: true })
+  })
+
+  it('shows in the queue again when the reply did not read it', async () => {
+    const { hook, lists, waiting, inReply } = open([queued('q1', 'Bruh')], { steerQueued: vi.fn(async () => undefined) })
+    await waitFor(() => expect(waiting()).toEqual(['Bruh']))
+    act(() => hook.result.current.steer('q1'))
+    await lists([steer('q1', 'Bruh', 'claimed')])
+    expect([inReply(), waiting()]).toEqual([['Bruh'], []])
+    await lists([queued('q1', 'Bruh')])
+    await settle()
+    expect([inReply(), waiting()]).toEqual([[], ['Bruh']])
+  })
+
+  it('shows in the queue while no reply takes it, and when the reply cannot draw it', async () => {
+    const { hook, waiting, inReply } = open([steer('q1', 'Bruh', 'claimed'), steer('q2', '', 'claimed', { imageCount: 1 })])
+    await waitFor(() => expect(waiting()).toEqual(['']))
+    expect(inReply()).toEqual(['Bruh'])
+    hook.rerender({ items: thread, takesSteer: false, active: false })
+    expect(waiting()).toEqual(['Bruh', ''])
+    expect(inReply()).toEqual([])
+  })
+
+  it('leaves a claimed message that is no steer in the queue', async () => {
+    const { waiting, inReply } = open([queued('q1', 'Next turn', 'claimed')])
+    await waitFor(() => expect(waiting()).toEqual(['Next turn']))
+    expect(inReply()).toEqual([])
+  })
+
+  it('is one message with the copy an older computer writes as it takes it', async () => {
+    const copy: ChatItem = { id: 'u9', role: 'user', kind: 'message', text: 'Bruh', createdAt: at + 1000, status: 'done', steered: true }
+    const named = open([steer('q1', 'Bruh', 'steering')])
+    named.hook.rerender({ items: [...thread, { ...copy, steerItemId: 'q1' }], takesSteer: true, active: true })
+    await settle()
+    expect([named.inReply([...thread, { ...copy, steerItemId: 'q1' }]), named.waiting()]).toEqual([[], []])
+    const unnamed = open([steer('q1', 'Bruh', 'steering')])
+    unnamed.hook.rerender({ items: [...thread, copy], takesSteer: true, active: true })
+    await settle()
+    expect([unnamed.inReply([...thread, copy]), unnamed.waiting()]).toEqual([[], []])
+  })
+
+  it('is left out of the order sent to the computer, which refuses it there', async () => {
+    const reorderQueue = vi.fn(async () => undefined)
+    const { hook, waiting } = open([steer('q1', 'Bruh', 'claimed'), queued('a', 'First'), queued('b', 'Second')], { reorderQueue })
+    await waitFor(() => expect(waiting()).toEqual(['First', 'Second']))
+    act(() => hook.result.current.move('b', -1))
+    expect(waiting()).toEqual(['Second', 'First'])
+    expect(reorderQueue).toHaveBeenCalledWith('t', ['b', 'a'])
   })
 })

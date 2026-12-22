@@ -57,7 +57,7 @@ import type {
   ThreadOpening,
   ThreadSummary,
 } from './types'
-import { isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
+import { canReorderQueued, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
 import { pendingQuestionsOf } from './timelineItems'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
@@ -1641,7 +1641,7 @@ export class RealComputerSession implements ComputerSession {
       await this.removeQueued(threadId, copy).catch(() => undefined)
       throw error
     }
-    const now = (await this.listQueue(threadId)).map((item) => item.id)
+    const now = (await this.listQueue(threadId)).filter(canReorderQueued).map((item) => item.id)
     const after = order.slice(order.indexOf(current.id) + 1).find((id) => id !== copy && now.includes(id))
     const ids = now.filter((id) => id !== copy)
     ids.splice(after ? ids.indexOf(after) : ids.length, 0, copy)

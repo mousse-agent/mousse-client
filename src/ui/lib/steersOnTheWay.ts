@@ -1,3 +1,4 @@
+import { parseAgentMessage, type ChatAgentOrigin } from '../../connection/mousseNotices'
 import type { ChatItem, QueuedMessage, TurnPhase } from '../../connection/types'
 import { parseUserContent } from '../../connection/timelineItems'
 
@@ -12,6 +13,8 @@ export interface SteerOnTheWay {
   text: string
   /** The queued message it is, when known: the computer's copy names it (`steerItemId`). */
   itemId?: string
+  /** Another thread's agent (or a bot) sent it, not the person. */
+  agent?: ChatAgentOrigin
   /** When it was sent, ms. */
   at: number
   /**
@@ -54,6 +57,51 @@ function shownWords(content: string): string {
   return (content.includes('[') ? parseUserContent(content).text : content).trim()
 }
 
+/** Whether a copy says it is of the queued message `id`: it has that message's id, or (an older computer) names it. */
+const isCopyOf = (item: ChatItem, id: string): boolean => item.id === id || item.steerItemId === id
+
+/**
+ * Whether a message the computer lists in the queue is on its way into the running reply: a steer waiting for the reply
+ * to take it (`steering`), or one the reply has and has not read yet (`claimed`). A claimed message that is no steer
+ * starts a turn of its own.
+ */
+export function movesIntoReply(item: QueuedMessage): boolean {
+  return item.state === 'steering' || (item.intent === 'steer' && item.state === 'claimed')
+}
+
+/**
+ * The listed messages on their way into the reply whose copy the thread does not have yet. The computer writes the copy
+ * under the message's own id once the reply reads it. An older one writes it as it takes the message, under another id,
+ * and may not say which message it is of: a steered message with the same words, written since, is then taken for it.
+ */
+export function unreadSteers(listed: readonly QueuedMessage[], rows: readonly ChatItem[]): QueuedMessage[] {
+  const moving = listed.filter(movesIntoReply)
+  if (!moving.length) return moving
+  const copies = rows.filter(isCopy)
+  const taken = new Set(copies.filter((copy) => copy.steerItemId || moving.some((item) => item.id === copy.id)).map((copy) => copy.id))
+  return moving.filter((item) => {
+    if (copies.some((copy) => isCopyOf(copy, item.id))) return false
+    if (item.state !== 'steering') return true
+    const words = listedWords(item).text
+    const copy = copies.find((entry) => entry.steered && !taken.has(entry.id) && entry.createdAt >= item.enqueuedAt && entry.text.trim() === words)
+    if (copy) taken.add(copy.id)
+    return !copy
+  })
+}
+
+/** A listed message's words, without the header Mousse wrote around an agent's, and that agent. */
+function listedWords(item: QueuedMessage): { text: string; agent?: ChatAgentOrigin } {
+  const sent = parseAgentMessage(item.content)
+  return sent ? { text: shownWords(sent.words), agent: sent.origin } : { text: shownWords(item.content) }
+}
+
+/** A steer the computer lists as unread (`unreadSteers`), to draw in the reply. Undefined when it has no words to draw. */
+export function listedSteer(item: QueuedMessage, rows: readonly ChatItem[]): SteerOnTheWay | undefined {
+  const { text, agent } = listedWords(item)
+  // None of the thread's messages is its copy.
+  return text ? { key: `item:${item.id}`, text, itemId: item.id, ...(agent ? { agent } : {}), at: item.enqueuedAt, since: item.enqueuedAt, known: rows.filter(isCopy).map((row) => row.id) } : undefined
+}
+
 /** `itemId`: the queued message it is (Send now). `queued`: the queue as it is when it is sent. */
 export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], extra: { itemId?: string; queued?: readonly QueuedMessage[] } = {}): SteerOnTheWay {
   const text = shownWords(content)
@@ -68,7 +116,7 @@ export function steerOnTheWay(key: string, content: string, items: readonly Chat
     since: rows.reduce((latest, item) => Math.max(latest, item.createdAt), 0),
     // Copies already in the thread when it was sent are never its own: by its words, or (sent now again after an earlier
     // try came back to the queue) by its queue item.
-    known: rows.filter((item) => isCopy(item) && (item.text.trim() === text || (!!extra.itemId && item.steerItemId === extra.itemId))).map((item) => item.id),
+    known: rows.filter((item) => isCopy(item) && (item.text.trim() === text || (!!extra.itemId && isCopyOf(item, extra.itemId)))).map((item) => item.id),
     ...(extra.queued ? { queuedBefore: extra.queued.map((item) => item.id) } : {}),
   }
 }
@@ -94,7 +142,7 @@ export function landedSteerCopies(steers: readonly SteerOnTheWay[], items: reado
     landed.set(steer.key, found.item.id)
     taken.add(found.item.id)
   }
-  for (const steer of steers) if (steer.itemId) settle(steer, copies.find(({ item }) => item.steerItemId === steer.itemId && !steer.known.includes(item.id) && !taken.has(item.id)))
+  for (const steer of steers) if (steer.itemId) settle(steer, copies.find(({ item }) => isCopyOf(item, steer.itemId!) && !steer.known.includes(item.id) && !taken.has(item.id)))
   for (const steer of steers) {
     if (landed.has(steer.key)) continue
     const start = steer.after ? items.findIndex((item) => item.id === steer.after) : -1
@@ -121,15 +169,15 @@ export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTh
     ...items,
     ...shown.map((steer): ChatItem => {
       last = Math.max(last + 1, steer.at)
-      return { id: `${STEER_ROW_PREFIX}${steer.key}`, role: 'user', kind: 'message', text: steer.text, createdAt: last, status: 'done', steered: true, steering: true }
+      return { id: `${STEER_ROW_PREFIX}${steer.key}`, role: 'user', kind: 'message', text: steer.text, createdAt: last, status: 'done', steered: true, steering: true, ...(steer.agent ? { agent: steer.agent } : {}) }
     }),
   ]
 }
 
 /**
  * The queued messages a steer on its way stands for, which the queue does not show: one sent now (by its item), and
- * for each steer typed in the composer the newest waiting message with its words that was not already waiting when it
- * was sent (the computer may list it a moment before it moves it into the reply).
+ * for each steer typed in the composer the newest message with its words, waiting or on its way into the reply, that was
+ * not already listed when it was sent.
  */
 export function queueItemsOnTheWay(steers: readonly SteerOnTheWay[], items: readonly QueuedMessage[]): Set<string> {
   const ids = new Set<string>()
@@ -137,7 +185,7 @@ export function queueItemsOnTheWay(steers: readonly SteerOnTheWay[], items: read
   for (const steer of steers) {
     if (steer.itemId) continue
     const waiting = items.filter((item) =>
-      item.state === 'pending' && !ids.has(item.id) && !steer.queuedBefore?.includes(item.id) && shownWords(item.content) === steer.text)
+      (item.state === 'pending' || movesIntoReply(item)) && !ids.has(item.id) && !steer.queuedBefore?.includes(item.id) && shownWords(item.content) === steer.text)
     if (waiting.length) ids.add(waiting[waiting.length - 1].id)
   }
   return ids

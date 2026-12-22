@@ -1021,7 +1021,8 @@ describe('composer controls', () => {
     await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
     expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q3' } })).params).toEqual({ threadId: 't1', content: 'New' })
     expect((await remote.answer('queue.remove', { outcome: 'removed' })).params).toEqual({ threadId: 't1', itemId: 'q1' })
-    await remote.answer('queue.list', { items: [pending('q2', 'Later'), pending('q3', 'New')] })
+    // A steer the reply has already is listed too; the computer refuses an order that names it.
+    await remote.answer('queue.list', { items: [{ ...pending('s1', 'Steered'), intent: 'steer', state: 'claimed' }, pending('q2', 'Later'), pending('q3', 'New')] })
     expect((await remote.answer('queue.reorder', { items: [] })).params).toEqual({ threadId: 't1', orderedIds: ['q3', 'q2'] })
     expect(await editing).toEqual({ item: expect.objectContaining({ id: 'q3', content: 'New' }) })
 

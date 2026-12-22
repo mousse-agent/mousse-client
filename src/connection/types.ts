@@ -618,6 +618,11 @@ export interface QueuedMessage {
   state: string
 }
 
+/** Whether the computer lets this message's place in the queue change: it refuses an order with any other in it. */
+export function canReorderQueued(item: QueuedMessage): boolean {
+  return item.state === 'pending' || item.state === 'steering'
+}
+
 /**
  * What an edit of a queued message answers: the saved message, or, with `changed`, the message as it is
  * now when its text changed after the edit started; then nothing was saved.
