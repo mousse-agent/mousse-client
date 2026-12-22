@@ -12,8 +12,11 @@ export const fakeFollow: Pick<ComputerBots, 'follow'> & ThisType<ComputerBots> =
     const model = new FollowedBot(botId, this.saved, (page) => page as BotChatPage)
     const read = async () => {
       try {
-        model.apply({ full: { page: await this.chat(botId, { limit: 50 }) }, at: { run: "fake", seq: 0 } })
+        const page = await this.chat(botId, { limit: 50 })
+        // As a view that was let go of, it hears nothing more.
+        if (followed.has(read)) model.apply({ full: { page }, at: { run: 'fake', seq: 0 } })
       } catch (error) {
+        if (!followed.has(read)) return
         const code = error instanceof BotsNotSharedError ? 'forbidden' : error instanceof BotGoneError ? 'stream_unknown' : undefined
         model.changed(code ? 'refused' : 'catching_up', new NetError(code ?? 'internal'))
       }

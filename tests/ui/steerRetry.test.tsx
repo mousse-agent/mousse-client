@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SteerNotReadyError, type ComputerSession, type SessionState } from '../../src/connection/types'
 import { retrySteer, STEER_RETRY_MS, stopSteer, useSteersWaiting } from '../../src/ui/lib/steerRetry'
-import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
+import { useThreadQueue, type QueueThread } from '../../src/ui/hooks/useThreadQueue'
 import { currentToasts, resetToasts } from '../../src/ui/toast/toastStore'
 
 function sessionWith(state: () => SessionState, steerQueued: () => Promise<void>) {
@@ -69,7 +69,8 @@ describe('steering a queued message that waits for the reply', () => {
     const item = { id: 'q3', content: 'Later', imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending' }
     const steerQueued = vi.fn(async () => { throw new SteerNotReadyError() })
     const session = { nodeId: 'node', state: () => 'open', listQueue: vi.fn(async () => [item]), steerQueued } as unknown as ComputerSession
-    const { result } = renderHook(() => useThreadQueue(session, 't3', true))
+    const viewed = { items: [], takesSteer: false, queue: [item] }
+    const { result } = renderHook(() => useThreadQueue(session, 't3', true, null, viewed))
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     act(() => result.current.steer('q3'))
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
@@ -90,7 +91,8 @@ describe('removing a queued message the phone is moving into the reply', () => {
       .mockImplementationOnce(() => new Promise<void>((resolve) => { wentIn = resolve }))
     const removeQueued = vi.fn(async () => undefined)
     const session = { nodeId: 'node', state: () => 'open', listQueue: vi.fn(async () => [item]), steerQueued, removeQueued } as unknown as ComputerSession
-    const { result } = renderHook(() => useThreadQueue(session, 't6', true))
+    const viewed = { items: [], takesSteer: false, queue: [item] }
+    const { result } = renderHook(() => useThreadQueue(session, 't6', true, null, viewed))
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     act(() => result.current.steer('q6'))
     // The retry's promote is on its way when the person removes the message.
@@ -114,9 +116,10 @@ describe('removing a waiting message, then opening another thread', () => {
       .mockRejectedValueOnce(new SteerNotReadyError())
       .mockImplementationOnce(() => new Promise<void>((resolve, reject) => { settle = { resolve, reject } }))
     const removeQueued = vi.fn(async () => undefined)
-    const listQueue = vi.fn(async (threadId: string) => (threadId === 'ta' ? [itemA] : [itemB]))
+    const queues: Record<string, QueueThread> = { ta: { items: [], takesSteer: false, queue: [itemA] }, tb: { items: [], takesSteer: false, queue: [itemB] } }
+    const listQueue = vi.fn(async (threadId: string) => queues[threadId]!.queue)
     const session = { nodeId: 'node', state: () => 'open', listQueue, steerQueued, removeQueued } as unknown as ComputerSession
-    const hook = renderHook(({ threadId }) => useThreadQueue(session, threadId, true), { initialProps: { threadId: 'ta' } })
+    const hook = renderHook(({ threadId }) => useThreadQueue(session, threadId, true, null, queues[threadId]), { initialProps: { threadId: 'ta' } })
     return { hook, removeQueued, settle: () => settle }
   }
 

@@ -78,7 +78,8 @@ describe('steers on their way', () => {
     const list = [queued('a', 'First'), queued('s', 'Steering in', 'steering'), queued('b', 'Second')]
     const reorderQueue = vi.fn(async () => undefined)
     const session = { nodeId: 'n', listQueue: async () => list.map((item) => ({ ...item })), reorderQueue } as unknown as ComputerSession
-    const { result } = renderHook(() => useThreadQueue(session, 't', true))
+    const viewed = { items: [], takesSteer: false, queue: list }
+    const { result } = renderHook(() => useThreadQueue(session, 't', true, null, viewed))
     await waitFor(() => expect(result.current.items.map((item) => item.id)).toEqual(['a', 'b']))
     act(() => result.current.move('b', -1))
     expect(result.current.items.map((item) => item.id)).toEqual(['b', 'a'])
@@ -129,7 +130,8 @@ describe('steers drawn by the queue hook', () => {
       .mockImplementationOnce(() => new Promise<void>((_, reject) => { refuse = reject }))
       .mockImplementationOnce(() => new Promise<void>(() => undefined))
     const session = { nodeId: 'node', listQueue: vi.fn(async () => [item]), steerQueued, state: () => 'open' } as unknown as ComputerSession
-    const hook = renderHook(({ threadId }) => useThreadQueue(session, threadId, true, null, { items: thread, takesSteer: true }), { initialProps: { threadId: 'a' } })
+    const viewed = { items: thread, takesSteer: true, queue: [item] }
+    const hook = renderHook(({ threadId }) => useThreadQueue(session, threadId, true, null, viewed), { initialProps: { threadId: 'a' } })
     await waitFor(() => expect(hook.result.current.items.map((entry) => entry.id)).toEqual(['q']))
     act(() => hook.result.current.steer('q'))
     hook.rerender({ threadId: 'b' })
@@ -144,16 +146,15 @@ describe('steers drawn by the queue hook', () => {
 
 describe('a message sent now again after an earlier try came back to the queue', () => {
   it('keeps the new try drawn while the queue still lists the message as waiting', async () => {
-    let listing: QueuedMessage[] = [queued('q', 'Go on')]
     const steerQueued = vi.fn(() => new Promise<void>(() => undefined))
-    const session = { nodeId: 'node', listQueue: vi.fn(async () => listing), steerQueued, state: () => 'open' } as unknown as ComputerSession
-    const hook = renderHook(() => useThreadQueue(session, 't', true, null, { items: thread, takesSteer: true }))
+    const session = { nodeId: 'node', listQueue: vi.fn(async () => [queued('q', 'Go on')]), steerQueued, state: () => 'open' } as unknown as ComputerSession
+    const viewing = (state?: string) => ({ viewed: { items: thread, takesSteer: true, queue: [queued('q', 'Go on', state)] } })
+    const hook = renderHook(({ viewed }) => useThreadQueue(session, 't', true, null, viewed), { initialProps: viewing() })
     await waitFor(() => expect(hook.result.current.items.map((entry) => entry.id)).toEqual(['q']))
     // An earlier try: seen moving into the reply, then put back in the queue.
-    listing = [queued('q', 'Go on', 'steering')]
-    await act(async () => { hook.result.current.refresh(); await Promise.resolve(); await Promise.resolve() })
-    listing = [queued('q', 'Go on')]
-    await act(async () => { hook.result.current.refresh(); await Promise.resolve(); await Promise.resolve() })
+    hook.rerender(viewing('steering'))
+    expect(hook.result.current.items).toEqual([])
+    hook.rerender(viewing())
     await waitFor(() => expect(hook.result.current.items.map((entry) => entry.id)).toEqual(['q']))
 
     act(() => hook.result.current.steer('q'))

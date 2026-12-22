@@ -804,6 +804,7 @@ export class FakeSession implements ComputerSession {
     for (const timer of this.streams.values()) clearInterval(timer)
     this.streams.clear()
     this.watchers.clear()
+    for (const watcher of this.listWatchers) watcher.state?.('catching_up')
     this.listWatchers.clear()
     this.sessionState = 'closed'
     for (const listener of this.stateListeners) listener('closed')

@@ -1,11 +1,15 @@
 // The typing bubble of a bot chat, as the desktop draws it: it shows while the chat's turn runs, says what the bot says
 // it is doing (one line, "Working…" when it says nothing), joins the bot's group above it, and still shows (and ends)
 // while the lists are saved ones the computer has not replaced yet.
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
-import { BotGoneError, parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
-import { BotChat, TURN_RECHECK_MS } from '../../src/ui/bots/BotChat'
+import { parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { FollowedBot } from '../../src/connection/followedBot'
+import type { LiveChange } from '../../src/net/live'
+import { NetError } from '../../src/net/errors'
+import { BotChat } from '../../src/ui/bots/BotChat'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { withoutLiveStatus } from '../../src/connection/computerStore'
 import { Outbox } from '../../src/connection/outbox'
 import type { ComputerLists } from '../../src/connection/types'
@@ -19,12 +23,25 @@ const reply: BotChatMessage = { seq: 3, id: 'm3', at: '2026-12-13T12:13:49.000Z'
 const idle: ListBot = { id: 'b', name: 'Chat', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', work: [], threads: [] }
 const turning = (extra: Partial<ListBot> = {}): ListBot => ({ ...idle, state: 'working', stateText: 'Working…', chat: { activationId: 'a1' }, ...extra })
 
-function botsReading(...pages: BotChatPage[]): ComputerBots & { chat: ReturnType<typeof vi.fn> } {
-  let read = 0
+/** Bots whose chats say nothing of a turn: the lists alone do. */
+const botsReading = (page: BotChatPage): ComputerBots =>
+  ({ ...fakeFollow, chat: async () => page, markRead: async () => undefined }) as unknown as ComputerBots
+
+/** Bots whose one chat is a live view the test drives, as a computer does. */
+function liveChat() {
+  const model = new FollowedBot('b')
+  const at = { run: 'run-1', seq: 1 }
+  const bots = {
+    follow: (_botId: string, onChat: Parameters<ComputerBots['follow']>[1]) => ({ loadOlder: async () => false, put: (messages: BotChatMessage[]) => model.put(messages), retry: () => undefined, release: model.add(onChat) }),
+    markRead: async () => undefined,
+  } as unknown as ComputerBots
   return {
-    chat: vi.fn(async () => pages[Math.min(read++, pages.length - 1)]),
-    markRead: vi.fn(async () => undefined),
-  } as unknown as ComputerBots & { chat: ReturnType<typeof vi.fn> }
+    bots,
+    full: (messages: BotChatMessage[], bot: Partial<ListBot> = idle, live?: BotChatPage['live']) => act(() => model.apply({ at, full: { bot, page: { messages, ...(live ? { live } : {}) }, replies: {} } })),
+    send: (...changes: LiveChange[]) => act(() => model.apply({ at, changes })),
+    lost: (error?: NetError) => act(() => model.changed('catching_up', error)),
+    refused: () => act(() => model.changed('refused', new NetError('stream_unknown'))),
+  }
 }
 
 const bubble = () => document.querySelector('.bot-typing-msg')
@@ -73,17 +90,32 @@ describe('the typing bubble', () => {
     expect(bubble()).toBeNull()
   })
 
-  it('shows from the chat page while the lists are saved ones, and goes with the reply once the turn ends', async () => {
-    // Saved lists from before the send: the bot was idle then. The computer's chat page says the turn runs.
-    const bots = botsReading(
-      { messages: [answer, asked], live: { activationId: 'a1', status: 'Reading the AC manual' } },
-      { messages: [answer, asked, reply] },
-    )
+  it('shows from the chat’s live view while the lists are saved ones, and goes with the reply once the turn ends', () => {
+    // Saved lists from before the send: the bot was idle then. The chat, given now, says the turn runs.
+    const { bots, full, send } = liveChat()
     render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
-    await waitFor(() => expect(bubble()).toHaveTextContent('Reading the AC manual'))
-    await screen.findByText('That points to the relay.', {}, { timeout: TURN_RECHECK_MS + 2_000 })
+    full([answer, asked], turning(), { activationId: 'a1', status: 'Reading the AC manual' })
+    expect(bubble()).toHaveTextContent('Reading the AC manual')
+    send({ type: 'bots.message', data: { botId: 'b', message: reply } }, { type: 'bots.changed', data: { botId: 'b', bot: idle } })
+    expect(screen.getByText('That points to the relay.')).toBeInTheDocument()
     expect(bubble()).toBeNull()
-  }, 10_000)
+  })
+
+  it('follows what the chat says from moment to moment, over what the lists say', () => {
+    const { bots, full, send } = liveChat()
+    render(<BotChat bot={turning({ status: 'Words from the lists' })} bots={bots} />)
+    // The lists say it until the chat is here.
+    expect(bubble()).toHaveTextContent('Words from the lists')
+    full([answer, asked], turning(), { activationId: 'a1', status: 'Reading the AC manual' })
+    expect(bubble()).toHaveTextContent('Reading the AC manual')
+    send({ type: 'bots.activity', data: { botId: 'b', chip: { icon: 'read', text: 'Reading' }, status: 'Checking the relay' } })
+    expect(bubble()).toHaveTextContent('Checking the relay')
+    // Its row, sent again within the turn, says nothing of its words: the last ones stay.
+    send({ type: 'bots.changed', data: { botId: 'b', bot: turning({ unread: 1 }) } })
+    expect(bubble()).toHaveTextContent('Checking the relay')
+    send({ type: 'bots.changed', data: { botId: 'b', bot: turning({ chat: { activationId: 'a2' } }) } })
+    expect(bubble()).toHaveTextContent('Working…')
+  })
 
   it('ignores a stale turn in saved lists', async () => {
     render(<BotChat bot={turning()} bots={botsReading({ messages: [answer, asked, reply] })} listsCurrent={false} />)
@@ -101,111 +133,50 @@ describe('the bot\'s status words', () => {
   })
 })
 
-describe('reading a running turn again', () => {
-  const runningPage: BotChatPage = { messages: [answer, asked], live: { activationId: 'a1' } }
-  const setHidden = (hidden: boolean) => {
-    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') })
-    document.dispatchEvent(new Event('visibilitychange'))
+describe('a turn only the chat tells of', () => {
+  const running = () => {
+    const chat = liveChat()
+    return { ...chat, run: () => chat.full([answer, asked], turning(), { activationId: 'a1', status: 'Reading the AC manual' }) }
   }
 
-  it('stops while the app is in the background and goes on when it is back', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      const bots = botsReading(runningPage)
-      render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
-      await waitFor(() => expect(bubble()).not.toBeNull())
-      const reads = bots.chat.mock.calls.length
-      act(() => setHidden(true))
-      await act(async () => { await vi.advanceTimersByTimeAsync(TURN_RECHECK_MS * 3) })
-      expect(bots.chat.mock.calls.length).toBe(reads)
-      act(() => setHidden(false))
-      await act(async () => { await vi.advanceTimersByTimeAsync(TURN_RECHECK_MS + 100) })
-      expect(bots.chat.mock.calls.length).toBeGreaterThan(reads)
-    } finally {
-      setHidden(false)
-      vi.useRealTimers()
-    }
-  })
-
-  it('stops once the chat closes', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      const bots = botsReading(runningPage)
-      const view = render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
-      await waitFor(() => expect(bubble()).not.toBeNull())
-      view.unmount()
-      const reads = bots.chat.mock.calls.length
-      await act(async () => { await vi.advanceTimersByTimeAsync(TURN_RECHECK_MS * 3) })
-      expect(bots.chat.mock.calls.length).toBe(reads)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-})
-
-describe('the bubble from the chat page', () => {
-  const running: BotChatPage = { messages: [answer, asked], live: { activationId: 'a1', status: 'Reading the AC manual' } }
-
-  it('goes when the chat is refused', async () => {
-    let read = 0
-    const bots = {
-      chat: vi.fn(async () => { if (read++ === 0) return running; throw new BotGoneError() }),
-      markRead: vi.fn(async () => undefined),
-    } as unknown as ComputerBots
+  it('goes when the chat is refused', () => {
+    const { bots, run, refused } = running()
     render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
-    await waitFor(() => expect(bubble()).not.toBeNull())
-    await waitFor(() => expect(bubble()).toBeNull(), { timeout: TURN_RECHECK_MS + 2_000 })
-  }, 10_000)
+    run()
+    expect(bubble()).not.toBeNull()
+    refused()
+    expect(bubble()).toBeNull()
+    expect(screen.queryByText('It worked on and off')).toBeNull()
+  })
 
-  it('is not marked waiting for internet by saved lists', async () => {
-    render(<BotChat bot={turning({ chat: { activationId: 'old', offline: true } })} bots={botsReading(running)} listsCurrent={false} />)
-    await waitFor(() => expect(bubble()).toHaveTextContent('Reading the AC manual'))
+  it('is not marked waiting for internet by saved lists', () => {
+    const { bots, run } = running()
+    render(<BotChat bot={turning({ chat: { activationId: 'old', offline: true } })} bots={bots} listsCurrent={false} />)
+    run()
+    expect(bubble()).toHaveTextContent('Reading the AC manual')
     expect(bubble()).not.toHaveTextContent('Waiting for internet')
   })
 
-  it('never brings back the page\'s older words over newer ones from the lists', async () => {
-    const bots = botsReading(running)
-    const { rerender } = render(<BotChat bot={turning({ chat: { activationId: 'a1' } })} bots={bots} />)
-    await waitFor(() => expect(bubble()).toHaveTextContent('Reading the AC manual'))
-    rerender(<BotChat bot={turning({ chat: { activationId: 'a1' }, status: 'Checking the relay' })} bots={bots} />)
-    expect(bubble()).toHaveTextContent('Checking the relay')
-    rerender(<BotChat bot={turning({ chat: { activationId: 'a1' } })} bots={bots} />)
-    expect(bubble()).toHaveTextContent('Checking the relay')
-  })
-
-  it('keeps reading after a read that failed, until the reply comes', async () => {
-    let read = 0
-    const bots = {
-      chat: vi.fn(async () => {
-        read++
-        if (read === 1) return running
-        if (read === 2) throw new Error('The computer could not answer.')
-        return { messages: [answer, asked, reply] }
-      }),
-      markRead: vi.fn(async () => undefined),
-    } as unknown as ComputerBots
-    render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
-    await screen.findByText('That points to the relay.', {}, { timeout: 2 * TURN_RECHECK_MS + 2_000 })
-    expect(bubble()).toBeNull()
-  }, 15_000)
-})
-
-describe('after the link drops', () => {
-  it('waits for a fresh read before the page\'s turn shows again', async () => {
-    const running: BotChatPage = { messages: [answer, asked], live: { activationId: 'a1' } }
-    let read = 0
-    const bots = {
-      chat: vi.fn(() => (read++ === 0 ? Promise.resolve(running) : new Promise<BotChatPage>(() => undefined))),
-      markRead: vi.fn(async () => undefined),
-    } as unknown as ComputerBots
+  it('goes with the link, and shows again only once the chat is given anew', () => {
+    const { bots, run, lost, send } = running()
     const { rerender } = render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
-    await waitFor(() => expect(bubble()).not.toBeNull())
+    run()
+    lost()
     rerender(<BotChat bot={idle} bots={bots} listsCurrent={false} live={false} />)
     expect(bubble()).toBeNull()
-    // Back on the link: the read made then is still on its way, so nothing says a turn runs yet.
+    // Back on the link, with the chat still on its way, or a first try the computer could not answer.
     rerender(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
     expect(bubble()).toBeNull()
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    lost(new NetError('internal'))
+    expect(bubble()).toBeNull()
+    expect(screen.getByText('It worked on and off')).toBeInTheDocument()
+    // Nothing changed meanwhile.
+    send()
+    expect(bubble()).toHaveTextContent('Reading the AC manual')
+    send({ type: 'bots.message', data: { botId: 'b', message: reply } }, { type: 'bots.changed', data: { botId: 'b', bot: idle } })
+    expect(screen.getByText('That points to the relay.')).toBeInTheDocument()
+    expect(bubble()).toBeNull()
   })
 })
 
@@ -217,28 +188,4 @@ describe('the lists the phone keeps', () => {
     expect(kept.bots[0]).toMatchObject({ id: 'b', chat: { activationId: 'a1' } })
     expect(withoutLiveStatus({ ...lists, bots: [idle] } as ComputerLists).bots[0]).toBe(idle)
   })
-})
-
-describe('back on the link', () => {
-  it('keeps reading after the first read fails, and shows the turn only once a read succeeds', async () => {
-    const running: BotChatPage = { messages: [answer, asked], live: { activationId: 'a1', status: 'Reading the AC manual' } }
-    let read = 0
-    let fail = false
-    const bots = {
-      chat: vi.fn(async () => {
-        read++
-        if (fail) { fail = false; throw new Error('The computer could not answer.') }
-        return read < 4 ? running : { messages: [answer, asked, reply] }
-      }),
-      markRead: vi.fn(async () => undefined),
-    } as unknown as ComputerBots
-    const { rerender } = render(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
-    await waitFor(() => expect(bubble()).not.toBeNull())
-    rerender(<BotChat bot={idle} bots={bots} listsCurrent={false} live={false} />)
-    fail = true
-    rerender(<BotChat bot={idle} bots={bots} listsCurrent={false} />)
-    await waitFor(() => expect(bots.chat).toHaveBeenCalledTimes(2))
-    expect(bubble()).toBeNull()
-    await screen.findByText('That points to the relay.', {}, { timeout: 3 * TURN_RECHECK_MS + 2_000 })
-  }, 20_000)
 })

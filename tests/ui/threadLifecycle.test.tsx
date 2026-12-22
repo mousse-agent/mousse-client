@@ -1,4 +1,3 @@
-import { withRelease } from '../../src/connection/threadOpening'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
@@ -6,7 +5,6 @@ import { createFakeConnection, FakeSession } from '../../src/ui/dev/fakeConnecti
 import { ThreadView } from '../../src/ui/screens/ThreadView'
 import { RouterProvider } from '../../src/ui/state/router'
 import { installMatchMedia, renderApp } from './helpers'
-import { NetError } from '../../src/net/errors'
 import { act, renderHook, waitFor, render, screen, fireEvent, within } from '@testing-library/react'
 import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 import { useThread } from '../../src/ui/hooks/useThread'
@@ -39,7 +37,7 @@ describe('threadCache', () => {
       // A session that holds the thread in memory answers before openThread returns.
       session.openThread = (_threadId, onItems) => {
         onItems(SAVED, { questions: [] })
-        return withRelease(Promise.resolve(() => undefined), () => undefined)
+        return () => undefined
       }
       host = document.body.appendChild(document.createElement('div'))
       // Outside act, so the DOM shows what the first commit drew, before passive effects run.
@@ -90,7 +88,7 @@ describe('threadEarlier', () => {
       session.openThread = (_threadId, onItems) => {
         notify = onItems
         publish()
-        return withRelease(Promise.resolve(() => undefined), () => undefined)
+        return () => undefined
       }
       session.loadEarlier = async () => {
         reads.push(shown[0]!)
@@ -140,10 +138,9 @@ describe('threadOpenFailed', () => {
       session.isTurnActive = () => Promise.resolve(false)
       session.openThread = (_threadId, onItems) => {
         opens++
-        // An older computer answers a read it could not do with "may have partly happened".
-        if (opens === 1) return withRelease(Promise.reject(new NetError("outcome_uncertain")), () => undefined)
-        onItems([answer], { questions: [] })
-        return withRelease(Promise.resolve(() => undefined), () => undefined)
+        if (opens === 1) onItems([], { questions: [], live: 'loading', problem: 'The computer could not read it.' })
+        else onItems([answer], { questions: [] })
+        return () => undefined
       }
       host = document.body.appendChild(document.createElement('div'))
       root = createRoot(host)
@@ -151,7 +148,6 @@ describe('threadOpenFailed', () => {
       expect(host.textContent).toContain('Could not open this thread')
       expect(host.textContent).toContain('The computer could not read it.')
       expect(host.querySelector('.m-welcome-mark')).toBeNull()
-      expect(host.textContent).not.toContain('may have partly happened')
       // Nothing runs: the composer offers no Stop.
       expect(host.querySelector('[aria-label="Stop"]')).toBeNull()
 
@@ -164,50 +160,43 @@ describe('threadOpenFailed', () => {
   })
 })
 
-describe('threadQueuePoll', () => {
-  const waiting = (): QueuedMessage[] => [{ id: 'q1', content: 'Next', imageCount: 0, enqueuedAt: 1, intent: 'queue', state: 'pending' }]
+describe('the queue of an open thread', () => {
+  const message = (id: string, content = 'Next'): QueuedMessage => ({ id, content, imageCount: 0, enqueuedAt: 1, intent: 'queue', state: 'pending' })
+  const viewing = (...queue: QueuedMessage[]) => ({ items: [], takesSteer: false, queue })
 
-  afterEach(() => vi.useRealTimers())
-
-  describe('the queue poll while a reply runs', () => {
-    it('discards an enqueue completion after switching the session or thread', async () => {
-      const oldQueue = vi.fn(async () => waiting())
-      const newQueue = vi.fn(async () => [{ ...waiting()[0]!, id: 'q2', content: 'Another thread' }])
-      const studio = { nodeId: 'studio', listQueue: oldQueue } as unknown as ComputerSession
-      const attic = { nodeId: 'attic', listQueue: newQueue } as unknown as ComputerSession
-      let finish!: () => void
-      const send = new Promise<void>((resolve) => { finish = resolve })
-      const { result, rerender } = renderHook(({ session, threadId }) => useThreadQueue(session, threadId, false), {
-        initialProps: { session: studio, threadId: 't1' },
-      })
-      await act(async () => undefined)
-      act(() => { void result.current.enqueue('Old submission', () => send) })
-      rerender({ session: attic, threadId: 't2' })
-      await act(async () => undefined)
-      const oldCalls = oldQueue.mock.calls.length
-      await act(async () => finish())
-      expect(oldQueue).toHaveBeenCalledTimes(oldCalls)
-      expect(result.current.items.map((item) => item.id)).toEqual(['q2'])
+  it('discards an enqueue completion after switching the session or thread', async () => {
+    const oldQueue = vi.fn(async () => [message('q1')])
+    const studio = { nodeId: 'studio', listQueue: oldQueue } as unknown as ComputerSession
+    const attic = { nodeId: 'attic', listQueue: vi.fn(async () => []) } as unknown as ComputerSession
+    let finish!: () => void
+    const send = new Promise<void>((resolve) => { finish = resolve })
+    const { result, rerender } = renderHook(({ session, threadId, thread }) => useThreadQueue(session, threadId, false, null, thread), {
+      initialProps: { session: studio, threadId: 't1', thread: viewing(message('q1')) },
     })
+    expect(result.current.items.map((item) => item.id)).toEqual(['q1'])
+    act(() => { void result.current.enqueue('Old submission', () => send) })
+    rerender({ session: attic, threadId: 't2', thread: viewing(message('q2', 'Another thread')) })
+    await act(async () => finish())
+    expect(oldQueue).not.toHaveBeenCalled()
+    expect(result.current.items.map((item) => item.id)).toEqual(['q2'])
+  })
 
-    it('renders again only when the queue changed', async () => {
-      vi.useFakeTimers()
-      let listed = waiting()
-      const session = { nodeId: 'n1', listQueue: vi.fn(async () => listed.map((item) => ({ ...item }))) } as unknown as ComputerSession
-      let renders = 0
-      const { result } = renderHook(() => { renders++; return useThreadQueue(session, 't1', true) })
-      await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-      expect(result.current.items.map((item) => item.id)).toEqual(['q1'])
-      const settled = renders
-      const calls = vi.mocked(session.listQueue).mock.calls.length
-      // Three polls read the same queue (new objects each time): nothing renders.
-      await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
-      expect(session.listQueue).toHaveBeenCalledTimes(calls + 3)
-      expect(renders).toBe(settled)
-      listed = [...waiting(), { ...waiting()[0], id: 'q2' }]
-      await act(async () => { await vi.advanceTimersByTimeAsync(4_000) })
-      expect(result.current.items.map((item) => item.id)).toEqual(['q1', 'q2'])
+  it('follows the thread’s live view, and drops a read asked for before the view moved on', async () => {
+    const answers: Array<(items: QueuedMessage[]) => void> = []
+    const session = { nodeId: 'n1', listQueue: () => new Promise<QueuedMessage[]>((resolve) => answers.push(resolve)) } as unknown as ComputerSession
+    const { result, rerender } = renderHook(({ thread }) => useThreadQueue(session, 't1', true, null, thread), {
+      initialProps: { thread: viewing(message('q1')) },
     })
+    expect(result.current.items.map((item) => item.id)).toEqual(['q1'])
+    act(() => result.current.refresh())
+    rerender({ thread: viewing(message('q1'), message('q2')) })
+    expect(result.current.items.map((item) => item.id)).toEqual(['q1', 'q2'])
+    await act(async () => answers[0]!([message('q1')]))
+    expect(result.current.items.map((item) => item.id)).toEqual(['q1', 'q2'])
+    // Asked for since, it says what the computer has now.
+    act(() => result.current.refresh())
+    await act(async () => answers[1]!([message('q2')]))
+    expect(result.current.items.map((item) => item.id)).toEqual(['q2'])
   })
 })
 

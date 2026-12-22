@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
+import { fakeFollow, refreshChats } from '../../src/ui/dev/fakeFollow'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { BotReactionUncertainError, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import { BotCards } from '../../src/ui/bots/BotCards'
@@ -44,7 +45,7 @@ const message = (overrides: Partial<BotChatMessage> = {}): BotChatMessage => ({
 function stubBots(overrides: Partial<ComputerBots>): ComputerBots {
   const none = vi.fn(async () => { throw new Error('unused') })
   return {
-    chat: vi.fn(async () => ({ messages: [] })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
+    ...fakeFollow, chat: vi.fn(async () => ({ messages: [] })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
     get: vi.fn(async () => { throw new Error('offline') }), pause: none, resume: none, create: none, cancelReminder: none, memory: none,
     forgetMemory: none, attachment: none, removeSchedule: none, revokePermission: none,
     ...overrides,
@@ -66,13 +67,16 @@ describe('reaction journal', () => {
     expect(journal.shown('b', row)).toBe('👍')
     // One on its way blocks another for the same message.
     expect(journal.begin('b', 'm1', '❤️')).toBe(false)
-    const before = journal.stamp()
+    // The chat settles only a pick whose answer was lost, in its own chat.
+    journal.settleLost('b')
+    expect(journal.get('b', 'm1')?.phase).toBe('sending')
     journal.lose('b', 'm1')
     expect(journal.get('b', 'm1')?.phase).toBe('lost')
-    // A page read before the loss says nothing; one read after settles it.
-    journal.settleFromChat('b', [{ id: 'm1' }], before)
+    expect(journal.shown('b', row)).toBe('👍')
+    expect([journal.lost('b'), journal.lost('other')]).toEqual([true, false])
+    journal.settleLost('other')
     expect(journal.get('b', 'm1')).toBeDefined()
-    journal.settleFromChat('b', [{ id: 'm1' }], journal.stamp())
+    journal.settleLost('b')
     expect(journal.get('b', 'm1')).toBeUndefined()
     journal.begin('b', 'm1', null)
     expect(journal.shown('b', row)).toBeUndefined()
@@ -80,30 +84,7 @@ describe('reaction journal', () => {
     expect(journal.shown('b', row)).toBe('😂')
   })
 
-  it('keeps a confirmed pick over a page that began before the confirmation', () => {
-    const journal = new ReactionJournal(memoryStorage())
-    journal.begin('b', 'm1', '🔥')
-    const staleRead = journal.stamp()
-    journal.confirm('b', 'm1', '🔥')
-    const stale = [message({ reaction: '😂' })]
-    // A page whose read began before the confirmation arrives after it: it neither undoes nor settles it.
-    expect(journal.guard('b', stale, staleRead)[0]!.reaction).toBe('🔥')
-    journal.settleFromChat('b', stale, staleRead)
-    expect(journal.get('b', 'm1')?.phase).toBe('confirmed')
-    // One read after it settles it and is taken as it is.
-    const fresh = [message({ reaction: '🔥' })]
-    const freshRead = journal.stamp()
-    expect(journal.guard('b', fresh, freshRead)).toEqual(fresh)
-    journal.settleFromChat('b', fresh, freshRead)
-    expect(journal.get('b', 'm1')).toBeUndefined()
-    // A removal confirmed later drops a stale reaction too.
-    journal.begin('b', 'm1', null)
-    const read = journal.stamp()
-    journal.confirm('b', 'm1', null)
-    expect(journal.guard('b', fresh, read)[0]!.reaction).toBeUndefined()
-  })
-
-  it('expires picks no page settles, so stuck ones never block new reactions', () => {
+  it('expires picks no chat settles, so stuck ones never block new reactions', () => {
     const journal = new ReactionJournal(memoryStorage(), 0)
     for (let index = 0; index < MAX_PENDING_PER_BOT; index += 1) {
       journal.begin('b', `gone${index}`, '👍', 0)
@@ -122,8 +103,9 @@ describe('reaction journal', () => {
     expect(journal.begin('other', 'm1', '👍')).toBe(true)
     const again = new ReactionJournal(storage)
     expect(again.get('b', 'm0')).toMatchObject({ emoji: '👍', phase: 'lost' })
-    again.settleFromChat('b', [{ id: 'm0' }], 1)
+    again.settleLost('b')
     expect(again.get('b', 'm0')).toBeUndefined()
+    expect(again.get('other', 'm1')).toBeDefined()
     storage.setItem(STORAGE_KEY, '{broken')
     expect(new ReactionJournal(storage).get('b', 'm1')).toBeUndefined()
   })
@@ -206,7 +188,8 @@ describe('reacting in a bot chat', () => {
   it('picks from the grid, shows it at once, announces sending then confirmed, and gives the focus back', async () => {
     let resolve!: (value: BotChatMessage) => void
     const react = vi.fn(() => new Promise<BotChatMessage>((done) => { resolve = done }))
-    const bots = stubBots({ chat: vi.fn(async () => ({ messages: [message({ reaction: '😂' })] })), canReact: async () => true, react })
+    let saved = message({ reaction: '😂' })
+    const bots = stubBots({ chat: vi.fn(async () => ({ messages: [saved] })), canReact: async () => true, react })
     render(<BotChat bot={bot('bot-react-1')} bots={bots} />)
     expect(await screen.findByRole('button', { name: 'Your reaction 😂. Remove it' })).toBeTruthy()
     const add = await screen.findByRole('button', { name: 'Add reaction' })
@@ -221,7 +204,11 @@ describe('reacting in a bot chat', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add reaction' })))
     resolve(message({ reaction: '🔥' }))
     await waitFor(() => expect(liveRegion().textContent).toContain('Reacted 🔥'))
-    expect(reactionJournal.get('bot-react-1', 'm1')?.phase).toBe('confirmed')
+    expect(reactionJournal.get('bot-react-1', 'm1')).toBeUndefined()
+    // The computer's answer shows before the chat's live view brings the reaction, and stays once it does.
+    expect(screen.getByRole('button', { name: 'Your reaction 🔥. Remove it' })).toBeTruthy()
+    saved = message({ reaction: '🔥' })
+    await act(refreshChats)
     expect(screen.getByRole('button', { name: 'Your reaction 🔥. Remove it' })).toBeTruthy()
   })
 
@@ -251,7 +238,7 @@ describe('reacting in a bot chat', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add reaction' })))
   })
 
-  it('reads the chat again after a lost answer, and drops a refused pick', async () => {
+  it('shows what the chat holds after a lost answer, and drops a refused pick', async () => {
     const react = vi.fn(async (_botId: string, messageId: string) => {
       if (messageId === 'm1') throw new BotReactionUncertainError()
       throw new Error('This message is gone.')
@@ -262,9 +249,10 @@ describe('reacting in a bot chat', () => {
     fireEvent.click(first!)
     fireEvent.click(screen.getByRole('button', { name: 'React 👍' }))
     await waitFor(() => expect(liveRegion().textContent).toContain('Reaction not confirmed yet'))
-    // Nothing about the bot changed, yet the chat is read again, and that page says how the pick ended.
-    await waitFor(() => expect(bots.chat).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(reactionJournal.get('bot-react-2', 'm1')).toBeUndefined())
+    expect(screen.getByRole('button', { name: /^Your reaction 👍/ })).toBeTruthy()
+    // The chat is live, so after a moment it says how the pick ended: here it never reached the computer.
+    await waitFor(() => expect(reactionJournal.get('bot-react-2', 'm1')).toBeUndefined(), { timeout: 4_000 })
+    expect(screen.queryByRole('button', { name: /^Your reaction 👍/ })).toBeNull()
     expect(react).toHaveBeenCalledTimes(1)
     fireEvent.click(second!)
     fireEvent.click(screen.getByRole('button', { name: 'React ❤️' }))
@@ -272,31 +260,6 @@ describe('reacting in a bot chat', () => {
     expect(screen.queryByRole('button', { name: /Your reaction ❤️/ })).toBeNull()
     // A failed reaction is a toast, not a line in the chat.
     expect(within(screen.getByRole('region', { name: 'Notifications' })).getByRole('alert').textContent).toContain('This message is gone.')
-  })
-
-  it('keeps a confirmed reaction when an older page lands after the confirmation', async () => {
-    let releaseStale!: () => void
-    let reads = 0
-    const chat = vi.fn(async () => {
-      reads += 1
-      if (reads === 2) await new Promise<void>((done) => { releaseStale = done })
-      return { messages: [message({ reaction: '😂' })] }
-    })
-    const react = vi.fn(async () => message({ reaction: '🔥' }))
-    const bots = stubBots({ chat, canReact: async () => true, react })
-    const { rerender } = render(<BotChat bot={bot('bot-react-5')} bots={bots} />)
-    await screen.findByRole('button', { name: 'Your reaction 😂. Remove it' })
-    // A second read starts (the bot's summary changed) and is slow; the reaction is confirmed meanwhile.
-    rerender(<BotChat bot={{ ...bot('bot-react-5'), unread: 1 }} bots={bots} />)
-    await waitFor(() => expect(chat).toHaveBeenCalledTimes(2))
-    fireEvent.click(screen.getByRole('button', { name: 'Add reaction' }))
-    fireEvent.click(screen.getByRole('button', { name: 'React 👍' }))
-    await screen.findByRole('button', { name: 'Your reaction 🔥. Remove it' })
-    releaseStale()
-    await waitFor(() => expect(reads).toBe(2))
-    await new Promise((done) => setTimeout(done, 20))
-    expect(screen.getByRole('button', { name: 'Your reaction 🔥. Remove it' })).toBeTruthy()
-    expect(reactionJournal.get('bot-react-5', 'm1')?.phase).toBe('confirmed')
   })
 
   it('hides reactions when the computer does not take them', async () => {
