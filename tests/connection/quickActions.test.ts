@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { LiveViews } from '../../src/connection/liveViews'
 import { describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import type { SessionLink } from '../../src/net/session'
@@ -134,7 +135,7 @@ describe('typing into a terminal without a screen', () => {
       'routed.pty.lookup': () => ok({ ptyId: 'pty-9', threadId: 't1', alive: true, lastSeq: 4 }),
       'routed.pty.write': () => ok({ ok: true }),
     })
-    await new SessionTerminals(link).type('t1', 'pty-9', 'npm test\r')
+    await new SessionTerminals(link, new LiveViews()).type('t1', 'pty-9', 'npm test\r')
     expect(calls.map((call) => [call.method, call.params])).toEqual([
       ['routed.pty.lookup', { threadId: 't1', ptyId: 'pty-9' }],
       ['routed.pty.write', { threadId: 't1', ptyId: 'pty-9', seq: 5, data: 'npm test\r' }],
@@ -143,13 +144,13 @@ describe('typing into a terminal without a screen', () => {
 
   it('fails when the terminal is gone or the computer already had the number', async () => {
     const gone = fakeLink({ 'routed.pty.lookup': () => ok({ ptyId: 'pty-9', alive: false, lastSeq: 0 }) })
-    await expect(new SessionTerminals(gone.link).type('t1', 'pty-9', 'ls\r')).rejects.toMatchObject({ code: 'pty_not_found' })
+    await expect(new SessionTerminals(gone.link, new LiveViews()).type('t1', 'pty-9', 'ls\r')).rejects.toMatchObject({ code: 'pty_not_found' })
     expect(gone.calls.some((call) => call.method === 'routed.pty.write')).toBe(false)
 
     const duplicate = fakeLink({
       'routed.pty.lookup': () => ok({ ptyId: 'pty-9', alive: true, lastSeq: 0 }),
       'routed.pty.write': () => ok({ ok: true, duplicate: true, lastSeq: 1 }),
     })
-    await expect(new SessionTerminals(duplicate.link).type('t1', 'pty-9', 'ls\r')).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    await expect(new SessionTerminals(duplicate.link, new LiveViews()).type('t1', 'pty-9', 'ls\r')).rejects.toMatchObject({ code: 'outcome_uncertain' })
   })
 })
