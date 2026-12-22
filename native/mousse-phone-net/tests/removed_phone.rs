@@ -1,8 +1,10 @@
 //! A computer that removed this phone while its app was closed: once opened, the app
 //! says that computer doesn't let this phone in, not that it is offline, and pairing
-//! again works. It also comes back by itself when that computer lets it in again.
+//! again works. It also comes back by itself when that computer lets it in again. A way
+//! that alone is turned off does not keep it out: it comes by another.
 
 use std::{
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -15,7 +17,7 @@ use mousse_net_core::{
     route_select::{Way, WaySet},
 };
 use mousse_net_io::{
-    pipe::{route_from_addr, route_uri},
+    pipe::{route_from_addr, route_uri, TEST_CLASS_MAP_VAR},
     rng::{os_rng, random_bytes},
     store::hex,
     Host, HostConfig, HostEvent, Limits, SystemClock,
@@ -42,6 +44,14 @@ struct NoEvents;
 impl PhoneNetEvents for NoEvents {
     fn computers_changed(&self, _event: EngineComputersChanged) {}
     fn pairing_update(&self, _event: PairingUpdate) {}
+}
+
+/// Where one app keeps its state.
+fn new_dir() -> PathBuf {
+    let name = format!("mousse-phone-removed-{}", hex(&random_bytes::<6>()));
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// The app opened: its engine on the saved state in `dir`.
@@ -88,6 +98,25 @@ fn wait_for(
     }
 }
 
+/// Take phones on a new loopback port, as if they came by `way`.
+async fn listen(host: &Host, way: Way) -> (SocketAddr, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let accepting = host.clone();
+    let listening = tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let host = accepting.clone();
+            tokio::spawn(async move {
+                // Kept until it ends: dropping it would close it.
+                if let Ok(conn) = host.accept(tcp, way).await {
+                    while conn.accept_stream().await.is_some() {}
+                }
+            });
+        }
+    });
+    (address, listening)
+}
+
 /// A computer on loopback that lets in every phone that asks to pair.
 fn computer(rt: &Runtime) -> (Host, String, JoinHandle<()>) {
     rt.block_on(async {
@@ -102,20 +131,8 @@ fn computer(rt: &Runtime) -> (Host, String, JoinHandle<()>) {
         };
         let key = Arc::new(SoftwareKey::generate(&mut os_rng()));
         let (host, mut events) = Host::new(key, config, CpaceExchangeFactory).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let route = route_uri(&route_from_addr(listener.local_addr().unwrap()));
-        let accepting = host.clone();
-        let listening = tokio::spawn(async move {
-            while let Ok((tcp, _)) = listener.accept().await {
-                let host = accepting.clone();
-                tokio::spawn(async move {
-                    // Kept until it ends: dropping it would close it.
-                    if let Ok(conn) = host.accept(tcp, Way::Lan).await {
-                        while conn.accept_stream().await.is_some() {}
-                    }
-                });
-            }
-        });
+        let (address, listening) = listen(&host, Way::Lan).await;
+        let route = route_uri(&route_from_addr(address));
         let approving = host.clone();
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
@@ -153,11 +170,7 @@ fn removed_while_closed() -> Removed {
     let rt = Runtime::new().unwrap();
     let (host, route, listening) = computer(&rt);
     let key = SoftwareKey::generate(&mut os_rng());
-    let dir = std::env::temp_dir().join(format!(
-        "mousse-phone-removed-{}",
-        hex(&random_bytes::<6>())
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = new_dir();
 
     let app = open_app(&dir, &key);
     pair(&app, &host, &route);
@@ -227,4 +240,39 @@ fn a_refused_phone_still_says_so_when_the_computer_is_switched_off_after() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// While the app was closed, the computer turned off the way the phone came by, and only
+/// that one.
+#[test]
+fn a_phone_refused_on_one_way_comes_in_by_another() {
+    let rt = Runtime::new().unwrap();
+    let (host, lan, _lan) = computer(&rt);
+    let (tailnet, _tailnet) = rt.block_on(listen(&host, Way::Tailscale));
+    // The phone takes this loopback port for a tailnet address.
+    std::env::set_var(TEST_CLASS_MAP_VAR, format!("{}=tailnet", tailnet.port()));
+    let dir = new_dir();
+    // The person added the tailnet address on the phone.
+    let choices = dir
+        .join("caller-relay")
+        .join(hex(host.identity().as_bytes()));
+    std::fs::create_dir_all(&choices).unwrap();
+    let added = format!(r#"{{"manual":["tcp://{tailnet}"]}}"#);
+    std::fs::write(choices.join("routes.json"), added).unwrap();
+    let key = SoftwareKey::generate(&mut os_rng());
+    let app = open_app(&dir, &key);
+    pair(&app, &host, &lan);
+    wait_for(&app, "connected", None);
+    app.stop();
+    drop(app);
+
+    let grant = host.grants().remove(0);
+    host.set_ways(grant.id, grant.revision, WaySet::of(&[Way::Tailscale]))
+        .unwrap();
+    let app = open_app(&dir, &key);
+    let before = wait_for(&app, "connected", None);
+    app.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+    let connecting = ("connecting".to_owned(), None);
+    assert_eq!(before, [connecting], "it took more than one attempt");
 }

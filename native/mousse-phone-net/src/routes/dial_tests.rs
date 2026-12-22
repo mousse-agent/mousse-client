@@ -17,7 +17,11 @@ use std::{
     net::SocketAddr,
     sync::atomic::{AtomicUsize, Ordering},
 };
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+};
 
 fn signer() -> SharedSigner {
     Arc::new(SoftwareKey::generate(&mut os_rng()))
@@ -51,6 +55,31 @@ impl StallProxy {
             _task: task,
         }
     }
+}
+
+/// Forwards to `to`, but holds the next thing the caller sends for as long as `hold` says.
+async fn slow_proxy(to: SocketAddr, hold: Arc<Mutex<Duration>>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((inbound, _)) = listener.accept().await {
+            let hold = hold.clone();
+            let (mut from_caller, mut to_caller) = inbound.into_split();
+            let (mut from_relay, mut to_relay) = TcpStream::connect(to).await.unwrap().into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut from_relay, &mut to_caller).await });
+            tokio::spawn(async move {
+                let mut bytes = vec![0; 16 * 1024];
+                while let Ok(n @ 1..) = from_caller.read(&mut bytes).await {
+                    let held = std::mem::take(&mut *hold.lock().unwrap());
+                    tokio::time::sleep(held).await;
+                    if to_relay.write_all(&bytes[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    addr
 }
 
 fn dial(addr: SocketAddr, relay: RelayId, handle: [u8; 32], key: &RelayClientKey) -> RelayDial {
@@ -88,8 +117,8 @@ async fn a_grey_relay_loses_the_phone_dial_and_cools_off() {
     let dialer = RelayDialer::new(AddrPolicy::debug());
 
     let t0 = Instant::now();
-    let reached = Notify::new();
-    let (conn, token, path) = connect(&dialer, &dials, &caller, pin, Class::Interactive, &reached)
+    let give_up = GiveUp::after(ADMIT_WITHIN);
+    let (conn, token, path) = connect(&dialer, &dials, &caller, pin, Class::Interactive, &give_up)
         .await
         .expect("a session through the clean relay");
     let took = t0.elapsed();
@@ -119,7 +148,7 @@ async fn a_grey_relay_loses_the_phone_dial_and_cools_off() {
 
     // The next dial goes straight to the clean relay.
     let t1 = Instant::now();
-    let (again, _, _) = connect(&dialer, &dials, &caller, pin, Class::Interactive, &reached)
+    let (again, _, _) = connect(&dialer, &dials, &caller, pin, Class::Interactive, &give_up)
         .await
         .expect("a second session");
     assert!(t1.elapsed() < STAGGER, "{:?}", t1.elapsed());
@@ -144,29 +173,37 @@ async fn a_grey_relay_loses_the_phone_dial_and_cools_off() {
     drop((conn, again));
 }
 
-/// The computer is reached as soon as the relay leads to it, not once it has let the
-/// phone in: one that removed the phone keeps it waiting for ten seconds first.
+/// A computer that removed this phone refuses it ten seconds after it was reached. Behind
+/// a slow relay, reaching it takes seconds too: the refusal still arrives, and the attempt
+/// is not given up before it.
 #[tokio::test(flavor = "current_thread")]
-async fn a_computer_that_refuses_the_phone_counts_as_reached_at_once() {
+async fn a_refusal_arrives_through_a_slow_relay() {
     let caller = Caller::new(signer(), Arc::new(ManualClock::new()), Limits::DEFAULT);
     let host = paired_host(signer(), &caller).await;
     let pin = host.identity();
     let relay = TestRelay::start().await;
     let key = relay_key();
     let on_relay = relay.register(&host, &key).await;
-    let dials = [dial(
-        relay.running().local_addr,
-        relay.id(),
-        on_relay.handle,
-        &key,
-    )];
+    let hold = Arc::new(Mutex::new(Duration::ZERO));
+    let proxy = slow_proxy(relay.running().local_addr, hold.clone()).await;
+    let dials = [dial(proxy, relay.id(), on_relay.handle, &key)];
     assert!(host.remove_grant(host.grants()[0].id).unwrap());
     let dialer = RelayDialer::new(AddrPolicy::debug());
-    let reached = Notify::new();
-    let connecting = connect(&dialer, &dials, &caller, pin, Class::Interactive, &reached);
-    tokio::select! {
-        done = connecting => panic!("answered at once: {:?}", done.err()),
-        _ = reached.notified() => {}
-        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("not reached"),
-    }
+
+    let give_up = GiveUp::after(Duration::ZERO);
+    let mut moved = give_up.0.subscribe();
+    let slow_down = async {
+        // The relay leads to the computer now: its TLS takes four seconds.
+        moved.changed().await.unwrap();
+        *hold.lock().unwrap() = Duration::from_secs(4);
+        std::future::pending::<()>().await
+    };
+    let connecting = connect(&dialer, &dials, &caller, pin, Class::Interactive, &give_up);
+    let said = tokio::select! {
+        said = connecting => said.map(|_| ()),
+        () = slow_down => unreachable!(),
+    };
+    let error = said.unwrap_err();
+    assert!(peer_refused(&error), "{error:?}");
+    assert!(*give_up.0.borrow() > Instant::now(), "given up before it");
 }

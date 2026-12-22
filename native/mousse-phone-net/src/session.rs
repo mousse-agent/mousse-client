@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{broadcast, watch, Notify},
+    sync::{broadcast, watch},
     time,
 };
 
@@ -247,23 +247,42 @@ const OPEN_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long a computer that was reached may take to let this phone in. One that removed
 /// it says so only after ten seconds (it waits that long for a pairing proof): given up
-/// sooner, it looked offline. A second more than [`routes::PEER_TLS_WITHIN`], which
+/// sooner, it looked offline. A second more than [`routes::PEER_STEP_WITHIN`], which
 /// says what went wrong on a relay.
-const ADMIT_WITHIN: Duration = Duration::from_secs(14);
+pub(crate) const ADMIT_WITHIN: Duration = Duration::from_secs(14);
 
-/// Bound one connect attempt by [`OPEN_WITHIN`], and by [`ADMIT_WITHIN`] from each time
-/// it told `reached`.
+/// When one connect attempt is given up. Getting further with the computer moves it on.
+pub(crate) struct GiveUp(pub(crate) watch::Sender<time::Instant>);
+
+impl GiveUp {
+    pub(crate) fn after(within: Duration) -> Self {
+        Self(watch::Sender::new(time::Instant::now() + within))
+    }
+
+    /// Give the attempt at least `within` from now.
+    pub(crate) fn allow(&self, within: Duration) {
+        let until = time::Instant::now() + within;
+        self.0.send_if_modified(|at| {
+            let later = until > *at;
+            *at = until.max(*at);
+            later
+        });
+    }
+}
+
+/// Run one connect attempt until `give_up` says to stop.
 async fn within_open<T>(
-    reached: &Notify,
+    give_up: &GiveUp,
     attempt: impl Future<Output = Result<T, CallFailureKind>>,
 ) -> Result<T, CallFailureKind> {
     let mut attempt = std::pin::pin!(attempt);
-    let mut deadline = time::Instant::now() + OPEN_WITHIN;
+    let mut moved = give_up.0.subscribe();
     loop {
+        let at = *moved.borrow_and_update();
         tokio::select! {
             result = &mut attempt => return result,
-            _ = reached.notified() => deadline = time::Instant::now() + ADMIT_WITHIN,
-            _ = time::sleep_until(deadline) => return Err(CallFailureKind::Offline),
+            _ = moved.changed() => {}
+            _ = time::sleep_until(at) => return Err(CallFailureKind::Offline),
         }
     }
 }
@@ -1198,7 +1217,7 @@ impl MobileSessions {
                 &bulk.caller,
                 pin,
                 Class::Bulk,
-                &Notify::new(),
+                &GiveUp::after(ADMIT_WITHIN),
             )
             .await?;
             let minor = conn
@@ -1566,9 +1585,9 @@ impl Peer {
         &self,
         pin: PublicKey,
         access: &mut Option<Arc<ComputerAccess>>,
-        reached: &Notify,
+        give_up: &GiveUp,
     ) -> Result<Opened, NetError> {
-        self.dial_relay_on(&self.caller, pin, access, reached).await
+        self.dial_relay_on(&self.caller, pin, access, give_up).await
     }
 
     /// [`Peer::dial_relay`] on `caller`: the session's own, or one apart from it
@@ -1579,7 +1598,7 @@ impl Peer {
         caller: &Arc<Caller>,
         pin: PublicKey,
         access: &mut Option<Arc<ComputerAccess>>,
-        reached: &Notify,
+        give_up: &GiveUp,
     ) -> Result<Opened, NetError> {
         let relay = self.identity.relay();
         let hints = || {
@@ -1639,7 +1658,7 @@ impl Peer {
             caller,
             pin,
             Class::Interactive,
-            reached,
+            give_up,
         )
         .await?;
         Ok((connection, None, token, Some(path)))
@@ -1840,12 +1859,12 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 }
             }
         }
+        let within = if peer.access.is_some() {
+            ACCOUNT_DIAL_WITHIN
+        } else {
+            OPEN_WITHIN
+        };
         if !matches!(link.borrow().kind, AwaitingApproval | AccessDenied) {
-            let within = if peer.access.is_some() {
-                ACCOUNT_DIAL_WITHIN
-            } else {
-                OPEN_WITHIN
-            };
             let mut connecting = Link::down(Connecting).until(within);
             connecting.route_failures = route_failures(&selector);
             update(book, link, connecting);
@@ -1866,13 +1885,9 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 continue;
             }
             result = async {
-                let reached = Notify::new();
-                let opening = Box::pin(open(&peer, pin, &mut selector, learned.as_ref(), &timer, &mut access, &reached));
-                if peer.access.is_some() {
-                    time::timeout(ACCOUNT_DIAL_WITHIN, opening).await.unwrap_or(Err(CallFailureKind::Offline))
-                } else {
-                    within_open(&reached, opening).await
-                }
+                let give_up = GiveUp::after(within);
+                let opening = Box::pin(open(&peer, pin, &mut selector, learned.as_ref(), &timer, &mut access, &give_up));
+                within_open(&give_up, opening).await
             } => result,
         };
         let kind = match opened {
@@ -2663,7 +2678,12 @@ async fn punch_once(
             side.use_addr_policy(peer.caller.addr_policy().clone());
             let mut access = None;
             let (connection, _, token, _) = peer
-                .dial_relay_on(&Arc::new(side), pin, &mut access, &Notify::new())
+                .dial_relay_on(
+                    &Arc::new(side),
+                    pin,
+                    &mut access,
+                    &GiveUp::after(ADMIT_WITHIN),
+                )
                 .await
                 .map_err(|error| {
                     PunchMiss::Failed(format!("no relay leg for the punch: {error}"))
@@ -2726,7 +2746,7 @@ struct OpenedPath {
 
 /// Dial `peer` on its ways in cost order: its own routes as one search (which
 /// dials them cheapest class first), then the relay. Ways backing off are skipped
-/// while another is due. A computer that answered and refused ends it. `reached` is told
+/// while another is due. A computer that answered and refused ends it. `give_up` moves on
 /// each time the computer is reached, before it has let this phone in.
 async fn dial(
     peer: &Peer,
@@ -2735,7 +2755,7 @@ async fn dial(
     learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
     access: &mut Option<Arc<ComputerAccess>>,
-    reached: &Notify,
+    give_up: &GiveUp,
 ) -> Result<(Opened, Way, bool), CallFailureKind> {
     selector.set_allowed(ways_of(peer));
     let order = match selector.step(now_ms()) {
@@ -2752,7 +2772,7 @@ async fn dial(
     let direct = direct_ways(&order);
     let mut direct_failed = false;
     if !direct.is_empty() {
-        match search_direct(peer, pin, learned, &direct, reached).await {
+        match search_direct(peer, pin, learned, &direct, give_up).await {
             Ok((connection, route)) => {
                 timer.note("direct");
                 let way = route.class.way();
@@ -2779,7 +2799,7 @@ async fn dial(
         }
     }
     if order.contains(&Way::Relay) {
-        match Box::pin(peer.dial_relay(pin, access, reached)).await {
+        match Box::pin(peer.dial_relay(pin, access, give_up)).await {
             Ok(opened) => {
                 timer.note("relay");
                 return Ok((opened, Way::Relay, direct_failed));
@@ -2794,20 +2814,22 @@ async fn dial(
     Err(last)
 }
 
-/// Search the computer on its own routes, telling `reached` once one of them led to it.
+/// Search the computer on its own routes. `give_up` moves on once one of them led to it.
 async fn search_direct(
     peer: &Peer,
     pin: PublicKey,
     learned: Option<&LocalRoute>,
     ways: &[Way],
-    reached: &Notify,
+    give_up: &GiveUp,
 ) -> Result<(Connection, Reached), NetError> {
     let (search, _) = direct_search(peer, learned, ways);
     let found = peer.caller.search_step1(search, pin).await?;
-    reached.notify_one();
+    give_up.allow(ADMIT_WITHIN);
     match peer.caller.search_passed(found).await {
-        // It refuses this way alone: the full search goes on with the others.
+        // It refuses this way alone: the full search goes on with the others. That one
+        // doesn't say when it reached the computer, so it gets the time for both.
         Err(error) if mousse_net_io::caller::route_refused(&error) => {
+            give_up.allow(OPEN_WITHIN + ADMIT_WITHIN);
             let (search, _) = direct_search(peer, learned, ways);
             peer.caller.search(search, pin).await
         }
@@ -2822,10 +2844,10 @@ async fn open(
     learned: Option<&LocalRoute>,
     timer: &crate::perf::Timer,
     access: &mut Option<Arc<ComputerAccess>>,
-    reached: &Notify,
+    give_up: &GiveUp,
 ) -> Result<OpenedPath, CallFailureKind> {
     let ((connection, direct, token, relay), way, direct_failed) =
-        dial(peer, pin, selector, learned, timer, access, reached).await?;
+        dial(peer, pin, selector, learned, timer, access, give_up).await?;
     timer.mark("secure");
     let app_hello =
         hello::exchange(&connection, &peer.name)
@@ -3028,7 +3050,8 @@ mod background_tests {
             count.fetch_add(1, Ordering::SeqCst);
             let started = time::Instant::now();
             // The fresh attempt is bounded by the short timeout.
-            let opened: Result<(), _> = within_open(&Notify::new(), std::future::pending()).await;
+            let opened: Result<(), _> =
+                within_open(&GiveUp::after(OPEN_WITHIN), std::future::pending()).await;
             (gate, opened, started.elapsed())
         });
         // Four minutes away, with a network change and a stray kick on the way.
@@ -3055,15 +3078,17 @@ mod background_tests {
             time::sleep(Duration::from_secs(237)).await;
             Ok::<_, CallFailureKind>(())
         };
-        let reached = Notify::new();
         assert_eq!(
-            within_open(&reached, slow).await,
+            within_open(&GiveUp::after(OPEN_WITHIN), slow).await,
             Err(CallFailureKind::Offline)
         );
         assert_eq!(started.elapsed(), OPEN_WITHIN);
         // One that answers in time is kept.
         assert_eq!(
-            within_open(&reached, async { Ok::<_, CallFailureKind>(7) }).await,
+            within_open(&GiveUp::after(OPEN_WITHIN), async {
+                Ok::<_, CallFailureKind>(7)
+            })
+            .await,
             Ok(7)
         );
     }
@@ -3072,26 +3097,29 @@ mod background_tests {
     /// however long reaching it took; one that never answers is given up.
     #[tokio::test(start_paused = true)]
     async fn a_computer_reached_late_still_has_the_time_to_refuse() {
-        let reached = Notify::new();
-        let answering = |secs| {
-            let reached = &reached;
-            async move {
-                time::sleep(Duration::from_secs(9)).await;
-                reached.notify_one();
+        // What one attempt says of a computer reached after `late` that answers after `secs`.
+        let attempt = |within: Duration, late: Duration, secs| async move {
+            let (give_up, started) = (GiveUp::after(within), time::Instant::now());
+            let said = within_open(&give_up, async {
+                time::sleep(late).await;
+                give_up.allow(ADMIT_WITHIN);
                 time::sleep(Duration::from_secs(secs)).await;
                 Err::<(), _>(CallFailureKind::AccessDenied)
-            }
+            })
+            .await;
+            (said.unwrap_err(), started.elapsed())
         };
-        assert_eq!(
-            within_open(&reached, answering(10)).await,
-            Err(CallFailureKind::AccessDenied)
-        );
-        let started = time::Instant::now();
-        assert_eq!(
-            within_open(&reached, answering(237)).await,
-            Err(CallFailureKind::Offline)
-        );
-        assert_eq!(started.elapsed(), Duration::from_secs(9) + ADMIT_WITHIN);
+        // Paired only, and paired with a Mousse ID too, which has longer to be reached.
+        for within in [OPEN_WITHIN, ACCOUNT_DIAL_WITHIN] {
+            let late = within - Duration::from_secs(1);
+            let refused = attempt(within, late, 10).await;
+            assert_eq!(refused.0, CallFailureKind::AccessDenied);
+            let silent = attempt(within, late, 237).await;
+            assert_eq!(silent, (CallFailureKind::Offline, late + ADMIT_WITHIN));
+        }
+        // Reached at once: it keeps the time it had.
+        let silent = attempt(ACCOUNT_DIAL_WITHIN, Duration::ZERO, 237).await;
+        assert_eq!(silent, (CallFailureKind::Offline, ACCOUNT_DIAL_WITHIN));
     }
 
     #[tokio::test]
