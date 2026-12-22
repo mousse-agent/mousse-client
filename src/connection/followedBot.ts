@@ -5,7 +5,7 @@ import type { LiveBatch } from '../net/live'
 import type { LiveState } from '../net/liveReader'
 import { savedChat, upsertMessages, type BotChatCacheScope } from './botChatCache'
 import { BotGoneError, BotsNotSharedError, BotUsageRefusedError, parseBot, parseBotMessage, parseChatPage, parseTalkUsage, type BotChatMessage, type BotTalkUsage, type ListBot } from './bots'
-import { accessEnded, type LiveModel } from './liveViews'
+import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 
 /** A bot's chat as it shows. */
 export interface BotChatShown {
@@ -18,12 +18,15 @@ export interface BotChatShown {
   state: LiveState
   /** The computer answered but did not give the chat, or is offline. */
   failed?: true
+  /** Why the messages shown stay as they were, when the computer answered but gave no newer ones. */
+  problem?: string
 }
 
 /** How long after the last change a chat is saved. */
 const SAVE_DELAY_MS = 1_000
 /** How long a usage is waited for: the computer's answer, and one it is still reading. */
 const USAGE_WAIT_MS = 6_000
+const TOO_OLD = 'Update Mousse on this computer to see new messages here.'
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -115,7 +118,8 @@ export class FollowedBot implements LiveModel {
     try {
       const { messages } = await read(oldest)
       if (asked !== this.generation) return false
-      this.messages = upsertMessages(this.messages!, messages)
+      // What the view brought while the page was read is newer than the page.
+      this.messages = upsertMessages(messages, this.messages!)
       this.hasMore = messages.length > 0
       this.saveSoon()
       this.emit()
@@ -213,7 +217,8 @@ export class FollowedBot implements LiveModel {
     const { messages, hasMore, live: state } = this
     const bot = state === 'live' ? parseBot(this.row) : undefined
     const failed = !messages && (state === 'refused' || state === 'offline' || this.error !== undefined)
-    return { ...(messages ? { messages } : {}), hasMore, state, ...(bot ? { bot } : {}), ...(failed ? { failed } : {}) }
+    const problem = !messages ? undefined : state === 'refused' ? TOO_OLD : viewFailed(this.error) ? 'The computer could not read this chat.' : undefined
+    return { ...(messages ? { messages } : {}), hasMore, state, ...(bot ? { bot } : {}), ...(failed ? { failed } : {}), ...(problem ? { problem } : {}) }
   }
 
   private emit(): void {

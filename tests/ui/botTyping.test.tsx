@@ -2,7 +2,7 @@
 // it is doing (one line, "Working…" when it says nothing), joins the bot's group above it, and still shows (and ends)
 // while the lists are saved ones the computer has not replaced yet.
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import { parseBot, parseChatPage, type BotChatMessage, type BotChatPage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import { FollowedBot } from '../../src/connection/followedBot'
@@ -30,13 +30,15 @@ const botsReading = (page: BotChatPage): ComputerBots =>
 /** Bots whose one chat is a live view the test drives, as a computer does. */
 function liveChat() {
   const model = new FollowedBot('b')
+  const retry = vi.fn()
   const at = { run: 'run-1', seq: 1 }
   const bots = {
-    follow: (_botId: string, onChat: Parameters<ComputerBots['follow']>[1]) => ({ loadOlder: async () => false, put: (messages: BotChatMessage[]) => model.put(messages), retry: () => undefined, release: model.add(onChat) }),
+    follow: (_botId: string, onChat: Parameters<ComputerBots['follow']>[1]) => ({ loadOlder: async () => false, put: (messages: BotChatMessage[]) => model.put(messages), retry, release: model.add(onChat) }),
     markRead: async () => undefined,
   } as unknown as ComputerBots
   return {
     bots,
+    retry,
     full: (messages: BotChatMessage[], bot: Partial<ListBot> = idle, live?: BotChatPage['live']) => act(() => model.apply({ at, full: { bot, page: { messages, ...(live ? { live } : {}) }, replies: {} } })),
     send: (...changes: LiveChange[]) => act(() => model.apply({ at, changes })),
     lost: (error?: NetError) => act(() => model.changed('catching_up', error)),
@@ -177,6 +179,45 @@ describe('a turn only the chat tells of', () => {
     send({ type: 'bots.message', data: { botId: 'b', message: reply } }, { type: 'bots.changed', data: { botId: 'b', bot: idle } })
     expect(screen.getByText('That points to the relay.')).toBeInTheDocument()
     expect(bubble()).toBeNull()
+  })
+})
+
+describe('messages older than the computer’s', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+
+  it('says it is catching up once that takes a while on an open link, with Retry, until the chat is live', () => {
+    const { bots, retry, full, lost, send } = liveChat()
+    const { rerender } = render(<BotChat bot={idle} bots={bots} />)
+    full([answer, asked])
+    lost()
+    // A moment says nothing.
+    wait(2_000)
+    expect(screen.queryByText('Catching up…')).toBeNull()
+    wait(2_000)
+    expect(screen.getByText('Catching up…')).toBeInTheDocument()
+    expect(screen.getByText('It worked on and off')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalledTimes(1)
+    // A link that is down has its own notice.
+    rerender(<BotChat bot={idle} bots={bots} live={false} />)
+    expect(screen.queryByText('Catching up…')).toBeNull()
+    rerender(<BotChat bot={idle} bots={bots} />)
+    wait(4_000)
+    expect(screen.getByText('Catching up…')).toBeInTheDocument()
+    send()
+    expect(screen.queryByText('Catching up…')).toBeNull()
+  })
+
+  it('says at once that the computer could not read the chat', () => {
+    const { bots, full, lost } = liveChat()
+    render(<BotChat bot={idle} bots={bots} />)
+    full([answer, asked])
+    lost(new NetError('internal'))
+    expect(screen.getByText('The computer could not read this chat.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.getByText('It worked on and off')).toBeInTheDocument()
   })
 })
 

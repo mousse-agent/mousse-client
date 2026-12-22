@@ -37,6 +37,7 @@ import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import { isLinkDown } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
+import { RECONNECTING_HINT_MS } from '../../connection/computerStore'
 import { failedOnItsWay, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
@@ -64,6 +65,7 @@ import {
   type IconComponent,
 } from '../components/icons'
 import { Button } from '../components/primitives'
+import { useHeldFor } from '../hooks/useHeldFor'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
@@ -1003,6 +1005,9 @@ export function BotChat({
   const followed = useRef<FollowedBotChat>()
   const chat = followedChat.messages ? { messages: followedChat.messages, hasMore: followedChat.hasMore } : undefined
   const chatLive = followedChat.state === 'live'
+  // The messages shown are older than the computer's: said once it takes a while. A link that is down has its own notice.
+  const behind = useHeldFor(live && !!chat && !chatLive, RECONNECTING_HINT_MS)
+  const problem = live ? followedChat.problem : undefined
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [detail, setDetail] = useState<BotDetail>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
@@ -2143,6 +2148,13 @@ export function BotChat({
                 onSave={(submission) => shareSecrets(submission, secform.opened)}
                 onCheck={(sent) => checkShared(sent, secform.opened)}
               />
+            )}
+            {(behind || problem) && (
+              <div className="m-conn-notice m-conn-notice--quiet" role="status">
+                {!problem && <Loader2 size={12} className="m-sb-spin" aria-hidden />}
+                <span>{problem ?? 'Catching up…'}</span>
+                <Button variant="ghost" onClick={() => followed.current?.retry()}>Retry</Button>
+              </div>
             )}
             <ReadAloudBar />
             <SelectionActions source={scroller} />

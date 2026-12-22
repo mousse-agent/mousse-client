@@ -248,6 +248,32 @@ describe('a bot’s chat', () => {
     expect(shown().hasMore).toBe(true)
   })
 
+  it('keeps a change that came while an older page was read', async () => {
+    const { model, view, texts } = chat()
+    const open = await view()
+    open.batch(full(1, 'run-1', page([said(5), said(6)])))
+    let answer!: (page: { messages: never[] }) => void
+    const older = model.loadOlder(() => new Promise((resolve) => (answer = resolve)))
+    open.batch(changes(2, { type: 'bots.message', data: { botId: 'b1', message: said(4, 'm4 👍') } }))
+    answer({ messages: [said(3), said(4)] as never[] })
+    expect(await older).toBe(true)
+    expect(texts()).toEqual(['m3', 'm4 👍', 'm5', 'm6'])
+  })
+
+  it('says why the messages shown stay old when the computer cannot give newer ones, until it does', async () => {
+    const { shown, view } = chat()
+    const open = await view()
+    open.batch(full(1, 'run-1', page([said(1)])))
+    open.ended(new NetError('internal'))
+    await settle()
+    expect(shown()).toMatchObject({ messages: [{ text: 'm1' }], problem: 'The computer could not read this chat.' })
+    expect(shown().state).not.toBe('live')
+    await vi.advanceTimersByTimeAsync(60_000)
+    ;(await view()).batch(changes(1))
+    expect(shown()).toMatchObject({ state: 'live' })
+    expect(shown()).not.toHaveProperty('problem')
+  })
+
   it('shows the saved chat first, saves what the computer gives, and never goes on from the saved one', async () => {
     const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
     saved.write('b1', { messages: [said(1, 'old')] as never[], hasMore: false, savedAt: 1 })
