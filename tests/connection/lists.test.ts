@@ -186,7 +186,7 @@ describe('lists from the desktop', () => {
     await remote.send({ t: 'rpc.result', id: request.id, result: { chatId: 'c1', run: { id: 'r1', state: 'running' } } })
     await sent
 
-    view.send({ type: 'lists.chats', data: [{ ...desktopLists().chats[0], run: { id: 'r1', state: 'running', startedAt: at } }] })
+    view.full(desktopLists({ chats: [{ ...desktopLists().chats[0], run: { id: 'r1', state: 'running', startedAt: at } }] }), 'run-2')
     await until(() => lists?.chats[0].run?.state === 'running')
     expect(await session.isTurnActive('ct')).toBe(true)
     await expect(session.send('ct', 'more')).rejects.toThrow(/Wait for this reply/)
