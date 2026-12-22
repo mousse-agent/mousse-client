@@ -88,7 +88,8 @@ async fn a_grey_relay_loses_the_phone_dial_and_cools_off() {
     let dialer = RelayDialer::new(AddrPolicy::debug());
 
     let t0 = Instant::now();
-    let (conn, token, path) = connect(&dialer, &dials, &caller, pin, Class::Interactive)
+    let reached = Notify::new();
+    let (conn, token, path) = connect(&dialer, &dials, &caller, pin, Class::Interactive, &reached)
         .await
         .expect("a session through the clean relay");
     let took = t0.elapsed();
@@ -118,7 +119,7 @@ async fn a_grey_relay_loses_the_phone_dial_and_cools_off() {
 
     // The next dial goes straight to the clean relay.
     let t1 = Instant::now();
-    let (again, _, _) = connect(&dialer, &dials, &caller, pin, Class::Interactive)
+    let (again, _, _) = connect(&dialer, &dials, &caller, pin, Class::Interactive, &reached)
         .await
         .expect("a second session");
     assert!(t1.elapsed() < STAGGER, "{:?}", t1.elapsed());
@@ -141,4 +142,31 @@ async fn a_grey_relay_loses_the_phone_dial_and_cools_off() {
         TargetHealth::Degraded { .. }
     ));
     drop((conn, again));
+}
+
+/// The computer is reached as soon as the relay leads to it, not once it has let the
+/// phone in: one that removed the phone keeps it waiting for ten seconds first.
+#[tokio::test(flavor = "current_thread")]
+async fn a_computer_that_refuses_the_phone_counts_as_reached_at_once() {
+    let caller = Caller::new(signer(), Arc::new(ManualClock::new()), Limits::DEFAULT);
+    let host = paired_host(signer(), &caller).await;
+    let pin = host.identity();
+    let relay = TestRelay::start().await;
+    let key = relay_key();
+    let on_relay = relay.register(&host, &key).await;
+    let dials = [dial(
+        relay.running().local_addr,
+        relay.id(),
+        on_relay.handle,
+        &key,
+    )];
+    assert!(host.remove_grant(host.grants()[0].id).unwrap());
+    let dialer = RelayDialer::new(AddrPolicy::debug());
+    let reached = Notify::new();
+    let connecting = connect(&dialer, &dials, &caller, pin, Class::Interactive, &reached);
+    tokio::select! {
+        done = connecting => panic!("answered at once: {:?}", done.err()),
+        _ = reached.notified() => {}
+        _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("not reached"),
+    }
 }

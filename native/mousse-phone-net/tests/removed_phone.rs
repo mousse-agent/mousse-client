@@ -24,7 +24,7 @@ use mousse_phone_net::{
     EngineComputersChanged, IdentityError, PairingUpdate, PhoneNetEngine, PhoneNetEvents,
     PlatformIdentitySigner,
 };
-use tokio::{net::TcpListener, runtime::Runtime};
+use tokio::{net::TcpListener, runtime::Runtime, task::JoinHandle};
 
 struct Signer(SoftwareKey);
 
@@ -89,7 +89,7 @@ fn wait_for(
 }
 
 /// A computer on loopback that lets in every phone that asks to pair.
-fn computer(rt: &Runtime) -> (Host, String) {
+fn computer(rt: &Runtime) -> (Host, String, JoinHandle<()>) {
     rt.block_on(async {
         let config = HostConfig {
             name: "studio".into(),
@@ -105,7 +105,7 @@ fn computer(rt: &Runtime) -> (Host, String) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let route = route_uri(&route_from_addr(listener.local_addr().unwrap()));
         let accepting = host.clone();
-        tokio::spawn(async move {
+        let listening = tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
                 let host = accepting.clone();
                 tokio::spawn(async move {
@@ -124,7 +124,7 @@ fn computer(rt: &Runtime) -> (Host, String) {
                 }
             }
         });
-        (host, route)
+        (host, route, listening)
     })
 }
 
@@ -140,6 +140,7 @@ fn pair(engine: &PhoneNetEngine, host: &Host, route: &str) {
 /// A phone that paired, was removed on the computer while its app was closed, and is
 /// open again: the app knows it isn't let in.
 struct Removed {
+    listening: JoinHandle<()>,
     _rt: Runtime,
     host: Host,
     route: String,
@@ -150,7 +151,7 @@ struct Removed {
 
 fn removed_while_closed() -> Removed {
     let rt = Runtime::new().unwrap();
-    let (host, route) = computer(&rt);
+    let (host, route, listening) = computer(&rt);
     let key = SoftwareKey::generate(&mut os_rng());
     let dir = std::env::temp_dir().join(format!(
         "mousse-phone-removed-{}",
@@ -174,6 +175,7 @@ fn removed_while_closed() -> Removed {
         "said something else first: {before:?}"
     );
     Removed {
+        listening,
         _rt: rt,
         host,
         route,
@@ -210,4 +212,19 @@ fn a_refused_phone_comes_back_by_itself_when_it_is_let_in_again() {
         [("offline".to_owned(), Some("access_denied".to_owned()))],
         "it keeps saying it isn't let in until it is"
     );
+}
+
+#[test]
+fn a_refused_phone_still_says_so_when_the_computer_is_switched_off_after() {
+    let phone = removed_while_closed();
+    phone.listening.abort();
+    // Past the next time it asks (30 seconds), which nobody answers.
+    let until = Instant::now() + Duration::from_secs(34);
+    while Instant::now() < until {
+        assert_eq!(
+            state(&phone.app),
+            Some(("offline".to_owned(), Some("access_denied".to_owned())))
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

@@ -35,14 +35,14 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::time::Instant;
+use tokio::{sync::Notify, time::Instant};
 use zeroize::Zeroizing;
 
 const WITHIN: Duration = Duration::from_secs(5);
 /// How long one relay race may take, name lookups included.
 pub(crate) const RELAY_WITHIN: Duration = Duration::from_secs(10);
 /// How long the peer TLS through a spliced relay connection may take.
-const PEER_TLS_WITHIN: Duration = Duration::from_secs(13);
+pub(crate) const PEER_TLS_WITHIN: Duration = Duration::from_secs(13);
 
 pub(crate) enum InvitationRoute {
     Direct(LocalRoute),
@@ -456,6 +456,7 @@ pub(crate) async fn connect(
     caller: &Caller,
     pin: PublicKey,
     class: Class,
+    reached: &Notify,
 ) -> Result<RelayOpened, NetError> {
     let mut usable = Vec::new();
     let mut refused = None;
@@ -495,6 +496,7 @@ pub(crate) async fn connect(
     };
     let mut pipe = won.conn;
     let token = pipe.take_observe_token();
+    reached.notify_one();
     // Bound only the peer TLS: the relay already spliced.
     let conn = match tokio::time::timeout(PEER_TLS_WITHIN, caller.dial(pipe, pin)).await {
         Ok(Ok(conn)) => conn,
