@@ -112,7 +112,32 @@ describe('EngineMousseConnection', () => {
     await conn.start()
     await conn.openComputer('id-studio')
     await conn.forgetComputer('id-studio')
-    expect(calls.map(([name]) => name).filter((name) => name === 'told' || name === 'forget')).toEqual(['told', 'forget'])
+    const told = () => calls.map(([name]) => name).filter((name) => name === 'told' || name === 'forget')
+    expect(told()).toEqual(['told', 'forget'])
+
+    // Connected, but no screen has opened a session to it yet.
+    calls.length = 0
+    const unopened = new EngineMousseConnection({
+      plugin, bootStorage: memoryStorage(),
+      openSessionLink: async () => ({ ...fakeLink(), sayForgotten: async () => void calls.push(['told', undefined]) }),
+    })
+    await unopened.start()
+    await unopened.forgetComputer('id-studio')
+    expect(told()).toEqual(['told', 'forget'])
+
+    // One that never opens doesn't keep the phone waiting.
+    calls.length = 0
+    const stuck = new EngineMousseConnection({ plugin, openSessionLink: () => new Promise(() => {}), bootStorage: memoryStorage() })
+    await stuck.start()
+    vi.useFakeTimers()
+    try {
+      const forgetting = stuck.forgetComputer('id-studio')
+      await vi.advanceTimersByTimeAsync(2_000)
+      await forgetting
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(told()).toEqual(['forget'])
 
     const away = fakePlugin([{ ...studio, kind: 'offline' }])
     const other = new EngineMousseConnection({ plugin: away.plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })

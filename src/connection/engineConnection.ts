@@ -82,6 +82,9 @@ export interface EngineConnectionDeps {
 /** How long after forgetting the account computers the engine's list is read again (for ones paired too). */
 export const RELIST_AFTER_FORGET_MS = 1000
 
+/** How long forgetting a connected computer waits for a session to tell it so. */
+const OPEN_TO_FORGET_MS = 1_500
+
 const SIGNED_OUT_CODES = new Set(['not_linked', 'plus_off'])
 
 /** Saved threads live under one account key. */
@@ -750,6 +753,16 @@ export class EngineMousseConnection implements MousseConnection {
     this.held.delete(identity)
   }
 
+  /** Tells a connected computer that this phone forgets it, opening a session for that when no screen has one. */
+  private async sayForgotten(identity: string): Promise<void> {
+    if ((this.peerStates?.get(identity)?.state ?? this.computers.get(identity)?.kind) !== 'connected') return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, OPEN_TO_FORGET_MS) })
+    await Promise.race([this.openComputer(identity).then(() => undefined, () => undefined), late])
+    clearTimeout(timer)
+    await this.sessions.get(identity)?.leaf?.sayForgotten?.()
+  }
+
   async forgetComputer(identity: string): Promise<void> {
     // Decided in order with the account calls for it: a join still on its way lands first, and once saved the
     // computer is an account computer, disconnected as one.
@@ -760,7 +773,7 @@ export class EngineMousseConnection implements MousseConnection {
         await this.plugin.forgetComputer({ identity }).catch(() => undefined)
       } else {
         // First, while there is a connection to say it over: the computer takes this phone off its list.
-        await this.sessions.get(identity)?.leaf?.sayForgotten?.()
+        await this.sayForgotten(identity)
         await this.plugin.forgetComputer({ identity })
         // On the account too, it isn't reached through the account instead on its own: Connect brings it back.
       }
