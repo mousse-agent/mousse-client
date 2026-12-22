@@ -242,7 +242,9 @@ fn record_quic_end(identity: &str, note: &str) {
 
 /// The longest one connect attempt may take before it counts as a miss and is
 /// tried again. A socket frozen while the app was away must not hold it for minutes.
-const OPEN_WITHIN: Duration = Duration::from_secs(10);
+/// Longer than the ten seconds a computer that removed this phone takes to refuse it
+/// (it waits that long for a pairing proof): given up sooner, it looked offline.
+const OPEN_WITHIN: Duration = Duration::from_secs(15);
 
 /// Bound one connect attempt by [`OPEN_WITHIN`].
 async fn within_open<T>(
@@ -2009,7 +2011,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         }
         let wait = match kind {
             AwaitingApproval => Some(AWAITING_RETRY),
-            AccessDenied if peer.access.is_some() => Some(REFUSED_RETRY),
+            AccessDenied => Some(REFUSED_RETRY),
             Connecting => Some(QUIET_RETRY),
             Offline if quiet => Some(QUIET_RETRY),
             Offline => Some(retry),
