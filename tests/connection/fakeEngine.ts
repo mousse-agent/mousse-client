@@ -59,6 +59,10 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
         this.watches = true
         if (listAfterMs) setTimeout(() => this.list(), listAfterMs)
         else queueMicrotask(() => this.list())
+      } else if (frame.op === PIPE_OP.CONTROL) {
+        // The account's devices: none are known.
+        const { op, request } = JSON.parse(frame.command) as { op: string; request: number }
+        if (op === 'descriptors') this.push({ op: PIPE_OP.CONTROL_RESULT, request, ok: true, data: new TextEncoder().encode('[]') })
       } else if (frame.op === PIPE_OP.OPEN_STREAM || frame.op === PIPE_OP.OPEN_STREAM_AT) {
         this.streams.set(frame.streamId, { peer: frame.peer, label: frame.label, reader: new MessageReader() })
         this.push({ op: PIPE_OP.STREAM_OPENED, streamId: frame.streamId, ok: true, error: '' })
@@ -90,8 +94,9 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
       peers = next
       for (const socket of sockets) if (socket.watches) socket.list()
     },
-    /** Closes the pipe from the engine's side. */
-    drop(): void {
+    /** Closes the pipe from the engine's side; the next one hears of `next`. */
+    drop(next: PeerConnectionState[] = peers): void {
+      peers = next
       for (const socket of [...sockets]) socket.close()
     },
   }

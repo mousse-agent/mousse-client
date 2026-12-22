@@ -5,17 +5,22 @@ import { ComputerPins } from '../../src/connection/computerPins'
 import * as ports from '../../src/connection/computerProofPort'
 import { ComputerStore, memoryListsCache } from '../../src/connection/computerStore'
 import { isUnreachable } from '../../src/connection/types'
-import type { MousseNetPluginInterface } from '../../src/net/engine/contract'
+import type { MousseNetPluginInterface, PairingUpdateEvent } from '../../src/net/engine/contract'
 import { fakeEngine, peer } from './fakeEngine'
 
 const STUDIO = 'id-studio'
+
+const pairing = new Set<(event: PairingUpdateEvent) => void>()
 
 function plugin(): MousseNetPluginInterface {
   return {
     stop: async () => undefined,
     start: async () => ({ protocol: '1.6', minor: 6, bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } }),
     listComputers: async () => ({ revision: 1, computers: [{ identity: STUDIO, name: 'Studio', kind: 'connected' }] }),
-    addListener: async () => ({ remove: async () => undefined }),
+    addListener: async (name: string, listener: (event: PairingUpdateEvent) => void) => {
+      if (name === 'pairingUpdate') pairing.add(listener)
+      return { remove: async () => void pairing.delete(listener) }
+    },
   } as unknown as MousseNetPluginInterface
 }
 
@@ -29,6 +34,8 @@ async function open() {
   const store = new ComputerStore({
     nodeId: STUDIO, accountId: 'engine', cache: memoryListsCache(), drop: () => undefined, open: () => connection.openComputer(STUDIO),
   })
+  // As ConnectionProvider does.
+  connection.onComputerAccessChange?.((_, state) => (state === 'available' ? store.paired() : store.endAccess()))
   cleanUp.push(() => store.dispose(), () => connection.stop())
   const seen: string[] = []
   store.subscribe(() => seen.push(shown(store)))
@@ -67,7 +74,11 @@ describe('opening a computer as the app starts', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(engine.hellos).toEqual([])
     expect(shown(store)).toBe('connecting')
-    expect(isUnreachable(await connection.openComputer(STUDIO).catch((error: unknown) => error))).toBe(true)
+    // An open meanwhile is answered at once.
+    let answer: unknown = 'none yet'
+    connection.openComputer(STUDIO).catch((error: unknown) => { answer = error })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(isUnreachable(answer)).toBe(true)
     engine.list([peer(STUDIO)])
     await vi.advanceTimersByTimeAsync(1_000)
     expect(engine.hellos).toEqual([{ peer: STUDIO, refused: false }])
@@ -82,6 +93,34 @@ describe('opening a computer as the app starts', () => {
     engine.drop()
     await vi.advanceTimersByTimeAsync(5_000)
     expect(engine.hellos).toEqual([{ peer: STUDIO, refused: false }, { peer: STUDIO, refused: false }])
+    expect(shown(store)).toBe('open')
+    expect(seen.filter((link) => /error|closed/.test(link))).toEqual([])
+  })
+})
+
+describe('opening a computer again on the connection it is on', () => {
+  it('ends the hello under way before the next when the news of a pairing comes late', async () => {
+    const engine = fakeEngine([peer(STUDIO)], { helloMs: 40 })
+    const { store } = await open()
+    await vi.advanceTimersByTimeAsync(20)
+    expect(engine.hellos).toHaveLength(1)
+    for (const listener of pairing) listener({ attemptId: 'a1', phase: 'paired', identity: STUDIO, computerName: 'Studio' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.hellos).toEqual([{ peer: STUDIO, refused: false }, { peer: STUDIO, refused: false }])
+    expect(shown(store)).toBe('open')
+  })
+
+  it('says hello again on a better path proven just before the pipe to the engine closed', async () => {
+    const engine = fakeEngine([peer(STUDIO)], { helloMs: 40 })
+    const { store, seen } = await open()
+    await vi.advanceTimersByTimeAsync(1_000)
+    engine.list([peer(STUDIO, { candidate: '2' })])
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(engine.hellos).toHaveLength(2)
+    seen.length = 0
+    engine.drop([peer(STUDIO, { generation: '2' })])
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(engine.hellos).toHaveLength(3)
     expect(shown(store)).toBe('open')
     expect(seen.filter((link) => /error|closed/.test(link))).toEqual([])
   })

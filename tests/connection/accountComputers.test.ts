@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ACCOUNT_COMPUTERS_KEY,
   accountComputerName,
@@ -15,6 +15,7 @@ import { EngineClient } from '../../src/net/engine/client'
 import { FakeConnection } from '../net/engine/harness'
 import type { AccountDevice, EngineComputerStatus, MousseNetPluginInterface, PlusChangedEvent } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
+import { fakeEngine, peer } from './fakeEngine'
 
 vi.mock('../../src/ui/share/shareShortcuts', async (original) => ({
   ...(await original<typeof import('../../src/ui/share/shareShortcuts')>()),
@@ -111,9 +112,11 @@ function plugin(options: { connectFails?: string; paired?: boolean; slowConnect?
   }
 }
 
-function connection(p: MousseNetPluginInterface, storage = memoryStorage()) {
-  return new EngineMousseConnection({ plugin: p, openSessionLink: async () => ({}) as SessionLink, bootStorage: memoryStorage(), threadCache: null, accountStorage: storage })
+function connection(p: MousseNetPluginInterface, storage = memoryStorage(), openSessionLink = async () => ({}) as SessionLink) {
+  return new EngineMousseConnection({ plugin: p, openSessionLink, bootStorage: memoryStorage(), threadCache: null, accountStorage: storage })
 }
+
+afterEach(() => void vi.unstubAllGlobals())
 
 describe('EngineMousseConnection account computers', () => {
   it('connects with no pairing, keeps the computer, and adds it again before the next start lists computers', async () => {
@@ -135,6 +138,30 @@ describe('EngineMousseConnection account computers', () => {
     await again.start()
     expect(second.order).toEqual([`connect ${DESK}`, 'list'])
     expect(again.accounts.status(DESK)).toEqual({ identity: DESK, name: 'Mac', kind: 'offline', reason: 'awaiting_approval' })
+  })
+
+  it('keeps the session that opened while Connect was still finishing', async () => {
+    const { plugin: p } = plugin()
+    const engine = fakeEngine([])
+    const close = vi.fn()
+    const conn = connection(p, memoryStorage(), async () => ({
+      state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close,
+    }) as unknown as SessionLink)
+    await conn.start()
+    let answer!: () => void
+    const asked = new Promise<void>((resolve) => { answer = resolve })
+    p.accountConnect.mockImplementationOnce(async () => {
+      // The Plus URL is read once more after the engine took the computer.
+      p.plusStatus.mockImplementationOnce(async () => { await asked; return { url: 'https://api.mousse.work', state: 'connected' } })
+    })
+    const connected = conn.accounts.connect(DESK, 'Mac')
+    await vi.waitFor(() => expect(p.accountConnect).toHaveBeenCalled())
+    engine.list([peer(DESK)])
+    const session = await conn.openComputer(DESK)
+    answer()
+    await connected
+    expect(await conn.openComputer(DESK)).toBe(session)
+    expect(close).not.toHaveBeenCalled()
   })
 
   it('forgets an account computer by disconnecting it (a pairing forget is only tried)', async () => {
