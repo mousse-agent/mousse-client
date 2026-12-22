@@ -38,6 +38,8 @@ export class FollowedBot implements LiveModel {
   private readonly listeners = new Set<(chat: BotChatShown) => void>()
   /** False once access was taken back (or the chat cleared) since the computer last gave it: then it is not saved. */
   private current?: () => boolean
+  /** When that was, among the calls that read chats ahead (`BotChatCacheScope.begin`). */
+  private given?: number
   private saveTimer?: ReturnType<typeof setTimeout>
   /** The read of an older page that runs; one for messages that were replaced meanwhile is dropped. */
   private older?: Promise<boolean>
@@ -65,6 +67,7 @@ export class FollowedBot implements LiveModel {
     this.error = undefined
     this.confirmed = true
     this.current = this.saved?.mark(this.botId)
+    this.given = this.saved?.begin()
     this.saveSoon()
     this.emit()
   }
@@ -118,13 +121,8 @@ export class FollowedBot implements LiveModel {
       this.emit()
       return messages.length > 0 && messages[0]!.seq < oldest
     } catch (error) {
-      if (error instanceof BotsNotSharedError || error instanceof BotGoneError) {
-        if (asked !== this.generation) return false
-        this.live = 'refused'
-        this.withdraw(error instanceof BotsNotSharedError)
-        this.emit()
-        return false
-      }
+      // The bot is no longer this phone's: its view ends too, and takes the chat away.
+      if (error instanceof BotsNotSharedError || error instanceof BotGoneError) return false
       throw error
     }
   }
@@ -232,6 +230,6 @@ export class FollowedBot implements LiveModel {
     this.saveTimer = undefined
     if (!this.messages?.length) return
     const last = isObject(this.row.last) && typeof this.row.last.at === 'string' ? this.row.last.at : undefined
-    this.saved?.write(this.botId, savedChat({ messages: this.messages, hasMore: this.hasMore }, last), this.current)
+    this.saved?.write(this.botId, savedChat({ messages: this.messages, hasMore: this.hasMore }, last), this.current, this.given)
   }
 }

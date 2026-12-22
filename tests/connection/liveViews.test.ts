@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botChatCache } from '../../src/connection/botChatCache'
+import { BotGoneError } from '../../src/connection/bots'
 import { FollowedBot, type BotChatShown } from '../../src/connection/followedBot'
 import { LiveViews, VIEW_LIVE, type LiveModel } from '../../src/connection/liveViews'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
@@ -256,9 +257,13 @@ describe('a bot’s chat', () => {
     expect(shown()).not.toHaveProperty('bot')
     const open = await view()
     expect(opened[0]!.after).toBeUndefined()
-    open.batch(full(1, 'run-1', page([said(1), said(2)])))
+    // A read-ahead asked before the chat was given says nothing newer than it.
+    const readAhead = saved.begin()
+    open.batch(full(1, 'run-1', { ...page([said(1), said(2)]), bot: row({ last: { text: 'm2', at, author: 'bot' } }) }))
     await vi.advanceTimersByTimeAsync(1_000)
-    expect(saved.peek('b1')?.messages.map((message) => message.text)).toEqual(['m1', 'm2'])
+    saved.write('b1', { messages: [said(1, 'ahead')] as never[], hasMore: false, savedAt: 2 }, undefined, readAhead)
+    await saved.refused(readAhead)
+    expect(saved.peek('b1')).toMatchObject({ messages: [{ text: 'm1' }, { text: 'm2' }], lastAt: at })
     // Cleared on the computer: here too.
     open.batch(full(1, 'run-2', page([])))
     expect(texts()).toEqual([])
@@ -276,8 +281,13 @@ describe('a bot’s chat', () => {
     expect(shown()).toMatchObject({ state: 'catching_up', messages: [{ text: 'm1' }] })
     expect(shown()).not.toHaveProperty('failed')
 
-    const { view: next, shown: gone } = chat(saved)
-    ;(await next()).ended(new NetError('stream_unknown'))
+    // A page refused for it says nothing by itself: the view ends as the computer stops giving it, and takes the chat away.
+    const { view: next, shown: gone, model } = chat(saved)
+    const over = await next()
+    over.batch(full(1, 'run-1', page([said(1)])))
+    expect(await model.loadOlder(async () => { throw new BotGoneError() })).toBe(false)
+    expect(gone()).toMatchObject({ state: 'live', messages: [{ text: 'm1' }] })
+    over.ended(new NetError('stream_unknown'))
     await settle()
     expect(gone()).toEqual({ hasMore: false, state: 'refused', failed: true })
     expect(saved.peek('b1')).toBeUndefined()

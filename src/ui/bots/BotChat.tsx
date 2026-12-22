@@ -1001,10 +1001,6 @@ export function BotChat({
   // The chat as its live view gives it, from the copy saved on this phone until the computer answers.
   const [followedChat, setFollowedChat] = useState(LOADING)
   const followed = useRef<FollowedBotChat>()
-  useLayoutEffect(() => {
-    const chat = (followed.current = bots.follow(bot.id, setFollowedChat))
-    return () => chat.release()
-  }, [bots, bot.id])
   const chat = followedChat.messages ? { messages: followedChat.messages, hasMore: followedChat.hasMore } : undefined
   const chatLive = followedChat.state === 'live'
   const [loadingOlder, setLoadingOlder] = useState(false)
@@ -1087,6 +1083,22 @@ export function BotChat({
       return next
     })
   }, [])
+  // Before a message sent from here shows, its pictures get the files it was sent with: no empty box while the
+  // computer's are read.
+  useLayoutEffect(() => {
+    const chat = (followed.current = bots.follow(bot.id, (shown) => {
+      for (const { author, clientRequestId: key, attachments, id } of sentFiles.current.size ? shown.messages ?? [] : []) {
+        const files = author === 'owner' && key ? sentFiles.current.get(key) : undefined
+        if (!files?.length) continue
+        keepSentBotImages(bots, bot.id, attachments, id, files)
+        forgetFiles(key!)
+        // Once: its send may still wait for an answer, with its files.
+        sentFiles.current.set(key!, [])
+      }
+      setFollowedChat(shown)
+    }))
+    return () => chat.release()
+  }, [bots, bot.id, forgetFiles])
   /** Where each message on its way stands, by row id: going up now, waiting for the link or its turn, or not sent. */
   const uploadStates = useMemo(() => {
     const states = new Map<string, UploadState>()
@@ -1119,19 +1131,12 @@ export function BotChat({
       else outbox?.confirm(item.kind, item.key, chat?.messages.find((message) => message.author === 'owner' && message.clientRequestId === item.key))
     }
   }, [queued, followedChat, bot.id, outbox])
-  // A message the chat shows is no longer on its way, and its pictures show from the files sent, with no empty box while
-  // the computer's are read.
+  // A message the chat shows is no longer on its way.
   useLayoutEffect(() => {
-    if (!pending.length && !sentFiles.current.size) return
-    const sent = new Map((followedChat.messages ?? []).flatMap((message) => (message.author === 'owner' && message.clientRequestId ? [[message.clientRequestId, message] as const] : [])))
+    if (!pending.length) return
+    const sent = confirmedKeysOf(followedChat.messages)
     if (pending.some((message) => sent.has(message.id.slice('pending:'.length)))) setPending((current) => current.filter((message) => !sent.has(message.id.slice('pending:'.length))))
-    for (const [key, files] of [...sentFiles.current]) {
-      const message = sent.get(key)
-      if (!message) continue
-      keepSentBotImages(bots, bot.id, message.attachments, message.id, files)
-      forgetFiles(key)
-    }
-  }, [followedChat.messages, pending, bots, bot.id, forgetFiles])
+  }, [followedChat.messages, pending])
   // A message to this bot that left the outbox without failing shows at once as what it became, from its own answer.
   const waitingKeys = useRef(new Set<string>())
   useEffect(() => {
