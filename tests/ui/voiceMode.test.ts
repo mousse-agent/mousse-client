@@ -4,7 +4,7 @@ import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
 import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
-import { MAX_PIECE_CHARS, PAUSE_MS, speakableEnd, splitSpeech, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_CHARS, PAUSE_MS, QUIET_END_MS, speakableEnd, splitSpeech, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
 
 describe('end of speech', () => {
@@ -173,6 +173,8 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
   const players: FakePlayer[] = []
   const sent: string[] = []
   let voice!: VoiceModeController
+  /** Moves voice chat's clock on without waiting. */
+  const clock = { ahead: 0 }
   const conversation: VoiceConversation & { messages: VoiceMessage[] } = {
     working: false,
     messages: [{ id: 'old-q', text: 'Earlier question', mine: true }, { id: 'old', text: 'An earlier reply.' }],
@@ -196,6 +198,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
     cues: options.cues ?? false,
     heldTakeMs: options.heldTakeMs,
+    now: () => Date.now() + clock.ahead,
   })
   voice.update(conversation)
   function change(next: Partial<VoiceConversation>) {
@@ -209,7 +212,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
       : [...conversation.messages, { id, text }]
     change({ messages, ...(working === undefined ? {} : { working }) })
   }
-  return { speech, mic, players, sent, conversation, voice, change, reply, transcripts }
+  return { speech, mic, players, sent, conversation, voice, change, reply, transcripts, clock }
 }
 
 async function speakTurn(ctx: ReturnType<typeof setup>) {
@@ -500,6 +503,8 @@ describe('voice chat', () => {
     await waitFor(() => expect(ctx.players[0].paused).toBe(true))
     ctx.mic.level = 0
     await waitFor(() => expect(ctx.voice.get().notice).toBe('Dictation failed: The computer is busy.'))
+    // The lock screen shows the note without the computer's own words.
+    expect(ctx.voice.get().shortNotice).toBe('Dictation failed')
     expect(ctx.voice.get().phase).toBe('speaking')
     expect(ctx.players[0]).toMatchObject({ paused: false, stopped: false })
     ctx.voice.exit()
@@ -636,6 +641,119 @@ describe('voice chat', () => {
     await ctx.voice.start()
     expect(ctx.voice.get().phase).toBe('error')
     expect(ctx.mic.closed).toBe(true)
+  })
+
+  describe('ending by itself after a long quiet', () => {
+    const ended = (ctx: ReturnType<typeof setup>) => waitFor(() => expect(ctx.voice.get().phase).toBe('ended'))
+    /** Several checks of the microphone go by. */
+    const ticks = () => pause(30)
+
+    it('ends after ten minutes with nothing said, lets the microphone go, and starts again on request', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      ctx.clock.ahead = QUIET_END_MS - 5000
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.clock.ahead = QUIET_END_MS
+      await ended(ctx)
+      expect(ctx.mic.closed).toBe(true)
+      expect(ctx.voice.get().error).toBeNull()
+
+      await ctx.voice.start()
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    it('ends while muted, counting from the last tap on Mute', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      ctx.clock.ahead = QUIET_END_MS - 5000
+      ctx.voice.toggleMute()
+      ctx.clock.ahead += QUIET_END_MS - 5000
+      await ticks()
+      expect(ctx.voice.get()).toMatchObject({ phase: 'listening', muted: true })
+      ctx.clock.ahead += 5000
+      await ended(ctx)
+    })
+
+    it('never cuts off a long reply, and counts from the end of it', async () => {
+      const ctx = setup({ lasting: true })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.change({ working: true })
+      ctx.clock.ahead += 3 * QUIET_END_MS
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('thinking')
+
+      ctx.reply('r1', 'All done.', false)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.clock.ahead += 3 * QUIET_END_MS
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('speaking')
+
+      ctx.voice.interrupt()
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.clock.ahead += QUIET_END_MS
+      await ended(ctx)
+    })
+
+    it('ends when the reply waits for an approval nobody gives, counting from when it began to wait', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      ctx.change({ working: true })
+      ctx.clock.ahead += 3 * QUIET_END_MS
+      ctx.change({ waiting: true })
+      ctx.clock.ahead += QUIET_END_MS - 5000
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('thinking')
+      // Answered: the reply goes on, for as long as it takes.
+      ctx.change({ waiting: false })
+      ctx.clock.ahead += 3 * QUIET_END_MS
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('thinking')
+
+      ctx.change({ waiting: true })
+      ctx.clock.ahead += QUIET_END_MS
+      await ended(ctx)
+    })
+
+    it('counts from what was just said, also while an approval still waits', async () => {
+      const ctx = setup()
+      ctx.change({ waiting: true })
+      await ctx.voice.start()
+      ctx.clock.ahead = QUIET_END_MS - 1000
+      await speakTurn(ctx)
+      ctx.clock.ahead += 5000
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('thinking')
+      ctx.clock.ahead += QUIET_END_MS
+      await ended(ctx)
+    })
+
+    it('lets someone who is talking finish, and is not held open by noise without words', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      ctx.mic.level = 0.9
+      await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+      // Real words at the last moment: they are sent.
+      ctx.clock.ahead = QUIET_END_MS
+      ctx.mic.level = 0
+      await waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT]))
+      ctx.reply('r1', 'Fine.', false)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+
+      ctx.clock.ahead += QUIET_END_MS - 5000
+      ctx.transcripts.push('')
+      ctx.mic.level = 0.9
+      await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+      ctx.mic.level = 0
+      await waitFor(() => expect(ctx.voice.get().notice).toMatch(/No speech/))
+      ctx.clock.ahead += 5000
+      await ended(ctx)
+    })
   })
 
   it('listens again with a note when the message could not be sent or never shows', async () => {

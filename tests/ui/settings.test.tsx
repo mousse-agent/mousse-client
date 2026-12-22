@@ -3,7 +3,8 @@ import type { MousseNetPluginInterface, PeerConnectionState } from '../../src/ne
 import { App } from '../../src/ui/App'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { setSpeechComputer, speechComputer } from '../../src/ui/lib/voicePrefs'
+import { resetVoicePrefs, setSpeechComputer, speechComputer, voicePill } from '../../src/ui/lib/voicePrefs'
+import { resetBackgroundVoice, type PillAccess } from '../../src/ui/speech/backgroundVoice'
 import { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
@@ -199,6 +200,37 @@ describe('settings', () => {
     expect(within(group).getByRole('radio', { name: /Studio Mac/ })).toHaveAttribute('aria-checked', 'true')
     expect(speechComputer()).toBe('node-studio')
     setSpeechComputer(null)
+  })
+
+  it('turns voice chat\'s floating pill on and off under Voice, asking Android when it is not allowed yet', async () => {
+    let access: PillAccess = { supported: true, allowed: false }
+    const allowPill = vi.fn(async () => access)
+    resetBackgroundVoice({ prepare: async () => undefined, show: async () => true, hide: () => undefined, pillAccess: async () => access, allowPill, onAction: () => undefined })
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+
+    const pill = await screen.findByRole('tablist', { name: 'Floating pill' })
+    const on = () => within(pill).getByRole('tab', { name: 'On' }).getAttribute('aria-selected')
+    // Android has not allowed it, so it is off; coming back without allowing it leaves it off.
+    expect(on()).toBe('false')
+    fireEvent.click(within(pill).getByRole('tab', { name: 'On' }))
+    await waitFor(() => expect(allowPill).toHaveBeenCalledTimes(1))
+    expect(on()).toBe('false')
+    access = { supported: true, allowed: true }
+    fireEvent.click(within(pill).getByRole('tab', { name: 'On' }))
+    await waitFor(() => expect(on()).toBe('true'))
+
+    fireEvent.click(within(pill).getByRole('tab', { name: 'Off' }))
+    expect(on()).toBe('false')
+    expect(voicePill()).toBe(false)
+    resetBackgroundVoice()
+    localStorage.removeItem('mousse.voice.pill')
+    resetVoicePrefs()
+  })
+
+  it('has no floating pill where the phone cannot show one', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
+    await screen.findByRole('radiogroup', { name: 'Speech runs on' })
+    expect(screen.queryByText('Floating pill')).not.toBeInTheDocument()
   })
 
   it('shows a removed speech computer as the thread\'s computer', async () => {

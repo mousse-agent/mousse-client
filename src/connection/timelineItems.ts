@@ -682,7 +682,7 @@ export function pendingQuestionsOf(value: unknown, threadId: string): PendingQue
     if (entry.threadId !== undefined && entry.threadId !== threadId) continue
     const questions = entry.questions.map(questionOf).filter((question): question is PendingQuestion => !!question)
     const approval = approvalInfoOf(entry.approval)
-    if (questions.length) out.push({ requestId: str(entry.requestId), questions, ...(approval ? { approval } : {}) })
+    if (questions.length) out.push({ requestId: str(entry.requestId), questions, ...(approval ? { approval } : {}), ...(entry.wait === false ? { wait: false as const } : {}) })
   }
   return out
 }

@@ -3,6 +3,7 @@ import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } fr
 import { errorMessage } from '../hooks/useAsync'
 import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
+import { offerSpeech, type BackgroundSpeech, type SpeechSource } from './backgroundVoice'
 import './speech.css'
 
 /**
@@ -10,7 +11,8 @@ import './speech.css'
  * at a time; the computer voices it with its read aloud model and voice and streams the audio,
  * which plays here clip by clip while the rest is still being made. The phone never makes speech
  * itself: without a computer that offers speech, it says so. As in the mobile app, a bar shows
- * the message being read with pause, resume and stop, and leaving the app pauses it.
+ * the message being read with pause, resume and stop. On Android it goes on when the app leaves the
+ * screen or the phone is locked, with a notification (backgroundVoice.ts); elsewhere leaving pauses it.
  *
  * Reading is quiet when something goes wrong: a long reply is voiced in parts, each fetched while
  * the one before plays and retried a few times when it fails; a part or clip that still fails is
@@ -62,6 +64,11 @@ interface PlayerEvents {
   done(): void
   /** A clip could not be played: ends the playback. Without it, the clip is skipped instead. */
   failed?(error: Error): void
+  /**
+   * The phone stopped the audio (a call, another app that plays): it is paused, until `resume`, or `playing` when the
+   * phone lets it go on. Without it, the audio waits for the phone alone.
+   */
+  held?(): void
 }
 
 interface Playback {
@@ -95,6 +102,8 @@ function load(clip: SpeechClip): LoadedClip {
 function unload({ audio, url }: LoadedClip): void {
   audio.onended = null
   audio.onerror = null
+  audio.onpause = null
+  audio.onplay = null
   audio.pause()
   audio.removeAttribute('src')
   URL.revokeObjectURL(url)
@@ -121,6 +130,8 @@ export class ClipPlayer implements Playback {
   private finished = false
   private stopped = false
   private paused = false
+  /** Paused by the phone, which may let it go on by itself. */
+  private heldByPhone = false
 
   constructor(private readonly events: PlayerEvents) {}
 
@@ -148,6 +159,7 @@ export class ClipPlayer implements Playback {
   resume(): void {
     if (this.stopped || !this.paused) return
     this.paused = false
+    this.heldByPhone = false
     const current = this.current
     if (!current) return this.next()
     const audio = current.audio
@@ -237,6 +249,21 @@ export class ClipPlayer implements Playback {
     this.prepare()
     audio.onended = () => this.next()
     audio.onerror = () => this.skip(new Error('The audio from the computer could not be played.'))
+    if (this.events.held) {
+      // A pause this player did not ask for, and not the one at the clip's end, is the phone's.
+      audio.onpause = () => {
+        if (this.paused || audio.ended || !audio.paused) return
+        this.paused = true
+        this.heldByPhone = true
+        this.events.held?.()
+      }
+      audio.onplay = () => {
+        if (!this.heldByPhone || audio.paused) return
+        this.paused = false
+        this.heldByPhone = false
+        this.events.playing()
+      }
+    }
     Promise.resolve()
       // Paused before this clip's play ran: it starts on resume instead.
       .then(() => (this.current?.audio === audio && !this.paused ? audio.play() : undefined))
@@ -382,8 +409,9 @@ class ReadAloudStore {
     const excerpt = plainText(text)
     this.set({ activeKey: key, status: 'loading', excerpt: excerpt.length > EXCERPT_LENGTH ? `${excerpt.slice(0, EXCERPT_LENGTH).trimEnd()}…` : excerpt, hint: null })
     const events: PlayerEvents = {
-      playing: () => { if (mine() && this.state.status === 'loading') this.set({ status: 'playing' }) },
+      playing: () => { if (mine() && this.state.status !== 'playing') this.set({ status: 'playing' }) },
       done: finish,
+      held: () => { if (mine()) this.set({ status: 'paused' }) },
     }
     return { id, controller, mine, finish, events }
   }
@@ -456,6 +484,23 @@ class ReadAloudStore {
 
 export const readAloud = new ReadAloudStore()
 
+const READ_ALOUD_LABEL: Record<Exclude<ReadAloudStatus, 'idle'>, string> = { loading: 'Loading voice', playing: 'Playing', paused: 'Paused' }
+
+/** Read aloud for the notification and the lock screen (backgroundVoice.ts). */
+const READ_ALOUD_SOURCE: SpeechSource = {
+  subscribe: readAloud.subscribe,
+  get: (): BackgroundSpeech | null => {
+    const { status } = readAloud.get()
+    return status === 'idle' ? null : { kind: 'readAloud', status, label: READ_ALOUD_LABEL[status] }
+  },
+  act: (action) => {
+    if (action === 'pause') readAloud.pause()
+    else if (action === 'resume') readAloud.resume()
+    else if (action === 'stop') readAloud.stop()
+  },
+  leave: readAloud.pause,
+}
+
 export function useReadAloud(): ReadAloudState {
   return useSyncExternalStore(readAloud.subscribe, readAloud.get)
 }
@@ -469,7 +514,8 @@ export function useComputerSpeech(): ComputerSpeech | undefined {
 
 /**
  * Gives a thread's messages the computer's read aloud, and hosts its first-use chooser. Leaving
- * or changing the thread stops reading; leaving the app pauses it.
+ * or changing the thread stops reading; leaving the app pauses it where it cannot go on in the
+ * background (backgroundVoice.ts).
  */
 export function SpeechProvider({ speech, scope, children }: { speech?: ComputerSpeech; scope?: string; children: ReactNode }) {
   const state = useReadAloud()
@@ -481,11 +527,7 @@ export function SpeechProvider({ speech, scope, children }: { speech?: ComputerS
     readAloud.stop()
     if (readAloud.get().chooser) readAloud.closeChooser()
   }, [speech, scope])
-  useEffect(() => {
-    const onVisibility = () => { if (document.visibilityState === 'hidden') readAloud.pause() }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [])
+  useEffect(() => offerSpeech(READ_ALOUD_SOURCE), [])
   return (
     <SpeechContext.Provider value={speech}>
       {children}

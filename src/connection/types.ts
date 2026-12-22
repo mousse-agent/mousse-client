@@ -377,6 +377,8 @@ export interface PendingQuestions {
   questions: PendingQuestion[]
   /** Present on an approval the computer saved. */
   approval?: PendingApprovalInfo
+  /** `false`: asked without waiting, so the agent works on while it stands open. */
+  wait?: false
 }
 
 /** One question the person answered, as the transcript keeps it: the labels chosen, and any text typed instead. */

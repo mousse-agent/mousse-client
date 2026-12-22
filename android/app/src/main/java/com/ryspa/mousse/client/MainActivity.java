@@ -31,6 +31,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MoussePrivacyPlugin.class);
         registerPlugin(MousseWindowPlugin.class);
         registerPlugin(MousseUploadsPlugin.class);
+        registerPlugin(MousseVoicePlugin.class);
         registerPlugin(MousseSharePlugin.class);
         // Start the mousse-net engine (Rust transport and its loopback byte path) while the WebView
         // is still loading. It runs off the main thread, and does nothing in builds without the engine.
@@ -44,6 +45,12 @@ public class MainActivity extends BridgeActivity {
                 Log.w("Mousse", "WebView renderer gone (crashed: " + detail.didCrash() + "); starting the screen again");
                 recreate();
                 return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view) {
+                // A page that starts again (Reload after an error) no longer speaks or listens.
+                MousseVoiceService.Companion.hide(MainActivity.this);
             }
 
             @Override

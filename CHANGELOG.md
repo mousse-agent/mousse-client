@@ -8,6 +8,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.
 - Applets no longer stop with "Unknown Mousse icon", and they draw the same icons as on the computer.
+- On Android, read aloud keeps going when you leave the app or lock the phone, with pause and stop on the lock screen.
+- On Android, voice chat keeps going when you leave the app or lock the phone, with a notification to mute or end it.
+- On Android, a small pill can show voice chat over your other apps. Turn it on or off in Settings under Voice.
+- Voice chat ends by itself after 10 minutes with nothing said and no reply on its way.
 - Pasting a pairing link, or tapping one in another app, now pairs the phone. The Pair button stays above the keyboard.
 - Settings says your connections are end-to-end encrypted, and an info button explains what Direct QUIC means.
 - Opening the app right after an update no longer leaves it waiting forever to connect.

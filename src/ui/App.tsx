@@ -33,6 +33,7 @@ import { Capacitor } from '@capacitor/core'
 import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
 import { Button, MousseLogo } from './components/primitives'
 import { ToastHost } from './toast/ToastHost'
+import { VoicePillSheet } from './speech/VoicePillSheet'
 import { LinkMenuHost } from './links/LinkMenu'
 import { ReportHost } from './reports/ReportSheet'
 import { ReportsProvider } from './reports/reportsContext'
@@ -375,6 +376,7 @@ export function App({ connection, initialRoutes, plus, reports }: AppProps) {
           </PlusProvider>
           {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
           <ToastHost />
+          <VoicePillSheet />
           {/* A held web link's menu (links/LinkMenu.tsx: Copy link, Open, Share), for every screen's messages. */}
           <LinkMenuHost />
           {/* The problem report (reports/ReportSheet.tsx), outside the app's error boundary so a failed screen can be reported. */}

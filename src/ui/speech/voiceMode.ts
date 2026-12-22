@@ -11,8 +11,10 @@ import { Endpointer, VOICE_TICK_MS, type EndpointerOptions } from './voiceActivi
 import { VoiceCues, type CueTiming } from './voiceCues'
 import type { VoiceMic } from './voiceMic'
 import { microphoneError, NO_SPEECH_MESSAGE } from './useDictation'
+import { steadyInterval } from '../lib/steadyTimer'
 
-export type VoicePhase = 'off' | 'starting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error'
+/** `ended`: it stopped by itself after a long quiet, and says so until it is closed or started again. */
+export type VoicePhase = 'off' | 'starting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'ended' | 'error'
 
 export interface VoiceState {
   phase: VoicePhase
@@ -25,6 +27,8 @@ export interface VoiceState {
   said: string
   /** A short note that goes away (nothing heard, nothing to read aloud). */
   notice: string | null
+  /** `notice` without the computer's own words: what the notification shows, as anyone can read it on the lock screen. */
+  shortNotice: string | null
   /** Why voice chat stopped, in words for the person. */
   error: string | null
   /** A model is missing on the computer: the chooser for it is open. */
@@ -45,6 +49,8 @@ export interface VoiceMessage {
 export interface VoiceConversation {
   /** True while a reply is being made. */
   working: boolean
+  /** The reply cannot go on by itself: it waits for the person (an approval, a question), or is paused. */
+  waiting?: boolean
   /** The person's messages and the replies so far, oldest first. */
   messages: readonly VoiceMessage[]
   send(text: string): Promise<boolean>
@@ -84,12 +90,20 @@ export interface VoiceModeDeps {
   cues?: CueTiming | false
   /** While a reply speaks, the microphone starts a fresh take this often. */
   heldTakeMs?: number
+  /** Voice chat ends by itself after this long with nothing going on. */
+  quietEndMs?: number
 }
 
 const NOTICE_VISIBLE_MS = 4000
 
 /** The desktop's default pause that ends a spoken turn (pill.voice.endOfTurnMs). */
 export const END_OF_TURN_MS = 800
+
+/**
+ * Voice chat ends by itself after this long with nothing said and no reply on its way, so a forgotten one does not keep
+ * the microphone on. Muting it does not hold it open.
+ */
+export const QUIET_END_MS = 10 * 60_000
 
 /** Speech over a reply must be louder and last longer than a turn's start, so the phone's own voice rarely trips it. */
 const BARGE_IN: Partial<EndpointerOptions> = { speechLevel: 0.35, speechStartMs: 250, noSpeechMs: Number.POSITIVE_INFINITY, maxUtteranceMs: Number.POSITIVE_INFINITY }
@@ -100,7 +114,7 @@ const BARGE_IN: Partial<EndpointerOptions> = { speechLevel: 0.35, speechStartMs:
  */
 const HELD_TAKE_MS = 1500
 
-const OFF: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null }
+const OFF: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, shortNotice: null, error: null, chooser: null, preparing: null }
 
 /** The longest piece read in one request: short pieces start sooner and stay far inside the 40 KiB limit. */
 export const MAX_PIECE_CHARS = 3000
@@ -232,7 +246,8 @@ export class VoiceModeController {
   private readonly bargeIn: Endpointer
   private readonly now: () => number
   private mic: VoiceMic | null = null
-  private ticker: ReturnType<typeof setInterval> | null = null
+  /** Stops reading the microphone. */
+  private ticker: (() => void) | null = null
   private noticeTimer: ReturnType<typeof setTimeout> | null = null
   private conversation: VoiceConversation | null = null
   private transcription: AbortController | null = null
@@ -247,6 +262,8 @@ export class VoiceModeController {
   private verifying = false
   /** When the take recorded over the reply began. */
   private takeAt = 0
+  /** When something last went on: a reply was made or spoken, or the person tapped a control. */
+  private activeAt = 0
   private readonly cues: VoiceCues | null
 
   constructor(private readonly deps: VoiceModeDeps) {
@@ -272,21 +289,31 @@ export class VoiceModeController {
   }
 
   private set(change: Partial<VoiceState>): void {
+    // The quiet starts once a reply is over, however long it took.
+    if (this.replying) this.activeAt = this.now()
     this.state = { ...this.state, ...change }
     for (const listener of this.listeners) listener()
   }
 
-  private showNotice(message: string): void {
+  /** A reply is being made or spoken, and does not wait for the person. */
+  private get replying(): boolean {
+    const { phase, chooser } = this.state
+    return phase === 'speaking' || (phase === 'thinking' && !chooser && !this.conversation?.waiting)
+  }
+
+  private showNotice(message: string, short = message): void {
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
-    this.set({ notice: message })
+    this.set({ notice: message, shortNotice: short })
     this.noticeTimer = setTimeout(() => {
       this.noticeTimer = null
-      this.set({ notice: null })
+      this.set({ notice: null, shortNotice: null })
     }, NOTICE_VISIBLE_MS)
   }
 
   /** The conversation changed: a reply started, grew or ended. */
   update(conversation: VoiceConversation): void {
+    // A reply that stops to wait for the person was going on until now, and one they answered goes on from now.
+    if (this.conversation && !!this.conversation.waiting !== !!conversation.waiting) this.activeAt = this.now()
     this.conversation = conversation
     this.followReply()
   }
@@ -297,7 +324,7 @@ export class VoiceModeController {
    * (firstDictationModel) and asks only when there is none to pick.
    */
   start = async (): Promise<void> => {
-    if (this.state.phase !== 'off' && this.state.phase !== 'error') return
+    if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
     // The computer loads its models while the phone gets ready, so the first turn does not wait for them.
@@ -339,13 +366,15 @@ export class VoiceModeController {
       if (id === this.session) this.fail(microphoneError(cause))
       return
     }
-    this.ticker = setInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
+    this.activeAt = this.now()
+    this.ticker = steadyInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
     this.listen()
   }
 
   /** The chooser for a missing model was closed with nothing chosen. */
   closeChooser = (): void => {
     if (!this.state.chooser) return
+    this.activeAt = this.now()
     this.set({ chooser: null })
     if (this.state.phase === 'starting') this.exit()
     else this.listen()
@@ -354,6 +383,7 @@ export class VoiceModeController {
   /** A model was chosen in the chooser: carry on where voice chat stopped for it. */
   chosen = (): void => {
     const kind = this.state.chooser
+    this.activeAt = this.now()
     this.set({ chooser: null })
     if (this.state.phase === 'starting') {
       this.set({ phase: 'off' })
@@ -449,11 +479,22 @@ export class VoiceModeController {
     this.stopReplyVoice()
   }
 
+  /** Nothing went on for a long time: voice chat lets the microphone go and says why. */
+  private endedByQuiet(now: number): boolean {
+    if (this.replying || now - this.activeAt < (this.deps.quietEndMs ?? QUIET_END_MS)) return false
+    // Someone may be talking right now: the words decide first. Noise without words does not hold it open.
+    if (this.transcription || (this.state.phase === 'listening' && this.state.heard)) return false
+    this.teardown()
+    this.set({ ...OFF, phase: 'ended' })
+    return true
+  }
+
   private tick(): void {
     const mic = this.mic
-    if (!mic || this.state.muted) return
-    const level = mic.loudness()
+    if (!mic) return
     const now = this.now()
+    if (this.endedByQuiet(now) || this.state.muted) return
+    const level = mic.loudness()
     if (this.state.phase === 'listening') {
       const event = this.endpointer.push(level, now)
       if (event === 'speech-start') {
@@ -513,19 +554,21 @@ export class VoiceModeController {
         this.listen()
         return
       }
+      // The quiet starts again here, also when the reply still waits for the person.
+      this.activeAt = this.now()
       await this.send(text, id)
     } catch (cause) {
       if (!mine()) return
       this.transcription = null
       if (verifying && this.resumeHeld()) {
-        this.showNotice(`Dictation failed: ${errorMessage(cause)}`)
+        this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
         return
       }
       if (cause instanceof SpeechError && cause.code === 'no_model') {
         this.set({ chooser: 'dictation', partial: '' })
         return
       }
-      this.showNotice(`Dictation failed: ${errorMessage(cause)}`)
+      this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
       this.listen()
     }
   }
@@ -669,7 +712,7 @@ export class VoiceModeController {
       done: () => this.replyVoiceEnded(turn),
       failed: (error) => {
         if (this.turn !== turn) return
-        this.showNotice(errorMessage(error))
+        this.showNotice(errorMessage(error), 'Read aloud failed')
         this.replyVoiceEnded(turn)
       },
     }))
@@ -701,7 +744,7 @@ export class VoiceModeController {
           this.set({ chooser: 'readAloud' })
           return
         }
-        this.showNotice(`Read aloud failed: ${errorMessage(cause)}`)
+        this.showNotice(`Read aloud failed: ${errorMessage(cause)}`, 'Read aloud failed')
         this.replyVoiceEnded(turn)
       },
     )
@@ -744,6 +787,7 @@ export class VoiceModeController {
   }
 
   toggleMute = (): void => {
+    this.activeAt = this.now()
     const muted = !this.state.muted
     this.mic?.setMuted(muted)
     this.set({ muted })
@@ -772,7 +816,7 @@ export class VoiceModeController {
     this.stopReplyVoice()
     this.transcription?.abort()
     this.transcription = null
-    if (this.ticker) clearInterval(this.ticker)
+    this.ticker?.()
     this.ticker = null
     this.mic?.close()
     this.mic = null

@@ -13,6 +13,7 @@ import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceM
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { setSpeechComputer, speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { SendModeChoice } from '../components/SendModeChoice'
+import { useVoicePill } from '../speech/backgroundVoice'
 import { Collapse } from '../components/Collapse'
 import { DirectQuicInfo } from '../components/DirectQuicInfo'
 import { showToast } from '../toast/toastStore'
@@ -115,17 +116,18 @@ function MessagesSection() {
 }
 
 /**
- * Voice on this phone: which computer turns speech into text and reads aloud. A computer that is gone shows as the
- * thread's computer. With no computer to pick, there is nothing to set and the group is not shown.
+ * Voice on this phone: which computer turns speech into text and reads aloud, and on Android voice chat's floating
+ * pill. A computer that is gone shows as the thread's computer. With nothing to set the group is not shown.
  */
 function VoiceSection({ computers }: { computers?: Computer[] }) {
   const picked = speechComputerIn(useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer), computers)
   const choices = (computers ?? []).filter((device) => device.kind === 'computer' && device.enrolled)
   const options = [{ nodeId: null as string | null, name: 'Thread’s computer', detail: 'The computer of the open thread or bot.' }, ...choices.map((device) => ({ nodeId: device.nodeId as string | null, name: device.name, detail: lastSeen(device) }))]
-  if (choices.length === 0) return null
+  const pill = useVoicePill()
+  if (choices.length === 0 && !pill.supported) return null
   return (
     <SettingsGroup title="Voice" icon={Mic}>
-      <SettingsRow
+      {choices.length > 0 && <SettingsRow
         title="Speech runs on"
         description="Dictation, read aloud and voice chat use this computer. If it can’t help, the thread’s computer does."
       >
@@ -150,7 +152,20 @@ function VoiceSection({ computers }: { computers?: Computer[] }) {
             )
           })}
         </div>
-      </SettingsRow>
+      </SettingsRow>}
+      {pill.supported && (
+        <SettingsRow
+          title="Floating pill"
+          description="Shows voice chat over other apps, with Mute and End. Off leaves only the notification."
+        >
+          <Segmented<'on' | 'off'>
+            label="Floating pill"
+            value={pill.on ? 'on' : 'off'}
+            onChange={(next) => pill.set(next === 'on')}
+            options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+          />
+        </SettingsRow>
+      )}
     </SettingsGroup>
   )
 }
