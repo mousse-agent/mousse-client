@@ -172,7 +172,7 @@ const words = (text: string) => text.split(/\s+/).filter(Boolean).length
 
 /** Whether `at` is inside one of the fenced `blocks` of `text`, or inside a fence indented deeper, as in a nested list. */
 function insideFence(text: string, blocks: readonly FencedBlock[], at: number): boolean {
-  if (blocks.some((block) => block.start < at && (!block.closed || at < text.slice(0, block.end).trimEnd().length))) return true
+  if (blocks.some((block) => block.start < at && at < (block.closed ? text.slice(0, block.end).trimEnd().length : block.end))) return true
   const deep = [...text.slice(0, at).matchAll(/^(?: {4}| {0,3}\t)[ \t]*(?:```|~~~)/gm)].filter(({ index }) => !blocks.some((block) => block.start < index && index < block.end))
   return deep.length % 2 === 1
 }

@@ -583,7 +583,9 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     const words = (parts ?? [{ type: 'text' as const, text }]).map((part) => (part.type === 'text' ? replyWords(part.text, streaming) : { text: '' }))
     const joined = (pieces: string[]) => (parts ? pieces.join('').replace(/\n{3,}/g, '\n\n').trim() : pieces.join(''))
     text = joined(words.map((piece) => piece.text))
-    if (words.some((piece) => piece.voiceText !== undefined)) voiceText = joined(words.map((piece) => piece.voiceText ?? piece.text))
+    // Not tidied as the shown text is: voice chat goes on only from the exact words it has begun to read.
+    const said = words.map((piece) => piece.voiceText ?? piece.text).join('')
+    if (words.some((piece) => piece.voiceText !== undefined) || said.trimEnd() !== text.trimEnd()) voiceText = said
     parts = parts?.map((part, index) => (part.type === 'text' ? { ...part, text: words[index]!.text } : part))
   }
   const handedFiles = message.role === 'assistant' ? handedFilesOf(message.handedFiles) : []

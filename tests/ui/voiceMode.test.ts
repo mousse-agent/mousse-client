@@ -77,6 +77,8 @@ describe('speakable text', () => {
     ['Intro.\n\n````md\n```\nx. y\n```\nMore. And', 0, 'Intro.', 'paragraph'],
     // A code block indented deeper, in a nested list, is not cut either.
     ['Steps.\n\n1. Run:\n\n    ```\n    x. y\n\n    z', 0, 'Steps.\n\n1. Run:', 'paragraph'],
+    // A code block left open on a list item ends with the list.
+    ['Steps.\n\n- ```\n  x. y\n\nAfter the list. More', 0, 'Steps.\n\n- ```\n  x. y\n\nAfter the list.', 'sentence'],
     ['Run `a. b` now', 0, null],
     ['Run `npm test`. Then', 0, 'Run `npm test`.', 'sentence'],
     ['See [the docs. Here](https://example.com) too', 0, null],

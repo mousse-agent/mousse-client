@@ -116,7 +116,15 @@ describe('chat-only text in messages', () => {
   it('is told apart around an applet still being written', () => {
     const item = toChatItem(message({ streaming: true, content: `${REPLY}\n\n\`\`\`mousse-applet\n{"a"` }))
     expect(item?.parts).toEqual([{ type: 'text', text: `${replyWords(REPLY).text}\n\n` }, { type: 'applet-pending' }])
-    expect(item?.voiceText).toBe(replyWords(REPLY).voiceText)
+    expect(item?.voiceText?.trimEnd()).toBe(replyWords(REPLY).voiceText)
+  })
+
+  it.each([
+    ['after a block, with spaces before it', '```chat-only\nDraft\n```\n\n  Hello there. Next one.'],
+    ['with no block, after extra blank lines', '\n\nHello.\n\n\n\nNext one.'],
+  ])('keeps the words already being said when an applet starts: %s', (_name, content) => {
+    const said = (text: string) => { const item = toChatItem(message({ streaming: true, content: text }))!; return item.voiceText ?? item.text }
+    expect(said(`${content}\n\n\`\`\`mousse-applet\n{"a"`).startsWith(said(content))).toBe(true)
   })
 
   it('keeps the place of a bot message’s card fallback', () => {
