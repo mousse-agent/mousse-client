@@ -30,14 +30,21 @@ class FakeSocket implements PipeSocket {
   }
 }
 
-async function setup(supervise = false) {
+const peer: PeerConnectionState = {
+  identity: 'peer-a', name: 'Studio', generation: '1', state: 'connected',
+  reason: null, path: 'relay', routes: [], appReady: true, deadline: 200,
+  candidate: null, companion: null,
+}
+
+async function setup(first?: PeerConnectionState) {
   let socket!: FakeSocket
   const pipe = new LoopbackPipeClient(
     { url: 'ws://127.0.0.1:4000/bytes', token: 'ab'.repeat(32), port: 4000 },
-    { supervise, webSocketFactory: (url) => (socket = new FakeSocket(url)) },
+    { supervise: !!first, webSocketFactory: (url) => (socket = new FakeSocket(url)) },
   )
   const connecting = pipe.connect()
   socket.accept()
+  if (first) socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [first] } })
   await connecting
   return { pipe, socket }
 }
@@ -92,13 +99,7 @@ describe('engine message frames', () => {
 
 describe('LoopbackPipeClient', () => {
   it('sends HELLO again after a failed session closes without a new native snapshot', async () => {
-    const { pipe, socket } = await setup(true)
-    const peer: PeerConnectionState = {
-      identity: 'peer-a', name: 'Studio', generation: '1', state: 'connected',
-      reason: null, path: 'relay', routes: [], appReady: true, deadline: 200,
-      candidate: null, companion: null,
-    }
-    socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [peer] } })
+    const { pipe, socket } = await setup(peer)
     for (const streamId of [1, 2]) {
       const client = new EngineClient(pipe.connectionAt(peer.identity, '1'))
       const hello = client.hello('Phone')
@@ -119,16 +120,10 @@ describe('LoopbackPipeClient', () => {
   })
 
   it('keeps the old generation when a candidate is discarded and binds opens to the committed generation', async () => {
-    const { pipe, socket } = await setup(true)
+    const { pipe, socket } = await setup(peer)
     expect(socket.sent[0]).toEqual({ op: PIPE_OP.WATCH_PEERS })
-    const peer: PeerConnectionState = {
-      identity: 'peer-a', name: 'Studio', generation: '1', state: 'connected',
-      reason: null, path: 'relay', routes: [], appReady: true, deadline: 200,
-      candidate: null, companion: null,
-    }
     const snapshot = (revision: number, state: PeerConnectionState) =>
       socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision, computers: [state] } })
-    snapshot(1, peer)
     const old = pipe.connectionAt(peer.identity, '1')
     snapshot(2, { ...peer, candidate: '2' })
     const candidate = pipe.candidate(peer.identity, '2')
@@ -306,6 +301,30 @@ describe('LoopbackPipeClient', () => {
 })
 
 describe('opening the pipe', () => {
+  it('is open once the engine listed the computers, and gives up after 3 s when it never does', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const lists of [true, false]) {
+        let socket!: FakeSocket
+        const pipe = new LoopbackPipeClient(
+          { url: 'ws://127.0.0.1:4000/bytes', token: 'ab'.repeat(32), port: 4000 },
+          { supervise: true, webSocketFactory: (url) => (socket = new FakeSocket(url)) },
+        )
+        const done = vi.fn(), failed = vi.fn()
+        pipe.connect().then(done, failed)
+        socket.accept()
+        await vi.advanceTimersByTimeAsync(2_999)
+        expect(done).not.toHaveBeenCalled()
+        if (lists) socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [] } })
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect([done, failed].map((fn) => fn.mock.calls.length)).toEqual(lists ? [1, 0] : [0, 1])
+        expect(pipe.isOpen()).toBe(lists)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('gives up after 3 s when the socket never opens', async () => {
     vi.useFakeTimers()
     try {

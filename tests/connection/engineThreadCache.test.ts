@@ -1,16 +1,17 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
 import { ENGINE_CACHE_ACCOUNT, EngineMousseConnection } from '../../src/connection/engineConnection'
 import { botChatCache, type CachedBotChat } from '../../src/connection/botChatCache'
 import { memoryThreadCacheBackend, ThreadCache, type CachedThread } from '../../src/connection/threadCache'
 import { beginThreadOpen, markThreadOpen, resetThreadOpenTraces, threadOpenReport, threadOpenTraces } from '../../src/perf/threadOpen'
+import { fakeEngine, peer } from './fakeEngine'
 import { message } from './helpers'
 
 function plugin(computers: EngineComputerStatus[]) {
   const changed = new Set<(e: EngineComputersChangedEvent) => void>()
   const value = {
-    start: vi.fn(async () => ({})),
+    start: vi.fn(async () => ({ bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } })),
     stop: vi.fn(async () => undefined),
     listComputers: vi.fn(async () => ({ revision: 1, computers })),
     forgetComputer: vi.fn(async () => undefined),
@@ -36,6 +37,9 @@ const saved = (texts: string[]): CachedThread => ({
 
 const studio: EngineComputerStatus = { identity: 'studio', name: 'Studio', kind: 'connected' }
 const attic: EngineComputerStatus = { identity: 'attic', name: 'Attic', kind: 'connected' }
+
+beforeEach(() => void fakeEngine([peer('studio'), peer('attic')]))
+afterEach(() => void vi.unstubAllGlobals())
 
 describe('engine connection saved threads', () => {
   it('keeps bot messages across sessions only for the paired computer and drops late saves after removal', async () => {
