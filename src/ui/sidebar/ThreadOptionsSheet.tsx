@@ -156,10 +156,10 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
 
   const togglePin = () => quick({ pinned: !thread.pinned }, (a) => a.pin(thread.id, !thread.pinned))
   const toggleMute = () => quick({ muted: !thread.muted }, (a) => a.setMute(thread.id, !thread.muted))
-  const isHidden = isThreadUserHidden(thread) || !!thread.hidden
+  const isHidden = isThreadUserHidden(thread)
   const applyHide = (hide: ThreadHide | null) => {
     if (!hide) {
-      quick({ hide: undefined, hidden: undefined }, (a) => a.setHide(thread.id, null))
+      quick({ hide: undefined }, (a) => a.setHide(thread.id, null))
       return
     }
     const toast =

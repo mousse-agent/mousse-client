@@ -31,7 +31,7 @@ export interface SidebarModel {
   /** Started, unsettled, non-user-hidden threads that are not chats, in sidebar order. */
   threads: ListThread[]
   settled: ListThread[]
-  /** Started, unsettled threads hidden by the user or by a bot/agent (`isThreadUserHidden` or `thread.hidden`). */
+  /** Started, unsettled threads the user hid (`isThreadUserHidden`). */
   hidden: ListThread[]
   byProject: Map<string, ListThread[]>
   /** Started threads with no project (the Projects tab's "Recent chats"). */
@@ -42,7 +42,7 @@ export interface SidebarModel {
 }
 
 /** Human-readable label for a hidden thread (`Hidden for 3h` / `Hidden for 3 hours`, `Hidden until reply`, `Hidden`). */
-export function hiddenLabel(thread: Pick<ListThread, 'hide' | 'hidden'>, style: 'short' | 'long' = 'short', now = Date.now()): string | undefined {
+export function hiddenLabel(thread: Pick<ListThread, 'hide'>, style: 'short' | 'long' = 'short', now = Date.now()): string | undefined {
   const hide = thread.hide
   if (hide && isThreadUserHidden(thread, now)) {
     if (hide.mode === 'until_reply') return 'Hidden until reply'
@@ -58,7 +58,7 @@ export function hiddenLabel(thread: Pick<ListThread, 'hide' | 'hidden'>, style: 
     if (hours < 48) return `Hidden for ${unit(hours, 'h', 'hour')}`
     return `Hidden for ${unit(Math.round(left / 86_400_000), 'd', 'day')}`
   }
-  return thread.hidden ? 'Hidden' : undefined
+  return undefined
 }
 
 /** `recent` orders the Threads tab by activity, for lists merged from several computers. Projects keep the desktop order. */
@@ -73,7 +73,7 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
   const listed = (thread: ListThread) => !thread.sideChat && !thread.automationManager && !(thread.parentId && known.has(thread.parentId))
   const visible = lists.threads.filter((thread) => thread.started && !hidden.has(thread.id) && listed(thread) && matches(thread)).sort(compareThreads)
   const unsettled = visible.filter((thread) => !thread.settled && !isThreadUserHidden(thread, now))
-  const hiddenThreads = visible.filter((thread) => !thread.settled && (isThreadUserHidden(thread, now) || thread.hidden))
+  const hiddenThreads = visible.filter((thread) => !thread.settled && isThreadUserHidden(thread, now))
   const byProject = new Map<string, ListThread[]>()
   const standalone: ListThread[] = []
   for (const thread of unsettled) {
@@ -107,12 +107,10 @@ export const SHOW_LABELS: Record<ThreadShow, string> = { mine: 'My threads', bot
 
 /**
  * Whether a thread belongs under the Show filter, as the desktop's `threadInFilter`: a picked bot shows the threads it
- * started or answers, hidden or not; My threads leaves out hidden threads that are not archived; Bot threads shows the
- * bot-started ones; All shows everything.
+ * started or answers; Bot threads shows the bot-started ones; the others show everything.
  */
 export function matchesThreadShow(thread: ListThread, show: ThreadShow = 'mine', botId?: string): boolean {
   if (botId) return thread.startedByBot?.botId === botId || thread.answeredAs?.botId === botId
-  if (show === 'mine') return !(thread.hidden && !thread.settled)
   if (show === 'bots') return Boolean(thread.startedByBot)
   return true
 }

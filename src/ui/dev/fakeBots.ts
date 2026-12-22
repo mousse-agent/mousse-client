@@ -8,6 +8,7 @@ import { NetError } from '../../net/errors'
 import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
 import type { BotBrowsers } from '../../connection/botBrowser'
+import { fakeFollow, refreshChats } from './fakeFollow'
 import { FakeThreadPanels } from './fakePanels'
 import type { HandedFilePiece } from '../../connection/handedFiles'
 import type {
@@ -317,8 +318,15 @@ export class FakeBots implements ComputerBots {
     return botFolderListingOf({ entries: [...seen.values()] })
   }
 
+  readonly follow = fakeFollow.follow
+  private readonly changed: () => void
+
   /** `none`: a computer with no bots. */
-  constructor(private readonly changed: () => void, private readonly replyMs = 1200, none = false) {
+  constructor(changed: () => void, private readonly replyMs = 1200, none = false) {
+    this.changed = () => {
+      changed()
+      void refreshChats()
+    }
     this.bots = none ? [] : initialBots()
   }
 

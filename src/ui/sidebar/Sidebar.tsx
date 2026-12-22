@@ -288,14 +288,14 @@ function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { t
   )
 }
 
-function Collapsible({ title, count, open, onToggle, icon, label, children }: { title: string; count: number; open: boolean; onToggle(): void; icon?: ReactNode; label?: string; children: ReactNode }) {
+function Collapsible({ title, count, open, onToggle, icon, label, children }: { title: string; count?: number; open: boolean; onToggle(): void; icon?: ReactNode; label?: string; children: ReactNode }) {
   return (
     <section className="m-sb-section" aria-label={label}>
       <button type="button" className="m-sb-section__toggle" aria-expanded={open} aria-label={label} onClick={onToggle}>
         <ChevronDown size={14} className={`m-sb-chevron${open ? ' is-open' : ''}`} aria-hidden="true" />
         {icon}
         <span>{title}</span>
-        <span className="m-sb-section__count">{count}</span>
+        {count !== undefined && <span className="m-sb-section__count">{count}</span>}
       </button>
       <Collapse open={open}>{children}</Collapse>
     </section>
@@ -669,8 +669,6 @@ export interface SidebarProps {
   onNewBot?(): void
   /** The home dock's + makes a bot now; the empty Bots line then says so. */
   canMakeBots?: boolean
-  /** The lists come from polls, which carry no bots: an empty Bots section can't say none are shared. */
-  botsUnknown?: boolean
   /** The open bot's id. */
   selectedBotId?: string
   /** Shown above the list, under the search field: connection notices and the like. */
@@ -700,6 +698,8 @@ export interface SidebarProps {
   projectIcons?: ReadonlyMap<string, string>
   /** Switches the Threads tab between the list and the projects (the search row's swap button). */
   onSwapView?(): void
+  /** Reads the threads archived too long ago to be in the lists: Archived opened, or a search. Its identity changes when a computer connects. */
+  onArchived?(): void
 }
 
 function useNow(ms = 30_000): number {
@@ -711,7 +711,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
+export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView, onArchived }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -729,6 +729,8 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
   const model = useMemo(() => scopedModel(sidebarModel(lists, query, order, now), scope), [lists, query, order, scope, now])
 
   const searching = !!query.trim()
+  const wantsArchived = tab === 'threads' && (settledOpen || searching)
+  useEffect(() => { if (wantsArchived) onArchived?.() }, [wantsArchived, onArchived])
   const needle = query.trim().toLowerCase()
   const toggleChatSection = (key: string) => {
     setChatsCollapsed((current) => {
@@ -946,8 +948,9 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
                 <div className="m-sb-feed">{workingRows.map((thread) => card(thread))}</div>
               </Collapsible>
             )}
-            {filter === 'all' && model.settled.length > 0 && (
-              <Collapsible title="Archived" count={model.settled.length} open={settledOpen} onToggle={() => setSettledOpen((value) => !value)}>
+            {filter === 'all' && (model.settled.length > 0 || (onArchived && !searching)) && (
+              <Collapsible title="Archived" count={model.settled.length || undefined} open={settledOpen} onToggle={() => setSettledOpen((value) => !value)}>
+                {model.settled.length === 0 && <p className="m-sb-empty">No archived threads.</p>}
                 <div className="m-sb-feed">{model.settled.map((thread) => card(thread))}</div>
               </Collapsible>
             )}
@@ -986,11 +989,9 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
                       <div className="bot-empty-page">
                         <Mascot size={88} />
                         {/* A computer lists only the bots this phone reaches: its bot access on and each bot's Devices including it. */}
-                        <p className="bot-empty-page__title">{botsUnknown ? 'Bots aren’t listed right now' : 'No bots shared with this phone'}</p>
+                        <p className="bot-empty-page__title">No bots shared with this phone</p>
                         <p className="bot-empty-page__body">
-                          {botsUnknown
-                            ? 'Your bots show here once the computer sends its live lists again.'
-                            : 'A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.'}
+                          A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.
                           {canMakeBots ? ' Or make a new bot from here.' : ''}
                         </p>
                         {canMakeBots && onNewBot && (

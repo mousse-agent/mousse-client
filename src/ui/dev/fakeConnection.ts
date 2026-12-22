@@ -37,7 +37,6 @@ import type {
   SessionState,
   ThreadDisplayState,
   ThreadHide,
-  ThreadOpening,
   ThreadSummary
 } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
@@ -55,7 +54,6 @@ import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
 import { sentFilesDemoItems } from './sentFilesDemo'
-import { withRelease } from '../../connection/threadOpening'
 import { fakeSpeedEngine } from './fakeSpeed'
 
 export interface FakeConnectionOptions {
@@ -431,14 +429,9 @@ export class FakeSession implements ComputerSession {
     return this.projects.map((project) => ({ ...project }))
   }
 
-  async listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]> {
+  async archivedThreads(): Promise<ListThread[]> {
     await sleep(this.opts.latencyMs)
-    const query = filter?.query?.trim().toLowerCase()
-    return this.threads
-      .filter((thread) => !filter?.projectId || thread.projectId === filter.projectId)
-      .filter((thread) => !query || thread.title.toLowerCase().includes(query))
-      .map((thread) => ({ ...thread, active: this.isActive(thread.id) }))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+    return this.lists().threads.filter((thread) => thread.settled)
   }
 
   async projectBranches(_projectId: string): Promise<{ current: string | null; branches: string[] } | null> {
@@ -476,21 +469,20 @@ export class FakeSession implements ComputerSession {
     return { ok: true, project: { ...project } }
   }
 
-  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): ThreadOpening {
-    let set: Set<(items: ChatItem[], state?: ThreadDisplayState) => void> | undefined
+  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): () => void {
     let left = false
-    const release = () => { left = true; set?.delete(onItems) }
-    return withRelease(this.showThread(threadId, onItems, () => left, (watchers) => (set = watchers)).then(() => release), release)
+    void sleep(this.opts.latencyMs).then(() => { if (!left) this.showThread(threadId, onItems) })
+    return () => {
+      left = true
+      this.watchers.get(threadId)?.delete(onItems)
+    }
   }
 
-  private async showThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void, left: () => boolean, held: (set: Set<(items: ChatItem[], state?: ThreadDisplayState) => void>) => void): Promise<void> {
-    await sleep(this.opts.latencyMs)
-    if (left()) return
+  private showThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): void {
     const list = this.itemsFor(threadId)
     let set = this.watchers.get(threadId)
     if (!set) this.watchers.set(threadId, (set = new Set()))
     set.add(onItems)
-    held(set)
     onItems(list.map((item) => ({ ...item })), this.displayFor(threadId))
     // The demo thread is mid-turn when first opened.
     const last = list[list.length - 1]
@@ -613,14 +605,11 @@ export class FakeSession implements ComputerSession {
    */
   private steerIn(threadId: string, text: string, item?: QueuedMessage): void {
     const queue = this.queues.get(threadId) ?? []
-    const row: QueuedMessage = item ?? { id: `q${this.nextId++}`, content: text, imageCount: 0, enqueuedAt: Date.now(), intent: 'steer', state: 'steering' }
-    row.intent = 'steer'
-    row.state = 'steering'
-    if (!queue.includes(row)) queue.push(row)
-    this.queues.set(threadId, queue)
+    const row: QueuedMessage = { ...(item ?? { id: `q${this.nextId++}`, content: text, imageCount: 0, enqueuedAt: Date.now() }), intent: 'steer', state: 'steering' }
+    this.setQueue(threadId, item ? queue.map((entry) => (entry.id === row.id ? row : entry)) : [...queue, row])
     this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, steered: true, steerItemId: row.id, createdAt: Date.now(), status: 'done' })
     this.emit(threadId)
-    setTimeout(() => this.queues.set(threadId, (this.queues.get(threadId) ?? []).filter((entry) => entry.id !== row.id)), this.steerReadMs)
+    setTimeout(() => this.setQueue(threadId, (this.queues.get(threadId) ?? []).filter((entry) => entry.id !== row.id)), this.steerReadMs)
   }
 
   async threadFiles(): Promise<ThreadFilesSupport> {
@@ -635,7 +624,7 @@ export class FakeSession implements ComputerSession {
     const id = `q${this.nextId++}`
     const files = (options?.files ?? []).map((file) => `${file.name} (${fakeAttachmentPath(threadId, file.name)})`)
     const content = files.length ? `${text}\n\n[Attached files: ${files.join(', ')}]` : text
-    queue.push({
+    this.setQueue(threadId, [...queue, {
       id,
       content,
       ...(options?.mode ? { mode: options.mode } : {}),
@@ -643,10 +632,15 @@ export class FakeSession implements ComputerSession {
       enqueuedAt: Date.now(),
       intent: 'normal',
       state: 'pending'
-    })
-    this.queues.set(threadId, queue)
+    }])
     options?.accepted?.({ content })
     return id
+  }
+
+  /** Always a new list: what a watcher was given is never changed under it. */
+  private setQueue(threadId: string, queue: QueuedMessage[]): void {
+    this.queues.set(threadId, queue)
+    this.emit(threadId)
   }
 
   async listQueue(threadId: string): Promise<QueuedMessage[]> {
@@ -656,12 +650,12 @@ export class FakeSession implements ComputerSession {
   async removeQueued(threadId: string, itemId: string): Promise<void> {
     const queue = this.queues.get(threadId) ?? []
     if (!queue.some((item) => item.id === itemId)) throw new Error('This message already started or is no longer queued.')
-    this.queues.set(threadId, queue.filter((item) => item.id !== itemId))
+    this.setQueue(threadId, queue.filter((item) => item.id !== itemId))
   }
 
   async reorderQueue(threadId: string, orderedIds: string[]): Promise<void> {
     const queue = this.queues.get(threadId) ?? []
-    this.queues.set(threadId, orderedIds.map((id) => queue.find((item) => item.id === id)).filter((item): item is QueuedMessage => !!item))
+    this.setQueue(threadId, orderedIds.map((id) => queue.find((item) => item.id === id)).filter((item): item is QueuedMessage => !!item))
   }
 
   async editQueued(threadId: string, itemId: string, content: string, expectedContent?: string): Promise<QueueEditResult> {
@@ -669,8 +663,9 @@ export class FakeSession implements ComputerSession {
     const item = (this.queues.get(threadId) ?? []).find((entry) => entry.id === itemId)
     if (!item) throw new Error('This message already started or is no longer queued.')
     if (expectedContent !== undefined && item.content !== expectedContent) return { item: { ...item }, changed: true }
-    item.content = content.trim()
-    return { item: { ...item } }
+    const edited = { ...item, content: content.trim() }
+    this.setQueue(threadId, this.queues.get(threadId)!.map((entry) => (entry.id === itemId ? edited : entry)))
+    return { item: edited }
   }
 
   async steerQueued(threadId: string, itemId: string, expectedRunId?: string): Promise<void> {
@@ -682,7 +677,7 @@ export class FakeSession implements ComputerSession {
       throw new NetError('run_not_active', `Run ${expectedRunId} is not the thread's active run; nothing was changed.`)
     if (!this.isActive(threadId)) {
       // Like the computer: Send now with nothing running puts the message first and starts its turn.
-      this.queues.set(threadId, [item, ...queue.filter((entry) => entry !== item)])
+      this.setQueue(threadId, [item, ...queue.filter((entry) => entry !== item)])
       this.drain(threadId)
       return
     }
@@ -757,6 +752,10 @@ export class FakeSession implements ComputerSession {
   }
 
   private displayFor(threadId: string): ThreadDisplayState {
+    return { ...this.turnFor(threadId), queue: this.queues.get(threadId) ?? NO_QUEUE }
+  }
+
+  private turnFor(threadId: string): ThreadDisplayState {
     const setting = this.settingUp.get(threadId)
     if (setting) return { questions: [], phase: 'queued', runId: setting.runId, ...(setting.setup ? { setup: setting.setup } : {}) }
     const older = threadId === LONG_THREAD_ID ? this.longThreadOlder : 0
@@ -821,8 +820,8 @@ export class FakeSession implements ComputerSession {
   private drain(threadId: string): void {
     // A steer the reply never read is not a turn of its own here.
     const queue = this.queues.get(threadId)?.filter((item) => item.state !== 'steering')
-    if (queue) this.queues.set(threadId, queue)
     const next = queue?.shift()
+    if (queue) this.setQueue(threadId, queue)
     if (!next) return
     void this.send(threadId, next.content, next.mode ? { mode: next.mode } : undefined)
   }
@@ -896,6 +895,8 @@ export class FakeSession implements ComputerSession {
     this.streams.set(threadId, timer)
   }
 }
+
+const NO_QUEUE: QueuedMessage[] = []
 
 export class FakeMousseConnection implements MousseConnection {
   private computers = initialComputers()

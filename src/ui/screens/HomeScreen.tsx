@@ -6,6 +6,7 @@ import { deviceNetworkSignals } from '../../connection/networkSignals'
 import type { ListBot } from '../../connection/bots'
 import type { Computer, ComputerSession, ListChat, ListProject, ListThread, Project } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useConnection, useConnectionContext, useSpeech } from '../hooks/connection'
+import { useHeldFor } from '../hooks/useHeldFor'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { useRouter, type BotPageTab, type BotPanel, type LinkedPullRequest, type Route, type ThreadPanelKind, type ThreadPanelView } from '../state/router'
 import { EmptyState } from '../components/EmptyState'
@@ -78,7 +79,7 @@ function isOffline(computer: Computer, view: ComputerView | undefined): boolean 
 /** Why the link to a computer is down, as the per-computer screen said it. */
 function lostMessage(name: string, view: ComputerView): string {
   if (view.link === 'error') return view.error ?? `Could not connect to ${name}.`
-  if (view.link === 'open' && view.listsState === 'error') return `Could not load threads from ${name}: ${view.error ?? 'unknown error'}`
+  if (view.link === 'open' && view.listsState === 'refused') return `Could not load threads from ${name}: ${view.error ?? 'unknown error'}`
   return view.error ? `Lost the connection to ${name}: ${view.error}` : `Lost the connection to ${name}.`
 }
 
@@ -151,8 +152,11 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // Chats keeps this same subscription and sheet as computer lists come and go.
   const directory = useGroups(tab === 'chats' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
   const showDock = !!lists || !!directory?.session.creation
-  // Polled lists carry no bots: while any computer's lists are polled, an empty Bots section can't say none are shared.
-  const botsUnknown = sources.some((source) => views.get(source.nodeId)?.listsState === 'polling')
+  const connected = enrolled.filter((computer) => views.get(computer.nodeId)?.link === 'open').map((computer) => computer.nodeId).join('\n')
+  const storeOf = useRef(useConnectionContext().computer)
+  const loadArchived = useCallback(() => {
+    for (const nodeId of connected ? connected.split('\n') : []) void storeOf.current(nodeId).loadArchived().catch(() => undefined)
+  }, [connected])
   const labelled = enrolled.length > 1
   const computerOf = useCallback((key: string): RowComputer | undefined => {
     const nodeId = splitKey(key)?.nodeId
@@ -302,9 +306,6 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
             </div>
           )
         }
-        if (view.listsState === 'polling') {
-          return <div key={computer.nodeId} className="m-sb-banner" role="status"><span>{`${computer.name} isn’t sending live lists: they refresh every few seconds, without bots.`}</span></div>
-        }
         return null
       })}
     </>
@@ -324,9 +325,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         onBotOptions={(bot) => setBotOptionsKey(bot.id)}
         onNewBot={() => setNewBotOpen(true)}
         canMakeBots={!!createComputer}
-        botsUnknown={botsUnknown}
         {...(selectedBot ? { selectedBotId: mergedKey(selectedBot.nodeId, selectedBot.botId) } : {})}
         banner={banner}
+        onArchived={loadArchived}
         order="recent"
         {...(labelled ? { computerOf } : {})}
         threadComputerOf={computerOf}
@@ -380,14 +381,14 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     const failed = enrolled.flatMap((computer) => {
       const view = views.get(computer.nodeId)
       // A link that is up but whose lists cannot be read is a failure too, not an endless "Connecting…".
-      return view && (view.link === 'error' || view.link === 'closed' || (view.link === 'open' && view.listsState === 'error'))
+      return view && (view.link === 'error' || view.link === 'closed' || (view.link === 'open' && view.listsState === 'refused'))
         ? [{ computer, view }]
         : []
     })
     const connecting = enrolled.some((computer) => {
       const link = views.get(computer.nodeId)?.link
       const view = views.get(computer.nodeId)
-      return computer.online && view?.listsState !== 'error' && (link === 'connecting' || link === 'idle' || link === 'open')
+      return computer.online && view?.listsState !== 'refused' && (link === 'connecting' || link === 'idle' || link === 'open')
     })
     computerState = (
       <>
@@ -786,20 +787,6 @@ function SidebarBotMenuHost({ nodeId, botId, onClose, onOpenBot }: { nodeId: str
       </Suspense>
     </BotBoundary>
   )
-}
-
-/** Whether `on` has stayed true for `ms`: false again at once when it turns false. */
-function useHeldFor(on: boolean, ms: number): boolean {
-  const [held, setHeld] = useState(false)
-  useEffect(() => {
-    if (!on) {
-      setHeld(false)
-      return
-    }
-    const timer = setTimeout(() => setHeld(true), ms)
-    return () => clearTimeout(timer)
-  }, [on, ms])
-  return on && held
 }
 
 /** One bot's chat on its computer, or why it cannot open; its page (BotPage.tsx) opens over it at `panel`. */

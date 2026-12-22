@@ -11,7 +11,7 @@ import type {
   RemoteBotCard,
 } from '../../connection/bots'
 import type { LinkState } from '../../connection/computerStore'
-import type { ListsState } from '../../connection/types'
+import type { LiveState } from '../../net/liveReader'
 import { botMessageFrom } from './botMessages'
 import { botGroupTime } from './messageGroups'
 import { guardTextCharacters } from './textGuard'
@@ -382,10 +382,10 @@ export type BotHeaderLink = 'open' | 'connecting' | 'reconnecting' | 'lost' | 'r
  * show while the link is already open: until live lists arrive the bot's state is old, so that
  * still counts as connecting.
  */
-export function botHeaderLink(link: LinkState, listsState: ListsState | 'none' | 'saved'): BotHeaderLink {
+export function botHeaderLink(link: LinkState, listsState: LiveState): BotHeaderLink {
   if (link === 'removed') return 'removed'
   if (link === 'closed' || link === 'error') return 'lost'
-  if (link === 'open' && (listsState === 'live' || listsState === 'polling')) return 'open'
+  if (link === 'open' && listsState === 'live') return 'open'
   return 'connecting'
 }
 

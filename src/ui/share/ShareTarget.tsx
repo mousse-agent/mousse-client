@@ -54,7 +54,7 @@ function useShareSources(): { sources: ShareSource[]; complete: boolean } | unde
     sources: enrolled.flatMap((computer): ShareSource[] => {
       const view = views.get(computer.nodeId)
       if (view?.link === 'removed') return []
-      const complete = view?.listsState === 'live' ? { threads: true, bots: true } : view?.listsState === 'polling' ? { threads: true, bots: false } : undefined
+      const complete = view?.listsState === 'live' ? { threads: true, bots: true } : undefined
       return [{ nodeId: computer.nodeId, name: computer.name, ...(view?.lists ? { lists: view.lists } : {}), ...(complete ? { complete } : {}) }]
     }),
   } : undefined), [loaded, enrolled, views])
