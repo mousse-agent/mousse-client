@@ -258,7 +258,8 @@ export class FollowedLists implements LiveModel {
   private error?: NetError
   /** The threads in the lists whose copies may stay on this phone. */
   private savable: ReadonlySet<string> = new Set()
-  private readonly listeners = new Set<ListsHandlers>()
+  /** One entry per `add`: over a new session the store adds itself again before it lets go of the last one. */
+  private readonly listeners = new Set<{ handlers: ListsHandlers }>()
 
   /** `kept` is told the threads whose copies may stay whenever some may have to go: a thread left the lists, was archived or got an expiry. */
   constructor(private readonly kept?: (threadIds: ReadonlySet<string>) => void) {}
@@ -274,7 +275,7 @@ export class FollowedLists implements LiveModel {
     const unsaved = new Set(held.threads.filter((row) => isObject(row) && !mayKeepThread(row)).map((row) => row.id))
     this.savable = new Set([...lists.threads.map((thread) => thread.id), ...lists.chats.flatMap((entry) => entry.threadId ?? [])].filter((id) => !unsaved.has(id)))
     if ('full' in batch || [...before].some((id) => !this.savable.has(id))) this.kept?.(this.savable)
-    for (const listener of [...this.listeners]) listener.lists(lists)
+    for (const { handlers } of [...this.listeners]) handlers.lists(lists)
   }
 
   changed(state: LiveState, error?: NetError): void {
@@ -285,13 +286,14 @@ export class FollowedLists implements LiveModel {
       this.savable = new Set()
       this.kept?.(this.savable)
     }
-    for (const listener of [...this.listeners]) listener.state?.(state, error)
+    for (const { handlers } of [...this.listeners]) handlers.state?.(state, error)
   }
 
-  add(listener: ListsHandlers): () => void {
-    this.listeners.add(listener)
-    if (this.current) listener.lists(this.current)
-    listener.state?.(this.live, this.error)
-    return () => this.listeners.delete(listener)
+  add(handlers: ListsHandlers): () => void {
+    const entry = { handlers }
+    this.listeners.add(entry)
+    if (this.current) handlers.lists(this.current)
+    handlers.state?.(this.live, this.error)
+    return () => this.listeners.delete(entry)
   }
 }

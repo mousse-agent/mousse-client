@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { ComputerStore, flushSavedLists, memoryListsCache, storageListsCache } from '../../src/connection/computerStore'
 import { isThreadUserHidden, listThread, parseLists, shownStatus } from '../../src/connection/lists'
+import { LiveViews } from '../../src/connection/liveViews'
 import { triageMatches } from '../../src/ui/sidebar/model'
 import { unreadTargets } from '../../src/ui/sidebar/batch'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
@@ -255,6 +256,31 @@ describe('computer store', () => {
     expect(store.view().lists?.status.t).toBeUndefined()
     seen()
     expect(store.view().lists?.status.t).toEqual({ state: 'completed' })
+  })
+
+  it('goes on following the lists over each new session, which shares the views of the last one', async () => {
+    const views = new LiveViews()
+    const computers = [fakeComputer(), fakeComputer(), fakeComputer()]
+    let opened = 0
+    const store = new ComputerStore({
+      nodeId: 'computer', accountId: 'acct', cache: memoryListsCache(), reconnectDelaysMs: [1], drop: () => undefined,
+      open: async () => new RealComputerSession({ nodeId: 'computer', leaf: computers[opened++]!.link, views }),
+    })
+    const stop = store.subscribe(() => undefined)
+    const threads = () => store.view().lists?.threads.map((thread) => thread.id)
+    let shown = ['t1', 'ct']
+    ;(await computers[0]!.view('lists')).full(desktopLists())
+    await until(() => threads()?.length === 2)
+    for (const [index, id] of [[1, 'n1'], [2, 'n2']] as const) {
+      computers[index - 1]!.drop()
+      const view = await computers[index]!.view('lists')
+      view.send({ type: 'lists.thread', data: { id, thread: { ...reviewer, id } } })
+      shown = [...shown, id]
+      await until(() => threads()?.includes(id) === true)
+      expect([...threads()!].sort()).toEqual([...shown].sort())
+      expect(store.view().listsState).toBe('live')
+    }
+    stop()
   })
 
   it('shows saved lists at once, follows the computer, and saves what it shows', async () => {
