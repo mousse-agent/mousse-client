@@ -330,6 +330,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   })
   const voice = useVoiceChat(speech, {
     working: active || thread.sending,
+    waiting: thread.display.questions.length > 0 || thread.display.phase === 'paused',
     messages: voiceMessages,
     send: sendSpoken,
     stop: () => void thread.stop(),

@@ -255,6 +255,7 @@
 .m-voice__caption { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-voice__mute[aria-pressed='true'] { color: var(--danger); }
 .m-voice__error { display: flex; flex-direction: column; gap: 4px; padding: 4px; font-size: 13px; color: var(--danger); }
+.m-voice__error--quiet { color: var(--text-secondary); }
 .m-voice__error-actions { display: flex; gap: 14px; }
 .m-voice__error-actions button { border: 0; background: transparent; padding: 4px 0; font-size: 13px; font-weight: 600; color: var(--text-primary); }
 

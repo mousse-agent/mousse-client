@@ -5,7 +5,7 @@ import { ClipPlayer, readAloud } from './readAloud'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import { SpeechWave } from './SpeechWave'
 import { openVoiceMic } from './voiceMic'
-import { VoiceModeController, type VoiceConversation, type VoiceState } from './voiceMode'
+import { QUIET_END_MS, VoiceModeController, type VoiceConversation, type VoiceState } from './voiceMode'
 import { beforeVoiceChat, offerSpeech, type BackgroundSpeech } from './backgroundVoice'
 import { showToast } from '../toast/toastStore'
 import './speech.css'
@@ -44,7 +44,7 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
   useEffect(() => { controller?.update(conversation) })
   useEffect(() => () => controller?.exit(), [controller, conversationKey])
   // Read aloud and voice chat never speak together: read aloud is off for the whole session.
-  const voiceOn = state.phase !== 'off'
+  const voiceOn = state.phase !== 'off' && state.phase !== 'ended'
   useEffect(() => {
     if (!voiceOn) return undefined
     readAloud.setBlocked(true)
@@ -93,8 +93,12 @@ const PHASE_TEXT: Record<VoiceState['phase'], string> = {
   transcribing: 'Transcribing…',
   thinking: 'Thinking…',
   speaking: 'Speaking',
+  ended: 'Voice chat ended',
   error: 'Voice chat stopped',
 }
+
+/** Why voice chat ended by itself, for when the person comes back to it. */
+const ENDED_MESSAGE = `Voice chat ended after ${QUIET_END_MS / 60_000} minutes of quiet.`
 
 function statusText(state: VoiceState): string {
   if (state.muted && state.phase === 'listening') return 'Muted'
@@ -103,7 +107,7 @@ function statusText(state: VoiceState): string {
 
 /** Voice chat for the notification and the pill, once it holds the microphone (the phone keeps nothing going before that). */
 function backgroundSpeech(state: VoiceState): BackgroundSpeech | null {
-  if (state.phase === 'off' || state.phase === 'starting' || state.phase === 'error') return null
+  if (state.phase === 'off' || state.phase === 'starting' || state.phase === 'ended' || state.phase === 'error') return null
   return {
     kind: 'voiceChat',
     status: state.phase,
@@ -155,19 +159,21 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
   )
 
   const voiceState = state.muted && state.phase === 'listening' ? 'muted' : state.phase
+  const stopped = state.phase === 'error' || state.phase === 'ended'
 
   // The composer's one row (m-composer--inline): the raised field holds the status, Stop reply, Mute and End as 48px
   // cells, and Send now is the 48px circle beside it, where send sits in the composer.
   return (
     <div className="m-voice m-composer m-composer--inline" data-voice-state={voiceState} data-heard={state.heard || undefined}>
       {/* One live region for every phase, so a screen reader hears Speaking as it does Listening. */}
-      <span className="m-voice__live" role="status" aria-live="polite">{state.phase === 'error' ? '' : `Voice chat: ${status}`}</span>
+      <span className="m-voice__live" role="status" aria-live="polite">{state.phase === 'error' ? '' : state.phase === 'ended' ? ENDED_MESSAGE : `Voice chat: ${status}`}</span>
       <div className="m-composer__field m-voice__field">
-        {state.phase === 'error' ? (
-          <div className="m-voice__error" role="alert">
-            <p>{state.error}</p>
+        {stopped ? (
+          // Ending by itself is no fault: it reads as a plain note, and the live region above says it.
+          <div className={state.phase === 'error' ? 'm-voice__error' : 'm-voice__error m-voice__error--quiet'} role={state.phase === 'error' ? 'alert' : undefined}>
+            <p>{state.phase === 'error' ? state.error : ENDED_MESSAGE}</p>
             <div className="m-voice__error-actions">
-              <button type="button" onClick={() => void controller.start()}>Retry</button>
+              <button type="button" onClick={() => void controller.start()}>{state.phase === 'error' ? 'Retry' : 'Start again'}</button>
               <button type="button" onClick={controller.exit}>Close</button>
             </div>
           </div>
@@ -204,7 +210,7 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
           </div>
         )}
       </div>
-      {state.phase !== 'error' && (
+      {!stopped && (
         <button
           type="button"
           className="m-composer__action m-voice__send"

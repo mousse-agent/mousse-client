@@ -972,6 +972,33 @@ describe('voice chat on the phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
   })
 
+  it('says that it ended after a long quiet, and starts again or gives the composer back', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    const session = await open('t-voice-chat-quiet')
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    const quietFor = (ms: number) => {
+      const real = Date.now.bind(Date)
+      return vi.spyOn(Date, 'now').mockImplementation(() => real() + ms)
+    }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+
+    let clock = quietFor(10 * 60_000)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start again' }))
+    clock.mockRestore()
+    // It is a note, not a fault.
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+
+    clock = quietFor(20 * 60_000)
+    expect((await screen.findAllByText('Voice chat ended after 10 minutes of quiet.')).length).toBeGreaterThan(0)
+    clock.mockRestore()
+    expect(screen.queryByRole('button', { name: 'End voice chat' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('button', { name: 'Voice chat' })).toBeInTheDocument()
+  })
+
   it('asks for a read aloud voice before it starts when the computer has none', async () => {
     vi.stubGlobal('AudioContext', FakeAudioContext)
     const session = await open('t-voice-chat-models')
