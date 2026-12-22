@@ -1,6 +1,7 @@
 // A demo thread with one of every timeline row the desktop shows, for the fake connection,
 // screenshots and visual checks: ?signedIn&screen=thread:node-studio:t-showcase
 // &requestFailed turns its rate-limited request into one the provider refused (a red error, with Report).
+import { pendingQuestionsOf, toChatItem } from '../../connection/timelineItems'
 import type { ChatItem, PendingQuestions } from '../../connection/types'
 
 export const SHOWCASE_THREAD_ID = 't-showcase'
@@ -304,4 +305,56 @@ export function showcaseLiveItems(base: number): ChatItem[] {
     { id: 'l-th2', role: 'assistant', kind: 'thinking', text: '**Running the suite**\n\nThe resume test needs the fake clock, so run the whole net folder.', createdAt: t(21), status: 'done' },
     call('l-bs', 20, 'Bash', { command: 'npm test -- tests/net' }, { status: 'streaming', tool: { name: 'Bash', title: 'Bash', summary: '', details: [], input: { command: 'npm test -- tests/net' }, output: { stdout: ' ✓ link (12 tests)\n ✓ resume (3 tests)\n' } } }),
   ]
+}
+
+/**
+ * A turn that waits for the person to allow a long command, as Claude Code asks under Full access:
+ * ?signedIn&screen=thread:node-studio:t-showcase-approval. The request and its answer are read from what the computer
+ * sends, so the card and the answered row are the real ones.
+ */
+export const SHOWCASE_APPROVAL_THREAD_ID = 't-showcase-approval'
+
+const APPROVAL_REASON = 'Claude Code asks even in Full access: its own safety check.'
+const APPROVAL_COMMAND = [
+  'B=/tmp/demo-proof; SHA=$(git rev-parse HEAD); P=https://github.com/example/app/pull/42',
+  '(node $B/scene.cjs $PWD after 9482 > $B/after.log 2>&1) & (STEER=1 node $B/scene.cjs $PWD steer 9483 > $B/steer.log 2>&1) & wait',
+  'rg "LINE|FAILED|LIMIT|still|marker|exited|did not" --no-filename $B/after.log $B/steer.log | cut -c1-800',
+  '[ "$(rg --no-filename -c \'Fix what it found\' $B/after.log $B/steer.log | paste -sd+ | bc)" = 2 ] || { echo "PROOF FAILED, not publishing"; exit 1; }',
+  'for s in after steer; do python3 $B/gif.py $B/$s & done; wait',
+  'gh pr comment "$P" --body-file $B/report.md',
+].join('\n')
+const APPROVAL_PROMPT = `${APPROVAL_REASON}\nAllow Claude Code to run a command (Bash)?\n${JSON.stringify({ command: APPROVAL_COMMAND, description: 'Record the proof and post it', timeout: 600000 })}`
+
+export function showcaseApprovalItems(base: number): ChatItem[] {
+  const t = (seconds: number) => base - seconds * 1000
+  const bash = (id: string, at: number, command: string, status: ChatItem['status']): ChatItem => ({
+    id, role: 'tool', kind: 'tool', text: '', createdAt: t(at), status, toolName: 'Bash',
+    tool: { name: 'Bash', title: 'Bash', summary: '', details: [], input: { command }, ...(status === 'done' ? { output: 'ok' } : {}) },
+  })
+  return [
+    { id: 'ap-u1', role: 'user', kind: 'message', text: 'Check both changes together, then post the proof.', createdAt: t(385), status: 'done' },
+    bash('ap-b1', 300, 'npm test', 'done'),
+    { id: 'ap-n1', role: 'assistant', kind: 'message', text: 'All 930 tests pass with both changes together. Next is the real-app proof on this commit, plus the PR update.', createdAt: t(60), status: 'done' },
+    bash('ap-b2', 20, APPROVAL_COMMAND, 'streaming'),
+  ]
+}
+
+export function showcaseApprovalQuestions(): PendingQuestions[] {
+  return pendingQuestionsOf([{
+    requestId: 'showcase-ap1',
+    questions: [{ id: 'permission', prompt: APPROVAL_PROMPT, options: [{ id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' }, { id: 'reject', label: 'Reject', decision: 'reject' }] }],
+    approval: { reason: APPROVAL_REASON, answerPath: 'live' },
+  }], SHOWCASE_APPROVAL_THREAD_ID) ?? []
+}
+
+/** The row the computer writes once a request is answered (`describeQuestionAnswers`), read as from a real one. */
+export function answeredItem(id: string, pending: PendingQuestions, answers: Record<string, string | string[]>): ChatItem | undefined {
+  const questionAnswers = pending.questions.map((question) => {
+    const values = [answers[question.id] ?? []].flat()
+    const labels = new Map(question.options.map((option) => [option.id, option.label]))
+    const typed = values.filter((value) => !labels.has(value))
+    return { prompt: question.prompt, chosen: values.flatMap((value) => labels.get(value) ?? []), ...(typed.length ? { reply: typed.join('\n') } : {}) }
+  })
+  const content = questionAnswers.map((answer) => `Q: ${answer.prompt}\nA: ${[...answer.chosen, answer.reply].filter(Boolean).join(', ') || '(no answer)'}`).join('\n\n')
+  return toChatItem({ id, role: 'user', content, timestamp: new Date().toISOString(), questionAnswers })
 }

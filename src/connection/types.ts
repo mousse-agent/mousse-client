@@ -350,6 +350,8 @@ export interface RunPause {
 export interface PendingQuestionOption {
   id: string
   label: string
+  /** On an approval's option: what picking it means, as the computer names it, never read from the label. */
+  decision?: 'allow' | 'reject'
 }
 
 export interface PendingQuestion {
@@ -359,10 +361,29 @@ export interface PendingQuestion {
   allowMultiple?: boolean
 }
 
-/** Questions or an approval the computer is waiting on. Approvals are one question with id `approval`. */
+/** What the computer says about an approval it saved (the desktop's PendingApprovalInfo). */
+export interface PendingApprovalInfo {
+  /** Why it asks, when that is not obvious: "Claude Code asks even in Full access: its own safety check." */
+  reason?: string
+  /** The process that asked is gone: answering starts the thread again. */
+  continues?: boolean
+  /** With `continues`: tools that may already have run. */
+  uncertainTools?: string[]
+}
+
+/** Questions or an approval the computer is waiting on (`isApprovalRequest` in approvalPrompt.ts tells them apart). */
 export interface PendingQuestions {
   requestId: string
   questions: PendingQuestion[]
+  /** Present on an approval the computer saved. */
+  approval?: PendingApprovalInfo
+}
+
+/** One question the person answered, as the transcript keeps it: the labels chosen, and any text typed instead. */
+export interface AnsweredQuestion {
+  prompt: string
+  chosen: string[]
+  reply?: string
 }
 
 /** Answers by question id: an option id or typed text, or a list of them for multiple choice. */

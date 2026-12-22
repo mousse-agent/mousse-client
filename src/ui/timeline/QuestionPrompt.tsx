@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { PendingQuestion, PendingQuestions, QuestionAnswers } from '../../connection/types'
 import type { AnswerStatus } from '../../connection/answerSender'
 import { answerNoticeTone, describeAnswerOutcome } from '../lib/answerOutcome'
+import { ApprovalDetail } from './ApprovalDetail'
+import { approvalNotes, isApprovalRequest, readApprovalPrompt } from './approvalPrompt'
 import { Check, MessageQuestion, X } from './icons'
 import { Spinner } from './ToolCards'
 
@@ -31,13 +33,6 @@ export function resolveAnswers(questions: PendingQuestion[], answers: QuestionAn
     } else out[question.id] = custom || (typeof answers[question.id] === 'string' ? (answers[question.id] as string) : '')
   }
   return out
-}
-
-/** An approval's first line says what it asks; the rest is what it would run, shown apart as code. */
-export function approvalParts(prompt: string): { title: string; detail?: string } {
-  const [title = '', ...rest] = prompt.trim().split('\n')
-  const detail = rest.join('\n').trim()
-  return { title, ...(detail ? { detail } : {}) }
 }
 
 const letter = (index: number) => String.fromCharCode(65 + (index % 26))
@@ -74,7 +69,10 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerN
   const index = Math.min(step, Math.max(total - 1, 0))
   const question = pending.questions[index]
   if (!question) return null
-  const isApproval = total === 1 && question.id === 'approval'
+  const isApproval = isApprovalRequest(pending)
+  const approval = isApproval ? readApprovalPrompt(question.prompt) : undefined
+  // An approval with a way to say no needs no Dismiss beside it: that would refuse it too, without saying so.
+  const dismissable = !!onDismiss && !(isApproval && question.options.some((option) => option.decision === 'reject'))
   const last = index >= total - 1
   const canAnswer = !!onAnswer
 
@@ -128,17 +126,15 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerN
             <span className="m-tl-question__count">{index + 1} of {total}</span>
           </span>
         )}
-        {onDismiss && (
-          <button type="button" className="m-tl-question__close" aria-label="Dismiss" onClick={() => void onDismiss(pending.requestId)}>
+        {dismissable && (
+          <button type="button" className="m-tl-question__close" aria-label="Dismiss" onClick={() => void onDismiss?.(pending.requestId)}>
             <X size={16} />
           </button>
         )}
       </header>
-      {isApproval ? (
-        <ApprovalPrompt prompt={question.prompt} />
-      ) : (
-        <p className="m-tl-question__prompt">{question.prompt}</p>
-      )}
+      <p className={`m-tl-question__prompt${approval ? ' m-tl-question__prompt--approval' : ''}`}>{approval ? approval.title : question.prompt}</p>
+      {approval && <ApprovalDetail prompt={approval} />}
+      {approval && approvalNotes(pending, approval).map((note) => <p key={note} className="m-tl-question__note">{note}</p>)}
       {isApproval ? (
         // Equal, neutral choices in the computer's order, none suggested: an approval is read, then decided.
         <div className="m-tl-question__approval">
@@ -210,15 +206,5 @@ export function QuestionPrompt({ pending, onAnswer, onDismiss, status, computerN
       {notice && <p className={`m-tl-question__notice m-tl-question__notice--${tone}`} role={tone}>{notice}</p>}
       {!canAnswer && <p className="m-tl-question__note">Answer this on the computer.</p>}
     </section>
-  )
-}
-
-function ApprovalPrompt({ prompt }: { prompt: string }) {
-  const { title, detail } = approvalParts(prompt)
-  return (
-    <>
-      <p className="m-tl-question__prompt">{title}</p>
-      {detail && <pre className="m-tl-question__detail" aria-label="Details">{detail}</pre>}
-    </>
   )
 }

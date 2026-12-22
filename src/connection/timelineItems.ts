@@ -5,6 +5,7 @@
 import { agentMessageWords, agentOriginOf, noticeOf, parseAgentMessage } from './mousseNotices'
 import { publishedAppletParts, streamingAppletParts } from './applets'
 import type {
+  AnsweredQuestion,
   ChatImage,
   ChatItem,
   ChatItemKind,
@@ -12,6 +13,7 @@ import type {
   ChatReference,
   ChatResponseMeta,
   ChatToolCall,
+  PendingApprovalInfo,
   PendingQuestion,
   PendingQuestions,
   TurnEnd,
@@ -530,6 +532,23 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   // agent's own reply names what it did. A line with an error, or the names of secrets the person shared, still shows.
   if (message.role === 'system' && !error && !isObject(message.secretShare) && !isObject(message.ownerRelay)) return undefined
 
+  // What the person answered is a step of the agent's turn, not a message of theirs (mousseToUI.ts). An older computer
+  // sends only the `Q:`/`A:` text, which stays a message: typed text can look the same, so it is not parsed.
+  const answered = message.role === 'user' ? answeredQuestionsOf(message.questionAnswers) : []
+  if (answered.length) {
+    const sent = imagesOf(message.images)
+    return {
+      ...base,
+      role: 'tool',
+      kind: 'tool',
+      text: message.content,
+      toolName: 'QuestionAnswers',
+      tool: { name: 'QuestionAnswers', title: 'Answered', summary: '', details: [], input: { questions: answered } },
+      status: 'done',
+      ...(sent.length ? { images: sent } : {}),
+    }
+  }
+
   // Mousse's notices to the agent show as rows drawn from what they carry (mousse/src/renderer/chat/adapters/mousseToUI.ts).
   const notice = message.role === 'user' ? noticeOf(message) : undefined
   if (notice === 'answers') return undefined
@@ -624,9 +643,34 @@ function questionOf(value: unknown): PendingQuestion | undefined {
   if (!isObject(value) || !str(value.id) || !Array.isArray(value.options)) return undefined
   const options = value.options
     .filter(isObject)
-    .map((option) => ({ id: str(option.id), label: str(option.label) || str(option.id) }))
+    .map((option) => ({
+      id: str(option.id),
+      label: str(option.label) || str(option.id),
+      ...(option.decision === 'allow' || option.decision === 'reject' ? { decision: option.decision as 'allow' | 'reject' } : {}),
+    }))
     .filter((option) => option.id)
   return { id: str(value.id), prompt: str(value.prompt), options, ...(value.allowMultiple === true ? { allowMultiple: true } : {}) }
+}
+
+/** Reads the desktop's `AnsweredQuestion[]`: what the person chose or typed for each question. */
+function answeredQuestionsOf(value: unknown): AnsweredQuestion[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(isObject).map((entry) => {
+    const reply = str(entry.reply).trim()
+    const chosen = Array.isArray(entry.chosen) ? entry.chosen.filter((label): label is string => typeof label === 'string' && !!label.trim()) : []
+    return { prompt: str(entry.prompt), chosen, ...(reply ? { reply } : {}) }
+  })
+}
+
+function approvalInfoOf(value: unknown): PendingApprovalInfo | undefined {
+  if (!isObject(value)) return undefined
+  const reason = str(value.reason).trim()
+  const tools = value.uncertain === true && Array.isArray(value.uncertainTools) ? value.uncertainTools.filter((tool): tool is string => typeof tool === 'string' && !!tool) : []
+  return {
+    ...(reason ? { reason } : {}),
+    ...(value.answerPath === 'continue' ? { continues: true } : {}),
+    ...(value.uncertain === true ? { uncertainTools: tools } : {}),
+  }
 }
 
 /** Reads the desktop's `PendingUserQuestions[]` for one thread. */
@@ -637,7 +681,8 @@ export function pendingQuestionsOf(value: unknown, threadId: string): PendingQue
     if (!isObject(entry) || !str(entry.requestId) || !Array.isArray(entry.questions)) continue
     if (entry.threadId !== undefined && entry.threadId !== threadId) continue
     const questions = entry.questions.map(questionOf).filter((question): question is PendingQuestion => !!question)
-    if (questions.length) out.push({ requestId: str(entry.requestId), questions })
+    const approval = approvalInfoOf(entry.approval)
+    if (questions.length) out.push({ requestId: str(entry.requestId), questions, ...(approval ? { approval } : {}) })
   }
   return out
 }
