@@ -17,6 +17,7 @@ import { sendIdOf, type StagedValue } from '../net/engine/routedSession'
 import { blobBytes, stagedFileOf } from '../net/engine/stagedFiles'
 import { jpegLocationRanges, withoutLocation } from './photoLocation'
 
+import { replyWords } from './chatOnly'
 import type { BotChatCacheScope } from './botChatCache'
 import { SessionBotBrowsers, type BotBrowsers, type OpenBotView } from './botBrowser'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
@@ -505,6 +506,8 @@ export interface BotChatMessage {
   /** A quiet line for secrets the owner shared with `/secform`: the chat shows the form's chip (`bots.secrets.list`). */
   secretShare?: { shareId: string }
   text: string
+  /** What voice chat says of a reply with chat-only text, which `text` shows with the rest (chatOnly.ts). */
+  voiceText?: string
   chips: BotChip[]
   ask?: BotAskCard
   action?: BotActionCard
@@ -1618,6 +1621,19 @@ export function botFileRef(path: string, botId: string): string | undefined {
   return isBotFileRef(ref) ? ref : undefined
 }
 
+/** A message's text and where its cards' plain fallback starts, with a bot's chat-only blocks as shown (chatOnly.ts). */
+function wordsOf(value: Record<string, unknown>): Pick<BotChatMessage, 'text' | 'voiceText' | 'plainFrom'> {
+  const raw = typeof value.text === 'string' ? value.text : ''
+  const plainFrom = typeof value.plainFrom === 'number' && Number.isSafeInteger(value.plainFrom) && value.plainFrom >= 0 ? value.plainFrom : undefined
+  const { text, voiceText } = author(value.author) === 'bot' ? replyWords(raw.slice(0, plainFrom)) : { text: raw.slice(0, plainFrom), voiceText: undefined }
+  const fallback = plainFrom === undefined ? '' : raw.slice(plainFrom)
+  return {
+    text: text + fallback,
+    ...(voiceText !== undefined ? { voiceText: voiceText + fallback } : {}),
+    ...(plainFrom !== undefined ? { plainFrom: voiceText === undefined ? plainFrom : text.length } : {}),
+  }
+}
+
 export function parseBotMessage(value: unknown): BotChatMessage | undefined {
   if (!isObject(value) || !str(value.id) || typeof value.seq !== 'number') return undefined
   const attachments = listOf(value.attachments, (entry): BotChatFile | undefined => (isObject(entry) && str(entry.name)
@@ -1645,7 +1661,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(value.systemLine === true ? { systemLine: true as const } : {}),
     ...(str(value.systemTitle) ? { systemTitle: value.systemTitle as string } : {}),
     ...(isObject(value.secretShare) && str(value.secretShare.shareId) ? { secretShare: { shareId: value.secretShare.shareId as string } } : {}),
-    text: typeof value.text === 'string' ? value.text : '',
+    ...wordsOf(value),
     chips: listOf(value.chips, parseChip),
     ...(asked ? { ask: asked } : {}),
     ...(action ? { action } : {}),
@@ -1655,7 +1671,6 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(question ? { question } : {}),
     ...(answers ? { answers } : {}),
     ...(cards.length ? { cards } : {}),
-    ...(typeof value.plainFrom === 'number' && Number.isSafeInteger(value.plainFrom) && value.plainFrom >= 0 ? { plainFrom: value.plainFrom } : {}),
     ...(str(value.reaction) ? { reaction: value.reaction as string } : {}),
     ...(error ? { error } : {}),
     ...(str(value.activationId) ? { activationId: value.activationId as string } : {}),

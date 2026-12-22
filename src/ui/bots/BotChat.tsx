@@ -1896,11 +1896,11 @@ export function BotChat({
     void bots.stop(bot.id).catch((failure) => botFailure(errorText(failure)))
   }, [bot.id, bots])
 
-  // Voice chat reads the bot's text replies to its message aloud, not its notices, reports or errors. What it sends is
-  // marked spoken, so the bot answers in a way that reads well aloud.
+  // Voice chat reads the bot's text replies to its message aloud without their chat-only text, not its notices, reports
+  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud.
   const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
     if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
-    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.text }] : []
+    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text }] : []
   }), [messages, pending])
   const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop }, `bot:${bot.id}`)
 

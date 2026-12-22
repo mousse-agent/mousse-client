@@ -4,6 +4,7 @@
 import { newId } from '../net/canonical'
 import { NetError } from '../net/errors'
 import type { RpcOptions } from '../net/session'
+import { fencedBlocks } from './chatOnly'
 
 export type SpeechKind = 'dictation' | 'readAloud'
 
@@ -207,35 +208,17 @@ export const SPEAK_PART_BYTES = 1536
 export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): string[] {
   const size = (value: string) => new TextEncoder().encode(value).length
   const blocks: { text: string; code: boolean }[] = []
-  // Fenced code blocks stay whole, closed only by the same fence at least as long; the text around
-  // them splits at blank lines.
-  let text: string[] = []
-  let fence: { char: string; length: number; lines: string[] } | null = null
-  const flushText = () => {
-    for (const paragraph of text.join('\n').split(/\n\s*\n/)) blocks.push({ text: paragraph, code: false })
-    text = []
+  const addText = (text: string) => {
+    for (const paragraph of text.split(/\n\s*\n/)) blocks.push({ text: paragraph, code: false })
   }
-  for (const line of markdown.split('\n')) {
-    if (fence) {
-      fence.lines.push(line)
-      const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)?.[1]
-      if (close && close[0] === fence.char && close.length >= fence.length) {
-        blocks.push({ text: fence.lines.join('\n'), code: true })
-        fence = null
-      }
-      continue
-    }
-    // A backtick fence's info string has no backticks: ```inline``` is a code span, not a fence.
-    const open = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line)
-    const opener = open?.[1] ?? open?.[2]
-    if (opener) {
-      flushText()
-      fence = { char: opener[0]!, length: opener.length, lines: [line] }
-    } else text.push(line)
+  // Fenced code blocks stay whole; the text around them splits at blank lines.
+  let at = 0
+  for (const block of fencedBlocks(markdown)) {
+    addText(markdown.slice(at, block.start))
+    blocks.push({ text: markdown.slice(block.start, block.end), code: true })
+    at = block.end
   }
-  // A fence never closed runs to the end, as Markdown reads it.
-  if (fence) blocks.push({ text: fence.lines.join('\n'), code: true })
-  flushText()
+  addText(markdown.slice(at))
   const pieces: string[] = []
   for (const { text: raw, code } of blocks) {
     const block = raw.trim()
@@ -244,7 +227,7 @@ export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): 
       pieces.push(block)
       continue
     }
-    // A paragraph too long for one part: at sentence breaks, or hard where a sentence is longer still.
+    // A paragraph too long for one part: at sentence breaks, or between words where a sentence is longer still.
     let sentence = ''
     for (const words of block.split(/(?<=[.!?])\s+/)) {
       const next = sentence ? `${sentence} ${words}` : words
@@ -255,7 +238,9 @@ export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): 
       if (sentence) pieces.push(sentence)
       sentence = words
       while (size(sentence) > maxBytes) {
-        const cut = fitSpeakText(sentence, maxBytes)
+        const fit = fitSpeakText(sentence, maxBytes)
+        const space = fit.lastIndexOf(' ')
+        const cut = space > fit.length / 2 ? fit.slice(0, space) : fit
         pieces.push(cut)
         sentence = sentence.slice(cut.length).trimStart()
       }

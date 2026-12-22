@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
@@ -889,6 +889,46 @@ describe('voice chat on the phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
     expect(await screen.findByLabelText('Message')).toBeInTheDocument()
     expect(trackStop).toHaveBeenCalled()
+  }, 20_000)
+
+  it.each([
+    ['a thread', thread('t-voice-chat')],
+    ['a bot chat', [{ name: 'home' as const }, { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }]],
+  ])('leaves chat-only text of a reply out of voice chat in %s, and Read aloud still reads it', async (_, routes) => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      queueMicrotask(() => this.dispatchEvent(new Event('ended')))
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    window.history.replaceState(null, '', '/?chatOnly')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
+    micLevel = 0
+    const { connection } = renderApp({ signedIn: true, routes })
+    await screen.findByLabelText('Message')
+    await waitFor(() => expect((connection as FakeMousseConnection).lastSession).toBeTruthy())
+    const session = (connection as FakeMousseConnection).lastSession as FakeSession
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    micLevel = 0.5
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+    micLevel = 0
+
+    // The whole draft shows as normal text, with no fence line, while only the words before it are said.
+    const closing = await screen.findByText('Thanks, and see you then.', undefined, { timeout: 8000 })
+    expect(closing.closest('pre')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/chat-only|```/)
+    await screen.findByText('Voice chat: Listening', undefined, { timeout: 8000 })
+    expect(session.speech.spoken.join(' ')).toBe('I’ve put the email in chat. Want me to send it?')
+
+    // Read aloud is asked for that message, so it reads all of it.
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+    await screen.findByLabelText('Message')
+    session.speech.spoken.length = 0
+    const row = closing.closest<HTMLElement>('[data-testid="chat-item"], [data-message-id]')!
+    fireEvent.click(within(row).getByRole('button', { name: 'Read aloud' }))
+    await waitFor(() => expect(session.speech.spoken.join(' ')).toMatch(/^I’ve put the email in chat\.[^`]*Hi Sam,[^`]*see you then\.$/))
   }, 20_000)
 
   it('goes on when the app is hidden on a phone that keeps it going, with Mute and End from outside, and ends otherwise', async () => {

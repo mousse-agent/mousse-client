@@ -314,10 +314,11 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   latestSendTyped.current = sendTyped
   useEffect(() => offerComposerSend(session.nodeId, threadId, (text) => latestSendTyped.current(text)), [session.nodeId, threadId])
 
-  // Voice chat speaks the replies to its message: the assistant's messages, not thinking or tool rows.
+  // Voice chat speaks the replies to its message: the assistant's messages without their chat-only text, not thinking
+  // or tool rows.
   const voiceMessages = useMemo<VoiceMessage[]>(() => thread.items.flatMap((item): VoiceMessage[] => {
     if (item.role === 'user') return [{ id: item.id, text: item.text, mine: true }]
-    return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.text }] : []
+    return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.voiceText ?? item.text }] : []
   }), [thread.items])
   // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
   const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {

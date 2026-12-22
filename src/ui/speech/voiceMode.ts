@@ -3,7 +3,8 @@
 // read aloud with the computer's voice sentence by sentence as it is written; then it listens
 // again. Tapping while a reply speaks cuts the voice short (the reply itself goes on). Speaking over
 // it pauses the voice until the words decide (bargeIn): it plays on after noise or one stray word.
-import { SpeechError, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
+import { fencedBlocks, type FencedBlock } from '../../connection/chatOnly'
+import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { bargeInOutcome, withoutEcho } from './bargeIn'
@@ -116,24 +117,8 @@ const HELD_TAKE_MS = 1500
 
 const OFF: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, shortNotice: null, error: null, chooser: null, preparing: null }
 
-/** The longest piece read in one request: short pieces start sooner and stay far inside the 40 KiB limit. */
-export const MAX_PIECE_CHARS = 3000
-
-/** Splits text into pieces of at most `max` characters, at sentence ends or spaces where it can. */
-export function splitSpeech(text: string, max = MAX_PIECE_CHARS): string[] {
-  const pieces: string[] = []
-  let rest = text.trim()
-  while (rest.length > max) {
-    const window = rest.slice(0, max)
-    const sentence = Math.max(window.lastIndexOf('. '), window.lastIndexOf('! '), window.lastIndexOf('? '), window.lastIndexOf('\n'))
-    const space = window.lastIndexOf(' ')
-    const cut = sentence > max / 3 ? sentence + 1 : space > max / 3 ? space : max
-    pieces.push(rest.slice(0, cut).trim())
-    rest = rest.slice(cut).trim()
-  }
-  if (rest) pieces.push(rest)
-  return pieces
-}
+/** The longest piece read in one request, in UTF-8 bytes: short pieces start sooner and stay far inside the 40 KiB limit. */
+export const MAX_PIECE_BYTES = 3000
 
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
 
@@ -185,18 +170,24 @@ function openInline(line: string): boolean {
 
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length
 
+/** Whether `at` is inside one of the fenced `blocks` of `text`, or inside a fence indented deeper, as in a nested list. */
+function insideFence(text: string, blocks: readonly FencedBlock[], at: number): boolean {
+  if (blocks.some((block) => block.start < at && at < (block.closed ? text.slice(0, block.end).trimEnd().length : block.end))) return true
+  const deep = [...text.slice(0, at).matchAll(/^(?: {4}| {0,3}\t)[ \t]*(?:```|~~~)/gm)].filter(({ index }) => !blocks.some((block) => block.start < index && index < block.end))
+  return deep.length % 2 === 1
+}
+
 /**
  * Where the part of `text` after `from` that can be read now ends, and how: after the last finished sentence or
- * paragraph, or after a clause once the sentence runs long. A break counts only once the next word has started, so
- * its kind is known and a dot in "3.5" is not one. Never mid-word, and never inside a code block, a code span, a link
- * or bold text not yet closed. Null when nothing more can be read yet.
+ * paragraph, or after a clause once the sentence runs long. A break counts only once the next word has started or a
+ * blank line follows, so its kind is known and a dot in "3.5" is not one. Never mid-word, and never inside a code block,
+ * a code span, a link or bold text not yet closed. Null when nothing more can be read yet.
  */
 export function speakableEnd(text: string, from: number): { end: number; pause: SpeechBreak } | null {
-  const fences = [...text.matchAll(/^[ \t]*(?:```|~~~)/gm)].map((match) => match.index)
-  let fenced = 0
+  const blocks = fencedBlocks(text)
   let best: { end: number; pause: SpeechBreak } | null = null
   let run = from
-  for (const space of text.slice(from).matchAll(/\s+(?=\S)/g)) {
+  for (const space of text.slice(from).matchAll(/\s+(?=\S)|\s*\n[ \t]*\r?\n\s*$/g)) {
     const end = from + space.index
     if (end <= from) continue
     const gap = space[0]
@@ -208,8 +199,7 @@ export function speakableEnd(text: string, from: number): { end: number; pause: 
         : /[,;:]/.test(mark) && words(text.slice(run, end)) >= CLAUSE_WORDS ? 'clause'
           : null
     if (!pause) continue
-    while (fenced < fences.length && fences[fenced]! < end) fenced++
-    if (fenced % 2 === 1 || openInline(line)) continue
+    if (insideFence(text, blocks, end) || openInline(line)) continue
     best = { end, pause }
     run = end
   }
@@ -679,7 +669,7 @@ export class VoiceModeController {
       const release = final || index < fresh.length - 1 ? { end: reply.text.length, pause: 'paragraph' as const } : speakableEnd(reply.text, before.length)
       if (!release || release.end <= before.length) return
       turn.taken.set(reply.id, reply.text.slice(0, release.end))
-      const pieces = splitSpeech(reply.text.slice(before.length, release.end))
+      const pieces = splitSpeakParts(reply.text.slice(before.length, release.end), MAX_PIECE_BYTES)
       pieces.forEach((text, at) => turn.queue.push({ text, pauseMs: PAUSE_MS[at === pieces.length - 1 ? release.pause : 'sentence'] }))
     })
     this.pump()

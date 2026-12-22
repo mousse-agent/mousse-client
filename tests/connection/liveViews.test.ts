@@ -100,6 +100,18 @@ describe('the live views of one computer', () => {
     expect(first.opened[1]).toMatchObject({ after: { run: 'run-1', seq: 1 } })
   })
 
+  it('asks for the whole state when it is sent changes to something it does not have, and is not live before', async () => {
+    const { first, model } = await following()
+    first.opened[0]!.handlers.batch(full(3))
+    first.opened[0]!.handlers.batch({ at: { run: 'run-2', seq: 4 }, changes: [{ type: 'a', data: 1 }] })
+    expect(model.states.at(-1)).toBe('loading')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(first.opened[1]!.after).toBeUndefined()
+    first.opened[1]!.handlers.batch(full(4, 'run-2'))
+    expect(model.states.at(-1)).toBe('live')
+    expect(model.batches).toHaveLength(2)
+  })
+
   it('waits before it asks a busy computer again', async () => {
     const views = new LiveViews()
     const busy = fakeLink()

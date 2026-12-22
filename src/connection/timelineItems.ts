@@ -4,6 +4,7 @@
 // repeated assistant text folds. Everything here reads untrusted JSON from the computer.
 import { agentMessageWords, agentOriginOf, noticeOf, parseAgentMessage } from './mousseNotices'
 import { publishedAppletParts, streamingAppletParts } from './applets'
+import { replyWords } from './chatOnly'
 import type {
   AnsweredQuestion,
   ChatImage,
@@ -572,12 +573,20 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     references = parsed.references
   }
   let parts: ChatPart[] | undefined
+  let voiceText: string | undefined
   if (message.role === 'assistant') {
     text = text.replace(/(?:[ \t]*\r?\n)*[ \t]*\(Stopped\)\s*$/u, '')
     // Like the desktop: applets run only once the reply is finished and the computer published them.
     parts = streaming ? (text.includes('mousse-applet') ? streamingAppletParts(text) : undefined) : publishedAppletParts(message.content, message.presentationParts)
     if (parts && !parts.some((part) => part.type !== 'text')) parts = undefined
-    if (parts) text = parts.map((part) => (part.type === 'text' ? part.text : '')).join('').replace(/\n{3,}/g, '\n\n').trim()
+    // Chat-only blocks are shown as the rest of the reply, and kept out of what voice chat says.
+    const words = (parts ?? [{ type: 'text' as const, text }]).map((part) => (part.type === 'text' ? replyWords(part.text, streaming) : { text: '' }))
+    const joined = (pieces: string[]) => (parts ? pieces.join('').replace(/\n{3,}/g, '\n\n').trim() : pieces.join(''))
+    text = joined(words.map((piece) => piece.text))
+    // Not tidied as the shown text is: voice chat goes on only from the exact words it has begun to read.
+    const said = words.map((piece) => piece.voiceText ?? piece.text).join('')
+    if (words.some((piece) => piece.voiceText !== undefined) || said.trimEnd() !== text.trimEnd()) voiceText = said
+    parts = parts?.map((part, index) => (part.type === 'text' ? { ...part, text: words[index]!.text } : part))
   }
   const handedFiles = message.role === 'assistant' ? handedFilesOf(message.handedFiles) : []
   if (!text.trim() && !parts && !images.length && !files.length && !references.length && !handedFiles.length && !error) return undefined
@@ -587,6 +596,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     role: message.role,
     kind: 'message',
     text,
+    ...(voiceText !== undefined ? { voiceText } : {}),
     status: error ? 'error' : streaming ? 'streaming' : 'done',
     ...(images.length ? { images } : {}),
     ...(handedFiles.length ? { handedFiles } : {}),
