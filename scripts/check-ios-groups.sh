@@ -27,13 +27,29 @@ with open(sys.argv[1], "x") as file:
 PY
 log="$RUNNER_TEMP/groups.log"
 xcrun simctl launch --console-pty "$udid" "$app" > "$log" 2>&1 &
+launch=$!
 trap 'xcrun simctl terminate "$udid" "$app" || true' EXIT
-for attempt in {1..60}; do
-  if awk '/MousseGroups channelsV1=true/ { found=1 } END { exit !found }' "$log"; then
-    echo "MousseGroups channelsV1=true"
-    exit 0
-  fi
+
+fail() {
+  echo "$1" >&2
+  echo "--- app log, last 200 lines ---" >&2
+  tail -n 200 "$log" >&2
+  exit 1
+}
+
+# The app reports once, right after it tries to open Groups. Stop early on a real fault; allow for a slow CI machine.
+limit=300
+start=$SECONDS
+while true; do
+  running=true
+  kill -0 "$launch" 2>/dev/null || running=false
+  case "$(cat "$log")" in
+    *"MousseGroups channelsV1=true"*)
+      echo "MousseGroups channelsV1=true after $((SECONDS - start)) s"
+      exit 0 ;;
+    *"MousseGroups channelsV1=false"*) fail "The app could not open Groups on the simulator" ;;
+  esac
+  $running || fail "The app closed before it reported on Groups"
+  ((SECONDS - start < limit)) || fail "The app did not report on Groups within $limit s"
   sleep 1
 done
-echo "Groups unavailable on the simulator" >&2
-exit 1
