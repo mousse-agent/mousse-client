@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { b64url } from '../../../src/net/bytes'
 import { sha256 } from '../../../src/net/crypto'
 import { ACCESS_CHANGES_FEATURE, EngineClient } from '../../../src/net/engine/client'
-import { PAGE_CONCURRENCY, PAGES_IN_FLIGHT, routedCall, RoutedSessionLink, WARM_LEASE_MS } from '../../../src/net/engine/routedSession'
+import { PAGE_CONCURRENCY, PAGES_IN_FLIGHT, routedCall, RoutedSessionLink } from '../../../src/net/engine/routedSession'
 import { RealComputerSession } from '../../../src/connection/computerSession'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
-import { FakeConnection, flush, record, type Handler, type ServerStream } from './harness'
+import { FakeConnection, flush, type Handler, type ServerStream } from './harness'
 
 const make = (handler: Handler) => {
   const connection = new FakeConnection(handler)
@@ -21,15 +21,13 @@ describe('routedCall', () => {
   it('maps v1 methods onto routed rows', () => {
     expect(routedCall('projects.list', {})).toMatchObject({ method: 'routed.projects.list', routed: true })
     expect(routedCall('threads.get', { threadId: 't' })).toMatchObject({ method: 'routed.threads.get', params: { threadId: 't' } })
-    expect(routedCall('bridge.lists.open', {})).toEqual({ method: 'routed.stream.open', params: { kind: 'lists' }, routed: true })
-    expect(routedCall('bridge.thread.open', { threadId: 't' })).toEqual({ method: 'routed.stream.open', params: { kind: 'thread', threadId: 't' }, routed: true })
     expect(routedCall('orchestrator.abort', { threadId: 't', run: 'r' }).params).toEqual({ threadId: 't' })
     expect(routedCall('orchestrator.steer', { threadId: 't', run: 'r', text: 'x' }).params).toEqual({ threadId: 't', text: 'x' })
     expect(routedCall('usage.history', { range: 'week', agent: 'claude' }).params).toEqual({ range: 'week', provider: 'claude' })
     expect(routedCall('orchestrator.send', { threadId: 't', content: 'hi' }, { id: 'rq' }).params).toEqual({ threadId: 't', content: 'hi', clientRequestId: 'rq' })
     for (const method of ['queue.list', 'composer.options', 'pty.create', 'files.read', 'applets.get'])
       expect(routedCall(method, {}).method).toBe(`routed.${method}`)
-    for (const method of ['bots.chat.send', 'bridge.bots.open', 'bridge.bot.open', 'speech.status', 'net.info', 'bridge.access.mine'])
+    for (const method of ['bots.chat.send', 'speech.status', 'net.info', 'bridge.access.mine'])
       expect(routedCall(method, { a: 1 })).toEqual({ method, params: { a: 1 }, routed: false })
   })
 })
@@ -350,87 +348,17 @@ describe('RoutedSessionLink', () => {
     await expect(link.rpc('orchestrator.send', { threadId: 't' })).rejects.toMatchObject({ code: 'bad_request' })
   })
 
-  it('keeps a stream warm for four minutes and resumes from the cursor', async () => {
-    vi.useFakeTimers()
-    let server: ServerStream | undefined
-    const { connection, link } = make((stream, message) => {
-      if (message.header.t === 'subscribe') {
-        server = stream
-        stream.send({ t: 'caughtUp' })
-      }
-    })
-    const first = vi.fn()
-    const off = link.subscribe('s1', { epoch: 1, seq: 1 }, { records: first })
-    await flush()
-    const r2 = record('s1', 2)
-    server!.send({ t: 'records', records: [r2.row] }, r2.parts)
-    await flush()
-    expect(first).toHaveBeenCalledTimes(1)
-    off()
-    expect(link.isWarm('s1')).toBe(true)
-    const r3 = record('s1', 3)
-    server!.send({ t: 'records', records: [r3.row] }, r3.parts)
-    await flush()
-
-    const second = vi.fn()
-    const caughtUp = vi.fn()
-    const off2 = link.subscribe('s1', { epoch: 1, seq: 2 }, { records: second, caughtUp })
-    expect(connection.opened).toHaveLength(1)
-    expect(second.mock.calls[0]![0].map((r: { seq: number }) => r.seq)).toEqual([3])
-    expect(second.mock.calls[0]![1]).toBe(true)
-    expect(caughtUp).toHaveBeenCalled()
-
-    off2()
-    vi.advanceTimersByTime(WARM_LEASE_MS + 1)
-    expect(link.isWarm('s1')).toBe(false)
-    expect(server!.received.at(-1)!.header.t).toBe('unsubscribe')
-    link.subscribe('s1', { epoch: 1, seq: 3 }, { records: () => {} })
-    expect(connection.opened).toHaveLength(2)
-  })
-
-  it('does not resume a warm stream from an older cursor', async () => {
-    const { connection, link } = make(() => {})
-    const r = vi.fn()
-    const off = link.subscribe('s1', { epoch: 1, seq: 5 }, { records: r })
-    off()
-    link.subscribe('s1', { epoch: 1, seq: 2 }, { records: r })
-    expect(connection.opened).toHaveLength(2)
-  })
-
-  it('reads a snapshot from the epoch the stream open gave', async () => {
-    const subscribes: unknown[] = []
-    const { link } = make((stream, message) => {
-      if (message.header.t === 'call')
-        stream.send({ t: 'result', result: { ok: true, result: { descriptor: { id: 'str_l' }, head: { epoch: 3, seq: 0 }, kind: 'lists', subject: 'mousse:lists' } } })
-      if (message.header.t === 'subscribe') {
-        subscribes.push(message.header.after)
-        stream.send({ t: 'subscribed', head: { epoch: 3, seq: 0 }, replayThrough: 0 })
-      }
-    })
-    await link.rpc('bridge.lists.open', {})
-    expect(await link.snapshot('str_l')).toEqual({ target: { epoch: 3, seq: 0 }, records: [] })
-    expect(subscribes).toEqual([{ epoch: 3, seq: 0 }])
-  })
-
-  it('subscribes to bot streams on the bot lane', async () => {
-    const { connection, link } = make((stream, message) => {
-      if (message.header.t === 'call') stream.send({ t: 'result', result: { descriptor: { id: 'bot-stream' } } })
-    })
-    await link.rpc('bridge.bot.open', { botId: 'b' })
-    link.subscribe('bot-stream', { epoch: 0, seq: 0 }, { records: () => {} })
-    expect(connection.opened.at(-1)!.label).toBe('mousse.botsub')
-  })
-
-  it('closes and ends subscriptions when the connection drops', async () => {
+  it('closes and ends its views when the connection drops', async () => {
     const { connection, link } = make(() => {})
     const ended = vi.fn()
     const closed = vi.fn()
     link.onClose(closed)
-    link.subscribe('s1', { epoch: 0, seq: 0 }, { records: () => {}, ended })
+    link.view({ kind: 'lists' }, { after: () => undefined, batch: () => {}, notice: () => {}, ended })
     connection.drop('offline')
     expect(link.state).toBe('closed')
     expect(ended).toHaveBeenCalled()
     expect(closed.mock.calls[0]![0]).toMatchObject({ code: 'peer_offline' })
     await expect(link.rpc('projects.list', {})).rejects.toMatchObject({ code: 'peer_offline' })
+    expect(() => link.view({ kind: 'lists' }, { after: () => undefined, batch: () => {}, notice: () => {}, ended })).toThrow()
   })
 })
