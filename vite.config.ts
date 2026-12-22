@@ -28,6 +28,7 @@ const DOM_TESTS = [
   'tests/sse.test.ts',
   'tests/v2Transport.test.ts',
   'tests/ui/appearance.test.ts',
+  'tests/ui/appletDocument.test.ts',
   'tests/ui/editingFocus.test.ts',
   'tests/ui/faceGuard.test.ts',
   'tests/ui/overscroll.test.ts',
