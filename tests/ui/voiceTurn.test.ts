@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { sendVoiceTurn } from '../../src/ui/speech/voiceTurn'
+import { pendingQuestionsOf } from '../../src/connection/timelineItems'
+import { replyWaits, sendVoiceTurn } from '../../src/ui/speech/voiceTurn'
 
 function target(steering: boolean) {
   return { steering, steer: vi.fn(async () => true), send: vi.fn(async () => true) }
@@ -18,5 +19,21 @@ describe('a voice chat turn in a thread', () => {
     expect(await sendVoiceTurn('Make it shorter', steerMode)).toBe(true)
     expect(steerMode.steer).toHaveBeenCalledWith('Make it shorter', { spoken: true })
     expect(steerMode.send).not.toHaveBeenCalled()
+  })
+})
+
+describe('whether a reply waits for the person', () => {
+  const asked = (more: object) => pendingQuestionsOf([{ requestId: 'q1', questions: [{ id: 'pick', prompt: 'Which one?', options: [{ id: 'a', label: 'Alpha' }] }], ...more }], 't1')!
+
+  it('does for an approval or question, a secret it asked for, and a pause', () => {
+    expect(replyWaits({ phase: 'tool_running', questions: asked({}) })).toBe(true)
+    expect(replyWaits({ phase: 'awaiting_input', questions: [] })).toBe(true)
+    expect(replyWaits({ phase: 'paused', questions: [] })).toBe(true)
+  })
+
+  it('does not while the agent works on beside a question it asked without waiting', () => {
+    expect(replyWaits({ phase: 'thinking', questions: [] })).toBe(false)
+    expect(replyWaits({ phase: 'tool_running', questions: asked({ wait: false }) })).toBe(false)
+    expect(replyWaits({ phase: 'tool_running', questions: [...asked({ wait: false }), ...asked({})] })).toBe(true)
   })
 })

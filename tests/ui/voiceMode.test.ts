@@ -720,6 +720,19 @@ describe('voice chat', () => {
       await ended(ctx)
     })
 
+    it('counts from what was just said, also while an approval still waits', async () => {
+      const ctx = setup()
+      ctx.change({ waiting: true })
+      await ctx.voice.start()
+      ctx.clock.ahead = QUIET_END_MS - 1000
+      await speakTurn(ctx)
+      ctx.clock.ahead += 5000
+      await ticks()
+      expect(ctx.voice.get().phase).toBe('thinking')
+      ctx.clock.ahead += QUIET_END_MS
+      await ended(ctx)
+    })
+
     it('lets someone who is talking finish, and is not held open by noise without words', async () => {
       const ctx = setup()
       await ctx.voice.start()

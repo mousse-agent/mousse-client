@@ -17,7 +17,9 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.ServiceCompat
@@ -49,7 +51,8 @@ internal data class VoiceState(
  *
  * The audio, the microphone and all decisions stay in the page. It starts the service while the app is on screen,
  * keeps it told ([show], [hide]) and takes its buttons' actions (MousseVoicePlugin). While something is read or voice
- * chat runs, the engine keeps its connections as on screen (MousseNetEngine.holdForeground).
+ * chat runs, the engine keeps its connections as on screen (MousseNetEngine.holdForeground); a paused read keeps them
+ * for [PAUSED_HOLD_MS].
  *
  * All of it runs on the main thread.
  */
@@ -76,11 +79,12 @@ class MousseVoiceService : Service() {
         val action = intent?.action
         if (action != null) {
             // A button of the notification, not a start.
-            if (current == null) stopSelf() else MousseVoicePlugin.act(action)
+            if (current != null) MousseVoicePlugin.act(action) else if (!starting) stopSelf()
             return START_NOT_STICKY
         }
-        // Android ends the app when a service it started as foreground stops before it is one, so one that is no
-        // longer needed (a read that ended at once) becomes foreground first and stops then.
+        starting = false
+        // One that is no longer needed (a read that ended at once) becomes foreground first and stops then (see
+        // [starting]).
         val state = current
         val type = when {
             Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> 0
@@ -115,6 +119,7 @@ class MousseVoiceService : Service() {
         if (instance === this) {
             val going = current != null
             hide(this)
+            instance = null
             if (going) MousseVoicePlugin.act("refused")
         }
         unregisterReceiver(noisy)
@@ -219,6 +224,9 @@ class MousseVoiceService : Service() {
         private const val CHANNEL_ID = "voice"
         private const val NOTIFICATION_ID = 7302
         private const val READ_ALOUD_TITLE = "Reading aloud"
+
+        /** How long a paused read keeps the engine's connections: going on needs the one it was read over. */
+        private const val PAUSED_HOLD_MS = 10 * 60_000L
         private const val PENDING = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
         /** The logo's accent (`--mousse-accent`). */
@@ -233,6 +241,15 @@ class MousseVoiceService : Service() {
         private var instance: MousseVoiceService? = null
 
         /**
+         * A start was asked for and has not arrived (onStartCommand). Android ends the app when a service it was asked
+         * to start as foreground stops before it is one, so nothing stops the service until then.
+         */
+        private var starting = false
+
+        private val main = Handler(Looper.getMainLooper())
+        private val letGo = Runnable { MousseNetEngine.holdForeground(TAG, false) }
+
+        /**
          * Shows or updates what goes on, starting the service the first time. False when Android refused to start it
          * (the app is not on screen).
          */
@@ -241,7 +258,11 @@ class MousseVoiceService : Service() {
             val before = current
             current = state
             // Held before the service starts, so a pause in between never takes the engine to the background.
-            MousseNetEngine.holdForeground(TAG, !state.paused)
+            if (!state.paused || before?.paused != true) {
+                main.removeCallbacks(letGo)
+                MousseNetEngine.holdForeground(TAG, true)
+                if (state.paused) main.postDelayed(letGo, PAUSED_HOLD_MS)
+            }
             MousseVoicePill.follow(app, state)
             // One still starting shows the latest when it runs. Voice chat after read aloud starts it again, as it
             // needs the microphone too.
@@ -251,6 +272,7 @@ class MousseVoiceService : Service() {
             }
             return try {
                 ContextCompat.startForegroundService(app, Intent(app, MousseVoiceService::class.java))
+                starting = true
                 true
             } catch (error: Exception) {
                 // ForegroundServiceStartNotAllowedException (Android 12+) when the app is in the background.
@@ -262,10 +284,11 @@ class MousseVoiceService : Service() {
 
         fun hide(context: Context) {
             current = null
+            main.removeCallbacks(letGo)
             MousseNetEngine.holdForeground(TAG, false)
             MousseVoicePill.follow(context.applicationContext, null)
             // One still starting stops itself once it is foreground (onStartCommand).
-            instance?.release()
+            if (!starting) instance?.release()
         }
 
         /** Opens the app where it was left. */

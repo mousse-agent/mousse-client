@@ -30,7 +30,7 @@ import { ApprovalBar, ApprovalDock } from '../timeline/ApprovalDock'
 import { isApprovalRequest } from '../timeline/approvalPrompt'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
-import { sendVoiceTurn } from '../speech/voiceTurn'
+import { replyWaits, sendVoiceTurn } from '../speech/voiceTurn'
 
 /**
  * The thread's composer with the computer's controls: skills, slash commands, pictures, videos, files and the queue. The thread's model,
@@ -330,7 +330,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   })
   const voice = useVoiceChat(speech, {
     working: active || thread.sending,
-    waiting: thread.display.questions.length > 0 || thread.display.phase === 'paused',
+    waiting: replyWaits(thread.display),
     messages: voiceMessages,
     send: sendSpoken,
     stop: () => void thread.stop(),

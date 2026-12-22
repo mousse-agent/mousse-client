@@ -554,6 +554,8 @@ export class VoiceModeController {
         this.listen()
         return
       }
+      // The quiet starts again here, also when the reply still waits for the person.
+      this.activeAt = this.now()
       await this.send(text, id)
     } catch (cause) {
       if (!mine()) return
