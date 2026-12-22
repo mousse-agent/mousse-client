@@ -36,7 +36,7 @@ function fakePlugin(computers: EngineComputerStatus[] = [], minor = 4) {
     probeDirectNow: vi.fn(async (o: unknown) => void calls.push(['probe', o])),
     parsePairingInput: vi.fn(async ({ raw }: { raw: string }) => {
       if (raw.startsWith('mousse://pair#code')) return { kind: 'link' as const, requiresCode: true, computerName: 'Studio' }
-      // An in-person code (what Let a device in shows and copies): the engine names its computer's id.
+      // An in-person code (what Add a device shows and copies): the engine names its computer's id.
       if (raw.includes('#inperson')) return { kind: 'link' as const, requiresCode: false, hostDevice: '0a1b2c3d4e5f6071' }
       if (raw.startsWith('mousse://pair')) return { kind: 'qr' as const, requiresCode: false, computerName: 'Studio' }
       return { kind: 'invalid' as const, requiresCode: false, error: 'invalid_invitation' }
@@ -187,6 +187,19 @@ describe('ConnectionSpeedScreen', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('says that a computer no longer lets this phone in, and not of one that is only offline', async () => {
+    const { conn, plugin } = setup()
+    plugin.connectionInfo.mockResolvedValue({ identity: 'id-studio', kind: 'offline', directFailed: false } as never)
+    const states = (reason?: 'access_denied') => () => new Map([['id-studio', { identity: 'id-studio', state: 'offline', ...(reason ? { reason } : {}) }]])
+    const said = 'Studio doesn’t let this phone in. Pair it again, or forget it here.'
+    const shown = render(<ConnectionSpeedScreen connection={{ ...speedOnly(conn), peerSnapshot: states('access_denied') } as never} identity="id-studio" name="Studio" refreshMs={0} />)
+    expect(await screen.findByText(said)).toBeInTheDocument()
+    shown.unmount()
+    render(<ConnectionSpeedScreen connection={{ ...speedOnly(conn), peerSnapshot: states() } as never} identity="id-studio" name="Studio" refreshMs={0} />)
+    expect(await screen.findByText('Offline')).toBeInTheDocument()
+    expect(screen.queryByText(said)).not.toBeInTheDocument()
   })
 
   it('shows connection status while reaches are pending and waits to expose diagnostic text until it can redact it', async () => {
@@ -620,7 +633,7 @@ describe('an in-person link that was not scanned', () => {
     expect(screen.getByText(/The link names Studio/)).toBeInTheDocument()
     // Nothing is sent before the person compared the id.
     expect(plugin.startPairing).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'The ids match, pair' }))
+    fireEvent.click(screen.getByRole('button', { name: 'The IDs match, pair' }))
     await waitFor(() => expect(plugin.startPairing).toHaveBeenCalledWith({ raw: 'mousse://pair?n=Studio#inperson', scanned: false, confirmed: '0a1b2c3d4e5f6071' }))
     act(() => emitPairing({ attemptId: 'a1', phase: 'awaiting_approval', computerName: 'Studio' }))
     expect(screen.getByText('Waiting for Allow on Studio')).toBeInTheDocument()

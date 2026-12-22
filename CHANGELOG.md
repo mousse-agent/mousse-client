@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Forgetting a computer now also takes the phone off that computer's list, so it no longer stays there as offline.
+- When a computer has removed this phone, the app says so and how to fix it, instead of calling the computer offline.
+- Pairing steps and bot messages now use the same button and access names as Mousse on the computer.
 - In voice chat, a reply can put an email or other long text in the chat without reading it aloud.
 - When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.
 - Applets no longer stop with "Unknown Mousse icon", and they draw the same icons as on the computer.

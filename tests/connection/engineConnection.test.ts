@@ -103,6 +103,24 @@ describe('EngineMousseConnection', () => {
     expect(shortcuts.forgotten).toEqual([['id-studio', true]])
   })
 
+  it('tells a connected computer that it is forgotten before the engine lets go of it, and forgets one it cannot tell', async () => {
+    const { plugin, calls } = fakePlugin([studio])
+    const conn = new EngineMousseConnection({
+      plugin, bootStorage: memoryStorage(),
+      openSessionLink: async () => ({ ...fakeLink(), sayForgotten: async () => { await Promise.resolve(); calls.push(['told', undefined]) } }),
+    })
+    await conn.start()
+    await conn.openComputer('id-studio')
+    await conn.forgetComputer('id-studio')
+    expect(calls.map(([name]) => name).filter((name) => name === 'told' || name === 'forget')).toEqual(['told', 'forget'])
+
+    const away = fakePlugin([{ ...studio, kind: 'offline' }])
+    const other = new EngineMousseConnection({ plugin: away.plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
+    await other.start()
+    await other.forgetComputer('id-studio')
+    expect(away.plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' })
+  })
+
   it('opens a fresh session after the same computer is paired again', async () => {
     const { plugin, emitPairing } = fakePlugin([studio])
     const open = vi.fn(async () => fakeLink())

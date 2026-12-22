@@ -87,6 +87,8 @@ export interface SessionLink {
    */
   readonly generation?: string
   onAccessChange?(listener: (mine: unknown) => void): () => void
+  /** Tells the computer that this phone forgot it (an engine link). Never throws. */
+  sayForgotten?(): Promise<void>
   stageValues?(method: string, values: Record<string, unknown>, idem: string, onProgress?: (sent: number, total: number) => void, signal?: AbortSignal): Promise<Record<string, string>>
   /**
    * `stageValues` with more values in the same send (`raw`), sent as they are and named by the call itself (a thread

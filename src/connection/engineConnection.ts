@@ -118,7 +118,7 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly pairedListeners = new Set<(nodeId: string) => void>()
   /** Computers paired again whose new pairing is not told yet: the engine does not list them yet. */
   private readonly newlyPaired = new Set<string>()
-  private readonly sessions = new Map<string, { generation: string | null | undefined; opening: Promise<ComputerSession> }>()
+  private readonly sessions = new Map<string, { generation: string | null | undefined; opening: Promise<ComputerSession>; leaf?: SessionLink }>()
   private control?: LoopbackPipeClient
   private controlEndpoint?: BytePathEndpoint
   private peerStates?: Map<string, PeerConnectionState>
@@ -630,6 +630,7 @@ export class EngineMousseConnection implements MousseConnection {
         throw unreachable(new NetError('peer_offline', 'The computer changed connection while opening.'))
       }
       entry.generation = leaf.generation ?? generation
+      entry.leaf = leaf
       const session = new RealComputerSession({
         nodeId,
         leaf,
@@ -758,6 +759,8 @@ export class EngineMousseConnection implements MousseConnection {
         await this.disconnectAccountNow(identity)
         await this.plugin.forgetComputer({ identity }).catch(() => undefined)
       } else {
+        // First, while there is a connection to say it over: the computer takes this phone off its list.
+        await this.sessions.get(identity)?.leaf?.sayForgotten?.()
         await this.plugin.forgetComputer({ identity })
         // On the account too, it isn't reached through the account instead on its own: Connect brings it back.
       }
