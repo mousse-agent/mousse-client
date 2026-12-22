@@ -1,41 +1,7 @@
-import type { BotFileReadOptions } from './engine/client'
+import type { BotFileReadOptions, LiveViewHandlers } from './engine/client'
 import type { ThreadViewHandlers, ThreadViewStream } from './engine/threadView'
-
-export interface StreamHead {
-  epoch: number
-  seq: number
-}
-
-export interface StreamRecord {
-  seq: number
-  epoch: number
-  recvTs: number
-  bytes: Uint8Array
-  envelope: Envelope
-}
-
-export interface Envelope {
-  v: number
-  minor: number
-  id: string
-  stream: string
-  type: string
-  crit: boolean
-  author: { user: string; node: string; keyEpoch: number }
-  ts: number
-  body: unknown
-}
-
-export interface SubscriptionHandlers {
-  subscribed?(head: StreamHead): void
-  records(records: StreamRecord[], replay: boolean): void
-  caughtUp?(): void
-  snapshotRequired?(reason: string, head: StreamHead): void
-  /** The subscription ended: an error from the computer, or the session closed. */
-  ended?(error: Error): void
-  /** An unsigned, never-stored `delta` the computer sent over this authenticated session for the stream. */
-  delta?(data: unknown): void
-}
+import type { LiveSubject } from './live'
+import type { LiveOpened } from './liveReader'
 
 export interface RpcOptions {
   idem?: string
@@ -56,12 +22,6 @@ export interface RpcOptions {
   replay?: boolean
 }
 
-/** A complete stream snapshot: every retained record through `target`. */
-export interface StreamSnapshot {
-  target: StreamHead
-  records: StreamRecord[]
-}
-
 export type SessionState = 'connecting' | 'open' | 'closed'
 
 /** A value of a send: its size and digest, and its bytes from an offset, a piece at a time (`RoutedSession`). */
@@ -78,8 +38,8 @@ export interface SessionLink {
   onStateChange(listener: (state: SessionState) => void): () => void
   onClose(listener: (error?: Error) => void): () => void
   rpc(method: string, params: unknown, options?: RpcOptions): Promise<unknown>
-  subscribe(stream: string, after: StreamHead, handlers: SubscriptionHandlers): () => void
-  snapshot(stream: string): Promise<StreamSnapshot>
+  /** Follows a live view of the computer on this link (`LiveReader`); throws while the link is not open. */
+  view(subject: LiveSubject, handlers: LiveViewHandlers): LiveOpened
   close(error?: Error): void
   /**
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
@@ -113,16 +73,6 @@ export interface SessionLink {
   ): Promise<string[]>
   /** The computer's `net.info`, read once for the link (an engine link); absent where each caller reads it. */
   netInfo?(): Promise<Record<string, unknown>>
-  /**
-   * Closes every thread stream the phone holds on the computer but has not on screen, to make room after a refusal
-   * for room (`rate_limited`). Absent, or a no-op, where threads have no private streams.
-   */
-  releaseHeldThreads?(): Promise<void>
-  /**
-   * The screen left a thread (its last watcher went). A thread counts as on screen from the start of its open until
-   * this is called; subscriptions do not decide it. Absent where threads have no private streams.
-   */
-  threadLeft?(threadId: string): void
   /**
    * Opens a live view of a thread agent's browser (an engine link: a view stream of its own, `ThreadViewStream`).
    * Absent on a link that has none.
