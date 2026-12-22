@@ -238,11 +238,12 @@ describe('the first voice chat', () => {
   })
 
   it('does not ask again when the choice could not be stored', () => {
-    const store = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => { throw new Error('full') } })
+    expect(voicePillChosen()).toBe(false)
     setVoicePill(false)
-    store.mockRestore()
-    expect(localStorage.getItem('mousse.voice.pill')).toBeNull()
     expect(voicePillChosen()).toBe(true)
+    expect(voicePill()).toBe(false)
+    vi.unstubAllGlobals()
   })
 
   it('has nothing to ask where the phone keeps nothing going', () => {
