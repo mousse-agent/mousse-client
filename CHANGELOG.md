@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Applets no longer stop with "Unknown Mousse icon", and they draw the same icons as on the computer.
 - Pasting a pairing link, or tapping one in another app, now pairs the phone. The Pair button stays above the keyboard.
 - Settings says your connections are end-to-end encrypted, and an info button explains what Direct QUIC means.
 - Opening the app right after an update no longer leaves it waiting forever to connect.
