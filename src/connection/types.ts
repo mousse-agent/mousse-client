@@ -52,8 +52,7 @@ export interface ThreadSummary {
 /** A thread's run status as the desktop sidebar shows it. Idle threads have none. */
 /**
  * A thread's state in the lists. `waiting`: blocked only on something that is not the person (a wait, a monitor, a
- * subagent's work); `paused`: stopped at a provider's usage limit until it resets. A computer sends those two only
- * where its lists stream reports them; a phone's stream carries the other four today.
+ * subagent's work); `paused`: stopped at a provider's usage limit until it resets.
  */
 export type RunState = 'processing' | 'awaiting_input' | 'completed' | 'failed' | 'waiting' | 'paused'
 

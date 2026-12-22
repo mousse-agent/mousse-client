@@ -1,5 +1,5 @@
 // The owner's personal bots on a computer (the desktop's Chats tab, Bots section): their summaries
-// arrive in the lists stream, and their chats are read and written with the `bots.*` methods the
+// arrive with its lists, and their chats are read and written with the `bots.*` methods the
 // computer offers phones. Shapes follow mousse/src/shared/bots/personal/chat.ts and the phone methods
 // of mousse/src/mms/bridge/remote/RemoteBots.ts. No payload carries a model, an instance id or a
 // computer path. A computer from before a method or field leaves that feature out on the phone: a
@@ -1279,7 +1279,7 @@ export interface BotUsageLimit {
 }
 
 /**
- * The usage of the provider a bot talks on, as its computer tells another device on the bot's chat stream (`talk.usage`,
+ * The usage of the provider a bot talks on, as its computer tells another device in the bot's chat (`talk.usage`,
  * desktop shared/bots/personal/talkUsage.ts): limits or the share left of a key's spend budget, never amounts.
  */
 export interface BotTalkUsage {
@@ -1741,7 +1741,7 @@ function parseTask(value: unknown): BotTaskItem | undefined {
   }
 }
 
-/** One bot of the lists stream or a `bots.*` answer; undefined when it is not one. */
+/** One bot of the lists or a `bots.*` answer; undefined when it is not one. */
 export function parseBot(value: unknown): ListBot | undefined {
   if (!isObject(value) || !str(value.id)) return undefined
   const error = botError(value.error)

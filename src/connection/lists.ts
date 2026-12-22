@@ -29,7 +29,7 @@ function project(value: unknown): ListProject | undefined {
   }
 }
 
-/** One thread as the desktop's thread DTO describes it (lists stream, threads.list and threads.create). */
+/** One thread as the desktop's thread DTO describes it (the lists, threads.list and threads.create). */
 export function listThread(value: unknown): ListThread | undefined {
   if (!isObject(value) || !text(value.id)) return undefined
   const updatedAt = time(value.updatedAt) ?? 0
