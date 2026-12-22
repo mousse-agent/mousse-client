@@ -1,4 +1,8 @@
-use crate::{session_routes::AlternateRoute, EngineRelayKind};
+use crate::{
+    session::{GiveUp, ADMIT_WITHIN},
+    session_routes::AlternateRoute,
+    EngineRelayKind,
+};
 use mousse_net_core::route_select::Way;
 use mousse_net_core::{
     identity::PublicKey,
@@ -41,8 +45,9 @@ use zeroize::Zeroizing;
 const WITHIN: Duration = Duration::from_secs(5);
 /// How long one relay race may take, name lookups included.
 pub(crate) const RELAY_WITHIN: Duration = Duration::from_secs(10);
-/// How long the peer TLS through a spliced relay connection may take.
-const PEER_TLS_WITHIN: Duration = Duration::from_secs(13);
+/// How long each step with the computer may take through a spliced relay connection: its
+/// TLS, then its answer. A computer that removed this phone refuses it after ten seconds.
+pub(crate) const PEER_STEP_WITHIN: Duration = Duration::from_secs(13);
 
 pub(crate) enum InvitationRoute {
     Direct(LocalRoute),
@@ -449,13 +454,15 @@ pub(crate) struct RelayPath {
 pub(crate) type RelayOpened = (Connection, Option<ObserveToken>, RelayPath);
 
 /// Race every route of `dials` (each with its own credentials) through the
-/// shared dialer up to `SPLICED`, then run the peer TLS on the winner.
+/// shared dialer up to `SPLICED`, then run the peer TLS on the winner. `give_up` moves on
+/// with each of the two steps with the computer.
 pub(crate) async fn connect(
     dialer: &RelayDialer,
     dials: &[RelayDial],
     caller: &Caller,
     pin: PublicKey,
     class: Class,
+    give_up: &GiveUp,
 ) -> Result<RelayOpened, NetError> {
     let mut usable = Vec::new();
     let mut refused = None;
@@ -495,20 +502,28 @@ pub(crate) async fn connect(
     };
     let mut pipe = won.conn;
     let token = pipe.take_observe_token();
-    // Bound only the peer TLS: the relay already spliced.
-    let conn = match tokio::time::timeout(PEER_TLS_WITHIN, caller.dial(pipe, pin)).await {
-        Ok(Ok(conn)) => conn,
-        Ok(Err(error)) => {
+    // Bound only the steps with the computer: the relay already spliced.
+    let met = async {
+        give_up.allow(ADMIT_WITHIN);
+        let passed = tokio::time::timeout(PEER_STEP_WITHIN, caller.step1(pipe, pin))
+            .await
+            .unwrap_or(Err(NetError::Timeout("peer TLS through relay")))?;
+        give_up.allow(ADMIT_WITHIN);
+        tokio::time::timeout(PEER_STEP_WITHIN, caller.dial_passed(passed))
+            .await
+            .unwrap_or(Err(NetError::Timeout(
+                "the computer's answer through relay",
+            )))
+    };
+    let conn = match met.await {
+        Ok(conn) => conn,
+        Err(error) => {
             leg.end(if peer_refused(&error) {
                 Ended::Closed
             } else {
                 Ended::Failed
             });
             return Err(error);
-        }
-        Err(_) => {
-            leg.end(Ended::Failed);
-            return Err(NetError::Timeout("peer TLS through relay"));
         }
     };
     if let Err(error) = dial.usable() {

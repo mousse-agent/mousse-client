@@ -131,7 +131,7 @@ describe('About → Can use rows', () => {
     fireEvent.click(within(await row('Use your threads')).getByRole('button', { name: 'Use your threads' }))
     const sheet = await screen.findByRole('dialog', { name: 'Use your threads' })
     expect(within(sheet).getByTestId('bot-permission-detail')).toHaveTextContent(THREADS_TIP)
-    expect(within(sheet).getByText('Only a device with Full access to bots can switch this on.')).toBeInTheDocument()
+    expect(within(sheet).getByText('Only a device with Full control can switch this on.')).toBeInTheDocument()
     expect(setPermission).not.toHaveBeenCalled()
     expect(revokePermission).not.toHaveBeenCalled()
   })

@@ -325,7 +325,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       : peer?.state === 'connecting' ? 'Connecting…'
       : peer?.reason === 'awaiting_approval' ? 'Waiting for Allow'
       : peer?.reason === 'update_needed' ? 'Update needed'
-      : peer?.reason === 'access_denied' ? 'Access denied'
+      : peer?.reason === 'access_denied' ? 'Doesn’t let this phone in'
       : device.kind === 'computer' && !device.enrolled ? `${lastSeen(device)} · not added` : lastSeen(device)
     return (
       <div key={device.nodeId}>

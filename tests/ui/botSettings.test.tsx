@@ -579,7 +579,7 @@ describe('a bot’s settings on the phone', () => {
   })
 
   describe('in the dev build', () => {
-    it('shows Juno’s system instructions, sandbox and folders, and Pip’s need for Full access', async () => {
+    it('shows Juno’s system instructions, sandbox and folders, and Pip’s need for Full control', async () => {
       renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
       await screen.findByPlaceholderText('Message Juno')
       // The card in the chat offers what Studio Mac can do.

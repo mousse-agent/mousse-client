@@ -2,7 +2,7 @@
 // bot's chat turns as one quiet line, with Edited while the owner's edit stands in for it. It opens a sheet that reads
 // the text from the bot's computer (`bots.systemInstructions.get`) and saves an edit or a reset there (`.set`), sent
 // with the text it was made on, so an edit made on another device meanwhile is never overwritten. A phone at Use is told
-// it needs Full access there.
+// it needs Full control there.
 import { useState } from 'react'
 import {
   botSystemTextSize,

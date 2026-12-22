@@ -82,6 +82,8 @@ export interface SessionLink {
   snapshot(stream: string): Promise<StreamSnapshot>
   close(error?: Error): void
   onAccessChange?(listener: (mine: unknown) => void): () => void
+  /** Tells the computer that this phone forgot it (an engine link). Never throws. */
+  sayForgotten?(): Promise<void>
   /**
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.
