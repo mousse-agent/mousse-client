@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { memoryThreadCacheBackend, ThreadCache, THREAD_CACHE_FORMAT, type CachedThread, type ThreadCacheScope } from '../../src/connection/threadCache'
-import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import type { ChatItem, ComputerLists, ThreadDisplayState } from '../../src/connection/types'
 import { fakeComputer, message, until } from './helpers'
 
 function entry(texts: string[]): CachedThread {
@@ -130,7 +130,7 @@ describe('opening threads from the cache', () => {
     const firstSeen: Seen = []
     const close = first.session.openThread('t1', (items) => firstSeen.push({ items }))
     const view = await first.remote.view('thread')
-    view.full({ messages: [message('m1', 'user', 'Hi')] })
+    view.full({ thread: { id: 't1' }, messages: [message('m1', 'user', 'Hi')] })
     view.send(said(message('m2', 'assistant', 'Hello', 2_000)))
     await until(() => firstSeen.at(-1)?.items.length === 2)
     close()
@@ -161,6 +161,7 @@ describe('opening threads from the cache', () => {
     const close = session.openThread('t1', (items, state) => seen.push({ items, state }))
     const view = await remote.view('thread')
     view.full({
+      thread: { id: 't1' },
       messages: [message('m1', 'user', 'Hi'), message('m2', 'assistant', 'Wor', 2_000, { streaming: true })],
       activeTurn: { active: true, running: true, runId: 'run-1' },
       pendingQuestions: [{ requestId: 'q1', threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [{ id: 'y', label: 'Yes' }] }] }],
@@ -191,6 +192,66 @@ describe('opening threads from the cache', () => {
     await until(() => texts(seen)?.[1] === 'New')
     await new Promise((resolve) => setTimeout(resolve, 40))
     expect(seen.flatMap(({ items }) => items.map((item) => item.text))).not.toContain('Old')
+    session.close()
+  })
+
+  it('never saves a private, expiring, archived or no longer shared thread', async () => {
+    const scope = new ThreadCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    for (const mark of [{ expiresAt: '2026-12-23T10:00:00Z' }, { archivedAt: '2026-12-20T10:00:00Z' }, { incognito: true }, { localOnly: true }, { notShared: true }]) {
+      const { session, remote } = connect(scope)
+      const seen: Seen = []
+      const close = session.openThread('t1', (items) => seen.push({ items }))
+      const view = await remote.view('thread')
+      view.full({ thread: { id: 't1', ...mark }, messages: [message('m1', 'user', 'Hi')] })
+      view.send(said(message('m2', 'assistant', 'Hello', 2_000)))
+      await until(() => seen.at(-1)?.items.length === 2)
+      close()
+      await until(() => view.closed())
+      expect(await scope.read('t1')).toBeUndefined()
+      session.close()
+    }
+  })
+
+  it('drops the copy of an open thread that is archived, and saves it again once it is not', async () => {
+    const scope = new ThreadCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    scope.write('t1', entry(['Hi']))
+    const { session, remote } = connect(scope)
+    const seen: Seen = []
+    const close = session.openThread('t1', (items) => seen.push({ items }))
+    const view = await remote.view('thread')
+    const metadata = (thread: object) => ({ type: 'thread.metadata', data: { threadId: 't1', thread: { id: 't1', ...thread } } })
+    view.full({ thread: { id: 't1' }, messages: [message('m1', 'user', 'Hi')] })
+    view.send(metadata({ archivedAt: '2026-12-20T10:00:00Z' }), said(message('m2', 'assistant', 'Hello', 2_000)))
+    await until(() => seen.at(-1)?.items.length === 2)
+    expect(await scope.read('t1')).toBeUndefined()
+    view.send(metadata({}))
+    view.send(said(message('m3', 'user', 'Thanks', 3_000)))
+    await until(() => seen.at(-1)?.items.length === 3)
+    close()
+    await until(() => scope.peek('t1')?.state.messages.length === 3)
+    session.close()
+  })
+
+  it('drops the copy of a thread that is archived or gets an expiry while it is not open', async () => {
+    const scope = new ThreadCache(memoryThreadCacheBackend()).scope('acct', 'studio')
+    for (const id of ['t1', 't2', 't3', 't4']) scope.write(id, entry([id]))
+    const { session, remote } = connect(scope)
+    const seen: ComputerLists[] = []
+    session.watchLists({ lists: (lists) => seen.push(lists) })
+    const row = (id: string, mark: object = {}) => ({ id, name: id, updatedAt: '2026-01-01T00:00:00Z', ...mark })
+    const view = await remote.view('lists')
+    const saved = () => ['t1', 't2', 't3', 't4'].filter((id) => scope.peek(id))
+    view.full({ projects: [], threads: [row('t1'), row('t2'), row('t3'), row('t4', { archivedAt: '2026-01-02T00:00:00Z' })], chats: [], bots: [] })
+    await until(() => seen.length === 1)
+    expect(saved()).toEqual(['t1', 't2', 't3'])
+    view.send({ type: 'lists.thread', data: { id: 't2', thread: row('t2', { archivedAt: '2026-01-02T00:00:00Z' }) } })
+    await until(() => seen.length === 2)
+    expect(saved()).toEqual(['t1', 't3'])
+    view.send({ type: 'lists.thread', data: { id: 't3', thread: row('t3', { expiresAt: '2026-12-23T10:00:00Z' }) } })
+    await until(() => seen.length === 3)
+    expect(saved()).toEqual(['t1'])
+    // They are still listed: only their copies go.
+    expect(seen.at(-1)!.threads.map((thread) => thread.id)).toEqual(['t1', 't2', 't3', 't4'])
     session.close()
   })
 

@@ -8,7 +8,7 @@ import { markThreadOpen } from '../perf/threadOpen'
 import { accessEnded, viewFailed, type LiveModel } from './liveViews'
 import type { ChatItem, ThreadDisplayState } from './types'
 import { ThreadProjection } from './threadProjection'
-import type { CachedThread, ThreadCacheScope } from './threadCache'
+import { mayKeepThread, type CachedThread, type ThreadCacheScope } from './threadCache'
 
 export type ItemsListener = (items: ChatItem[], state?: ThreadDisplayState) => void
 
@@ -25,6 +25,8 @@ export class FollowedThread implements LiveModel {
   private problem?: string
   /** The computer's own state is in the projection, or access ended: a saved copy read late changes nothing. */
   private answered = false
+  /** Whether a copy of the thread, as the computer last described it, may be saved here. */
+  private mayKeep = false
   private saveTimer?: ReturnType<typeof setTimeout>
   /** The read of an older page that runs. */
   private earlier?: Promise<void>
@@ -58,7 +60,12 @@ export class FollowedThread implements LiveModel {
     this.live = 'live'
     this.accessError = undefined
     this.problem = undefined
-    if (changed) this.saveSoon()
+    const told = 'full' in batch ? [batch.full] : batch.changes.filter((change) => change.type === 'thread.metadata').map((change) => change.data)
+    if (told.length) {
+      this.mayKeep = mayKeepThread((told.at(-1) as { thread?: unknown } | undefined)?.thread)
+      if (!this.mayKeep) this.dropCopy()
+    }
+    if (changed || told.length) this.saveSoon()
     if (changed || again) this.emit()
   }
 
@@ -86,9 +93,7 @@ export class FollowedThread implements LiveModel {
   /** This phone no longer has the thread: nothing of it stays. */
   withdraw(): void {
     this.answered = true
-    clearTimeout(this.saveTimer)
-    this.saveTimer = undefined
-    this.cache?.remove(this.threadId)
+    this.dropCopy()
     this.accessError = NO_ACCESS
     this.emit()
   }
@@ -135,8 +140,14 @@ export class FollowedThread implements LiveModel {
     for (const listener of [...this.listeners]) listener(items, state)
   }
 
+  private dropCopy(): void {
+    clearTimeout(this.saveTimer)
+    this.saveTimer = undefined
+    this.cache?.remove(this.threadId)
+  }
+
   private saveSoon(): void {
-    if (this.cache) this.saveTimer ??= setTimeout(() => this.save(), THREAD_SAVE_DELAY_MS)
+    if (this.cache && this.mayKeep) this.saveTimer ??= setTimeout(() => this.save(), THREAD_SAVE_DELAY_MS)
   }
 
   private save(): void {

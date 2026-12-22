@@ -19,6 +19,16 @@ export interface CachedThread {
   savedAt: number
 }
 
+/**
+ * Whether a thread, as its computer describes it, may be saved on this phone: never a private, expiring or archived one,
+ * nor one no longer shared. The same rule as on a computer (`mayKeep` in the desktop's attachedThreads.ts).
+ */
+export function mayKeepThread(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const thread = value as Record<string, unknown>
+  return thread.localOnly !== true && thread.incognito !== true && thread.notShared !== true && !thread.archivedAt && thread.archived !== true && !thread.expiresAt
+}
+
 /** What the persistent store keeps about each entry, readable without loading the entry. */
 export interface ThreadCacheRow {
   key: string

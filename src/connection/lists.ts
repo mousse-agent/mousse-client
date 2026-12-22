@@ -1,9 +1,10 @@
 // A computer's sidebar lists (projects, threads with run status, agent chats, bots), as its lists view gives them.
 import type { NetError } from '../net/errors'
-import type { LiveBatch, LiveChange } from '../net/live'
+import type { LiveBatch } from '../net/live'
 import { applyLists, type ListsState } from '../net/liveLists'
 import type { LiveState } from '../net/liveReader'
 import { accessEnded, type LiveModel } from './liveViews'
+import { mayKeepThread } from './threadCache'
 import { parseBots } from './bots'
 import type { ComputerLists, ListChat, ListProject, ListsHandlers, ListThread, RunState, ThreadHide, ThreadStatus } from './types'
 
@@ -255,9 +256,11 @@ export class FollowedLists implements LiveModel {
   live: LiveState = 'loading'
   private held?: ListsState
   private error?: NetError
+  /** The threads in the lists whose copies may stay on this phone. */
+  private savable: ReadonlySet<string> = new Set()
   private readonly listeners = new Set<ListsHandlers>()
 
-  /** `kept` is told the threads the lists have whenever some may have left them. */
+  /** `kept` is told the threads whose copies may stay whenever some may have to go: a thread left the lists, was archived or got an expiry. */
   constructor(private readonly kept?: (threadIds: ReadonlySet<string>) => void) {}
 
   apply(batch: LiveBatch): void {
@@ -267,9 +270,10 @@ export class FollowedLists implements LiveModel {
     this.held = held
     this.current = lists
     this.live = 'live'
-    const left = (change: LiveChange) => change.type === 'lists.thread' && !(change.data as { thread?: unknown }).thread
-    if ('full' in batch || batch.changes.some(left))
-      this.kept?.(new Set([...lists.threads.map((thread) => thread.id), ...lists.chats.flatMap((entry) => entry.threadId ?? [])]))
+    const before = this.savable
+    const unsaved = new Set(held.threads.filter((row) => isObject(row) && !mayKeepThread(row)).map((row) => row.id))
+    this.savable = new Set([...lists.threads.map((thread) => thread.id), ...lists.chats.flatMap((entry) => entry.threadId ?? [])].filter((id) => !unsaved.has(id)))
+    if ('full' in batch || [...before].some((id) => !this.savable.has(id))) this.kept?.(this.savable)
     for (const listener of [...this.listeners]) listener.lists(lists)
   }
 
@@ -278,7 +282,8 @@ export class FollowedLists implements LiveModel {
     this.error = error
     if (state === 'refused' && accessEnded(error)) {
       this.current = undefined
-      this.kept?.(new Set())
+      this.savable = new Set()
+      this.kept?.(this.savable)
     }
     for (const listener of [...this.listeners]) listener.state?.(state, error)
   }
