@@ -795,6 +795,7 @@ html[data-keyboard='open'] .m-sheet__panel { padding-bottom: 12px; }
   isolation: isolate;
 }
 html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
+.m-thread__box { display: contents; }
 /* The conversation scrolls under the title bar's scrim mirrored: from the composer's top edge (with its background-work
    rail) up, the page colour fades out over --edge-fade-reach, so text goes under it the same way at both ends. It
    spans the screen's width (.m-thread clips it) even where the composer is narrower. */
@@ -819,6 +820,8 @@ html[data-keyboard='open'] .m-thread__composer { padding-bottom: 8px; }
 
 /* ---------- Composer (polish.css) ---------- */
 .m-composer-wrap { position: relative; display: flex; flex-direction: column; gap: 8px; }
+/* An approval stands in its place: kept laid out at its size, so it comes back as it was, but unseen and untouchable. */
+.m-composer-wrap[data-away] { position: absolute; inset: auto 8px 0; visibility: hidden; pointer-events: none; }
 .m-composer {
   position: relative;
   display: flex;
@@ -1213,7 +1216,7 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 /* Searching brings the keyboard up under it: the panel is then the search and a few rows of results above the keyboard. */
 html[data-keyboard='open'] .m-emoji-panel[data-searching] { height: auto; max-height: 200px; }
 /* With the panel open the composer has no safe-area padding of its own: the panel holds it (as with the keyboard). */
-.m-thread__composer:has(> .m-composer-wrap > .m-emoji-panel) { padding-bottom: 8px; }
+.m-thread__composer:has(> .m-composer-wrap > .m-emoji-panel, > .m-thread__box > .m-composer-wrap > .m-emoji-panel) { padding-bottom: 8px; }
 .m-emoji-panel__search { flex: none; padding: 8px 0 0; }
 .m-emoji-panel .m-emoji__groups { flex: none; margin: 8px -8px 0; padding: 0 8px; }
 .m-emoji-panel__body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 8px; }

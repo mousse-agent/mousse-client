@@ -44,7 +44,7 @@ import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
 import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
-import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
+import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, answeredItem, showcaseApprovalItems, showcaseApprovalQuestions, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
 import { foldItems } from '../../connection/timelineItems'
@@ -189,6 +189,7 @@ function initialItems(threadId: string, title: string): ChatItem[] {
   if (threadId === LONG_THREAD_ID && replyDemoOn()) return [...longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS), ...replyDemoThreadItems(BASE_TIME + 60_000)]
   if (threadId === LONG_THREAD_ID) return longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS)
   if (threadId === SHOWCASE_LIVE_THREAD_ID) return showcaseLiveItems(Date.now())
+  if (threadId === SHOWCASE_APPROVAL_THREAD_ID) return showcaseApprovalItems(Date.now())
   if (threadId === 't-redesign') {
     return [
       { id: 'i1', role: 'user', text: 'Make the phone app look like the desktop: same tokens, Geist, Hugeicons.', createdAt: BASE_TIME - 9 * 60_000, status: 'done' },
@@ -292,7 +293,7 @@ export class FakeSession implements ComputerSession {
   private stateListeners = new Set<(state: SessionState) => void>()
   private items = new Map<string, ChatItem[]>()
   private watchers = new Map<string, Set<(items: ChatItem[], state?: ThreadDisplayState) => void>>()
-  private questions = new Map<string, PendingQuestions[]>([[SHOWCASE_THREAD_ID, showcaseQuestions()]])
+  private questions = new Map<string, PendingQuestions[]>([[SHOWCASE_THREAD_ID, showcaseQuestions()], [SHOWCASE_APPROVAL_THREAD_ID, showcaseApprovalQuestions()]])
   private streams = new Map<string, ReturnType<typeof setInterval>>()
   private nextId = 1
   private endedWith?: string
@@ -493,7 +494,7 @@ export class FakeSession implements ComputerSession {
     onItems(list.map((item) => ({ ...item })), this.displayFor(threadId))
     // The demo thread is mid-turn when first opened.
     const last = list[list.length - 1]
-    if (last?.status === 'streaming' && !this.streams.has(threadId) && threadId !== SHOWCASE_LIVE_THREAD_ID && threadId !== SECRET_THREAD_ID) {
+    if (last?.status === 'streaming' && !this.streams.has(threadId) && threadId !== SHOWCASE_LIVE_THREAD_ID && threadId !== SHOWCASE_APPROVAL_THREAD_ID && threadId !== SECRET_THREAD_ID) {
       this.stream(threadId, last.id, `${last.text}. The thread list moves to the left at 768px and wider, and the open thread fills the rest.`)
     }
   }
@@ -709,9 +710,10 @@ export class FakeSession implements ComputerSession {
 
   async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<QuestionAnswerOutcome> {
     await sleep(this.opts.latencyMs)
-    if (!this.takeQuestions(threadId, requestId)) return { ok: false, reason: 'expired' }
-    const text = Object.entries(answers).map(([id, value]) => `${id}: ${Array.isArray(value) ? value.join(', ') : value}`).join('\n')
-    this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, createdAt: Date.now(), status: 'done' })
+    const pending = this.questions.get(threadId)?.find((entry) => entry.requestId === requestId)
+    if (!pending || !this.takeQuestions(threadId, requestId)) return { ok: false, reason: 'expired' }
+    const answered = answeredItem(`u${this.nextId++}`, pending, answers)
+    if (answered) this.itemsFor(threadId).push(answered)
     this.emit(threadId)
     return { ok: true }
   }

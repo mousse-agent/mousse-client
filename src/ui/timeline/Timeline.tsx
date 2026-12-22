@@ -55,6 +55,7 @@ import { ReplyImageMessage } from './replyImageSources'
 import { AppletCard, AppletPending } from './AppletCard'
 import { scrollerOf } from '../lib/scrollerOf'
 import { ReadAloudButton } from '../speech/readAloud'
+import { isApprovalRequest } from './approvalPrompt'
 import { QuestionPrompt } from './QuestionPrompt'
 import type { AnswerStatus } from '../../connection/answerSender'
 import { ReplyChip, WithSentQuotes } from '../components/SentQuotes'
@@ -1199,7 +1200,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
             <span className="m-tl-waiting__dot" aria-hidden /> Waiting for your input on the computer
           </div>
         )}
-        {display.questions.map((pending) => (
+        {/* An approval stands in the message box's place (ThreadComposer.tsx). */}
+        {display.questions.filter((pending) => !isApprovalRequest(pending)).map((pending) => (
           <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} status={answerStatus?.[pending.requestId]} computerName={computerName} />
         ))}
         {secretCards}

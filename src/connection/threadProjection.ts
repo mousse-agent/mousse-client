@@ -56,6 +56,8 @@ export interface DesktopMessage {
   /** On Mousse's line of secrets the person shared (`/secform`), and of an owner's answer a bot relayed: those show. */
   secretShare?: unknown
   ownerRelay?: unknown
+  /** On the message that records the person's answers to the agent's questions and approvals: a step of its turn. */
+  questionAnswers?: unknown
   toolCall?: { title?: string; summary?: string; toolName?: string; status?: string; details?: unknown; response?: unknown; input?: unknown }
   /** The tool row's typed item: its call's arguments, and a command's output (desktop's `AgentActivityItem`). */
   activity?: unknown

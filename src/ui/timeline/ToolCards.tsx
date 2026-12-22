@@ -3,7 +3,7 @@
 // searches and to-do lists are rows too; a plan keeps its card. Rows are not faded: they step back from the reply by
 // size and the muted colour, as `.an-tool-chrome` does.
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { ChatItem, ChatToolCall } from '../../connection/types'
+import type { AnsweredQuestion, ChatItem, ChatToolCall } from '../../connection/types'
 import {
   baseName,
   bashCommand,
@@ -66,6 +66,9 @@ import {
   X,
   type TimelineIcon,
 } from './icons'
+import { ApprovalDetail } from './ApprovalDetail'
+import { answeredApproval } from './approvalPrompt'
+import { SentAttachments } from './SentFiles'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject, webSearchSites } from './mousseTools'
 import { CodeBlock, Markdown } from './Markdown'
 import { LiveRunBodyContext, RecoveredFailuresContext, useTimelineActions } from './context'
@@ -859,6 +862,54 @@ function QuestionRow({ tool }: { tool: ChatToolCall }) {
   return <ToolRow testId="tool-question" icon={<MessageQuestion size={18} />} label="Question" detail={truncate(prompt, 80)} />
 }
 
+// ---- What the person answered (answered-questions-tool.tsx) ----
+
+/** The answer on one line: the options chosen, then the text typed instead. */
+function answerLine(question: AnsweredQuestion): string {
+  return [...question.chosen, ...(question.reply ? [question.reply.replace(/\s+/g, ' ')] : [])].join(', ')
+}
+
+/**
+ * The person's answers as one quiet step of the agent's turn. An approval says what was decided and about what
+ * ("Allowed once" and the command); a question names itself and its answer; several say how many. It opens to all of it.
+ */
+function AnswersRow({ item, tool }: { item: ChatItem; tool: ChatToolCall }) {
+  const questions = (Array.isArray(tool.input?.questions) ? tool.input.questions : []) as AnsweredQuestion[]
+  const images = item.images ?? []
+  const first = questions[0]
+  if (!first) return null
+  const approval = questions.length === 1 ? answeredApproval(first) : undefined
+  const one = answerLine(first) || (images.length ? (images.length === 1 ? '1 image' : `${images.length} images`) : 'No answer')
+  return (
+    <ToolRow
+      testId="tool-answers"
+      icon={<MessageQuestion size={18} />}
+      label={approval ? approval.decision : questions.length === 1 ? first.prompt.trim().split('\n')[0] : `Answered ${questions.length} questions`}
+      detail={approval ? approval.subject : questions.length === 1 ? `· ${one}` : undefined}
+      detailMono={approval?.code}
+    >
+      <div className="m-tl-answers">
+        {approval ? (
+          <>
+            <p className="m-tl-answers__prompt">{approval.prompt.title}</p>
+            <ApprovalDetail prompt={approval.prompt} />
+          </>
+        ) : (
+          questions.map((question, index) => (
+            <div key={index}>
+              <p className="m-tl-answers__prompt">{question.prompt}</p>
+              {question.chosen.length > 0 && <p className="m-tl-answers__answer">{question.chosen.join(', ')}</p>}
+              {question.reply && <p className="m-tl-answers__answer">{question.reply}</p>}
+              {!question.chosen.length && !question.reply && !images.length && <p className="m-tl-answers__prompt">No answer</p>}
+            </div>
+          ))
+        )}
+        <SentAttachments messageId={item.id} images={images} files={[]} />
+      </div>
+    </ToolRow>
+  )
+}
+
 // ---- Generic ----
 
 function GenericRow({ tool, state, recovered }: { tool: ChatToolCall; state: ToolState; recovered: boolean }) {
@@ -916,6 +967,8 @@ export const ToolItem = memo(function ToolItem({ item, live, nested = [] }: Tool
       return <QuickActionCard tool={tool} state={state} />
     case 'Question':
       return <QuestionRow tool={tool} />
+    case 'QuestionAnswers':
+      return <AnswersRow item={item} tool={tool} />
     case 'PlanWrite': {
       const plan = tool.input?.plan
       const markdown =
