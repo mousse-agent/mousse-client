@@ -203,7 +203,7 @@ button.m-tl-row__header:active { background: var(--ui-pressed); }
    following the box's own scroll (a scroll-driven animation, so no script); a box that does not scroll has none. */
 @property --m-group-fade-top { syntax: '<length>'; inherits: false; initial-value: 0px; }
 @property --m-group-fade-bottom { syntax: '<length>'; inherits: false; initial-value: 0px; }
-.m-tl-group-scroll, .m-tl-approval__scroll, .m-tl-question__prompt--approval {
+.m-tl-group-scroll, .m-tl-approval__scroll, .m-approval__heading, .m-approval__body[data-open] {
   max-height: min(18rem, 50dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -747,11 +747,12 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-question__count { margin-left: 4px; color: var(--an-foreground-muted); font-variant-numeric: tabular-nums; }
 .m-tl-question__close { margin-left: auto; width: 36px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--an-foreground-muted); display: inline-flex; align-items: center; justify-content: center; }
 .m-tl-question__prompt { margin: 0; color: var(--text-primary); font-size: 15.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-/* Some agents write the whole command, or every file, on the question's own line. */
-.m-tl-question__prompt--approval { max-height: min(9rem, 20dvh); }
-/* What an approval would run (ApprovalDetail.tsx): the command as code, then its other arguments. It scrolls on its own
-   past a third of the screen, so the choices under it stay in reach however long it is. */
-.m-tl-approval { min-width: 0; border-radius: 10px; background: color-mix(in srgb, var(--ui-ink) 6%, transparent); color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; user-select: text; }
+/* What an approval would run (ApprovalDetail.tsx): the command as code, then its other arguments. */
+.m-tl-approval { min-width: 0; border-radius: 10px; background: color-mix(in srgb, var(--ui-ink) 6%, transparent); }
+.m-tl-approval, .m-approval__body { color: var(--text-primary); font-family: var(--font-mono); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-ligatures: none; user-select: text; }
+/* A long line's next rows hang, so it still reads as one. */
+.m-tl-approval__line { display: block; padding-left: 14px; text-indent: -14px; }
+.m-tl-approval__line + .m-tl-approval__line { margin-top: 2px; }
 .m-tl-approval__scroll { max-height: min(15rem, 33dvh); padding: 10px 12px; }
 .m-tl-approval__fields { margin: 0; }
 .m-tl-approval__main + .m-tl-approval__fields { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--ui-line); }
@@ -778,10 +779,8 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-question__option--on .m-tl-question__badge { background: var(--accent); color: var(--accent-ink); }
 .m-tl-question__custom { min-height: var(--touch-target); padding: 0 12px; border: 1px solid var(--ui-line-strong); border-radius: var(--ui-control-radius); background: var(--ui-inset); color: var(--text-primary); font: inherit; font-size: 15px; }
 .m-tl-question__custom:focus { outline: none; border-color: var(--accent); box-shadow: var(--ui-focus-ring); }
-.m-tl-question__nav, .m-tl-question__approval { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
-/* Equal halves of the card, each a full touch target; a third choice wraps when the three do not fit. */
-.m-tl-question__approval > .m-tl-question__decide { flex: 1 1 0; min-width: max-content; min-height: var(--touch-target); }
-.m-tl-question__back, .m-tl-question__decide {
+.m-tl-question__nav { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.m-tl-question__back {
   min-height: 40px;
   padding: 0 16px;
   border: 0;
@@ -809,6 +808,48 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 }
 .m-tl-question button:disabled, .m-tl-question input:disabled { opacity: 0.5; }
 .m-tl-question__note { margin: 0; color: var(--an-foreground-muted); font-size: 13px; }
+
+/* A request to allow something, in the message box's place (ApprovalDock.tsx): the box's own raised surface. */
+.m-approval, .m-approval-bar {
+  border: 0;
+  background-color: var(--ui-raised);
+  background-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ui-glint) 30%, transparent), transparent), var(--ui-sheen);
+  background-size: 46% 1px, 100% 100%;
+  background-position: 50% 0, 0 0;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 0 1px var(--ui-line-strong), 0 10px 32px rgba(0, 0, 0, 0.32);
+  color: var(--text-primary);
+  animation: m-approval-in 200ms ease-out;
+}
+html[data-theme='light'] :is(.m-approval, .m-approval-bar) { box-shadow: inset 0 0 0 1px var(--ui-line-strong), var(--ui-raised-shadow); }
+@keyframes m-approval-in { from { transform: translateY(10px); opacity: 0; } }
+.m-approval { display: flex; flex-direction: column; gap: 10px; padding: 14px 12px 12px; border-radius: 24px; }
+.m-approval__header { display: flex; align-items: flex-start; gap: 12px; padding: 0 4px; }
+/* Some agents write the whole command, or every file, on the question's own line. */
+.m-approval__heading { flex: 1; min-width: 0; max-height: min(9rem, 20dvh); }
+.m-approval__title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.m-approval__purpose { margin: 1px 0 0; color: var(--text-secondary); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.m-approval__count { flex: none; color: var(--an-foreground-muted); font-size: 13px; line-height: 22px; font-variant-numeric: tabular-nums; }
+.m-approval__more { position: relative; flex: none; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13.5px; line-height: 22px; }
+.m-approval__more::after { content: ''; position: absolute; inset: -11px -10px; }
+/* Folded, it shows the first lines and fades where it hides more; open, it scrolls within half the screen. */
+.m-approval__body { max-height: 82px; padding: 0 4px; overflow: hidden; }
+.m-approval__body[data-cut] { -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent); mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
+.m-approval__body[data-open] { max-height: min(24rem, 46dvh); overflow-y: auto; }
+.m-approval__note { margin: 0; padding: 0 4px; color: var(--an-foreground-muted); font-size: 13px; line-height: 1.4; }
+.m-approval__choices { display: flex; gap: 8px; }
+.m-approval__write { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 46px; padding: 0; border: 0; border-radius: 50%; background: var(--ui-fill); color: var(--text-secondary); }
+.m-approval__write[data-draft]::after { content: ''; position: absolute; top: 11px; right: 11px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.m-approval__choice { flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; min-height: 46px; padding: 0 14px; border: 0; border-radius: 23px; background: var(--ui-fill); color: var(--text-primary); font: inherit; font-size: 15px; font-weight: 500; }
+.m-approval__choice--allow { flex-grow: 1.5; background: var(--text-primary); color: var(--app-window-bg); }
+.m-approval__choice:active:not(:disabled), .m-approval__write:active { background: var(--ui-fill-strong); }
+.m-approval__choice--allow:active:not(:disabled) { background: color-mix(in srgb, var(--text-primary) 82%, transparent); }
+.m-approval__choice:disabled { opacity: 0.55; }
+.m-approval :is(button, [tabindex]):focus-visible, .m-approval-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.m-approval-bar { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 16px; border-radius: 22px; font: inherit; font-size: 14.5px; text-align: left; }
+.m-approval-bar__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--status-waiting); }
+.m-approval-bar__text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-approval-bar__open { flex: none; color: var(--accent-text); font-weight: 500; }
 /* The person's answers, opened under their row in the agent's turn. */
 .m-tl-answers { display: flex; flex-direction: column; gap: 10px; min-width: 0; font-size: 14px; line-height: 20px; }
 .m-tl-answers p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -864,7 +905,7 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 @media (prefers-reduced-motion: reduce) {
   .m-tl-shimmer--active { animation: none; background: none; color: var(--text-secondary) !important; }
   .m-tl-shimmer--active * { color: inherit !important; }
-  .m-tl-spin, .m-tl-waiting__dot, .m-tl-icon[data-state='running'], .m-tl-dots > span, .m-tl-group-scroll, .m-tl-approval__scroll, .m-tl-question__prompt--approval { animation: none; }
+  .m-tl-spin, .m-tl-waiting__dot, .m-tl-icon[data-state='running'], .m-tl-dots > span, .m-tl-group-scroll, .m-tl-approval__scroll, .m-approval__heading, .m-approval__body[data-open] { animation: none; }
   .m-tl-jump { transition: none; }
 }
 

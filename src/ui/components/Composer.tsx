@@ -200,6 +200,12 @@ export interface ComposerProps {
    * and send beside it. A thread's model button is in its title bar.
    */
   oneRow?: boolean
+  /** Something else stands in the box's place (an approval): the box is kept as it is, out of sight and out of reach. */
+  away?: boolean
+  /** While `away`, the box was given something to show: words or a file from elsewhere in the app, a note, or a quote to reply to. */
+  onWanted?(why: 'reply' | 'shown'): void
+  /** Kept true while taking the box away would interrupt the person: recording, choosing emoji or files, or a note to read. */
+  inUse?: { current: boolean }
   /** "Looks like a key." under the box when the draft holds a key or token (a thread's and a bot chat's). */
   keyHint?: ComposerKeyHint
 }
@@ -260,7 +266,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false, keyHint }: ComposerProps) {
+export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingDrafts.get(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -1343,6 +1349,17 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       <ComposerQuoteStrip quotes={quotes} onRemove={(index) => setQuotes((current) => current.filter((_, at) => at !== index))} />
     </>
   )
+  const shows = { text: text.trim(), quotes: quotes.length, files: images.length + files.length + readying.length, said: !!note || !!unsent || !!dictation.error, read: attachmentsRead }
+  if (inUse) inUse.current = emoji !== 'closed' || dictationBusy || attaching || cameraChoice || keySaving || shows.said
+  const shown = useRef(shows)
+  useEffect(() => {
+    const was = shown.current
+    shown.current = shows
+    // The draft's own files, still being read when the thread opened, are nothing new.
+    if (!away || !was.read) return
+    if (shows.quotes > was.quotes) onWanted?.('reply')
+    else if ((shows.text && shows.text !== was.text) || shows.files > was.files || (shows.said && !was.said)) onWanted?.('shown')
+  })
   const spot = dictationSpot(dictationRange, text)
   const input = (
     <div className="m-composer__text" data-dictating={dictating || undefined}>
@@ -1391,7 +1408,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     />
   )
   return (
-    <div ref={wrap} className="m-composer-wrap">
+    <div ref={wrap} className="m-composer-wrap" {...(away ? { 'data-away': true, 'aria-hidden': true } : {})}>
       {suggestions.length > 0 && (
         <div className="m-command-suggestions" role="listbox" aria-label={commandQuery !== undefined ? 'Commands' : 'Suggestions'}>
           {suggestions.map((item, index) => (

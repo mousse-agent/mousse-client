@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- When an agent asks to run a command, the card shows it clearly with Allow and Reject in reach, not as raw text.
+- When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.
 - Applets no longer stop with "Unknown Mousse icon", and they draw the same icons as on the computer.
 - Pasting a pairing link, or tapping one in another app, now pairs the phone. The Pair button stays above the keyboard.
 - Settings says your connections are end-to-end encrypted, and an info button explains what Direct QUIC means.

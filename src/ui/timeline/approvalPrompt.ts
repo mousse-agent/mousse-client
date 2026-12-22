@@ -2,7 +2,8 @@
 // asks, then the question, then what would run, which for many tools is the call's arguments as JSON
 // (mousse ClaudeSubscriptionProviderService, CodexProviderService, mcp/relay). Nothing in it is dropped: text that is
 // not such JSON shows as it came, and every argument shows.
-import type { AnsweredQuestion, PendingQuestions } from '../../connection/types'
+import type { AnsweredQuestion, PendingQuestionOption, PendingQuestions } from '../../connection/types'
+import { languageForPath } from './useHighlight'
 
 export interface ApprovalPrompt {
   /** The question: "Allow Claude Code to run a command (Bash)?". */
@@ -91,6 +92,41 @@ function readArguments(text: string): { args: Arguments; cut?: true } | undefine
   // Cut in a name or before its value: that argument goes too.
   const args = parseObject(closed) ?? (lastComma > 0 ? parseObject(`${text.slice(0, lastComma)}}`) : undefined)
   return args && Object.keys(args).length ? { args, cut: true } : undefined
+}
+
+/** "Allow Claude Code to run a command (Bash)?" as a heading: "Run this command?". Other words stay as they came. */
+export function approvalHeading(title: string): string {
+  const what = /^Allow [^?\n]{1,40}? to ((?:run|edit|write|read|use|watch|change) [^\n]*\?)$/.exec(title)?.[1]
+  if (!what) return title
+  const plain = what.replace(/^run a command \([^()]*\)\?$/, 'run this command?').replace(/^edit files \([^()]*\)\?$/, 'edit this file?')
+  return plain[0]!.toUpperCase() + plain.slice(1)
+}
+
+/** What the request is about, split so that only code is coloured. The two parts together are `prompt.main`. */
+export function approvalCode(prompt: ApprovalPrompt): { code: string; language?: string; rest: string } {
+  const main = prompt.main ?? ''
+  const plain = { code: main, rest: '' }
+  const shell = /\bcommand\b[^?]*\?$/.test(prompt.title) && !/powershell/i.test(prompt.title)
+  if (!shell) return plain
+  if (prompt.argument) return { ...plain, language: 'bash' }
+  // Codex writes the command, then "in <folder>" and its reason: words, not code.
+  const lines = main.split('\n')
+  let folder = lines.length - 1
+  while (folder > 0 && !/^in (?:[/~]|[A-Za-z]:\\)/.test(lines[folder]!)) folder -= 1
+  if (folder > 0) return { code: lines.slice(0, folder).join('\n'), language: 'bash', rest: `\n${lines.slice(folder).join('\n')}` }
+  return lines.length === 1 ? { ...plain, language: 'bash' } : plain
+}
+
+/** The language of one of the call's other arguments: an edit's text is in its file's language. */
+export function fieldLanguage(prompt: ApprovalPrompt, name: string): string | undefined {
+  return prompt.argument && ['old_string', 'new_string', 'content', 'new_source'].includes(name) ? languageForPath(prompt.main ?? '') : undefined
+}
+
+const REFUSES = /^(?:reject|deny|don['’]t allow)\b/i
+
+/** What an option does. An older computer sends only its words. */
+export function optionRefuses(option: PendingQuestionOption): boolean {
+  return option.decision ? option.decision === 'reject' : REFUSES.test(option.id) || REFUSES.test(option.label)
 }
 
 /** One request to allow or refuse something, not a question the agent asks: it is answered with one tap. */

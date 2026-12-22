@@ -122,6 +122,19 @@ export function useHighlight(code: string, language: string | undefined, defer =
   return html
 }
 
+/** Highlighted HTML cut into its lines, each whole on its own: a span that goes on over a line break opens again. */
+export function htmlLines(html: string): string[] {
+  const open: string[] = []
+  return html.split('\n').map((line) => {
+    const start = open.join('')
+    for (const [tag] of line.matchAll(/<[^>]+>/g)) {
+      if (tag === '</span>') open.pop()
+      else open.push(tag)
+    }
+    return start + line + '</span>'.repeat(open.length)
+  })
+}
+
 /** The file extension as a language hint for diffs; the highlighter ignores ones it does not know. */
 export function languageForPath(path: string): string | undefined {
   const name = path.split(/[\\/]/).pop() ?? ''
