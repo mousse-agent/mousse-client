@@ -27,6 +27,29 @@ describe('EngineClient', () => {
     expect(connection.opened[0]!.server.received[0]!.header).toMatchObject({ t: 'hello', deviceKind: 'phone', version: '0.4.8', platform: 'android' })
   })
 
+  it('says once that this phone forgot the computer, and waits for it to be heard, but not for ever', async () => {
+    let answer = () => {}
+    const heard = make((stream, message) => { if (message.header.t === 'access.state') answer = () => stream.send({ t: 'access.heard' }) })
+    let done = false
+    const saying = heard.client.sayForgotten().then(() => { done = true })
+    await flush()
+    // Not over before the computer heard it.
+    expect([done, heard.connection.opened[0]!.server.ended]).toEqual([false, false])
+    answer()
+    await saying
+    expect(heard.connection.opened.map((open) => open.label)).toEqual(['mousse.hello'])
+    expect(heard.connection.opened[0]!.server.received.map((message) => message.header)).toEqual([{ t: 'access.state', granted: false, uses: false }])
+    // The computer ends the pairing once this phone read its answer.
+    expect(heard.connection.opened[0]!.server.ended).toBe(true)
+
+    const silent = make(() => {})
+    await silent.client.sayForgotten(5)
+    expect(silent.connection.opened[0]!.server.ended).toBe(true)
+    silent.connection.drop('unresponsive')
+    await silent.client.sayForgotten()
+    expect(silent.connection.opened).toHaveLength(1)
+  })
+
   it('routes thread calls to mousse.rpc and bot calls to mousse.botrpc', async () => {
     const { connection, client } = make((stream, message) => {
       if (message.header.t === 'call') {

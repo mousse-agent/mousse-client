@@ -362,6 +362,10 @@ export class RoutedSessionLink implements SessionLink {
     }
   }
 
+  sayForgotten(): Promise<void> {
+    return this.client.sayForgotten()
+  }
+
   async rpc(method: string, params: unknown, options: RpcOptions = {}): Promise<unknown> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
     if (method === 'bridge.access.mine' && this.access) return this.access

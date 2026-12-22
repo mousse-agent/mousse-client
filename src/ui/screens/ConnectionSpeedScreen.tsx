@@ -331,7 +331,9 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
           </Collapse>
         </div>
 
-        {info?.kind === 'removed' && <Notice>Removed by this computer — forget it here, then pair again.</Notice>}
+        {(info?.kind === 'removed' || (info?.kind === 'offline' && connection.peerSnapshot?.()?.get(identity)?.reason === 'access_denied')) && (
+          <Notice>{`${name ?? 'This computer'} doesn’t let this phone in. Pair it again, or forget it here.`}</Notice>
+        )}
 
         <Button block variant="danger" icon={<Trash2 size={18} />} busy={forgetting} onClick={() => void onForget()}>Forget this computer</Button>
 
