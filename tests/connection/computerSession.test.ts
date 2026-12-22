@@ -919,6 +919,11 @@ describe('composer controls', () => {
     await remote.answer('queue.remove', { ok: false, error: 'This message already started or is no longer queued.' })
     await expect(removing).rejects.toThrow(/already started/)
 
+    // A message whose delivery is uncertain: a person sends it again or lets it go.
+    const resending = session.resolveUncertain('t1', 'q1', 'resend')
+    expect((await remote.answer('queue.resolveUncertain', { outcome: 'resent', items: [] })).params).toEqual({ threadId: 't1', itemId: 'q1', action: 'resend', clientRequestId: expect.any(String) })
+    await resending
+
     // Steering a turn this phone did not start: queue the text, then move it into the turn.
     const steering = session.steer('t1', 'Use the other API')
     const steerQueue = await remote.answer('queue.enqueue', { ok: true, item: { id: 'q9' } })

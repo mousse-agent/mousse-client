@@ -351,6 +351,7 @@ class StubSession implements ComputerSession {
   reorderQueue = vi.fn()
   editQueued = vi.fn()
   steerQueued = vi.fn()
+  resolveUncertain = vi.fn()
   contextUsage = vi.fn()
   watchLists(handlers: ListsHandlers) { this.handlers.add(handlers); return () => { this.handlers.delete(handlers) } }
   push(lists: ComputerLists) { for (const handler of this.handlers) { handler.lists(lists); handler.state?.('live') } }

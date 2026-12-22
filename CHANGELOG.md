@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A message you steer into a running reply shows once, not also as a queued message, and stays in view until it is read.
+- A message that may not have arrived stays in view, so you can send it again or remove it.
 - Opening the app no longer sometimes says "Lost the connection" to a computer that is there until you tap Try again.
 - In voice chat, a reply can put an email or other long text in the chat without reading it aloud.
 - When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.

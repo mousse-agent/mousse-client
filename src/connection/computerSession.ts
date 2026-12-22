@@ -1663,6 +1663,11 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
+  async resolveUncertain(threadId: string, itemId: string, action: 'resend' | 'dismiss'): Promise<void> {
+    const clientRequestId = crypto.randomUUID()
+    refusal(await this.leaf.rpc('queue.resolveUncertain', { threadId, itemId, action, clientRequestId }, { idem: clientRequestId }))
+  }
+
   /** Whether `itemId` still waits in the thread's queue: from a promote's answer when it lists the queue, else read again. */
   private async stillQueued(threadId: string, itemId: string, answer: unknown): Promise<boolean> {
     const items = isObject(answer) && Array.isArray(answer.items) ? queueOf(answer, 'queue.promoteToSteer') : await this.listQueue(threadId)
