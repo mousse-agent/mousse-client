@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, afterEach, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import { chatPreview, hiddenLabel, matchesThreadShow, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
-import { Sidebar } from '../../src/ui/sidebar/Sidebar'
+import { ARCHIVED_REFRESH_MS, Sidebar } from '../../src/ui/sidebar/Sidebar'
 import type { ComputerLists } from '../../src/connection/types'
 
 describe('sidebar', () => {
@@ -279,6 +279,39 @@ describe('bot threads', () => {
     pick('Bot', 'Scout')
     expect(shown()).toEqual(['Bot thread'])
     expect(screen.queryByText('Other computer thread')).not.toBeInTheDocument()
+  })
+})
+
+describe('threads archived long ago', () => {
+  it('are read again while Archived or a search shows them, so one deleted on its computer goes', () => {
+    vi.useFakeTimers()
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      const lists: ComputerLists = { projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: 0 }
+      const read = vi.fn()
+      render(<Sidebar lists={lists} tab="threads" onOpenThread={() => {}} onOpenChat={() => {}} onArchived={read} />)
+      const wait = () => act(() => vi.advanceTimersByTime(ARCHIVED_REFRESH_MS))
+      wait()
+      expect(read).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
+      expect(read).toHaveBeenCalledTimes(1)
+      wait()
+      expect(read).toHaveBeenCalledTimes(2)
+      // Not while the app is in the background.
+      visible.mockReturnValue('hidden')
+      wait()
+      expect(read).toHaveBeenCalledTimes(2)
+      visible.mockReturnValue('visible')
+      fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
+      wait()
+      expect(read).toHaveBeenCalledTimes(2)
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'relay' } })
+      wait()
+      expect(read).toHaveBeenCalledTimes(4)
+    } finally {
+      visible.mockRestore()
+      vi.useRealTimers()
+    }
   })
 })
 

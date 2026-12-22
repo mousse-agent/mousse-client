@@ -76,6 +76,9 @@ import { shownStatus } from '../../connection/lists'
 import { SECRET_WAIT } from '../lib/linkTargets'
 import { Collapse } from '../components/Collapse'
 
+/** How often the threads archived long ago are read again while Archived or a search shows them. */
+export const ARCHIVED_REFRESH_MS = 60_000
+
 /** The status icon of a compact row (Projects tab). Idle threads show nothing. */
 export function StatusIcon({ status }: { status?: ThreadStatus }) {
   switch (status?.state) {
@@ -729,7 +732,13 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
 
   const searching = !!query.trim()
   const wantsArchived = tab === 'threads' && (settledOpen || searching)
-  useEffect(() => { if (wantsArchived) onArchived?.() }, [wantsArchived, onArchived])
+  // The live lists leave out threads archived long ago, so they do not say when one of those is deleted: read again while they show.
+  useEffect(() => {
+    if (!wantsArchived || !onArchived) return
+    onArchived()
+    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') onArchived() }, ARCHIVED_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [wantsArchived, onArchived])
   const needle = query.trim().toLowerCase()
   const toggleChatSection = (key: string) => {
     setChatsCollapsed((current) => {
