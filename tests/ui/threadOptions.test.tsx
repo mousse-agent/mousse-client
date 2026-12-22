@@ -422,7 +422,7 @@ describe('threads of several computers', () => {
       status: {},
       receivedAt: at,
     }
-    localStorage.setItem('mousse.lists.v1::node-laptop', JSON.stringify(lists))
+    localStorage.setItem('mousse.lists.v2::node-laptop', JSON.stringify(lists))
   }
 
   it('shows an offline computer’s options off, with the reason', async () => {

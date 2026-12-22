@@ -146,7 +146,7 @@ export interface ComputerLists {
   chats: ListChat[]
   /** The owner's personal bots; empty on a computer that does not list them. */
   bots: ListBot[]
-  /** Run status of the threads that are not idle, by thread id. */
+  /** Run status of the threads that are not idle, their subagents counted, by thread id. */
   status: Record<string, ThreadStatus>
   receivedAt: number
 }

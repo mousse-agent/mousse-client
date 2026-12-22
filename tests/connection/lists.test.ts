@@ -1,58 +1,47 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
-import { ComputerStore, flushSavedLists, memoryListsCache } from '../../src/connection/computerStore'
-import { LISTS_THREAD_ID, ListsWatch, isThreadUserHidden, listThread, parseLists, shownStatus } from '../../src/connection/lists'
+import { ComputerStore, flushSavedLists, memoryListsCache, storageListsCache } from '../../src/connection/computerStore'
+import { isThreadUserHidden, listThread, parseLists, shownStatus } from '../../src/connection/lists'
 import { triageMatches } from '../../src/ui/sidebar/model'
 import { unreadTargets } from '../../src/ui/sidebar/batch'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
-import type { ComputerLists, ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
+import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SessionEndReason, SessionState } from '../../src/connection/types'
 import { isUnreachable, unreachable } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
-import { newId } from '../../src/net/canonical'
-import { fakeComputer, snapshotBodies, until } from './helpers'
+import { fakeComputer, until } from './helpers'
 
-async function setup() {
-  const computer = { node: 'computer' }
-  const remote = fakeComputer(computer.node)
-  const leaf = remote.link
-  return { session: new RealComputerSession({ nodeId: computer.node, leaf }), remote, leaf }
+function setup() {
+  const remote = fakeComputer()
+  return { session: new RealComputerSession({ nodeId: 'computer', leaf: remote.link }), remote, leaf: remote.link }
 }
 
 const at = '2026-10-21T10:00:00.000Z'
+const relay = { id: 't1', name: 'Relay backoff', projectId: 'p1', createdAt: at, updatedAt: at, order: 1, startedAt: at, pinnedAt: at, status: { state: 'processing', since: at } }
+const reviewer = { id: 'ct', name: 'Reviewer', createdAt: at, updatedAt: at, order: 0, startedAt: at }
 function desktopLists(extra: Partial<Record<string, unknown>> = {}) {
   return {
-    kind: 'mousse.lists',
-    version: 1,
     projects: [{ id: 'p1', name: 'Mousse', path: '/src/mousse', order: 0 }],
-    threads: [
-      { id: 't1', name: 'Relay backoff', projectId: 'p1', createdAt: at, updatedAt: at, order: 1, startedAt: at, pinnedAt: at },
-      { id: 'ct', name: 'Reviewer', createdAt: at, updatedAt: at, order: 0, startedAt: at },
-    ],
-    status: { t1: { state: 'processing', since: at }, gone: { state: 'nonsense' } },
+    threads: [relay, reviewer] as Array<Record<string, unknown>>,
     chats: [{ id: 'c1', kind: 'direct', name: 'Reviewer', threadId: 'ct', agents: ['Reviewer'], updatedAt: at, preview: 'Hi' }],
+    bots: [],
     ...extra,
   }
 }
 
-function records(remote: ReturnType<typeof fakeComputer>, stream: string, value: unknown) {
-  return snapshotBodies(LISTS_THREAD_ID, value).map(({ type, body }) => remote.record(stream, type, body))
-}
-
 describe('lists from the desktop', () => {
   it('keeps Waiting and Paused where a computer reports them', () => {
-    const lists = parseLists(desktopLists({ status: { t1: { state: 'waiting', since: at }, ct: { state: 'paused' } } }), 5)!
+    const lists = parseLists(desktopLists({ threads: [{ ...relay, status: { state: 'waiting', since: at } }, { ...reviewer, status: { state: 'paused' } }] }), 5)!
     expect(lists.status).toEqual({ t1: { state: 'waiting', since: Date.parse(at) }, ct: { state: 'paused' } })
   })
 
   it('reads the desktop lists and drops what it does not understand', () => {
-    const lists = parseLists(desktopLists(), 5)!
+    const lists = parseLists(desktopLists({ threads: [relay, reviewer, { ...reviewer, id: 'odd', status: { state: 'nonsense' } }] }), 5)!
     expect(lists.receivedAt).toBe(5)
     expect(lists.projects).toEqual([{ id: 'p1', name: 'Mousse', path: '/src/mousse', order: 0, pinned: false }])
     expect(lists.threads[0]).toMatchObject({ id: 't1', title: 'Relay backoff', projectId: 'p1', pinned: true, settled: false, started: true, order: 1 })
     expect(lists.status).toEqual({ t1: { state: 'processing', since: Date.parse(at) } })
     expect(lists.chats).toEqual([{ id: 'c1', kind: 'direct', name: 'Reviewer', threadId: 'ct', network: false, agents: ['Reviewer'], updatedAt: Date.parse(at), preview: 'Hi' }])
-    expect(parseLists({ ...desktopLists(), version: 2 })).toBeUndefined()
     expect(parseLists({ kind: 'thread' })).toBeUndefined()
   })
 
@@ -63,21 +52,32 @@ describe('lists from the desktop', () => {
     expect(listThread({ ...base, id: 'o', name: 'Open' })).toMatchObject({ settled: false })
   })
 
-  it('reads hidden, bot-started, answered-as and Automation manager threads', () => {
+  it('leaves out threads kept out of the sidebar, with the subagents below them', () => {
+    const below = (id: string, parentThreadId: string, rootThreadId: string) => ({ ...reviewer, id, lineage: { relationship: 'subagent', parentThreadId, rootThreadId } })
+    const lists = parseLists(desktopLists({ threads: [relay, { ...reviewer, id: 'h', hidden: true, status: { state: 'processing' } }, below('h1', 'h', 'h'), below('h2', 'h1', 'h'), below('s1', 't1', 't1')] }), 5)!
+    expect(lists.threads.map((thread) => thread.id)).toEqual(['t1', 's1'])
+    expect(Object.keys(lists.status)).toEqual(['t1'])
+  })
+
+  it('counts what subagents do in the status of the threads above them', () => {
+    const below = (id: string, parentThreadId: string, state?: string) => ({ ...reviewer, id, lineage: { relationship: 'subagent', parentThreadId, rootThreadId: 'top' }, ...(state ? { status: { state } } : {}) })
+    const lists = parseLists(desktopLists({ threads: [{ ...reviewer, id: 'top', status: { state: 'completed' } }, below('a', 'top'), below('b', 'a', 'awaiting_input')] }), 5)!
+    expect(lists.status).toEqual({ top: { state: 'awaiting_input' }, a: { state: 'awaiting_input' }, b: { state: 'awaiting_input' } })
+  })
+
+  it('reads bot-started, answered-as and Automation manager threads', () => {
     const base = { createdAt: at, updatedAt: at, order: 0, startedAt: at }
     const lists = parseLists(desktopLists({ threads: [
-      { id: 'h', name: 'Hidden', hidden: true, startedByBot: { botId: 'b1', name: 'Scout', node: 'n9' }, ...base },
+      { id: 's', name: 'Started', startedByBot: { botId: 'b1', name: 'Scout', node: 'n9' }, ...base },
       { id: 'r', name: 'Redacted', startedByBot: { botId: '', name: 'a bot' }, ...base },
       { id: 'q', name: 'Answered', answeredAs: { botId: 'b2', name: 'Helper' }, ...base },
-      { id: 'm', name: 'Manager', automationManager: true, hidden: 'yes', answeredAs: { botId: '', name: 'x' }, ...base },
+      { id: 'm', name: 'Manager', automationManager: true, answeredAs: { botId: '', name: 'x' }, ...base },
     ] }), 5)!
-    const [h, r, q, m] = lists.threads
-    expect(h).toMatchObject({ hidden: true, startedByBot: { botId: 'b1', name: 'Scout', node: 'n9' } })
+    const [s, r, q, m] = lists.threads
+    expect(s).toMatchObject({ startedByBot: { botId: 'b1', name: 'Scout', node: 'n9' } })
     expect(r.startedByBot).toEqual({ botId: '', name: 'a bot' })
-    expect(r.hidden).toBeUndefined()
     expect(q.answeredAs).toEqual({ botId: 'b2', name: 'Helper' })
     expect(m.automationManager).toBe(true)
-    expect(m.hidden).toBeUndefined()
     expect(m.answeredAs).toBeUndefined()
   })
 
@@ -109,7 +109,7 @@ describe('lists from the desktop', () => {
 
   it('reads where a thread sits in its family', () => {
     const base = desktopLists()
-    const row = (base.threads as Array<Record<string, unknown>>)[0]
+    const row = base.threads[0]
     const lists = parseLists({
       ...base,
       threads: [
@@ -123,7 +123,7 @@ describe('lists from the desktop', () => {
 
   it("reads a thread's pull request count and its model's provider", () => {
     const base = desktopLists()
-    const row = (base.threads as Array<Record<string, unknown>>)[0]
+    const row = base.threads[0]
     const pr = (number: number) => ({ number, url: `https://github.com/o/r/pull/${number}`, nameWithOwner: 'o/r' })
     const lists = parseLists({
       ...base,
@@ -136,185 +136,62 @@ describe('lists from the desktop', () => {
     expect(lists.threads.map((thread) => [thread.prCount, thread.provider])).toEqual([[3, 'claude'], [1, 'codex'], [undefined, undefined]])
   })
 
-  it('follows the live lists stream: snapshot, live replacements, and a full read when asked', async () => {
-    const { session, remote, leaf } = await setup()
+  it('follows the lists: the whole state, then what changed, and the whole state again after a restart', async () => {
+    const { session, remote, leaf } = setup()
     const seen: ComputerLists[] = []
     const states: string[] = []
     const stop = session.watchLists({ lists: (lists) => seen.push(lists), state: (state) => states.push(state) })
-    const open = await remote.next('rpc.request')
-    expect(open).toMatchObject({ method: 'bridge.lists.open', params: {} })
-    await remote.send({ t: 'rpc.result', id: open.id, result: { descriptor: { id: 'str_lists' }, head: { epoch: 1, seq: 0 } } })
-    expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_lists' })
-    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists()))
-    expect(await remote.next('subscribe')).toMatchObject({ stream: 'str_lists', after: { epoch: 1, seq: 3 } })
+    const view = await remote.view('lists')
+    expect(view.after).toBeUndefined()
+    view.full(desktopLists())
     await until(() => seen.length === 1)
-    expect(states.at(-1)).toBe('live')
+    expect(states).toEqual(['loading', 'live'])
     expect(seen[0].status.t1?.state).toBe('processing')
 
-    // The run finishes on the computer: a new snapshot arrives on the stream.
-    await remote.events('str_lists', records(remote, 'str_lists', desktopLists({ status: { t1: { state: 'completed' } } })))
+    // The run finishes on the computer, and a thread leaves the lists: only those rows are sent.
+    view.send({ type: 'lists.thread', data: { id: 't1', thread: { ...relay, status: { state: 'completed' } } } }, { type: 'lists.thread', data: { id: 'ct' } })
     await until(() => seen.length === 2)
     expect(seen[1].status).toEqual({ t1: { state: 'completed' } })
+    expect(seen[1].threads.map((thread) => thread.id)).toEqual(['t1'])
+    // What did not change is not read again, so nothing drawn from it is drawn again.
+    expect(seen[1].projects).toBe(seen[0].projects)
 
-    // A second watcher gets the current lists at once and shares the subscription.
+    // A second watcher gets the current lists at once and shares the view.
     const late = vi.fn()
     session.watchLists({ lists: late })
     expect(late).toHaveBeenCalledWith(seen[1])
+    expect(remote.viewed()).toBe(false)
 
-    // After a gap the computer asks for a snapshot: the phone reads everything again.
-    await remote.send({ t: 'snapshotRequired', stream: 'str_lists', reason: 'cursorTooOld', head: { epoch: 2, seq: 9 } })
-    expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_lists' })
-    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists({ status: {} })))
+    // The computer restarted: its whole state, of a new run.
+    view.full(desktopLists({ threads: [reviewer] }), 'run-2')
     await until(() => seen.length === 3)
-    expect(seen[2].status).toEqual({})
+    expect(seen[2].threads.map((thread) => thread.id)).toEqual(['ct'])
     stop()
     leaf.close()
   })
 
-  it('polls an older desktop that has no lists stream', async () => {
-    const { session, remote, leaf } = await setup()
-    const seen: ComputerLists[] = []
-    const states: string[] = []
-    session.watchLists({ lists: (lists) => seen.push(lists), state: (state) => states.push(state) })
-    const open = await remote.next('rpc.request')
-    await remote.send({ t: 'rpc.result', id: open.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
-    await remote.answer('projects.list', { projects: [{ id: 'p1', name: 'Mousse', order: 0 }] })
-    await remote.answer('threads.list', { threads: [{ id: 't1', name: 'Old', updatedAt: at, startedAt: at, order: 0 }] })
-    await until(() => seen.length === 1)
-    expect(states.at(-1)).toBe('polling')
-    expect(seen[0]).toMatchObject({ chats: [], status: {}, threads: [{ id: 't1', title: 'Old' }] })
-    leaf.close()
-  })
-
-  it('asks for the lists stream again while polling, and follows it with its bots once the computer opens it', async () => {
-    const { remote, leaf } = await setup()
-    let clock = 0
-    const watch = new ListsWatch(leaf, 5, 1_000, () => clock)
-    const seen: ComputerLists[] = []
-    const states: string[] = []
-    watch.add({ lists: (lists) => seen.push(lists), state: (state) => states.push(state) })
-    watch.start()
-    const refused = await remote.next('rpc.request')
-    expect(refused).toMatchObject({ method: 'bridge.lists.open' })
-    await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
-    await remote.answer('projects.list', { projects: [] })
-    await remote.answer('threads.list', { threads: [] })
-    await until(() => seen.length === 1)
-    expect(states.at(-1)).toBe('polling')
-    expect(seen[0].bots).toEqual([])
-
-    // Before the retry is due the next tick only polls.
-    await remote.answer('projects.list', { projects: [] })
-    await remote.answer('threads.list', { threads: [] })
-    await until(() => seen.length === 2)
-
-    // Once it is due, the stream is asked for again; now the computer opens it, bots and all.
-    clock = 1_000
-    const open = await remote.next('rpc.request')
-    expect(open).toMatchObject({ method: 'bridge.lists.open', params: {} })
-    await remote.send({ t: 'rpc.result', id: open.id, result: { descriptor: { id: 'str_lists' }, head: { epoch: 1, seq: 0 } } })
-    await remote.next('snapshot.get')
-    const bot = { id: 'bot-1', name: 'Server keeper', state: 'idle', stateText: '', unread: 0, createdAt: at }
-    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists({ bots: [bot] })))
-    await remote.next('subscribe')
-    await until(() => states.at(-1) === 'live')
-    expect(seen.at(-1)?.bots).toMatchObject([{ id: 'bot-1', name: 'Server keeper' }])
-    watch.close()
-    leaf.close()
-  })
-
-  it('keeps polling when a retry of the stream fails or brings no lists, and asks again later', async () => {
-    const { remote, leaf } = await setup()
-    let clock = 0
-    const watch = new ListsWatch(leaf, 5, 1_000, () => clock)
-    const seen: ComputerLists[] = []
-    const states: string[] = []
-    watch.add({ lists: (lists) => seen.push(lists), state: (state) => states.push(state) })
-    watch.start()
-    // Answers one poll; the clock moves first, so the tick after it is due to ask for the stream again.
-    const poll = async (next: number) => {
-      const count = seen.length
-      await remote.answer('projects.list', { projects: [] })
-      clock = next
-      await remote.answer('threads.list', { threads: [] })
-      await until(() => seen.length === count + 1)
-      expect(states.at(-1)).toBe('polling')
-    }
-    const refused = await remote.next('rpc.request')
-    await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
-    await poll(1_000)
-
-    // The retry is refused for a while: the poll goes on.
-    const limited = await remote.next('rpc.request')
-    expect(limited).toMatchObject({ method: 'bridge.lists.open' })
-    await remote.send({ t: 'rpc.result', id: limited.id, error: { code: 'rate_limited', message: 'later', retryable: true } })
-    await poll(2_000)
-
-    // The stream opens but its snapshot holds no lists: the poll goes on, and the phone is never shown as live.
-    const open = await remote.next('rpc.request')
-    expect(open).toMatchObject({ method: 'bridge.lists.open' })
-    await remote.send({ t: 'rpc.result', id: open.id, result: { descriptor: { id: 'str_lists' }, head: { epoch: 1, seq: 0 } } })
-    await remote.next('snapshot.get')
-    await remote.snapshotChunk('str_lists', [])
-    await poll(2_500)
-    expect(states).not.toContain('live')
-    expect(states).not.toContain('error')
-
-    // A poll fails once: the next read polls again rather than reading the stream before the retry is due.
-    const failed = await remote.next('rpc.request')
-    expect(failed).toMatchObject({ method: 'projects.list' })
-    await remote.send({ t: 'rpc.result', id: failed.id, error: { code: 'internal', message: 'busy', retryable: true } })
-    const sibling = await remote.next('rpc.request')
-    expect(sibling).toMatchObject({ method: 'threads.list' })
-    await remote.send({ t: 'rpc.result', id: sibling.id, result: { threads: [] } })
-    await until(() => states.at(-1) === 'error')
-    await poll(3_000)
-
-    // The next retry reads the stream it already has, but the computer turns its subscription down: back to polling,
-    // without reading the stream again until the next retry is due.
-    expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_lists' })
-    const bot = { id: 'bot-1', name: 'Server keeper', state: 'idle', stateText: '', unread: 0, createdAt: at }
-    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists({ bots: [bot] })))
-    await remote.next('subscribe')
-    await remote.send({ t: 'error', re: 'str_lists', error: { code: 'forbidden', message: 'forbidden', retryable: false } })
-    await poll(4_000)
-
-    // The retry after that follows the stream once its subscription holds.
-    expect(await remote.next('snapshot.get')).toEqual({ t: 'snapshot.get', stream: 'str_lists' })
-    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists({ bots: [bot] })))
-    await remote.next('subscribe')
-    await until(() => states.at(-1) === 'live')
-    expect(seen.at(-1)?.bots).toMatchObject([{ id: 'bot-1' }])
-    watch.close()
-    leaf.close()
-  })
-
   it('sends to and stops an agent chat through the chat, not the thread', async () => {
-    const { session, remote, leaf } = await setup()
+    const { session, remote, leaf } = setup()
     let lists: ComputerLists | undefined
     session.watchLists({ lists: (next) => (lists = next) })
-    const open = await remote.next('rpc.request')
-    await remote.send({ t: 'rpc.result', id: open.id, result: { descriptor: { id: 'str_lists' } } })
-    await remote.next('snapshot.get')
-    await remote.snapshotChunk('str_lists', records(remote, 'str_lists', desktopLists()))
+    const view = await remote.view('lists')
+    view.full(desktopLists())
     await until(() => !!lists)
 
     const sent = session.send('ct', ' Review this ')
-    const request = await remote.next('rpc.request')
+    const request = await remote.next()
     expect(request).toMatchObject({ method: 'chats.send', params: { chatId: 'c1', text: 'Review this' } })
     expect(request.idem).toEqual(expect.any(String))
     await remote.send({ t: 'rpc.result', id: request.id, result: { chatId: 'c1', run: { id: 'r1', state: 'running' } } })
     await sent
 
-    const running = desktopLists({ chats: [{ ...desktopLists().chats[0], run: { id: 'r1', state: 'running', startedAt: at } }] })
-    await remote.next('subscribe')
-    await remote.events('str_lists', records(remote, 'str_lists', running))
+    view.send({ type: 'lists.chats', data: [{ ...desktopLists().chats[0], run: { id: 'r1', state: 'running', startedAt: at } }] })
     await until(() => lists?.chats[0].run?.state === 'running')
     expect(await session.isTurnActive('ct')).toBe(true)
     await expect(session.send('ct', 'more')).rejects.toThrow(/Wait for this reply/)
 
     const stopped = session.abort('ct')
-    const cancel = await remote.next('rpc.request')
+    const cancel = await remote.next()
     expect(cancel).toMatchObject({ method: 'chats.cancel', params: { chatId: 'c1', runId: 'r1' } })
     await remote.send({ t: 'rpc.result', id: cancel.id, result: { chatId: 'c1' } })
     await stopped
@@ -334,7 +211,7 @@ class StubSession implements ComputerSession {
   endReason() { return this.current === 'closed' ? this.reason : undefined }
   endMessage() { return this.current === 'closed' ? this.message : undefined }
   listProjects = vi.fn()
-  listThreads = vi.fn()
+  archivedThreads = vi.fn(async (): Promise<ListThread[]> => [])
   createThread = vi.fn()
   openThread = vi.fn()
   send = vi.fn()
@@ -354,7 +231,8 @@ class StubSession implements ComputerSession {
   contextUsage = vi.fn()
   watchLists(handlers: ListsHandlers) { this.handlers.add(handlers); return () => { this.handlers.delete(handlers) } }
   push(lists: ComputerLists) { for (const handler of this.handlers) { handler.lists(lists); handler.state?.('live') } }
-  close(reason: SessionEndReason = 'ended', message?: string) { this.reason = reason; this.message = message; this.current = 'closed'; for (const listener of this.listeners) listener('closed') }
+  refuse(code: string) { for (const handler of this.handlers) handler.state?.('refused', new NetError(code)) }
+  close(reason: SessionEndReason = 'ended', message?: string) { for (const handler of this.handlers) handler.state?.('catching_up'); this.reason = reason; this.message = message; this.current = 'closed'; for (const listener of this.listeners) listener('closed') }
 }
 
 describe('computer store', () => {
@@ -385,12 +263,12 @@ describe('computer store', () => {
       cache.write('acct', 'node', lists('Saved'))
       const sessions: StubSession[] = []
       const store = new ComputerStore({ nodeId: 'node', accountId: 'acct', cache, open: async () => { sessions.push(new StubSession()); return sessions.at(-1)! }, drop: () => undefined })
-      expect(store.view()).toMatchObject({ link: 'idle', listsState: 'saved', lists: { threads: [{ title: 'Saved' }] } })
+      expect(store.view()).toMatchObject({ link: 'idle', listsState: 'loading', lists: { threads: [{ title: 'Saved' }] } })
       const notify = vi.fn()
       store.subscribe(notify)
       expect(store.view().link).toBe('connecting')
       await vi.advanceTimersByTimeAsync(0)
-      expect(store.view()).toMatchObject({ link: 'open', listsState: 'saved' })
+      expect(store.view()).toMatchObject({ link: 'open', listsState: 'loading', lists: { threads: [{ title: 'Saved' }] } })
       sessions[0].push(lists('Live'))
       expect(store.view()).toMatchObject({ listsState: 'live', lists: { threads: [{ title: 'Live' }] } })
       // A second screen subscribing neither reconnects nor reloads.
@@ -405,7 +283,7 @@ describe('computer store', () => {
     }
   })
 
-  it('keeps the lists through a dropped link and reconnects with a fresh read', async () => {
+  it('keeps the lists through a dropped link and goes on with the next one', async () => {
     vi.useFakeTimers()
     try {
       const sessions: StubSession[] = []
@@ -414,7 +292,7 @@ describe('computer store', () => {
       await vi.advanceTimersByTimeAsync(0)
       sessions[0].push(lists('First'))
       sessions[0].close()
-      expect(store.view()).toMatchObject({ link: 'closed', listsState: 'saved', lists: { threads: [{ title: 'First' }] } })
+      expect(store.view()).toMatchObject({ link: 'closed', listsState: 'catching_up', lists: { threads: [{ title: 'First' }] } })
       await vi.advanceTimersByTimeAsync(100)
       expect(store.view().link).toBe('open')
       expect(sessions).toHaveLength(2)
@@ -422,7 +300,7 @@ describe('computer store', () => {
       expect(store.view()).toMatchObject({ listsState: 'live', lists: { threads: [{ title: 'Second' }] } })
       // A computer that removed the phone takes its saved lists with it and is not retried.
       sessions[1].close('removed')
-      expect(store.view()).toMatchObject({ link: 'removed', listsState: 'none' })
+      expect(store.view()).toMatchObject({ link: 'removed', listsState: 'loading' })
       expect(store.view().lists).toBeUndefined()
       await vi.advanceTimersByTimeAsync(1000)
       expect(sessions).toHaveLength(2)
@@ -455,7 +333,7 @@ describe('computer store', () => {
       // The relay restarts: the socket closes with 1006.
       down = true
       sessions[0].close('lost', 'The relay closed the connection (code 1006).')
-      expect(store.view()).toMatchObject({ link: 'connecting', listsState: 'saved', lists: { threads: [{ title: 'First' }] } })
+      expect(store.view()).toMatchObject({ link: 'connecting', listsState: 'catching_up', lists: { threads: [{ title: 'First' }] } })
       expect(store.view().error).toBeUndefined()
       await vi.advanceTimersByTimeAsync(3_000)
       expect(store.view()).toMatchObject({ link: 'connecting' })
@@ -818,6 +696,78 @@ describe('computer store', () => {
   })
 })
 
+describe('what the lists leave out, and lists taken away', () => {
+  const open = async (cache = memoryListsCache()) => {
+    const session = new StubSession()
+    const store = new ComputerStore({ nodeId: 'node', accountId: 'acct', cache, open: async () => session, drop: () => undefined })
+    store.subscribe(vi.fn())
+    await until(() => store.view().link === 'open')
+    return { cache, session, store, ids: () => store.view().lists?.threads.map((thread) => thread.id) }
+  }
+
+  it('shows threads archived long ago once read, keeps them through changes, and saves only the lists', async () => {
+    const { cache, session, store, ids } = await open()
+    session.push(parseLists(desktopLists())!)
+    const old = (id: string) => ({ ...listThread({ ...reviewer, id, archivedAt: at })! })
+    session.archivedThreads.mockResolvedValue([old('a1'), old('a2'), old('t1')])
+    await store.loadArchived()
+    expect(ids()).toEqual(['t1', 'ct', 'a1', 'a2'])
+    const undo = store.updateThread('a1', { pinned: true })
+    session.push(parseLists(desktopLists({ threads: [relay] }))!)
+    expect(ids()).toEqual(['t1', 'a1', 'a2'])
+    expect(store.view().lists!.threads[1].pinned).toBe(true)
+    undo()
+
+    // Unarchived there: it is in the lists now, once.
+    session.push(parseLists(desktopLists({ threads: [relay, { ...reviewer, id: 'a1' }] }))!)
+    expect(ids()).toEqual(['t1', 'a1', 'a2'])
+    expect(store.view().lists!.threads[1].settled).toBe(false)
+
+    session.archivedThreads.mockResolvedValue([])
+    await store.loadArchived()
+    expect(ids()).toEqual(['t1', 'a1'])
+    store.flushSave()
+    expect(cache.read('acct', 'node')?.threads.map((thread) => thread.id)).toEqual(['t1', 'a1'])
+    store.dispose()
+  })
+
+  it('forgets the lists of a computer that stops sharing them, saved ones too, and says what to do', async () => {
+    const { cache, session, store } = await open()
+    session.push(parseLists(desktopLists())!)
+    store.flushSave()
+    session.refuse('forbidden')
+    expect(store.view()).toMatchObject({ link: 'open', listsState: 'refused', error: expect.stringContaining('doesn’t let this phone see them') })
+    expect(store.view().lists).toBeUndefined()
+    expect(cache.read('acct', 'node')).toBeUndefined()
+    store.dispose()
+  })
+
+  it('keeps showing the saved lists of a computer that is too old to be read', async () => {
+    const { session, store, ids } = await open()
+    session.push(parseLists(desktopLists())!)
+    session.refuse('not_supported')
+    expect(store.view()).toMatchObject({ listsState: 'refused', error: 'update Mousse on it.' })
+    expect(ids()).toEqual(['t1', 'ct'])
+    store.dispose()
+  })
+
+  it('clears lists saved by the app before live views once, and leaves everything else', () => {
+    const entries = new Map([['mousse.lists.v1:acct:node', '{}'], ['mousse.lists.v1::other', '{}'], ['mousse.theme', 'dark']])
+    const storage = {
+      get length() { return entries.size },
+      key: (index: number) => [...entries.keys()][index] ?? null,
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => void entries.set(key, value),
+      removeItem: (key: string) => void entries.delete(key),
+      clear: () => entries.clear(),
+    } satisfies Storage
+    const cache = storageListsCache(storage)
+    expect([...entries.keys()]).toEqual(['mousse.theme'])
+    cache.write('acct', 'node', parseLists(desktopLists(), 5)!)
+    expect(storageListsCache(storage).read('acct', 'node')?.threads).toHaveLength(2)
+  })
+})
+
 describe('throttled list saves', () => {
   it('write a waiting save when the app is hidden or its page is left', async () => {
     vi.useFakeTimers()
@@ -906,9 +856,11 @@ describe('open secret requests', () => {
   })
 
   it('shows the thread waiting for a secret over a plain Waiting or Working, without changing its run state', () => {
-    const lists = parseLists({ kind: 'mousse.lists', version: 1, threads: [
-      { id: 'a', name: 'A', openSecretRequests: 1 }, { id: 'b', name: 'B', openSecretRequests: 1 }, { id: 'c', name: 'C' },
-    ], status: { a: { state: 'awaiting_input', since: 5 }, b: { state: 'processing' }, c: { state: 'awaiting_input' } } })!
+    const lists = parseLists({ projects: [], threads: [
+      { id: 'a', name: 'A', openSecretRequests: 1, status: { state: 'awaiting_input', since: 5 } },
+      { id: 'b', name: 'B', openSecretRequests: 1, status: { state: 'processing' } },
+      { id: 'c', name: 'C', status: { state: 'awaiting_input' } },
+    ] })!
     const [a, b, c] = lists.threads
     expect(shownStatus(a, lists.status.a)).toEqual({ state: 'awaiting_input', since: 5, secret: true })
     expect(shownStatus(b, lists.status.b)).toEqual({ state: 'awaiting_input', secret: true })

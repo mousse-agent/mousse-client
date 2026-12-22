@@ -205,6 +205,30 @@ const threadsOf = once((value) => listOf(value, threadOnce))
 const chatsOf = once((value) => listOf(value, chat))
 const botsIn = once(parseBots)
 
+/**
+ * Each thread's status with its subagents counted, as the desktop's own rows show it (threadLineage.ts `rolledUp`): its
+ * own Needs you first; then a subagent's; then Working, its own or below; then Paused; and a subagent still Waiting
+ * turns a finished or quiet thread Waiting. The computer sends each thread's own.
+ */
+export function rolledUp(threads: readonly ListThread[], own: Record<string, ThreadStatus>): Record<string, ThreadStatus> {
+  const childrenOf = new Map<string, string[]>()
+  for (const { id, parentId } of threads) if (parentId) childrenOf.set(parentId, [...(childrenOf.get(parentId) ?? []), id])
+  const all = { ...own }
+  for (const id of childrenOf.keys()) {
+    // Every subagent below, once each, even in a malformed loop.
+    const below = new Set(childrenOf.get(id))
+    for (const next of below) for (const child of childrenOf.get(next) ?? []) below.add(child)
+    below.delete(id)
+    const states = new Set([...below].map((child) => own[child]?.state))
+    const mine = own[id]?.state
+    const state: RunState | undefined =
+      (['awaiting_input', 'processing', 'paused'] as const).find((first) => mine === first || states.has(first)) ??
+      ((mine === 'completed' || mine === undefined) && states.has('waiting') ? 'waiting' : mine)
+    if (state && state !== mine) all[id] = { state, ...(own[id]?.since !== undefined ? { since: own[id]!.since } : {}) }
+  }
+  return all
+}
+
 /** Reads a computer's lists; undefined when they are not. */
 export function parseLists(value: unknown, receivedAt = Date.now()): ComputerLists | undefined {
   if (!isObject(value) || !Array.isArray(value.projects) || !Array.isArray(value.threads)) return undefined
@@ -214,12 +238,13 @@ export function parseLists(value: unknown, receivedAt = Date.now()): ComputerLis
     const parsed = text(row.id) ? statusOnce(row.status) : undefined
     if (parsed) statuses[row.id as string] = parsed
   }
+  const threads = threadsOf(rows)
   return {
     projects: projectsOf(value.projects),
-    threads: threadsOf(rows),
+    threads,
     chats: chatsOf(value.chats),
     bots: botsIn(value.bots),
-    status: statuses,
+    status: rolledUp(threads, statuses),
     receivedAt,
   }
 }

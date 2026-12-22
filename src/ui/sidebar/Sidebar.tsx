@@ -57,7 +57,6 @@ import {
   savedGroupByStatus,
   savedWorkingOpen,
   saveWorkingOpen,
-  rolledUpStates,
   threadsAtWork,
   triageCounts,
   triageMatches,
@@ -506,9 +505,9 @@ function FilterLines({ size = 24 }: { size?: number }) {
 interface ThreadScope {
   projectId?: string
   nodeId?: string
-  /** My threads (default), Bot threads or All, as the desktop's Show. */
+  /** My threads (default) or Bot threads, as the desktop's Show. */
   show?: ThreadShow
-  /** One bot (merged id): the threads it started or answers, hidden or not. Overrides `show`. */
+  /** One bot (merged id): the threads it started or answers. Overrides `show`. */
   botId?: string
 }
 
@@ -615,7 +614,7 @@ function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers,
             selected={!scope.botId && (scope.show ?? 'mine') === show}
             onClick={() => onScope({ ...without(scope, 'botId', 'show'), ...(show === 'mine' ? {} : { show }) })}
             title={SHOW_LABELS[show]}
-            detail={show === 'mine' ? 'Leaves out hidden threads' : show === 'bots' ? 'Threads bots started' : 'Includes hidden threads'}
+            detail={show === 'bots' ? 'Threads bots started' : undefined}
           />
         ))}
       </div>
@@ -775,8 +774,8 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
     ...(scope.nodeId ? [{ key: 'computer', label: computers.find((entry) => entry.nodeId === scope.nodeId)?.name ?? 'Computer', clear: () => setScope((current) => without(current, 'nodeId')) }] : []),
     ...(scope.botId
       ? [{ key: 'bot', label: lists.bots.find((bot) => bot.id === scope.botId)?.name ?? 'Bot', clear: () => setScope((current) => without(current, 'botId')) }]
-      : scope.show === 'bots' || scope.show === 'all'
-        ? [{ key: 'show', label: scope.show === 'bots' ? 'Bot threads' : 'All threads', clear: () => setScope((current) => without(current, 'show')) }]
+      : scope.show === 'bots'
+        ? [{ key: 'show', label: 'Bot threads', clear: () => setScope((current) => without(current, 'show')) }]
         : []),
   ]
   const card = (thread: ListThread, showHidden = false) => (
@@ -797,13 +796,9 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
       {...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {})}
     />
   )
-  // Every chip reads a thread's state with its subagents counted, as the Working section does, so the Working and
-  // Waiting chips together list what that section holds.
-  const rolled = useMemo(() => rolledUpStates(lists), [lists])
-  const stateOf = (thread: ListThread) => (rolled.has(thread.id) ? rolled.get(thread.id) : lists.status[thread.id]?.state)
   const atWork = useMemo(() => threadsAtWork(lists), [lists])
-  const counts = triageCounts(model.threads, stateOf)
-  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(stateOf(thread), filter, !!thread.openSecretRequests))
+  const counts = triageCounts(model.threads, lists.status)
+  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(lists.status[thread.id]?.state, filter, !!thread.openSecretRequests))
   // With Group by status on, All lists the threads free for a next task, and the ones at work (Working or Waiting, as
   // on the desktop) fold into a Working section under them, above Archived; a thread moves back up, to its place, once
   // its work ends. The Working and Waiting chips list them plainly. The open thread (beside the list on a wide screen)

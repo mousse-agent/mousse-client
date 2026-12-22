@@ -39,7 +39,7 @@ function saveLaptopLists(updatedAt: number): void {
     status: {},
     receivedAt: updatedAt,
   }
-  localStorage.setItem(`mousse.lists.v1:${ACCOUNT}:node-laptop`, JSON.stringify(lists))
+  localStorage.setItem(`mousse.lists.v2:${ACCOUNT}:node-laptop`, JSON.stringify(lists))
 }
 
 const cards = () => [...document.querySelectorAll('.m-sb-card')] as HTMLElement[]
@@ -358,7 +358,7 @@ describe('New thread project picker', () => {
 
   it('opens the Project sheet instead of moving to another computer when this one lists no project', async () => {
     // Travel laptop is offline; what it last listed has no project, while Studio Mac lists several.
-    localStorage.setItem(`mousse.lists.v1:${ACCOUNT}:node-laptop`, JSON.stringify({ projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: Date.now() } satisfies ComputerLists))
+    localStorage.setItem(`mousse.lists.v2:${ACCOUNT}:node-laptop`, JSON.stringify({ projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: Date.now() } satisfies ComputerLists))
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-laptop' }] })
     const chip = await screen.findByRole('button', { name: 'No project' })
     await waitFor(() => expect(chip).toHaveAttribute('aria-pressed', 'true'))
