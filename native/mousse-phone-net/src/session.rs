@@ -1511,8 +1511,15 @@ pub(crate) fn same_record(a: &PeerRecord, b: &PeerRecord) -> bool {
 }
 
 /// The computer's saved direct candidates, in order: the direct route that worked
-/// last in this session, the last route saved, the owner's addresses, the ticket's.
-fn candidates(record: &PeerRecord, learned: Option<&LocalRoute>) -> Vec<LocalRoute> {
+/// last in this session, the last route saved, the owner's addresses, the ticket's. The
+/// first two count only while they are still saved, or are a LAN address the person did
+/// not remove: LAN needs no adding, and a computer of the Mousse ID has none saved.
+fn candidates(
+    record: &PeerRecord,
+    learned: Option<&LocalRoute>,
+    policy: &AddrPolicy,
+    blocked: &BTreeSet<String>,
+) -> Vec<LocalRoute> {
     let saved = record
         .addresses
         .iter()
@@ -1527,7 +1534,10 @@ fn candidates(record: &PeerRecord, learned: Option<&LocalRoute>) -> Vec<LocalRou
     for route in learned
         .into_iter()
         .chain(last.as_ref())
-        .filter(|route| saved.contains(route))
+        .filter(|route| {
+            saved.contains(route)
+                || (policy.automatic(route) && !session_routes::blocked(&route.uri(), blocked))
+        })
         .chain(&saved)
     {
         if !routes.contains(route) {
@@ -2608,7 +2618,7 @@ fn direct_search(
 ) -> (mousse_net_io::Search, Arc<direct::Seen>) {
     let policy = peer.caller.addr_policy();
     let (mut search, seen) = direct::direct_search(
-        candidates(&peer.record, learned),
+        candidates(&peer.record, learned, policy, &peer.blocked_routes),
         policy,
         &peer.finder,
         peer.blocked_routes.clone(),
@@ -3184,7 +3194,31 @@ mod same_record_tests {
         peer.last_route = Some("wss://removed.example/mousse-net/1".into());
         let learned = LocalRoute::parse("wss://learned.example/mousse-net/1").unwrap();
         let allowed = LocalRoute::parse(&peer.routes[0]).unwrap();
-        assert_eq!(candidates(&peer, Some(&learned)), [allowed]);
+        assert_eq!(
+            candidates(
+                &peer,
+                Some(&learned),
+                &AddrPolicy::release(),
+                &BTreeSet::new()
+            ),
+            [allowed]
+        );
+    }
+
+    /// A computer of the Mousse ID has no saved address: the LAN address a search found
+    /// for it, and that reached it, is tried again when the link drops, without waiting
+    /// to be found once more. One the person removed is not.
+    #[test]
+    fn a_lan_address_that_worked_is_tried_again() {
+        let mut computer = record(0);
+        computer.routes.clear();
+        let lan = LocalRoute::parse("tcp://192.168.1.20:47100").unwrap();
+        let tried = |blocked: &BTreeSet<String>| {
+            candidates(&computer, Some(&lan), &AddrPolicy::release(), blocked)
+        };
+        assert_eq!(tried(&BTreeSet::new()), std::slice::from_ref(&lan));
+        let removed = BTreeSet::from([session_routes::route_id(&lan.uri())]);
+        assert!(tried(&removed).is_empty());
     }
 
     #[test]
