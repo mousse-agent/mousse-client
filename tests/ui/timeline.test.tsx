@@ -1141,6 +1141,27 @@ describe('timeline', () => {
     }
   })
 
+  it('stops the compaction row when the computer goes offline, and says it was compacting then', () => {
+    const compaction: ChatItem = { id: 'cc', role: 'system', kind: 'compaction', text: 'Compacting context…', createdAt: at + 3000, status: 'streaming' }
+    const draw = (computer: string | undefined, active: boolean) => (
+      <OfflineComputerContext.Provider value={computer}>
+        <Timeline items={[items[0], compaction]} display={{ ...idle, phase: active ? 'thinking' : 'completed' }} active={active} />
+      </OfflineComputerContext.Provider>
+    )
+    const { container, rerender } = render(draw(undefined, true))
+    const row = () => container.querySelector<HTMLElement>('[data-role="system"]')!
+    const moves = () => row().hasAttribute('data-animating') || !!row().querySelector('.m-tl-spin, .m-tl-shimmer--active')
+    expect(row()).toHaveTextContent(/^Compacting context…$/)
+    expect(moves()).toBe(true)
+    rerender(draw('Studio Mac', true))
+    expect(row()).toHaveTextContent(/^Was compacting when Studio Mac went offline$/)
+    expect(moves()).toBe(false)
+    // One a person started runs with no turn, and moves all the same.
+    rerender(draw(undefined, false))
+    expect(row()).toHaveTextContent(/^Compacting context…$/)
+    expect(moves()).toBe(true)
+  })
+
   it("shows another agent's message as one closed line, not a bubble, that opens on the whole message", async () => {
     const sent: ChatItem = { id: 'u9', role: 'user', kind: 'message', text: 'Use the **new** port.\n\nThe old one closes on Friday.', createdAt: at, status: 'done', agent: { threadId: 't-release', title: 'Release' } }
     const { container } = render(<Timeline items={[sent]} display={idle} active={false} />)

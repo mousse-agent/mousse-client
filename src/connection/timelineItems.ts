@@ -521,7 +521,8 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   if (kind === 'progress' || kind === 'warning' || kind === 'context_compaction') {
     const itemKind: ChatItemKind = kind === 'context_compaction' ? 'compaction' : kind
     if (!message.content.trim() && itemKind !== 'compaction') return undefined
-    return { ...base, role: 'system', kind: itemKind, text: message.content, status: streaming ? 'streaming' : 'done' }
+    const manual = itemKind === 'compaction' && isObject(message.compaction) && message.compaction.manual === true
+    return { ...base, role: 'system', kind: itemKind, text: message.content, status: streaming ? 'streaming' : 'done', ...(manual ? { compactionManual: true } : {}) }
   }
 
   // The line a Stop, a restart or a crash wrote as it cut the turn off: a marker the turn's Worked line reads.
