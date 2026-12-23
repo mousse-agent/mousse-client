@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When a thread's agent needs you to sign in or solve a captcha, a card shows it. Tap Done and it goes on by itself.
 - The phone also connects directly over IPv6, which helps on mobile networks that block it over IPv4.
 - The terminal is a real one now: full color, programs like vim, copy and paste, and swiping between terminals.
 - The terminal stays open when the connection drops for a moment, and goes on where it was.

@@ -274,6 +274,7 @@ export function showcaseQuestions(): PendingQuestions[] {
         { id: 'tests', prompt: 'Which tests should run before merging?', allowMultiple: true, options: [{ id: 'unit', label: 'Unit' }, { id: 'link', label: 'Link' }, { id: 'e2e', label: 'End to end' }] },
       ],
     },
+    { requestId: 'showcase-page', wait: false, questions: [{ id: 'step', prompt: 'Type the 6-digit code on example.com', options: [{ id: 'done', label: 'Done' }], browser: { tabId: 'tab-1' } }] },
     { requestId: 'showcase-q2', questions: [{ id: 'approval', prompt: 'Run a command on the computer?\nnpm run release -- --tag next', options: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }] }] },
   ]
 }

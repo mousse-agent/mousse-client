@@ -1,9 +1,10 @@
 // Questions the computer is waiting on (an approval is ApprovalDock.tsx), answered like the desktop's
 // ComposerQuestionModal: one question at a time, options as A/B/C choices, a typed answer,
-// Back / Next / Submit, and dismiss. Answers use option ids, or the typed text.
+// Back / Next / Submit, and dismiss. Answers use option ids, or the typed text. A step the agent needs done in its
+// browser is the same card with two buttons: open the page, and say it is done.
 import { useEffect, useState } from 'react'
 import type { PendingQuestion, QuestionAnswers } from '../../connection/types'
-import { Check, MessageQuestion, X } from './icons'
+import { Check, Globe, MessageQuestion, X } from './icons'
 import { Spinner } from './ToolCards'
 import { AnswerNotice, useAnswer, type RequestProps } from './useAnswer'
 
@@ -34,7 +35,7 @@ export function resolveAnswers(questions: PendingQuestion[], answers: QuestionAn
 
 const letter = (index: number) => String.fromCharCode(65 + (index % 26))
 
-export function QuestionPrompt(request: RequestProps) {
+export function QuestionPrompt({ onOpenBrowser, ...request }: RequestProps & { onOpenBrowser?: () => void }) {
   const { pending, onAnswer, onDismiss, status, computerName } = request
   const total = pending.questions.length
   const [step, setStep] = useState(0)
@@ -76,8 +77,8 @@ export function QuestionPrompt(request: RequestProps) {
   return (
     <section className="m-tl-question" data-testid="question-prompt" aria-label="Questions from the computer">
       <header className="m-tl-question__header">
-        <MessageQuestion size={16} />
-        <span className="m-tl-question__title">Question</span>
+        {question.browser ? <Globe size={16} /> : <MessageQuestion size={16} />}
+        <span className="m-tl-question__title">{question.browser ? 'Your turn in the browser' : 'Question'}</span>
         {total > 1 && (
           <span className="m-tl-question__steps" aria-label={`Question ${index + 1} of ${total}`}>
             {pending.questions.map((entry, at) => (
@@ -99,7 +100,7 @@ export function QuestionPrompt(request: RequestProps) {
         )}
       </header>
       <p className="m-tl-question__prompt">{question.prompt}</p>
-      {question.options.length > 0 && (
+      {!question.browser && question.options.length > 0 && (
         <div className="m-tl-question__options" role={question.allowMultiple ? 'group' : 'radiogroup'}>
           {question.options.map((option, at) => (
             <button
@@ -117,21 +118,36 @@ export function QuestionPrompt(request: RequestProps) {
           ))}
         </div>
       )}
-      <input
+      {!question.browser && <input
         className="m-tl-question__custom"
         type="text"
         placeholder={question.options.length ? 'Or type your own answer' : 'Type your answer'}
         value={customs[question.id] ?? ''}
         disabled={!canAnswer || busy}
         onChange={(event) => setCustoms((current) => ({ ...current, [question.id]: event.target.value }))}
-      />
+      />}
       <div className="m-tl-question__nav">
         {index > 0 && (
           <button type="button" className="m-tl-question__back" disabled={busy} onClick={() => setStep(index - 1)}>
             Back
           </button>
         )}
-        {last ? (
+        {question.browser && onOpenBrowser && (
+          <button type="button" className="m-tl-question__back" onClick={onOpenBrowser}>
+            Open page
+          </button>
+        )}
+        {question.browser ? (
+          <button
+            type="button"
+            className="m-tl-question__submit"
+            disabled={!canAnswer || busy}
+            onClick={() => void submit({ [question.id]: question.options[0]?.id ?? '' })}
+          >
+            {busy && <Spinner />}
+            {busy ? 'Sending…' : question.options[0]?.label}
+          </button>
+        ) : last ? (
           <button
             type="button"
             className="m-tl-question__submit"
