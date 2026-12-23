@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { Computer, ComputerLists } from '../../src/connection/types'
-import { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { NetError } from '../../src/net/errors'
 import { defaultComputer, defaultProject, quickChatComputer } from '../../src/ui/lib/newThread'
 import { listedChoice } from '../../src/ui/lib/modelChoice'
@@ -112,6 +112,22 @@ describe('one thread list', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
     expect(screen.getByRole('button', { name: /^notes Travel laptop Offline/ })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^website Studio Mac/ })).toBeInTheDocument()
+  })
+})
+
+describe('a thread the lists keep apart', () => {
+  it('says its title and project while it is open, though no list shows it (a subagent from another computer)', async () => {
+    const computer = FakeSession.prototype as unknown as { lists(): ComputerLists }
+    const all = computer.lists
+    const apart = vi.spyOn(computer, 'lists').mockImplementation(function (this: FakeSession) {
+      const lists = all.call(this)
+      const own = (thread: { id: string }) => thread.id === 't-relay'
+      return { ...lists, threads: lists.threads.filter((thread) => !own(thread)), unlisted: lists.threads.filter(own) }
+    })
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-relay' }] })
+    expect(await screen.findByRole('heading', { name: 'Relay reconnect backoff' })).toBeInTheDocument()
+    expect(screen.getByText(/^mousse · /)).toBeInTheDocument()
+    apart.mockRestore()
   })
 })
 

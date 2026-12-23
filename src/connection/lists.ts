@@ -196,11 +196,12 @@ function once<T>(read: (value: unknown) => T): (value: unknown) => T {
 const threadOnce = once(listThread)
 const statusOnce = once(status)
 const projectsOf = once((value) => listOf(value, project))
-/** The threads for the phone: one an agent or bot keeps out of the sidebar (`Thread.hidden`) stays out with those below it. */
+/** The threads for the phone: one an agent or bot keeps out of the sidebar (`Thread.hidden`) stays apart with those below it. */
 const rowsOf = once((value) => {
   const rows = (value as unknown[]).filter(isObject)
   const hidden = new Set(rows.filter((row) => row.hidden === true).map((row) => row.id))
-  return rows.filter((row) => !hidden.has(row.id) && !(isObject(row.lineage) && hidden.has(row.lineage.rootThreadId)))
+  const apart = (row: Record<string, unknown>) => hidden.has(row.id) || (isObject(row.lineage) && hidden.has(row.lineage.rootThreadId))
+  return { listed: rows.filter((row) => !apart(row)), unlisted: rows.filter(apart) }
 })
 const threadsOf = once((value) => listOf(value, threadOnce))
 const chatsOf = once((value) => listOf(value, chat))
@@ -233,7 +234,7 @@ export function rolledUp(threads: readonly ListThread[], own: Record<string, Thr
 /** Reads a computer's lists; undefined when they are not. */
 export function parseLists(value: unknown, receivedAt = Date.now()): ComputerLists | undefined {
   if (!isObject(value) || !Array.isArray(value.projects) || !Array.isArray(value.threads)) return undefined
-  const rows = rowsOf(value.threads)
+  const { listed: rows, unlisted } = rowsOf(value.threads)
   const statuses: Record<string, ThreadStatus> = {}
   for (const row of rows) {
     const parsed = text(row.id) ? statusOnce(row.status) : undefined
@@ -243,6 +244,7 @@ export function parseLists(value: unknown, receivedAt = Date.now()): ComputerLis
   return {
     projects: projectsOf(value.projects),
     threads,
+    ...(unlisted.length ? { unlisted: threadsOf(unlisted) } : {}),
     chats: chatsOf(value.chats),
     bots: botsIn(value.bots),
     status: rolledUp(threads, statuses),

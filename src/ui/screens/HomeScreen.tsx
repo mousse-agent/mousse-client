@@ -612,7 +612,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     return () => { live = false }
   }, [session, threadId, unseen])
   const chat = lists?.chats.find((entry) => entry.threadId === threadId)
-  const thread = lists?.threads.find((entry) => entry.id === threadId)
+  const thread = [...(lists?.threads ?? []), ...(lists?.unlisted ?? [])].find((entry) => entry.id === threadId)
   const title = chat?.name ?? thread?.title ?? 'Thread'
   // Where the thread is, like the desktop title bar's path: its project, then the computer it runs on.
   const projectName = thread?.projectId ? lists?.projects.find((entry) => entry.id === thread.projectId)?.name : undefined

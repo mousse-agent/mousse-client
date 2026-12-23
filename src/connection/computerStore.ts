@@ -90,10 +90,10 @@ const newestFirst = <T extends { updatedAt?: number }>(a: T, b: T) => (b.updated
  * The lists as saved: pinned threads first, then started ones, then the most recently
  * updated, within the count limits. Projects of the kept threads go first. While the text is over
  * the size limit, the collection taking the most room is halved; pinned threads are trimmed
- * only once nothing else is left, and at worst the lists are saved empty.
+ * only once nothing else is left, and at worst the lists are saved empty. Threads no list shows are not saved.
  */
 export function encodeBoundedLists(
-  lists: ComputerLists,
+  { unlisted: _unlisted, ...lists }: ComputerLists,
   limits: Record<keyof typeof SAVED_LISTS_LIMITS, number> = SAVED_LISTS_LIMITS,
 ): string {
   const rank = (thread: ListThread) => (thread.pinned ? 1 : thread.started ? 2 : 3)

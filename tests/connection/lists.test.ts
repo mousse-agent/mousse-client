@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../src/connection/computerSession'
-import { ComputerStore, flushSavedLists, memoryListsCache, storageListsCache } from '../../src/connection/computerStore'
+import { ComputerStore, encodeBoundedLists, flushSavedLists, memoryListsCache, storageListsCache } from '../../src/connection/computerStore'
 import { isThreadUserHidden, listThread, parseLists, shownStatus } from '../../src/connection/lists'
 import { LiveViews } from '../../src/connection/liveViews'
 import { triageMatches } from '../../src/ui/sidebar/model'
@@ -58,6 +58,9 @@ describe('lists from the desktop', () => {
     const lists = parseLists(desktopLists({ threads: [relay, { ...reviewer, id: 'h', hidden: true, status: { state: 'processing' } }, below('h1', 'h', 'h'), below('h2', 'h1', 'h'), below('s1', 't1', 't1')] }), 5)!
     expect(lists.threads.map((thread) => thread.id)).toEqual(['t1', 's1'])
     expect(Object.keys(lists.status)).toEqual(['t1'])
+    // Kept apart, for the title of one that is open, and never saved.
+    expect(lists.unlisted!.map((thread) => thread.id)).toEqual(['h', 'h1', 'h2'])
+    expect(encodeBoundedLists(lists)).not.toContain('unlisted')
   })
 
   it('counts what subagents do in the status of the threads above them', () => {

@@ -143,6 +143,11 @@ export interface ListChat {
 export interface ComputerLists {
   projects: ListProject[]
   threads: ListThread[]
+  /**
+   * The threads kept out of the sidebar (`Thread.hidden`, such as a subagent another computer started here) and those
+   * below them: no list shows them and they are not saved. An open one reads its title and project here.
+   */
+  unlisted?: ListThread[]
   chats: ListChat[]
   /** The owner's personal bots; empty on a computer that does not list them. */
   bots: ListBot[]
