@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A message you steer into a reply no longer looks like it is waiting once the agent has it. While it does wait, it says what for, such as "Waiting for compaction".
+- A message you steer into a reply stops looking like it waits once the agent has it, and until then says what it waits for.
 - A subagent that runs on another of your computers opens its thread there when you tap it.
 - A message another agent sends to a thread is now one small line you can tap to read, not a big message in your chat.
 - You can dictate a reply again: the microphone stays until you type, then slides away.
