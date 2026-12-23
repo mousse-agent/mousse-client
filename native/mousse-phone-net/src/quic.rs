@@ -20,9 +20,12 @@
 //! - **Never stored.** A punched address is not noted as a route.
 
 #[cfg(not(feature = "quic"))]
-pub(crate) use disabled::DirectQuic;
+pub(crate) use disabled::{Denied, DirectQuic};
 #[cfg(feature = "quic")]
 pub(crate) use enabled::DirectQuic;
+/// The phone's own no to a punch.
+#[cfg(feature = "quic")]
+pub(crate) use mousse_net_io::punch::Denied;
 
 /// The longest one attempt may take, round trips included. A blocked UDP path
 /// ends the punch itself well inside this; it is only a guard.
@@ -394,8 +397,17 @@ mod enabled {
 mod disabled {
     use super::PunchMiss;
     use mousse_net_core::identity::PublicKey;
-    use mousse_net_io::{punch::Denied, relay::ObserveToken, Caller, Connection};
+    use mousse_net_io::{relay::ObserveToken, Caller, Connection};
     use std::{net::SocketAddr, sync::Arc};
+
+    #[derive(Debug)]
+    pub(crate) struct Denied;
+
+    impl Denied {
+        pub fn new(_why: &'static str, _detail: impl Into<String>) -> Self {
+            Self
+        }
+    }
 
     /// Direct QUIC is not built in: always off.
     #[derive(Default)]

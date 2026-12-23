@@ -3,7 +3,7 @@ use crate::{
     ending,
     notices::Notice,
     pairing::{hello, runtime},
-    quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
+    quic::{Denied, DirectQuic, PunchMiss, PUNCH_WITHIN},
     routes::{self, RelayPath},
     session_routes::{
         self, automatic_id, now_secs, AddRouteKind, AlternateRoute, Known, RouteEdit,
@@ -21,7 +21,6 @@ use mousse_net_io::{
     caller::Caller,
     peer_state::{PeerStateError, PeerStateLock, RouteError},
     pipe::{AddrPolicy, LocalRoute},
-    punch::Denied,
     relay::ObserveToken,
     CloseReason, Connection, Limits, MuxStream, NetError, Reached, SystemClock,
 };
