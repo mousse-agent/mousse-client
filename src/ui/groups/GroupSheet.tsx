@@ -230,7 +230,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       <div className="mg-sheet">
         {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
         {error && (
-          <div tabIndex={-1} ref={errorBox}>
+          <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
             {retry && <Button disabled={!writable} onClick={retry}>Try again</Button>}
             {!data && !deniedTerminal && <Button onClick={() => retryCreate ? directory.refresh() : reload(target)}>Try again</Button>}

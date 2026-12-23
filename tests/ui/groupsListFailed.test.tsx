@@ -115,6 +115,12 @@ it('hides Groups once the phone is signed out', async () => {
   expect(screen.getByText('No Groups here')).toBeVisible()
 })
 
+it('says the phone is signed out when trying again finds no sign-in', async () => {
+  mount({ sessions: [async () => {}, fails('closed')], lists: [fails('offline')] })
+  fireEvent.click(await screen.findByRole('button', { name: retry }))
+  expect(await screen.findByText(/no longer signed in/)).toBeVisible()
+})
+
 it('marks a Group it cannot reach, keeps the others, and says why when opened', async () => {
   const { asked } = mount({ lists: [
     async () => ({ groups: [beacon], next: 'beacon' }), works,

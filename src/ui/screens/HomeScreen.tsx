@@ -16,19 +16,9 @@ import { isEngineConnection } from '../../connection/createEngineConnection'
 import { AccountComputerList } from './AccountComputersScreen'
 import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
 import { ErrorBoundary } from '../components/ErrorBoundary'
-import { ChevronLeft, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
-import { UsageTab } from '../usage/UsageTab'
-import type { UsageComputer } from '../usage/usage'
-
-/** A stable identity for each session object, so a reconnect reads usage again. */
-const sessionKeys = new WeakMap<object, string>()
-let sessionCount = 0
-function sessionKey(session: object): string {
-  let key = sessionKeys.get(session)
-  if (!key) sessionKeys.set(session, (key = `s${++sessionCount}`))
-  return key
-}
+import { ChevronLeft, CircleGauge, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../components/primitives'
+import { waysIn } from '../groups/GroupsTree'
 import { useGroups } from '../groups/useGroups'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
@@ -39,7 +29,7 @@ import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadLastComputer, saveLastComputer } from '../lib/composerPrefs'
 import { loadLastBotComputer } from '../bots/newBotFlow'
 import type { NewBotComputer } from '../bots/NewBotSheet'
-import { threadComputers } from '../lib/newThread'
+import { isOffline, threadComputers } from '../lib/newThread'
 import { ThreadView } from './ThreadView'
 import { ThreadPanelPage, type PanelOffers } from './ThreadPanels'
 import { ThreadOptionsHost } from '../sidebar/ThreadOptionsHost'
@@ -58,6 +48,7 @@ import { MarkdownWebLinkOpener } from '../timeline/Markdown'
 import { openLink } from '../timeline/actions'
 import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
 import { plusLinked } from '../../net/engine/contract'
+import { plusErrorText } from '../../plus/plusApi'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -70,11 +61,6 @@ const NewBotSheet = lazy(() => import('../bots/NewBotSheet').then((module) => ({
 /** How often the home screen reads the account's computers again, to notice one coming online. */
 export const COMPUTERS_REFRESH_MS = 30_000
 const emptyLists = mergeLists([])
-
-/** A computer that cannot be reached right now: it is offline, or the link failed. */
-function isOffline(computer: Computer, view: ComputerView | undefined): boolean {
-  return !computer.online || view?.link === 'error' || view?.link === 'closed'
-}
 
 /** Why the link to a computer is down, as the per-computer screen said it. */
 function lostMessage(name: string, view: ComputerView): string {
@@ -105,6 +91,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const listView = useRef<HTMLDivElement>(null)
   useEnterOnChange(listView, tab, (from, to) => Math.sign(DOCK_TABS.indexOf(dockTabOf(to)) - DOCK_TABS.indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
   const [newBotOpen, setNewBotOpen] = useState(false)
+  const [addGroup, setAddGroup] = useState(0)
   // The computer New project was opened for: the sheet stays with it, also while that computer is out of reach.
   const [newProject, setNewProject] = useState<{ open: boolean; nodeId: string }>()
   const closeNewProject = useCallback(() => setNewProject((now) => now && { ...now, open: false }), [])
@@ -151,8 +138,20 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   )
   const lists = useMemo(() => (sources.length ? mergeLists(sources) : undefined), [sources])
   // Discover phone Groups even when there is no computer to supply the dock.
-  // Chats keeps this same subscription and sheet as computer lists come and go.
-  const directory = useGroups(tab === 'chats' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
+  // The Groups tab keeps this same subscription and sheet as computer lists come and go.
+  const directory = useGroups(tab === 'groups' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
+  async function signIn() {
+    if (plus.api && plusLinked(plus.status)) {
+      // Plus no longer takes this link. While it is held, the sign-in screen would see it and say it is done.
+      try {
+        await plus.api.unlink(plus.status?.url)
+      } catch (cause) {
+        return showToast({ key: 'plus-sign-in', tone: 'error', message: `Couldn’t sign in: ${plusErrorText(cause)}` })
+      }
+      await plus.refresh()
+    }
+    router.push({ name: 'plusSignIn' })
+  }
   const showDock = !!lists || !!directory?.session.creation
   const connected = enrolled.filter((computer) => views.get(computer.nodeId)?.link === 'open').map((computer) => computer.nodeId).join('\n')
   const storeOf = useRef(useConnectionContext().computer)
@@ -184,9 +183,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     saveTab(next)
     if (next === 'projects' || next === 'threads') saveListView(next)
   }, [stopSelecting])
-  // The bar's Threads tab opens the list or the projects, whichever it showed last; tapping Usage again reads it again.
+  // The bar's Threads tab opens the list or the projects, whichever it showed last.
   const pickDockTab = useCallback((next: DockTab) => {
-    if (next === 'usage' && tab === 'usage') setUsageRead((n) => n + 1)
     if (next === 'threads') {
       if (tab !== 'threads' && tab !== 'projects') changeTab(savedListView())
       return
@@ -255,46 +253,23 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     if (key) router.push({ name: 'new', nodeId: key.nodeId, projectId: key.id })
   }, [router])
 
-  // The Usage tab reads each connected computer itself, or an older one through the bots it shares with this phone.
-  const [usageRead, setUsageRead] = useState(0)
-  // A computer counts as connected only once its open session has listed, so an offline or still-loading computer
-  // keeps its readings rather than losing them. One with no bots is read all the same.
-  const usageAccount = ''
-  // A computer that removed this phone leaves the tab at once, with everything it told, before the inventory catches up.
-  const usageComputers = useMemo((): UsageComputer[] => enrolled.filter((computer) => views.get(computer.nodeId)?.link !== 'removed').map((computer) => {
-    const view = views.get(computer.nodeId)
-    const session = view?.session
-    const bots = view?.lists?.bots
-    const connected = session && view.link === 'open' && bots
-    return {
-      nodeId: computer.nodeId,
-      name: computer.name,
-      ...(connected ? {
-        session: {
-          key: sessionKey(session),
-          ...(session.usageLimits ? { limits: session.usageLimits } : {}),
-          ...(session.bots ? { api: session.bots } : {}),
-        },
-      } : {}),
-      bots: (bots ?? []).map((bot) => ({ id: bot.id, name: bot.name })),
-      // Offline only once the link is down for real: a quiet reconnect keeps the readings as they were.
-      ...(isOffline(computer, view) ? { away: true } : {}),
-    }
-  }), [enrolled, views])
-
-  const settings = <IconButton label="Settings" onClick={() => router.push({ name: 'settings' })}><Settings /></IconButton>
-  // The dock's round button makes what the open tab lists. Usage lists nothing to make, so there it starts a thread:
-  // the button stays where it is on every tab, and the tabs never shift under a thumb. Tapping Usage again reads it again.
-  const newThread: DockAction = { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) }
+  const pages = (
+    <>
+      <IconButton label="Usage limits" onClick={() => router.push({ name: 'usage' })}><CircleGauge /></IconButton>
+      <IconButton label="Settings" onClick={() => router.push({ name: 'settings' })}><Settings /></IconButton>
+    </>
+  )
+  // The dock's round button makes what the open tab lists. It stays where it is on every tab, dimmed when there is
+  // nothing it can make, so the tabs never shift under a thumb.
   const actions: Record<typeof tab, DockAction> = {
     projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => createComputer && setNewProject({ open: true, nodeId: createComputer.nodeId }) },
-    threads: newThread,
+    threads: { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
     chats: { label: 'New bot', icon: Plus, disabled: !createComputer, onClick: () => setNewBotOpen(true) },
-    usage: newThread,
+    groups: { label: 'Add a Group', icon: Plus, disabled: directory?.status !== 'ready' || !waysIn(directory.session).length, onClick: () => setAddGroup((taps) => taps + 1) },
   }
 
-  const sidebar = (lists || (showDock && (tab === 'chats' || tab === 'usage'))) && (
-    <ErrorBoundary what={tab === 'chats' ? 'the Chats tab' : tab === 'projects' ? 'the Projects tab' : tab === 'usage' ? 'the Usage tab' : 'the thread list'} resetKey={tab}>
+  const sidebar = (lists || (showDock && tab === 'groups')) && (
+    <ErrorBoundary what={tab === 'chats' ? 'the Bots tab' : tab === 'projects' ? 'the Projects tab' : tab === 'groups' ? 'the Groups tab' : 'the thread list'} resetKey={tab}>
       <Sidebar
         lists={lists ?? emptyLists}
         directory={directory}
@@ -319,7 +294,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         onSwipeArchive={batch.archiveThread}
         projectIcons={projectIcons}
         onSwapView={swapView}
-        usage={tab === 'usage' ? <UsageTab key={usageAccount} account={usageAccount} computers={usageComputers} refresh={usageRead} onRefresh={() => setUsageRead((n) => n + 1)} /> : undefined}
+        addGroup={addGroup}
+        {...(plus.api && plus.status && (!plusLinked(plus.status) || directory?.problem === 'signed_out') ? { onSignIn: () => void signIn() } : {})}
       />
     </ErrorBoundary>
   )
@@ -460,7 +436,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     if (pane) return pane
     return (
       <main className="m-screen m-home-screen">
-        <TopBar leading={brand} title={title} trailing={settings} />
+        <TopBar leading={brand} title={title} trailing={pages} />
         {home}
         {newBot}
         {newProjectSheet}
@@ -473,7 +449,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   return (
     <main className="m-screen m-split m-home-screen">
       <aside className="m-split__list">
-        <TopBar leading={brand} title={title} trailing={settings} />
+        <TopBar leading={brand} title={title} trailing={pages} />
         {home}
       </aside>
       <section className="m-split__detail">
@@ -486,6 +462,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
                 <p className="bot-empty-page__body">Pick a bot or chat on the left, or make a new bot.</p>
                 {createComputer && <Button variant="primary" onClick={() => setNewBotOpen(true)}>New bot</Button>}
               </div>
+            ) : tab === 'groups' ? (
+              <EmptyState title="Pick a Group" body="Choose a Group or one of its channels on the left." />
             ) : (
               <EmptyState title="Pick a thread" body="Choose a thread or chat, or start a new one." />
             )}

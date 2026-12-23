@@ -208,14 +208,16 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!live || version !== generation) return
         previous.current = undefined
         setEntry(undefined)
-        // Signed out: there are no Groups to show, unless the person just asked for them.
-        if (!opened || (codeOf(error) === 'closed' && !foreground)) return setDirectory(undefined)
-        const request = () => Promise.reject(error)
+        // No session opens without a sign-in: there are no Groups to show, unless the person just asked for them.
+        const signedOut = codeOf(error) === 'closed'
+        if (!opened || (signedOut && !foreground)) return setDirectory(undefined)
+        const reason = signedOut ? { code: 'signed_out' } : error
+        const request = () => Promise.reject(reason)
         setDirectory(failed({
           session: { profileId: '', sessionId: '', writable: false, request }, sessionVersion: version, version, groups: [],
           current: () => live && version === generation, canWrite: () => false,
           refresh: () => {}, revalidate: async () => undefined,
-        }, error))
+        }, reason))
       })
     }
 

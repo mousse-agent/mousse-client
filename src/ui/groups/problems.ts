@@ -6,13 +6,12 @@ export function codeOf(error: unknown): string {
 
 const SERVER = 'The server does not answer right now. Try again in a few minutes.'
 const LATER = 'The server is not ready right now. Try again in a few minutes.'
-const SIGN_IN = 'This phone is no longer signed in. Sign in again in Settings, Mousse ID.'
 
 const why: Record<string, string> = {
   offline: 'Mousse could not be reached. Check your internet connection, then try again.',
   timeout: 'The answer took too long. Check your internet connection, then try again.',
-  signed_out: SIGN_IN,
-  closed: SIGN_IN,
+  signed_out: 'This phone is no longer signed in. Sign in again to see your Groups.',
+  closed: 'Your sign-in changed while your Groups were loading. Try again.',
   busy: 'Mousse is still busy with your Groups. Try again in a moment.',
   storage_unavailable: 'This phone could not read its saved Groups. Restart the phone, then try again.',
   // One Group

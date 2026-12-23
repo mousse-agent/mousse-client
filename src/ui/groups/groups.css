@@ -25,6 +25,7 @@
   font-weight: 600;
 }
 .mg-link .mg-off { flex: none; background: none; color: var(--text-secondary); font-weight: 400; }
+.mg-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .mg-branches { margin: 0 0 8px 27px; padding-left: 8px; border-left: 1px solid var(--ui-line-strong); }
 .mg-branches .mg-link { font-size: 15px; }
 .mg-branches :is(b, svg) { width: 16px; text-align: center; color: var(--text-secondary); flex: none; }

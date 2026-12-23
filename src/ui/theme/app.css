@@ -70,7 +70,8 @@ h1, h2, h3, p { margin: 0; }
 .m-scroll {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  /* A page never moves sideways: an empty state's glow reaches past its edges. */
+  overflow: hidden auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }

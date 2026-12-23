@@ -19,6 +19,7 @@ import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
 import { ChangelogScreen } from './changelog/ChangelogScreen'
+import { UsageScreen } from './usage/UsageScreen'
 import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen, type SpeedEngine } from './screens/ConnectionSpeedScreen'
@@ -89,6 +90,7 @@ function RouteScreen({ route }: { route: Route }) {
     case 'bot': return <HomeScreen selectedBot={{ nodeId: route.nodeId, botId: route.botId, ...(route.panel ? { panel: route.panel } : {}) }} />
     case 'new': return <NewThreadScreen key={`${route.nodeId ?? ''}:${route.projectId ?? ''}`} nodeId={route.nodeId} projectId={route.projectId} />
     case 'settings': return <SettingsScreen />
+    case 'usage': return <UsageScreen />
     case 'changelog': return <ChangelogScreen />
     case 'pair':
       return isEngineConnection(connection)

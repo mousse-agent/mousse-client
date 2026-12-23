@@ -1,7 +1,6 @@
 // A computer's provider limits, read from the computer itself (`usage.limits`, desktop
 // src/mms/bridge/remote/deviceUsageLimits.ts) with the read grant: every provider its Usage page lists, whether or not
-// it has bots, and the account each reading belongs to as the provider reports it. A computer from before the method
-// tells nothing here; the Usage tab then reads it through its bots, as before.
+// it has bots, and the account each reading belongs to as the provider reports it.
 import { NetError } from '../net/errors'
 
 /** One limit: its window, the share left (0 to 100) and when it resets, on this phone's clock. */

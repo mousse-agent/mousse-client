@@ -87,7 +87,7 @@ it.each(['unlinked', 'no account API'])('creates privately from the first screen
 
   await open()
   expect(screen.queryByRole('heading', { name: 'Settings' })).toBeNull()
-  expect(screen.queryByRole('tab', { name: 'Bots' })).toBeNull()
+  expect(screen.queryByRole('tab', { name: 'Groups' })).toBeNull()
   expect(screen.queryByText('Create Group')).toBeNull()
   fireEvent.change(screen.getByLabelText('Server link'), { target: { value: 'sample-value' } })
   click('Review server')
@@ -133,9 +133,9 @@ it.each(['legacy', 'channels only', 'no engine'])('keeps the original first scre
 
 it.each(['linked', 'paired'])('uses only the Home directory when already %s', async mode => {
   const { listen, identify } = phone()
-  localStorage.setItem('mousse.sidebar.tab', 'chats')
+  localStorage.setItem('mousse.sidebar.tab', 'groups')
   renderApp({ signedIn: mode === 'paired', plus: createFakePlus({ linked: mode === 'linked' }) })
-  await screen.findByRole('tab', { name: 'Bots' })
+  await screen.findByRole('tab', { name: 'Groups' })
   await waitFor(() => expect(button('New Group')).toBeEnabled())
   expect(button('Settings')).toBeEnabled()
   expect(entry()).toBeNull()
