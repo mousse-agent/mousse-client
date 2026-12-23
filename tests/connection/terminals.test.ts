@@ -249,6 +249,59 @@ describe('an attached terminal', () => {
     terminal.stop()
   })
 
+  it('leaves the terminal to another screen that was used since, until it is used here again', async () => {
+    const { views, lose, view, terminal, events, generation, calls } = await ready()
+    const sent = (from: typeof calls) => from.slice(-9).flatMap(({ method, params }) => (method === 'routed.pty.resize' ? [params.cols] : method === 'routed.pty.write' ? [params.data] : []))
+    const size = (cols: number, seq: number): LiveBatch => ({ at: { run: 'r1', seq }, changes: [{ type: 'pty.size', data: { ptyId: PTY, cols, rows: 40 } }] })
+    terminal.resize(generation, 55, 40)
+    view.batch(size(55, 1))
+    terminal.write(generation, '\x1b[1;1R', false)
+    await vi.waitFor(() => expect(sent(calls)).toEqual([55, '\x1b[1;1R']))
+
+    // Used on the computer: this phone answers no program and keeps its size to itself, also when that changes.
+    view.batch(size(110, 2))
+    expect(terminal.write(generation, '\x1b[1;1R', false)).toBe(true)
+    expect(terminal.resize(generation, 60, 40)).toBe(true)
+    terminal.use()
+    terminal.use()
+    await vi.waitFor(() => expect(sent(calls)).toEqual([55, '\x1b[1;1R', 60]))
+    view.batch(size(60, 3))
+    view.batch(size(110, 4))
+    terminal.write(generation, 'ls')
+    await vi.waitFor(() => expect(sent(calls)).toEqual([55, '\x1b[1;1R', 60, 60, 'ls']))
+
+    // Nor does it take the size when only its connection comes back.
+    view.batch(size(60, 5))
+    view.batch(size(110, 6))
+    lose()
+    const next = fakeLink(attachHandlers())
+    views.attach(next.link)
+    await vi.waitFor(() => expect(next.opened).toHaveLength(1))
+    next.opened[0].batch(output(7))
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('ready'))
+    const again = (events.at(-1) as { generation: number }).generation
+    terminal.resize(again, 60, 40)
+    terminal.resize(again, 62, 40)
+    terminal.write(again, 'x')
+    await vi.waitFor(() => expect(sent(next.calls)).toEqual([62, 'x']))
+    terminal.stop()
+  })
+
+  it('takes its size back after the computer gave it away for a phone it had lost', async () => {
+    const { views, lose, terminal, events, generation, calls } = await ready()
+    terminal.resize(generation, 55, 40)
+    await vi.waitFor(() => expect(calls.at(-1)?.method).toBe('routed.pty.resize'))
+    lose()
+    const next = fakeLink(attachHandlers())
+    views.attach(next.link)
+    await vi.waitFor(() => expect(next.opened).toHaveLength(1))
+    next.opened[0].batch({ at: { run: 'r1', seq: 1 }, changes: [{ type: 'pty.size', data: { ptyId: PTY, cols: 110, rows: 40 } }] })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('ready'))
+    terminal.resize((events.at(-1) as { generation: number }).generation, 55, 40)
+    await vi.waitFor(() => expect(next.calls.at(-1)).toMatchObject({ method: 'routed.pty.resize', params: { cols: 55 } }))
+    terminal.stop()
+  })
+
   it('says the computer is offline only when its status does', async () => {
     const { views, lose, events, terminal } = await ready()
     lose()

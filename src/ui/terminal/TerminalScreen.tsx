@@ -340,7 +340,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   const barTop = spot && (spot.top - lift >= BAR_PX + BAR_GAP ? spot.top - lift - BAR_PX - BAR_GAP : Math.min(Math.max(BAR_GAP, spot.bottom - lift + BAR_GAP), Math.max(BAR_GAP, height - BAR_PX - BAR_GAP)))
 
   return (
-    <div className="m-terminal__body">
+    <div className="m-terminal__body" onPointerDownCapture={() => attachment.current?.use()}>
       <div ref={area} className="m-terminal__area">
         <div className="m-terminal__lift" style={{ transform: lift ? `translateY(${-lift}px)` : undefined }}>
           <div ref={host} className="m-terminal__host" data-no-page-swipe="" />

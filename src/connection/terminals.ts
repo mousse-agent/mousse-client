@@ -59,11 +59,17 @@ export type TerminalEvent =
 export interface TerminalAttachment {
   /**
    * Types into the terminal; false when `generation` is not the current, ready one or too much waits already. Not
-   * `typed`: the answer to what a program asked, which is never handed back, as the program may no longer wait for it.
+   * `typed`: the answer to what a program asked, which is never handed back, as the program may no longer wait for it,
+   * and is left to the screen in use: a second answer would be taken for typing.
    */
   write(generation: number, data: string, typed?: boolean): boolean
-  /** Sets the terminal's size; false when `generation` is not the current, ready one. */
+  /**
+   * The size this screen shows the terminal at, which has it while this is the screen used last; false when `generation`
+   * is not the current, ready one.
+   */
   resize(generation: number, cols: number, rows: number): boolean
+  /** The person touched the terminal here: it takes this screen's size back from another that was used since. */
+  use(): void
   /** Detaches; the terminal keeps running on the computer. */
   stop(): void
 }
@@ -242,7 +248,7 @@ class TerminalScreen implements LiveModel {
   alive = true
   live: LiveState = 'loading'
   error?: NetError
-  readonly listeners = new Set<{ output(text: string, reset: boolean, past: boolean): void; state(): void }>()
+  readonly listeners = new Set<{ output(text: string, reset: boolean, past: boolean): void; size(cols: number, rows: number): void; state(): void }>()
 
   apply(batch: LiveBatch, live: boolean): void {
     if ('full' in batch) {
@@ -254,6 +260,7 @@ class TerminalScreen implements LiveModel {
     } else
       for (const { type, data } of batch.changes) {
         if (type === 'pty.exit') this.alive = false
+        if (type === 'pty.size' && isObject(data)) for (const listener of [...this.listeners]) listener.size(Number(data.cols), Number(data.rows))
         if (type !== 'pty.data' || !isObject(data) || typeof data.data !== 'string') continue
         this.text += data.data
         // Cut at a line's end, so no half of a control sequence starts it.
@@ -297,6 +304,10 @@ export class AttachedTerminal implements TerminalAttachment {
   private retry?: ReturnType<typeof setTimeout>
   /** Cancels the current generation's calls; its input is never sent again once aborted. */
   private abort?: AbortController
+  /** This screen's size, as last asked for. */
+  private size?: { cols: number; rows: number }
+  /** Another screen (the computer's own window) was used since and gave the terminal its size. */
+  private taken = false
   private readonly screen: TerminalScreen
   private readonly release: () => void
 
@@ -314,6 +325,8 @@ export class AttachedTerminal implements TerminalAttachment {
         for (const input of this.unanswered()) input.shown += text
         this.emit({ type: 'output', text, reset, past })
       },
+      // One that comes while this phone catches up is not looked at: the computer gave the size back when it lost this phone.
+      size: (cols: number, rows: number) => { if (this.ready && this.size) this.taken = this.size.cols !== cols || this.size.rows !== rows },
       state: () => this.look(),
     }
     model.listeners.add(listener)
@@ -332,6 +345,8 @@ export class AttachedTerminal implements TerminalAttachment {
 
   write(generation: number, data: string, typed = true): boolean {
     if (!this.accepts(generation) || !data) return false
+    if (typed) this.use()
+    else if (this.taken) return true
     const bytes = utf8Length(data)
     if (this.queuedBytes + bytes > INPUT_LIMIT) return false
     for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part, typed, bytes: utf8Length(part), since: performance.now(), shown: '' })
@@ -343,11 +358,23 @@ export class AttachedTerminal implements TerminalAttachment {
   resize(generation: number, cols: number, rows: number): boolean {
     if (!this.accepts(generation) || this.at.state !== 'open' || !Number.isFinite(cols) || !Number.isFinite(rows)) return false
     const clamp = (value: number, max: number) => Math.min(max, Math.max(2, Math.round(value)))
+    this.size = { cols: clamp(cols, 512), rows: clamp(rows, 256) }
+    if (!this.taken) this.tellSize()
+    return true
+  }
+
+  use(): void {
+    if (!this.taken) return
+    this.taken = false
+    if (this.accepts(this.generation)) this.tellSize()
+  }
+
+  private tellSize(): void {
+    if (!this.size) return
     // A resize waiting behind others is replaced: only the latest size matters.
     this.actions = this.actions.filter((action) => action.kind !== 'resize')
-    this.actions.push({ kind: 'resize', cols: clamp(cols, 512), rows: clamp(rows, 256) })
-    void this.drain(generation)
-    return true
+    this.actions.push({ kind: 'resize', ...this.size })
+    void this.drain(this.generation)
   }
 
   stop(): void {
