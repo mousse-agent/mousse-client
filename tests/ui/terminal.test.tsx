@@ -1,79 +1,214 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import { MAX_LINE_CHARS, MAX_TEXT_CHARS, TerminalText } from '../../src/ui/terminal/terminalText'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { terminalTitle, type TerminalEvent } from '../../src/connection/terminals'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
+import { loadCommands, rememberCommand } from '../../src/ui/terminal/commandHistory'
+import { keyBytes, typedBytes } from '../../src/ui/terminal/keys'
+import type { Route } from '../../src/ui/state/router'
 import { installMatchMedia, renderApp } from './helpers'
 
-beforeEach(() => installMatchMedia())
+beforeEach(() => {
+  vi.restoreAllMocks()
+  installMatchMedia()
+  // jsdom draws nothing: xterm then uses page elements.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+})
 
-describe('terminal text', () => {
-  it('follows carriage returns, backspaces and line erases, and drops colors', () => {
-    const text = new TerminalText()
-    text.write('\x1b[32mok\x1b[0m\r\nab\bc\r\n')
-    text.write('progress 10%\rprogress 100%\r\n')
-    text.write('typo\b\x1b[K\x1b[Kx')
-    expect(text.toString()).toBe('ok\nac\nprogress 100%\ntypx')
+describe('the bytes of a key', () => {
+  it.each([
+    ['escape', {}, '\x1b'],
+    ['backtab', {}, '\x1b[Z'],
+    ['up', {}, '\x1b[A'],
+    ['up', { application: true }, '\x1bOA'],
+    ['left', { modifier: 'ctrl', application: true }, '\x1b[1;5D'],
+    ['left', { modifier: 'alt' }, '\x1b[1;3D'],
+    ['pagedown', {}, '\x1b[6~'],
+    ['delete', { modifier: 'ctrl' }, '\x1b[3;5~'],
+    ['f1', {}, '\x1bOP'],
+    ['f12', {}, '\x1b[24~'],
+    ['enter', { modifier: 'alt' }, '\x1b\r'],
+  ] as const)('%s with %o', (name, held, bytes) => {
+    expect(keyBytes(name, held)).toBe(bytes)
   })
 
-  it('keeps an escape sequence cut between chunks, and a title sequence out of the text', () => {
-    const text = new TerminalText()
-    text.write('a\x1b[3')
-    text.write('1mb\x1b]0;title\x07c')
-    expect(text.toString()).toBe('abc')
-    text.write('\x1b[2J$ ')
-    expect(text.toString()).toBe('$ ')
+  it.each([
+    ['c', 'ctrl', '\x03'],
+    ['C', 'ctrl', '\x03'],
+    ['[', 'ctrl', '\x1b'],
+    [' ', 'ctrl', '\x00'],
+    ['é', 'ctrl', 'é'],
+    ['b', 'alt', '\x1bb'],
+    ['c', undefined, 'c'],
+  ] as const)('%j typed with %s held', (text, modifier, bytes) => {
+    expect(typedBytes(text, modifier)).toBe(bytes)
   })
 })
 
-describe('terminal text bounds', () => {
-  it('survives a huge cursor column from a snapshot, and keeps the cursor and lines bounded', () => {
-    const text = new TerminalText()
-    expect(() => text.write('\x1b[999999999Gx\x1b[999999999Cy')).not.toThrow()
-    for (const line of text.toString().split('\n')) expect(line.length).toBeLessThanOrEqual(MAX_LINE_CHARS)
-  })
-
-  it('wraps a line longer than the width and keeps at most MAX_TEXT_CHARS characters in all', () => {
-    const text = new TerminalText()
-    text.write('a'.repeat(MAX_LINE_CHARS * 3 + 5))
-    const lines = text.toString().split('\n')
-    expect(lines.map((line) => line.length)).toEqual([MAX_LINE_CHARS, MAX_LINE_CHARS, MAX_LINE_CHARS, 5])
-    for (let i = 0; i < 40; i += 1) text.write(`${String(i).padStart(2, '0')}${'b'.repeat(MAX_TEXT_CHARS / 20)}\r\n`)
-    expect(text.toString().length).toBeLessThanOrEqual(MAX_TEXT_CHARS)
-    expect(text.toString()).toContain('39b')
-    expect(text.toString()).not.toContain('00b')
-  })
-
-  it('wraps a character of two UTF-16 units whole at the line limit', () => {
-    const text = new TerminalText()
-    text.write(`${'a'.repeat(MAX_LINE_CHARS - 1)}😀b`)
-    expect(text.toString().split('\n')).toEqual(['a'.repeat(MAX_LINE_CHARS - 1), '😀b'])
-  })
-
-  it('consumes a long title split across chunks, through its terminator, and a long control sequence', () => {
-    const text = new TerminalText()
-    text.write('a\x1b]0;')
-    text.write('t'.repeat(10_000))
-    text.write('more title\x1b')
-    text.write('\\b\x1b[')
-    text.write('1;'.repeat(5_000))
-    text.write('mc\x1bP device string \x1b\\d')
-    expect(text.toString()).toBe('abcd')
+describe('the commands kept for a computer', () => {
+  it('keeps the last 100, each once, the newest first, and none that starts with a space', () => {
+    for (const command of ['npm test', 'git status', ' export TOKEN=x', 'npm test  ']) rememberCommand('a', command)
+    rememberCommand('b', 'ls -la')
+    expect(loadCommands('a')).toEqual(['npm test', 'git status'])
+    expect(loadCommands('b')).toEqual(['ls -la'])
+    for (let i = 0; i < 100; i += 1) rememberCommand('a', `echo ${i}`)
+    expect(loadCommands('a')).toHaveLength(100)
+    expect(loadCommands('a')[0]).toBe('echo 99')
   })
 })
+
+describe('a terminal’s title', () => {
+  it.each([
+    ['sam@studio: ~/work/website', 'website'],
+    ['/srv/app', 'app'],
+    ['C:\\work\\website', 'website'],
+    ['keys.ts (~/work) - VIM', 'keys.ts (~/work) - VIM'],
+    [undefined, ''],
+  ])('%j shows as %j', (title, shown) => expect(terminalTitle(title)).toBe(shown))
+})
+
+const PANEL: Route[] = [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }]
+const terminalsOf = (connection: unknown) => (connection as FakeMousseConnection).sessions.get('node-studio')!.terminals as FakeTerminals
+const title = (name: RegExp | string) => screen.findByRole('button', { name: typeof name === 'string' ? `Open terminals: ${name}` : name })
+const openList = () => {
+  fireEvent.click(screen.getByRole('button', { name: /^Open terminals: / }))
+  return screen.getByRole('list', { name: 'Open terminals' })
+}
+/** The terminal, once its shell takes what is typed. */
+async function typing(name = 'Terminal 1') {
+  await title(name)
+  const field = await screen.findByLabelText<HTMLTextAreaElement>('Type into the terminal')
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Escape' })).toBeEnabled())
+  return {
+    field,
+    /** One edit of the phone's keyboard: the text box then holds `text` after what the keyboard keeps there. */
+    type: async (text: string) => {
+      field.value = `${field.value.slice(0, 1)}${text}`
+      await act(async () => { fireEvent.input(field) })
+    },
+  }
+}
+/** What every open terminal's shell was sent. */
+function sent() {
+  const data: string[] = []
+  const attach = FakeTerminals.prototype.attach
+  vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, ...args) {
+    const attachment = attach.apply(this, args)
+    return { ...attachment, write: (generation, text) => { data.push(text); return attachment.write(generation, text) } }
+  })
+  return data
+}
 
 describe('the terminal screen', () => {
-  it('shows one pending close and removes the tab on confirmation without another list request', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
-    const close = await screen.findByRole('button', { name: 'Close Terminal 1' })
-    const { terminals } = (connection as FakeMousseConnection).sessions.get('node-studio')!
+  it('opens from the thread, shows the terminal, types into it and opens and closes terminals', async () => {
+    renderApp({ signedIn: true, routes: PANEL.slice(0, 2) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
+    const { type } = await typing()
+    const output = screen.getByRole('log', { name: 'Terminal 1 output' })
+    await waitFor(() => expect(output.textContent).toContain('Tests  551 passed'))
+
+    await type('pw')
+    await type('pwd')
+    await type('pwd\n')
+    await waitFor(() => expect(output.textContent).toContain('/home/mousse/project'), { timeout: 3_000 })
+    // The command is one to run again.
+    fireEvent.click(screen.getByRole('button', { name: 'More keys' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'History' }))
+    expect(screen.getByRole('button', { name: 'Run pwd' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    await title('Terminal 2')
+    fireEvent.click(within(openList()).getByRole('button', { name: 'Close Terminal 2' }))
+    await title('Terminal 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
+    const empty = (await screen.findByText('No terminals open')).parentElement!
+    fireEvent.click(within(empty).getByRole('button', { name: 'New terminal' }))
+    await title('Terminal 1')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
+    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
+  })
+
+  it('sends each letter as it is typed, and holds Ctrl for the next one', async () => {
+    const data = sent()
+    renderApp({ signedIn: true, routes: PANEL })
+    const { type } = await typing()
+    // A phone's keyboard changes a word it is composing.
+    await type('gti')
+    await type('git')
+    expect(data).toEqual(['gti', '\x7f\x7f', 'it'].flatMap((part) => (part.startsWith('\x7f') ? [...part] : [part])))
+
+    data.length = 0
+    const control = screen.getByRole('button', { name: 'Control' })
+    fireEvent.click(control)
+    expect(control).toHaveAttribute('aria-pressed', 'true')
+    await type('gitc')
+    expect(data).toEqual(['\x03'])
+    expect(control).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(control)
+    fireEvent.click(screen.getByRole('button', { name: 'Control D, End' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Up arrow' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Tab' }))
+    expect(data).toEqual(['\x03', '\x04', '\x1b[A', '\t'])
+  })
+
+  it('answers what a program asks the terminal now, and not what one asked before it was opened', async () => {
+    const data = sent()
+    const events: Array<(event: TerminalEvent) => void> = []
+    const attach = FakeTerminals.prototype.attach
+    vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, threadId, id, onEvent) {
+      events.push(onEvent)
+      return attach.call(this, threadId, id, (event) => onEvent(event.type === 'output' && event.reset ? { ...event, text: `${event.text}\x1b[6n` } : event))
+    })
+    renderApp({ signedIn: true, routes: PANEL })
+    await typing()
+    await waitFor(() => expect(screen.getByRole('log').textContent).toContain('551 passed'))
+    expect(data).toEqual([])
+    act(() => events.at(-1)!({ type: 'output', text: '\x1b[6n', reset: false }))
+    await waitFor(() => expect(data).toEqual([expect.stringMatching(/^\x1b\[\d+;\d+R$/)]))
+  })
+
+  it('shows each terminal by its program and folder, and goes to one picked from the list', async () => {
+    vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([
+      { id: 'pty-1', label: 'Terminal 1', program: 'zsh', busy: false, detail: 'website' },
+      { id: 'pty-2', label: 'Dev server', program: 'npm run dev', busy: true, detail: 'Dev server' },
+    ])
+    renderApp({ signedIn: true, routes: PANEL })
+    expect(await title('zsh, website')).toHaveTextContent('1 of 2')
+    fireEvent.click(within(openList()).getByRole('button', { name: 'npm run dev, Dev server' }))
+    expect(await title('npm run dev, Dev server')).toHaveTextContent('2 of 2')
+    expect(screen.queryByRole('list', { name: 'Open terminals' })).toBeNull()
+  })
+
+  it('tells each terminal its size when it is shown, also one that is ready at once', async () => {
+    const resized: string[] = []
+    vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation((_threadId, id, onEvent) => {
+      queueMicrotask(() => onEvent({ type: 'ready', generation: 1 }))
+      return { write: () => true, resize: () => { resized.push(id); return true }, stop: () => undefined }
+    })
+    vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([{ id: 'a', label: 'Terminal 1' }, { id: 'b', label: 'Terminal 2' }])
+    renderApp({ signedIn: true, routes: PANEL })
+    await typing()
+    await waitFor(() => expect(resized).toEqual(['a']))
+    fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 2' }))
+    await waitFor(() => expect(resized).toEqual(['a', 'b']))
+  })
+
+  it('shows one pending close and removes the terminal on confirmation without another list request', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: PANEL })
+    await typing()
+    const terminals = terminalsOf(connection)
     const list = vi.spyOn(terminals, 'list')
     let confirm!: () => void
     const kill = vi.spyOn(terminals, 'kill').mockImplementation(() => new Promise<void>((resolve) => { confirm = resolve }))
 
+    const close = within(openList()).getByRole('button', { name: 'Close Terminal 1' })
     fireEvent.click(close)
     expect(close).toBeDisabled()
     expect(close).toHaveAccessibleName('Closing Terminal 1')
-    expect(screen.getByLabelText('Type into Terminal 1')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Escape' })).toBeDisabled()
     fireEvent.click(close)
     expect(kill).toHaveBeenCalledTimes(1)
     confirm()
@@ -81,32 +216,33 @@ describe('the terminal screen', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
-  it('keeps the selected terminal when an earlier list arrives after closing another tab', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
-    await screen.findByRole('tab', { name: 'Terminal 1' })
-    const { terminals } = (connection as FakeMousseConnection).sessions.get('node-studio')!
+  it('keeps the terminal shown when an earlier list arrives after closing another', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: PANEL })
+    await title('Terminal 1')
+    const terminals = terminalsOf(connection)
     const previous = await terminals.list('t-redesign')
     let finishList!: () => void
     vi.spyOn(terminals, 'list').mockImplementationOnce(() => new Promise((resolve) => { finishList = () => resolve(previous) }))
     const add = screen.getByRole('button', { name: 'New terminal' })
     fireEvent.click(add)
-    await screen.findByRole('tab', { name: 'Terminal 2', selected: true })
-    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
-    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Terminal 1' })).toBeNull())
+    await title('Terminal 2')
+    const list = openList()
+    fireEvent.click(within(list).getByRole('button', { name: 'Close Terminal 1' }))
+    await waitFor(() => expect(within(list).queryByRole('button', { name: 'Terminal 1' })).toBeNull())
     finishList()
     await waitFor(() => expect(add).toBeEnabled())
-    expect(screen.queryByRole('tab', { name: 'Terminal 1' })).toBeNull()
-    expect(screen.getByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
+    expect(within(list).queryByRole('button', { name: 'Terminal 1' })).toBeNull()
+    await title('Terminal 2')
   })
 
-  it('reconciles a lost close reply even if another tab closes during the list request', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
-    await screen.findByRole('tab', { name: 'Terminal 1' })
+  it('reconciles a lost close reply even if another terminal closes during the list request', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: PANEL })
+    await title('Terminal 1')
     const add = screen.getByRole('button', { name: 'New terminal' })
     fireEvent.click(add)
-    await screen.findByRole('tab', { name: 'Terminal 2' })
+    await title('Terminal 2')
     await waitFor(() => expect(add).toBeEnabled())
-    const { terminals } = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    const terminals = terminalsOf(connection)
     const rows = await terminals.list('t-redesign')
     let confirmSecond!: () => void
     vi.spyOn(terminals, 'kill')
@@ -117,68 +253,35 @@ describe('the terminal screen', () => {
       finishList = () => resolve(rows.slice(1))
     }))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 2' }))
+    const open = openList()
+    fireEvent.click(within(open).getByRole('button', { name: 'Close Terminal 1' }))
+    fireEvent.click(within(open).getByRole('button', { name: 'Close Terminal 2' }))
     await waitFor(() => expect(list).toHaveBeenCalledOnce())
     confirmSecond()
-    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Terminal 2' })).toBeNull())
+    await waitFor(() => expect(within(open).queryByRole('button', { name: 'Terminal 2' })).toBeNull())
     finishList()
-    await waitFor(() => expect(screen.queryAllByRole('tab')).toHaveLength(0))
+    // None is left: the reason stays, with a way on.
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Open terminals: / })).toBeNull())
     expect(screen.getByText('Lost reply')).toBeInTheDocument()
   })
 
   it('keeps the reason a close was refused on screen', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
-    await screen.findByRole('tab', { name: 'Terminal 1' })
-    const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
-    vi.spyOn(session.terminals, 'kill').mockRejectedValue(new Error('The computer refused to close it.'))
-    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
+    const { connection } = renderApp({ signedIn: true, routes: PANEL })
+    await title('Terminal 1')
+    vi.spyOn(terminalsOf(connection), 'kill').mockRejectedValue(new Error('The computer refused to close it.'))
+    const list = openList()
+    fireEvent.click(within(list).getByRole('button', { name: 'Close Terminal 1' }))
     expect(await screen.findByText('The computer refused to close it.')).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Close Terminal 1' })).toBeEnabled())
+    await waitFor(() => expect(within(list).getByRole('button', { name: 'Close Terminal 1' })).toBeEnabled())
     expect(screen.getByText('The computer refused to close it.')).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Terminal 1' })).toBeInTheDocument()
   })
 
-  it('opens from the thread, shows the terminal, types into it and opens and closes terminals', async () => {
-    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }] })
-    fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
-    expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
-    const output = screen.getByRole('log', { name: 'Terminal 1 output' })
-    await waitFor(() => expect(output.textContent).toContain('Tests  551 passed'))
-
-    const input = screen.getByLabelText('Type into Terminal 1')
-    await waitFor(() => expect(input).toBeEnabled())
-    fireEvent.change(input, { target: { value: 'pwd' } })
-    fireEvent.submit(input.closest('form')!)
-    await waitFor(() => expect(output.textContent).toContain('/home/mousse/project'))
-    expect(input).toHaveValue('')
-    fireEvent.click(screen.getByRole('button', { name: 'Control C' }))
-    await waitFor(() => expect(output.textContent).toContain('^C'))
-
-    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
-    expect(await screen.findByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 2' }))
-    await waitFor(() => expect(screen.queryByRole('tab', { name: 'Terminal 2' })).not.toBeInTheDocument())
-    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal 1' }))
-    expect(await screen.findByText('No terminals open')).toBeInTheDocument()
-    const empty = screen.getByText('No terminals open').parentElement!
-    fireEvent.click(within(empty).getByRole('button', { name: 'New terminal' }))
-    expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
-    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
-  })
-})
-
-describe('opening a terminal', () => {
   it('keeps a new terminal on screen when reading the list again fails', async () => {
-    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }] })
-    await screen.findByRole('tab', { name: 'Terminal 1' })
-    const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
-    vi.spyOn(session.terminals, 'list').mockRejectedValueOnce(new Error('The computer didn’t answer.'))
+    const { connection } = renderApp({ signedIn: true, routes: PANEL })
+    await title('Terminal 1')
+    vi.spyOn(terminalsOf(connection), 'list').mockRejectedValueOnce(new Error('The computer didn’t answer.'))
     fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
-    expect(await screen.findByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
+    await title('Terminal 2')
     expect(screen.getByText('The computer didn’t answer.')).toBeInTheDocument()
   })
 })

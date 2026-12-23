@@ -20,7 +20,14 @@ const RETRY_MS = 1_000
 
 export interface TerminalRow {
   id: string
+  /** The quick action that opened it, or its place among the thread's terminals. */
   label: string
+  /** The program it runs now: the shell itself when nothing else does. */
+  program?: string
+  /** It runs something other than its shell. */
+  busy?: boolean
+  /** The title its programs gave it, else the folder it was opened in. */
+  detail?: string
 }
 
 export type TerminalEvent =
@@ -90,6 +97,17 @@ export async function routedCall(link: Pick<Link, 'rpc'>, method: string, params
   // A paged answer would be one far larger than any terminal row; it is not one of them.
   if (reply.ok !== true || !isObject(reply.result)) throw bad(method)
   return reply.result
+}
+
+const lastFolder = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path
+
+/**
+ * A terminal's title, short enough for a phone: without the "user@computer:" many shells start it with, and a path as
+ * its last folder.
+ */
+export function terminalTitle(title: string | undefined): string {
+  const text = (title ?? '').replace(/^[^\s@:]+@[^\s:]+:\s*/, '').trim()
+  return /^(~|\/|[A-Za-z]:\\)\S*$/.test(text) ? lastFolder(text) : text
 }
 
 /** Splits text into parts of at most `size` UTF-16 units without cutting a surrogate pair in two. */
@@ -166,8 +184,11 @@ export class SessionTerminals implements ThreadTerminals {
     if (!Array.isArray(result.ptys)) throw bad('pty.list')
     return result.ptys.flatMap((entry, index) => {
       if (!isObject(entry) || typeof entry.ptyId !== 'string' || !entry.ptyId) return []
-      const label = typeof entry.label === 'string' && entry.label.trim() ? entry.label.trim() : `Terminal ${index + 1}`
-      return [{ id: entry.ptyId, label }]
+      const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
+      const label = text(entry.label)
+      const program = text(entry.program)
+      const detail = label ?? (terminalTitle(text(entry.title)) || terminalTitle(text(entry.cwd)))
+      return [{ id: entry.ptyId, label: label ?? `Terminal ${index + 1}`, ...(program ? { program, busy: entry.busy === true } : {}), ...(program && detail ? { detail } : {}) }]
     })
   }
 

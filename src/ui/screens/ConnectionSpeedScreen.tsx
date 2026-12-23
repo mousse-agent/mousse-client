@@ -12,6 +12,7 @@ import { ConnectionNotice } from '../components/ConnectionNotice'
 import '../theme/pairing.css'
 import { readLastCrash } from '../lib/crashLog'
 import { reachText, redactConnectionDiagnostics, withoutRelayAddresses } from '../../net/relayNames'
+import { forgetCommands } from '../terminal/commandHistory'
 
 export type SpeedEngine = Pick<EngineMousseConnection, 'connectionInfo' | 'reaches' | 'probeDirectNow' | 'perfSpans' | 'forgetComputer'> & Partial<Pick<EngineMousseConnection, 'peerSnapshot' | 'onPeerStatesChange' | 'editRoute' | 'addRoute'>>
 
@@ -139,6 +140,7 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
     setError(undefined)
     try {
       await connection.forgetComputer(identity)
+      forgetCommands(identity)
       if (active.current) onBack?.()
     } catch (cause) {
       if (!active.current) return

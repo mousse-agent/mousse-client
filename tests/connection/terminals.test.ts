@@ -92,13 +92,24 @@ describe('a thread’s terminals', () => {
   it('lists, opens and closes terminals with the desktop’s routed rows', async () => {
     const { link, calls } = fakeLink({
       'net.info': () => ({ routed: ROWS }),
-      'routed.pty.list': () => ok({ ptys: [{ ptyId: 'a', agentId: PROJECT_SHELL_AGENT_ID }, { ptyId: 'b', label: ' dev server ' }, { nope: true }] }),
+      'routed.pty.list': () => ok({ ptys: [
+        { ptyId: 'a', agentId: PROJECT_SHELL_AGENT_ID },
+        { ptyId: 'b', label: ' dev server ', program: 'npm run dev', busy: true, title: 'sam@studio: ~/work/website', cwd: '/home/sam/work/website' },
+        { ptyId: 'c', program: 'zsh', busy: false, title: 'sam@studio: ~/work/api', cwd: '/home/sam/work' },
+        { ptyId: 'd', program: 'bash', cwd: '/home/sam/work' },
+        { nope: true },
+      ] }),
       'routed.pty.create': () => ok({ ptyId: 'c' }),
       'routed.pty.kill': () => ok({}),
     })
     const terminals = new SessionTerminals(link, new LiveViews())
     expect(await terminals.supported('t1')).toBe(true)
-    expect(await terminals.list('t1')).toEqual([{ id: 'a', label: 'Terminal 1' }, { id: 'b', label: 'dev server' }])
+    expect(await terminals.list('t1')).toEqual([
+      { id: 'a', label: 'Terminal 1' },
+      { id: 'b', label: 'dev server', program: 'npm run dev', busy: true, detail: 'dev server' },
+      { id: 'c', label: 'Terminal 3', program: 'zsh', busy: false, detail: 'api' },
+      { id: 'd', label: 'Terminal 4', program: 'bash', busy: false, detail: 'work' },
+    ])
     expect(await terminals.create('t1')).toBe('c')
     await terminals.kill('t1', 'c')
     expect(calls.map((call) => call.method)).toEqual(['net.info', 'routed.pty.list', 'routed.pty.list', 'routed.pty.create', 'routed.pty.kill'])

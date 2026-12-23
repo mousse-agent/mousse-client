@@ -5,6 +5,8 @@ import type { TerminalAttachment, TerminalEvent, TerminalRow, ThreadTerminals } 
 interface FakeTerminal {
   id: string
   threadId: string
+  /** What a computer that says it tells of its program (`TerminalRow`). */
+  shows?: Pick<TerminalRow, 'program' | 'busy' | 'detail'>
   scrollback: string
   line: string
   listeners: Set<(event: TerminalEvent) => void>
@@ -31,13 +33,13 @@ export class FakeTerminals implements ThreadTerminals {
   /** What was typed without a screen (a quick action's command), for tests. */
   readonly typed: Array<{ id: string; text: string }> = []
 
-  constructor(private readonly latencyMs = 0, seed: Array<{ threadId: string; history?: string }> = []) {
-    for (const entry of seed) this.add(entry.threadId, entry.history)
+  constructor(private readonly latencyMs = 0, seed: Array<{ threadId: string; history?: string; shows?: FakeTerminal['shows'] }> = []) {
+    for (const entry of seed) this.add(entry.threadId, entry.history, entry.shows)
   }
 
-  private add(threadId: string, history = ''): FakeTerminal {
+  private add(threadId: string, history = '', shows?: FakeTerminal['shows']): FakeTerminal {
     const id = `pty-${this.next++}`
-    const terminal: FakeTerminal = { id, threadId, scrollback: history + PROMPT, line: '', listeners: new Set() }
+    const terminal: FakeTerminal = { id, threadId, scrollback: history + (shows?.busy ? '' : PROMPT), line: '', listeners: new Set(), ...(shows ? { shows } : {}) }
     this.terminals.set(id, terminal)
     return terminal
   }
@@ -52,7 +54,7 @@ export class FakeTerminals implements ThreadTerminals {
 
   async list(threadId: string): Promise<TerminalRow[]> {
     await this.wait()
-    return [...this.terminals.values()].filter((entry) => entry.threadId === threadId).map((entry, index) => ({ id: entry.id, label: `Terminal ${index + 1}` }))
+    return [...this.terminals.values()].filter((entry) => entry.threadId === threadId).map((entry, index) => ({ id: entry.id, label: `Terminal ${index + 1}`, ...entry.shows }))
   }
 
   async create(threadId: string): Promise<string> {

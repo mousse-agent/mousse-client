@@ -151,7 +151,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, v
       </div>
     )
   } else if (view === 'terminal') {
-    content = <TerminalPanel nodeId={nodeId} threadId={threadId} leading={toPanels} trailing={choose} />
+    content = <TerminalPanel nodeId={nodeId} threadId={threadId} leading={toPanels} trailing={choose} onShowThread={onClose} />
   } else if (view === 'files') {
     content = <FilesPanel nodeId={nodeId} threadId={threadId} path={path} file={file} leading={stepBack} trailing={choose} onOpen={(folder, opened) => onStep({ path: folder, ...(opened ? { file: opened } : {}) })} />
   } else if (view === 'sideChats') {

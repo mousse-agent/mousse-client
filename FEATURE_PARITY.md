@@ -9,7 +9,7 @@
 | Agents and tasks | Full core | `agents.*`, `tasks.*`, `mousseAgent.*` |
 | Workspace state, undo, redo, fork and publish | Full core | `workspace.*`, `actions.*`, `operations.*`, `publish.*` |
 | File read/write and Git | Full core | `files.*`, `git.*`; paths are server-relative |
-| Terminal | Basic | Routed `pty.*` rows and the terminal's own stream: list, open, close and attach to a thread's terminals, type, send keys and resize. Output shows as plain text, so full-screen programs are not drawn |
+| Terminal | Full | The desktop's terminal (xterm) over routed `pty.*` rows and the terminal's own stream: list, open, close and attach to a thread's terminals, type into them, select, paste, zoom and swipe between them. Full-screen programs work. A row of keys and a panel hold what a phone keyboard lacks, the commands run from this phone and the project's command quick actions |
 | Scheduled jobs | Full core | `scheduled.*` |
 | Personal bots | Full remote | `bots.*` (chat, cards, held action reviews, quick-reply asks/questions/reminders, slash commands, Find in chat, presence/tasks/menu/memory/About sheets, per-permission switches, rename/look, empty-page mascot, New bot in steps: look, what it does, computer, models, sandbox, devices, review). Computer-only features (`bots.model.*`, `bots.files.*`, `bots.browser.*`, `bots.chat.react`, `secrets.*`, applets, prompt/device/delete/clear/forget/reset) are not exposed remotely by MMS |
 | Channel activity/configuration | Full core | `channels.*` |
