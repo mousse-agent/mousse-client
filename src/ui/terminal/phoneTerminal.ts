@@ -23,6 +23,8 @@ export interface PhoneTerminalOptions {
   modifierUsed(): void
   /** A command was run: its text as the terminal showed it. */
   ran(command: string): void
+  /** Pasting this would run its lines at once: `paste(text, true)` does it. */
+  asksToPaste(text: string): void
   /** Output came and stopped again: another program may run now. */
   settled(): void
   /** The lines on screen, for a screen reader. */
@@ -69,8 +71,10 @@ export class PhoneTerminal {
   private readonly cleanups: Array<() => void> = []
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
   private modifier?: Modifier
-  /** How many writes of old output are still being drawn. */
+  /** Above 0 while output is drawn that is old, or another terminal's. */
   private replaying = 0
+  /** What xterm sends next is the person's own key or text, not its answer to a program. */
+  private byHand = false
   private fontSize: number
   private pinchFrom = 0
   /** Pixels dragged that did not make a whole line yet. */
@@ -111,15 +115,19 @@ export class PhoneTerminal {
     } catch { /* drawn with page elements */ }
 
     // Old output holds what programs asked the terminal then. Shown again, it answers nothing: an answer now would be
-    // typed into the shell.
-    terminal.onData((data) => { if (!this.replaying) options.send(data) })
+    // typed into the shell. What the person types meanwhile goes on.
+    terminal.onKey(() => { this.byHand = true })
+    terminal.onData((data) => {
+      if (this.byHand || !this.replaying) options.send(data)
+      this.byHand = false
+    })
     terminal.onTitleChange((title) => options.title(title))
     terminal.onSelectionChange(() => { if (!terminal.hasSelection() && !this.anchor) options.selected(undefined) })
-    terminal.onScroll(() => this.placeSelection())
+    terminal.onScroll(() => { this.placeSelection(); this.tellShown() })
     terminal.onWriteParsed(() => {
       this.lookForCommand()
       if (performance.now() - this.typedAt > ECHO_MS) this.later('settled', SETTLED_MS, () => options.settled())
-      if (!this.timers.has('shows')) this.later('shows', SHOWS_MS, () => options.shows(this.visibleText()))
+      this.tellShown()
     })
 
     this.keyboard = this.listenToKeyboard(terminal.textarea!)
@@ -157,12 +165,17 @@ export class PhoneTerminal {
   /** Shows output; `reset` clears what was shown first (what the terminal printed so far follows). */
   output(text: string, reset: boolean): void {
     if (!reset) return this.terminal.write(text)
-    this.replaying += 1
+    // xterm draws later, in order: only this text is old, not what came just before it.
+    this.terminal.write('', () => { this.replaying += 1 })
     this.terminal.write(`\x1bc${text}`, () => { this.replaying -= 1 })
   }
 
   /** Clears the screen for another terminal's. */
   clear(): void {
+    // What is still to be drawn asked the terminal before.
+    this.replaying += 1
+    this.terminal.write('', () => { this.replaying -= 1 })
+    this.forgetTyped()
     this.forgetLine()
     this.terminal.reset()
     this.terminal.clearSelection()
@@ -170,22 +183,45 @@ export class PhoneTerminal {
 
   /** Holds `modifier` for the next key. */
   holdModifier(modifier: Modifier | undefined): void {
+    if (modifier) this.forgetTyped()
     this.modifier = modifier
   }
 
   /** A key of the key row or the keys panel. */
   key(name: string): void {
+    this.forgetTyped()
     this.input(keyBytes(name, { modifier: this.takeModifier(), application: this.terminal.modes.applicationCursorKeysMode }))
   }
 
-  /** Text typed with the keyboard, or a character of the keys panel. */
+  /** A character of the keys panel, or a key of the strip a held modifier shows. */
   type(text: string): void {
+    this.forgetTyped()
     this.input(typedBytes(text, this.takeModifier()))
   }
 
-  paste(text: string): void {
+  /**
+   * Puts text on the terminal's line. Most shells and editors take several lines as one paste and run nothing; for any
+   * other program a line break is Enter, so there the last one is left out, and more lines are pasted only when `sure`.
+   */
+  paste(text: string, sure = false): void {
+    this.forgetTyped()
+    // An escape in the text could end the paste early and run the rest.
+    let data = text.replaceAll('\x1b', '').replace(/\r?\n/g, '\r')
+    if (this.terminal.modes.bracketedPasteMode) data = `\x1b[200~${data}\x1b[201~`
+    else {
+      data = data.replace(/\r+$/, '')
+      if (!sure && data.includes('\r')) return this.options.asksToPaste(text)
+    }
     this.startLine()
-    this.terminal.paste(text)
+    this.emit(data)
+  }
+
+  /**
+   * What was typed so far is no longer the keyboard's to correct: a correction deletes letters from the end of the
+   * line, where something else is now, or another terminal's line.
+   */
+  forgetTyped(): void {
+    if (this.terminal.textarea!.value !== SENTINEL) this.keyboard.reset()
   }
 
   /** Opens the keyboard; a terminal whose keyboard was put away is focused anew, which is what brings it back. */
@@ -269,13 +305,19 @@ export class PhoneTerminal {
     return modifier
   }
 
-  /** Sends what the person typed: the terminal goes to its end and drops a selection, as xterm does for its own keys. */
+  /** Sends what the person typed, and notes the command it is part of. */
   private input(data: string): void {
     if (!data) return
     if (data === '\r') this.enter()
     else if (data === '\x03' || data === '\x04') this.forgetLine()
     else this.startLine()
     this.typedAt = data >= ' ' && data !== '\x7f' ? performance.now() : 0
+    this.emit(data)
+  }
+
+  /** The terminal goes to its end and drops a selection, as xterm does for its own keys. */
+  private emit(data: string): void {
+    this.byHand = true
     this.terminal.input(data, true)
   }
 
@@ -306,8 +348,8 @@ export class PhoneTerminal {
       const first = (event: Event) => {
         if (event.target !== field) return
         if (forXterm(event)) {
-          // xterm empties its text box on some of these keys.
-          queueMicrotask(() => { if (!field.value.startsWith(SENTINEL)) keyboard.reset() })
+          // They may move the cursor, and xterm empties its text box on some.
+          queueMicrotask(() => this.forgetTyped())
           return
         }
         event.stopPropagation()
@@ -331,24 +373,23 @@ export class PhoneTerminal {
     return keyboard
   }
 
-  /**
-   * One edit of the keyboard may come as several parts. Several lines at once are the keyboard's own paste: they go as
-   * one, so a shell shows them instead of running each.
-   */
+  /** One edit of the keyboard may come as several parts. Several lines at once are the keyboard's own paste. */
   private edited(part: string): void {
     this.edit.push(part)
     if (this.edit.length > 1) return
     queueMicrotask(() => {
       const parts = this.edit.splice(0)
-      if (parts.length > 1 && parts.includes('\r') && !parts.includes('\x7f')) return this.paste(parts.map((text) => (text === '\r' ? '\n' : text)).join(''))
-      for (const text of parts) {
-        if (text === '\r' || text === '\x7f' || text.startsWith('\x1b')) {
-          this.takeModifier()
-          this.input(text)
-        } else this.type(text)
+      const end = parts.indexOf('\r')
+      const lines = end >= 0 && parts.slice(end).some((part) => part !== '\r')
+      if (lines && !parts.includes('\x7f')) return this.paste(parts.map((part) => (part === '\r' ? '\n' : part)).join(''))
+      const held = this.modifier
+      for (const part of parts) {
+        const key = part === '\r' || part === '\x7f' || part.startsWith('\x1b')
+        const modifier = this.takeModifier()
+        this.input(key ? part : typedBytes(part, modifier))
       }
-      // The next command is a text of its own to the keyboard.
-      if (parts.includes('\r')) this.later('afresh', 0, () => { if (this.focused) this.keyboard.focusMoved() })
+      // The next command is a text of its own to the keyboard, and a key with Ctrl left no letter to correct.
+      if (held || end >= 0) this.later('afresh', 0, () => this.forgetTyped())
     })
   }
 
@@ -538,6 +579,10 @@ export class PhoneTerminal {
   }
 
   // ---- What it shows ----
+
+  private tellShown(): void {
+    if (!this.timers.has('shows')) this.later('shows', SHOWS_MS, () => this.options.shows(this.visibleText()))
+  }
 
   private visibleText(): string {
     const buffer = this.terminal.buffer.active

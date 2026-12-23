@@ -68,6 +68,13 @@ html[data-keyboard='open'] .m-terminal__keys, .m-terminal__keys:has(+ .m-termina
 .m-terminal__pick > button + button { box-shadow: -1px 0 0 var(--ui-line-strong); }
 .m-terminal__pick > button:active { background: var(--ui-pressed); }
 
+/* Before lines are pasted that would each run at once. */
+.m-terminal__ask { position: absolute; z-index: 3; top: 6px; left: 8px; right: 8px; display: flex; align-items: center; padding: 4px 4px 4px 13px; border-radius: 10px; background: var(--surface-elevated); box-shadow: var(--ui-menu-drop); }
+.m-terminal__ask > p { flex: 1; margin: 0; color: var(--text-primary); font-size: 13.5px; line-height: 1.35; }
+.m-terminal__ask > button { flex: none; height: 38px; padding: 0 11px; border: 0; border-radius: 8px; background: none; color: var(--text-secondary); font-size: 13.5px; }
+.m-terminal__ask > button:last-child { color: var(--accent-text); font-weight: 600; }
+.m-terminal__ask > button:active { background: var(--ui-pressed); }
+
 /* The open terminals, from the title. */
 .m-terminal__scrim { position: absolute; z-index: 4; inset: 0; background: rgba(0, 0, 0, 0.45); }
 .m-terminal__list { list-style: none; box-sizing: border-box; max-height: calc(100% - 8px); margin: 0 6px; padding: 4px; overflow-y: auto; overscroll-behavior: contain; border-radius: 12px; background: var(--surface-soft); box-shadow: var(--ui-menu-drop); animation: m-terminal-list 140ms ease-out; }

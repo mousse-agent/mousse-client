@@ -1,5 +1,6 @@
 // The commands run from this phone's terminals, kept on the phone for each computer, newest first. A command is read
-// from the terminal's screen (phoneTerminal.ts), so a password, which a terminal never shows, is never among them.
+// from the terminal's screen (phoneTerminal.ts), so a password, which a terminal never shows, is never among them. Nor
+// is what a running program was told, where the computer says one runs (TerminalScreen.tsx).
 const KEY = 'mousse.terminalHistory.'
 const MAX_KEPT = 100
 /** Longer than anyone types: pasted text, not a command to run again. */

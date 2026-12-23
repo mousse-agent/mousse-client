@@ -142,6 +142,8 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   const [modifier, setModifier] = useState<Modifier>()
   const [lift, setLift] = useState(0)
   const [spot, setSpot] = useState<SelectionSpot>()
+  /** Lines to paste that would each run at once, until the person says so. */
+  const [asked, setAsked] = useState<string>()
   const [panel, setPanel] = useState(false)
   const keyboardOpen = useKeyboardOpen()
   const still = useMotionScale() === 0
@@ -167,7 +169,9 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         title: (title) => latest.current.onTitle(latest.current.row.id, title),
         selected: setSpot,
         modifierUsed: () => setModifier(undefined),
-        ran: (command) => rememberCommand(nodeId, command),
+        // What a program asks for, a token say, is no command.
+        ran: (command) => { if (!latest.current.row.busy) rememberCommand(nodeId, command) },
+        asksToPaste: setAsked,
         settled: () => latest.current.onChanged(),
         shows: setText,
         openLink: (url) => void openLink(url),
@@ -200,10 +204,15 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     view.clear()
     setText('')
     setSpot(undefined)
+    setAsked(undefined)
     setState({ kind: 'connecting', again: false })
     const attached = latest.current.terminals.attach(threadId, row.id, (event) => {
       if (event.type === 'output') view.output(event.text, event.reset)
-      else if (event.type === 'ready') setState({ kind: 'ready', generation: event.generation })
+      else if (event.type === 'ready') {
+        // What was typed while there was no connection went nowhere.
+        view.forgetTyped()
+        setState({ kind: 'ready', generation: event.generation })
+      }
       else if (event.type === 'connecting') setState((now) => ({ kind: 'connecting', again: now.kind !== 'connecting' || now.again }))
       else if (event.type === 'paused') setState({ kind: 'paused', message: event.message, final: event.final })
       else setState({ kind: 'exited' })
@@ -250,8 +259,11 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   }
   const paste = async () => {
     view?.clearSelection()
+    const { row: into, generation } = latest.current
     const pasted = await readClipboard()
-    if (pasted) view?.paste(pasted)
+    // Reading may take a while, as when Android asks first.
+    if (latest.current.row.id !== into.id || latest.current.generation !== generation) showToast({ message: 'Not pasted: the terminal changed', key: 'terminal-paste' })
+    else if (pasted) view?.paste(pasted)
     else showToast({ message: 'Nothing to paste', key: 'terminal-paste' })
   }
   // The message box of the thread this lies over; it is out of reach until the thread shows again.
@@ -283,6 +295,13 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         </div>
         <pre className="m-terminal__read" role="log" aria-label={`${name} output`} aria-live="polite">{text}</pre>
         {note && <div className="m-terminal__note">{note}</div>}
+        {asked !== undefined && (
+          <div className="m-terminal__ask" role="alertdialog" aria-label="Paste these lines?">
+            <p>Paste {asked.trimEnd().split('\n').length} lines? Each one runs as soon as it is pasted.</p>
+            <button type="button" {...keepFocus} onClick={() => setAsked(undefined)}>Cancel</button>
+            <button type="button" disabled={!ready} {...keepFocus} onClick={() => { view?.paste(asked, true); setAsked(undefined) }}>Paste</button>
+          </div>
+        )}
         {spot && barTop !== undefined && (
           <div className="m-terminal__pick" role="toolbar" aria-label="Selected text" style={{ top: barTop }}>
             {spot.text && <button type="button" {...keepFocus} onClick={() => void copy(spot.text)}><Copy size={15} />Copy</button>}
@@ -320,7 +339,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
           onType={(typed) => view?.type(typed)}
           // Its next key comes from the keyboard.
           onModifier={(next) => { setModifier(next); view?.focus() }}
-          onCommand={(command, run) => { view?.paste(command); if (run) view?.key('enter') }}
+          onCommand={(command, run) => { view?.paste(command, run); if (run) view?.key('enter') }}
         />
       )}
     </div>

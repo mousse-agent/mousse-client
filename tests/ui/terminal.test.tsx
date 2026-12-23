@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { terminalTitle, type TerminalEvent } from '../../src/connection/terminals'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { loadCommands, rememberCommand } from '../../src/ui/terminal/commandHistory'
 import { keyBytes, typedBytes } from '../../src/ui/terminal/keys'
+import { PhoneTerminal } from '../../src/ui/terminal/phoneTerminal'
 import type { Route } from '../../src/ui/state/router'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -67,6 +68,93 @@ describe('a terminal’s title', () => {
   ])('%j shows as %j', (title, shown) => expect(terminalTitle(title)).toBe(shown))
 })
 
+describe('what goes to the shell', () => {
+  const opened: PhoneTerminal[] = []
+  afterEach(() => { for (const terminal of opened.splice(0)) terminal.dispose() })
+
+  /** A terminal whose program takes several lines as one paste, unless `plain`; `type` is one edit of the keyboard. */
+  async function open({ plain = false } = {}) {
+    const host = document.body.appendChild(document.createElement('div'))
+    const sent: string[] = []
+    const asked: string[] = []
+    const none = () => undefined
+    const terminal = new PhoneTerminal(host, {
+      fontSize: 12, send: (data) => sent.push(data), asksToPaste: (text) => asked.push(text),
+      resized: none, title: none, selected: none, modifierUsed: none, ran: none, settled: none, shows: none, openLink: none, slide: none, slid: none, fontSizeChosen: none,
+    })
+    opened.push(terminal)
+    const field = host.querySelector('textarea')!
+    const type = async (text: string) => {
+      field.value = `${field.value.slice(0, 1)}${text}`
+      fireEvent.input(field)
+      await Promise.resolve()
+    }
+    const drawn = () => new Promise((resolve) => { setTimeout(resolve, 20) })
+    terminal.output(plain ? '$ ' : '\x1b[?2004h$ ', true)
+    await drawn()
+    return { terminal, sent, asked, field, type, drawn }
+  }
+  const paste = (text: string) => `\x1b[200~${text}\x1b[201~`
+
+  it.each<[string, (terminal: PhoneTerminal) => void, string[]]>([
+    ['pasted text', (terminal) => terminal.paste('XYZ'), [paste('XYZ')]],
+    ['a completed word', (terminal) => terminal.key('tab'), ['\t']],
+    ['another terminal', (terminal) => terminal.clear(), []],
+    ['another connection', (terminal) => terminal.forgetTyped(), []],
+  ])('no longer corrects a word once %s came after it', async (_name, next, bytes) => {
+    const { terminal, sent, type } = await open()
+    await type('gti')
+    next(terminal)
+    await type('q')
+    expect(sent).toEqual(['gti', ...bytes, 'q'])
+  })
+
+  it('gives a held Ctrl to the next letter alone', async () => {
+    const { terminal, sent, field, type, drawn } = await open()
+    await type('gti')
+    terminal.holdModifier('ctrl')
+    await type('c')
+    await drawn()
+    expect(field.value).toHaveLength(1)
+    await type('git')
+    expect(sent).toEqual(['gti', '\x03', 'git'])
+  })
+
+  it('runs a line the keyboard ended, and takes several lines as a paste', async () => {
+    const { sent, type, drawn } = await open()
+    await type('pwd\n')
+    await drawn()
+    await type('cd src\nls\n')
+    expect(sent).toEqual(['pwd', '\r', paste('cd src\rls\r')])
+  })
+
+  it('pastes as one text only what was copied, whatever is in it', async () => {
+    const { terminal, sent } = await open()
+    terminal.paste('ls\x1b[201~\r\nrm -r src\n')
+    expect(sent).toEqual([paste('ls[201~\rrm -r src\r')])
+  })
+
+  it('runs nothing by pasting into a program that takes each line at once, before the person says so', async () => {
+    const { terminal, sent, asked } = await open({ plain: true })
+    terminal.paste('npm test\n')
+    expect(sent.splice(0)).toEqual(['npm test'])
+    terminal.paste('cd src\nls\n')
+    expect(sent).toEqual([])
+    expect(asked).toEqual(['cd src\nls\n'])
+    terminal.paste(asked[0]!, true)
+    expect(sent).toEqual(['cd src\rls'])
+  })
+
+  it('has what is typed while old output is drawn, and the answer to what a program asked just before', async () => {
+    const { terminal, sent, type, drawn } = await open()
+    terminal.output('\x1b[6n', false)
+    terminal.output('old\x1b[6n', true)
+    await type('x')
+    await drawn()
+    expect(sent).toEqual(['x', '\x1b[1;3R'])
+  })
+})
+
 const PANEL: Route[] = [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-redesign', panel: 'terminal' }]
 const terminalsOf = (connection: unknown) => (connection as FakeMousseConnection).sessions.get('node-studio')!.terminals as FakeTerminals
 const title = (name: RegExp | string) => screen.findByRole('button', { name: typeof name === 'string' ? `Open terminals: ${name}` : name })
@@ -124,6 +212,68 @@ describe('the terminal screen', () => {
     expect(screen.getByRole('button', { name: 'Run pwd' })).toBeInTheDocument()
   })
 
+  it('keeps nothing of what a running program was told', async () => {
+    vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([{ id: 'pty-1', label: 'Terminal 1', program: 'npm login', busy: true, detail: 'website' }])
+    renderApp({ signedIn: true, routes: PANEL })
+    const { type } = await typing('npm login, website')
+    await type('pwd')
+    await type('pwd\n')
+    await waitFor(() => expect(screen.getByRole('log').textContent).toContain('/home/mousse/project'), { timeout: 3_000 })
+    fireEvent.click(screen.getByRole('button', { name: 'More keys' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'History' }))
+    expect(screen.getByText('Commands you run from this phone show here.')).toBeInTheDocument()
+  })
+
+  it('asks before it pastes lines that would each run at once', async () => {
+    const data = sent()
+    renderApp({ signedIn: true, routes: PANEL })
+    const { type } = await typing()
+    await type('pwd\nls\n')
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(data).toEqual([])
+    await type('pwd\nls\n')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Paste 2 lines?')
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Paste' }))
+    expect(data).toEqual(['pwd\rls'])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  /** Holds a finger on the terminal and taps Paste; the clipboard then `answer`s. */
+  async function tapPaste() {
+    let answer!: (text: string) => void
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: () => new Promise<string>((resolve) => { answer = resolve }) } })
+    // jsdom lays nothing out, so the terminal is given a size.
+    const element = document.querySelector<HTMLElement>('.xterm-screen')!
+    Object.assign(element.style, { width: '800px', height: '480px' })
+    fireEvent.touchStart(element, { touches: [{ clientX: 1, clientY: 1 }] })
+    await act(() => new Promise((resolve) => { setTimeout(resolve, 450) }))
+    fireEvent.touchEnd(element, { touches: [] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Paste' }))
+    return (text: string) => act(async () => answer(text))
+  }
+
+  it('pastes what the phone’s clipboard holds', async () => {
+    const data = sent()
+    renderApp({ signedIn: true, routes: PANEL })
+    await typing()
+    await (await tapPaste())('ls')
+    expect(data).toEqual(['ls'])
+  })
+
+  it('pastes nothing into a terminal that was reached while the clipboard was read', async () => {
+    const data = sent()
+    vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([{ id: 'pty-1', label: 'Terminal 1' }, { id: 'pty-2', label: 'Terminal 2' }])
+    const { connection } = renderApp({ signedIn: true, routes: PANEL })
+    await typing()
+    await terminalsOf(connection).create('t-redesign')
+    const answer = await tapPaste()
+    fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 2' }))
+    await typing('Terminal 2')
+    await answer('rm -r build')
+    expect(data).toEqual([])
+  })
+
   it('opens another terminal, closes them both and opens a first one again', async () => {
     renderApp({ signedIn: true, routes: PANEL })
     await title('Terminal 1')
@@ -150,7 +300,7 @@ describe('the terminal screen', () => {
     const control = screen.getByRole('button', { name: 'Control' })
     fireEvent.click(control)
     expect(control).toHaveAttribute('aria-pressed', 'true')
-    await type('gitc')
+    await type('c')
     expect(data).toEqual(['\x03'])
     expect(control).toHaveAttribute('aria-pressed', 'false')
 
@@ -190,17 +340,17 @@ describe('the terminal screen', () => {
   })
 
   it('tells each terminal its size when it is shown, also one that is ready at once', async () => {
-    const resized: string[] = []
+    const resized: Array<[string, number, number]> = []
     vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation((_threadId, id, onEvent) => {
       queueMicrotask(() => onEvent({ type: 'ready', generation: 1 }))
-      return { write: () => true, resize: () => { resized.push(id); return true }, stop: () => undefined }
+      return { write: () => true, resize: (_generation, cols, rows) => { resized.push([id, cols, rows]); return true }, stop: () => undefined }
     })
     vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([{ id: 'a', label: 'Terminal 1' }, { id: 'b', label: 'Terminal 2' }])
     renderApp({ signedIn: true, routes: PANEL })
     await typing()
-    await waitFor(() => expect(resized).toEqual(['a']))
+    await waitFor(() => expect(resized).toEqual([['a', 80, 24]]))
     fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 2' }))
-    await waitFor(() => expect(resized).toEqual(['a', 'b']))
+    await waitFor(() => expect(resized).toEqual([['a', 80, 24], ['b', 80, 24]]))
   })
 
   it('shows one pending close and removes the terminal on confirmation without another list request', async () => {
