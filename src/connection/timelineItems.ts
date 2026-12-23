@@ -606,6 +606,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     ...(meta ? { meta } : {}),
     ...(parts ? { parts } : {}),
     ...(message.role === 'user' && message.steered === true ? { steered: true, ...steerItemOf(message) } : {}),
+    ...(message.role === 'user' && typeof message.queueItemId === 'string' && message.queueItemId ? { queueItemId: message.queueItemId } : {}),
     ...(agent ? { agent } : {}),
   }
 }

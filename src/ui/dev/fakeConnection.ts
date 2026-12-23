@@ -41,6 +41,7 @@ import type {
   ThreadOpening,
   ThreadSummary
 } from '../../connection/types'
+import { isUncertain } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
 import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
 import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
@@ -692,6 +693,15 @@ export class FakeSession implements ComputerSession {
     if (!this.isActive(threadId)) throw new Error('No active turn to steer on this thread.')
     this.sent.push({ kind: 'steer', threadId, text: item.content })
     this.steerIn(threadId, item.content, item)
+  }
+
+  async resolveUncertain(threadId: string, itemId: string, action: 'resend' | 'dismiss'): Promise<void> {
+    const item = (this.queues.get(threadId) ?? []).find((entry) => entry.id === itemId && isUncertain(entry))
+    if (!item) throw new Error('This message is not waiting for a decision.')
+    if (action === 'dismiss') return this.removeQueued(threadId, itemId)
+    item.intent = 'normal'
+    item.state = 'pending'
+    if (!this.isActive(threadId)) this.drain(threadId)
   }
 
   async contextUsage(threadId: string): Promise<ContextUsage | undefined> {

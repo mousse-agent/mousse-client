@@ -1,7 +1,7 @@
 // Phone versions of the desktop composer's menus (ModelFamilyMenu with its run settings from
 // ComposerEffortPicker, the /skills picker and the context-usage popover), as bottom sheets.
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
-import type { ComposerSkill, ContextUsage, LlmProviderOption, ModelChoice, PermissionMode, QueuedMessage } from '../../connection/types'
+import { isUncertain, type ComposerSkill, type ContextUsage, type LlmProviderOption, type ModelChoice, type PermissionMode, type QueuedMessage } from '../../connection/types'
 import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import { formatEffortLabel, groupModelsByFamily, type ModelFamily } from '../lib/modelVariants'
 import { describeChoice, familyOfChoice, pickEffort, pickSpeed, pickVariant } from '../lib/modelChoice'
@@ -418,10 +418,11 @@ export function ContextSheet({ open, onClose, usage }: { open: boolean; onClose(
   )
 }
 
-export function QueueItemSheet({ item, onClose, canSteer, isFirst, isLast, onSteer, onEdit, onMove, onRemove }: {
+export function QueueItemSheet({ item, onClose, canSteer, canEdit, isFirst, isLast, onSteer, onEdit, onMove, onRemove }: {
   item?: QueuedMessage
   onClose(): void
   canSteer: boolean
+  canEdit: boolean
   isFirst: boolean
   isLast: boolean
   onSteer(item: QueuedMessage): void
@@ -435,8 +436,8 @@ export function QueueItemSheet({ item, onClose, canSteer, isFirst, isLast, onSte
       {item && (
         <div className="m-options" role="menu" aria-label="Queued message">
           <p className="m-queue-preview">{withoutAttachedFiles(item.content).text}</p>
-          {canSteer && <SheetOption leading={<ArrowTurnForward size={16} />} title="Send now" onClick={run(onSteer)} />}
-          <SheetOption leading={<Pencil size={16} />} title="Edit" detail="Edits it in place; it keeps its place" onClick={run(onEdit)} />
+          {canSteer && <SheetOption leading={<ArrowTurnForward size={16} />} title={isUncertain(item) ? 'Send again' : 'Send now'} onClick={run(onSteer)} />}
+          {canEdit && <SheetOption leading={<Pencil size={16} />} title="Edit" detail="Edits it in place; it keeps its place" onClick={run(onEdit)} />}
           {!isFirst && <SheetOption leading={<ArrowUp size={16} />} title="Move up" onClick={run((entry) => onMove(entry, -1))} />}
           {!isLast && <SheetOption leading={<ArrowDown size={16} />} title="Move down" onClick={run((entry) => onMove(entry, 1))} />}
           <SheetOption leading={<Copy size={16} />} title="Copy text" onClick={run((entry) => { void navigator.clipboard?.writeText(withoutAttachedFiles(entry.content).text).catch(() => undefined) })} />

@@ -9,6 +9,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After this update, pair your computers with this phone once more, and sign in to your Mousse ID again.
 - Removing a computer on either side now removes it on both, even if the other one is off at that moment.
 - A computer paired by hand and on your Mousse ID is one entry, and your computers keep working when Mousse's servers are away.
+- A message you steer into a running reply shows once, not also as a queued message, and stays in view until it is read.
+- A message that may not have arrived stays in view, so you can send it again or remove it.
 - Forgetting a computer now also takes the phone off that computer's list, so it no longer stays there as offline.
 - When a computer has removed this phone, the app says so and how to fix it, instead of calling the computer offline.
 - Connection and speed shows since when it is connected again, instead of "Address hidden" where the time belongs.
