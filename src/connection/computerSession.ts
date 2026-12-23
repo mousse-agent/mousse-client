@@ -3,6 +3,7 @@
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
 import { SessionSecretRequests } from './secretRequests'
+import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels } from './threadPanels'
@@ -36,7 +37,6 @@ import type {
   LlmModelOption,
   LlmProviderOption,
   ModelChoice,
-  OpenProjectResult,
   PermissionMode,
   Project,
   AnswerCallOptions,
@@ -485,14 +485,13 @@ export class RealComputerSession implements ComputerSession {
     return thread
   }
 
-  async openProject(path: string): Promise<OpenProjectResult> {
+  async openProject(path: string): Promise<Project> {
     const value = await this.leaf.rpc('projects.open', { path }, { idem: crypto.randomUUID() })
-    if (isObject(value) && value.ok === true) {
-      const opened = project(value.project)
-      if (opened) return { ok: true, project: opened }
-    }
-    const error = isObject(value) && typeof value.error === 'string' && value.error ? value.error : 'The computer did not open the folder.'
-    return { ok: false, error }
+    return (isObject(value) ? project(value.project) : undefined) ?? badAnswer('projects.open')
+  }
+
+  browseFolders(path?: string): Promise<FolderList> {
+    return browseFolders(this.leaf, path)
   }
 
   openThread(threadId: string, onItems: ItemsListener): () => void {

@@ -11,7 +11,7 @@ import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } fr
 import type { AppletSubmission } from './types'
 import { FollowedBot, type BotChatShown } from './followedBot'
 import type { LiveViews } from './liveViews'
-import { routedCall } from './terminals'
+import { browseFolders, type FolderList } from './folders'
 import { NetError } from '../net/errors'
 import { sendIdOf, type StagedValue } from '../net/engine/routedSession'
 import { blobBytes, stagedFileOf } from '../net/engine/stagedFiles'
@@ -277,16 +277,6 @@ export interface BotChainHold {
   to: string[]
   /** Held wake-ups. */
   wakes: number
-}
-
-/** The folders of the bot's computer as `folders.browse` lists them: none but names and full paths there. */
-export interface BotFolderList {
-  /** The folder listed; null for the starting places (the home folder and the drives). */
-  path: string | null
-  /** The folder above it, or null at the top. */
-  parent: string | null
-  folders: Array<{ name: string; path: string }>
-  truncated?: true
 }
 
 /** A server opened to the owner (`bots.sandbox.forward`): reached at `127.0.0.1:hostPort` on the bot's computer. */
@@ -882,7 +872,7 @@ export interface ComputerBots {
   answerAction?(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now', names?: { botName?: string; serverName?: string }): Promise<BotActionRefusal | null>
   // What only a person answers for a bot (issue #81): each call to a person-only row carries `window: 'person'`.
   /** The folders of the bot's computer (`routed.folders.browse`): its starting places without `path`, else those in it. */
-  folders?(path?: string): Promise<BotFolderList>
+  folders?(path?: string): Promise<FolderList>
   /**
    * A memory export ask's Allow: the bot's memory saved in `dir`, a folder read from its computer (`bots.memory.export`).
    * With `askId`, a computer that takes it answers that ask itself; resolves to whether it did, so no answer call follows.
@@ -2121,19 +2111,6 @@ function refusalOf(value: unknown): void {
  */
 const BOT_PERSON = { window: 'person' } as const
 
-/** `folders.browse`'s answer; undefined when it is not one. Only folders cross: a name and a full path each. */
-export function parseFolderList(value: unknown): BotFolderList | undefined {
-  if (!isObject(value) || !Array.isArray(value.folders)) return undefined
-  if (value.path !== null && value.path !== undefined && !str(value.path)) return undefined
-  const folders = listOf(value.folders, (entry) => (isObject(entry) && str(entry.name) && str(entry.path) ? { name: entry.name as string, path: entry.path as string } : undefined))
-  return {
-    path: str(value.path) ?? null,
-    parent: str(value.parent) ?? null,
-    folders,
-    ...(value.truncated === true ? { truncated: true as const } : {}),
-  }
-}
-
 /** Why the folders of the bot's computer couldn't be read, in plain words. */
 function folderBrowseText(error: unknown): string {
   if (error instanceof NetError) {
@@ -2760,16 +2737,12 @@ export class SessionBots implements ComputerBots {
   // ---- What only a person answers (issue #81). A phone carries only its person, so its call to a person-only row is
   // marked as a computer's router marks a window's (`BOT_PERSON`); no other call carries the mark.
 
-  async folders(path?: string): Promise<BotFolderList> {
-    let value: Record<string, unknown>
+  async folders(path?: string): Promise<FolderList> {
     try {
-      value = await routedCall({ rpc: (method, params, options) => this.rpc(method, params as Record<string, unknown>, options) }, 'folders.browse', path ? { path } : {})
+      return await browseFolders({ rpc: (method, params, options) => this.rpc(method, params as Record<string, unknown>, options) }, path)
     } catch (error) {
       throw new Error(folderBrowseText(error))
     }
-    const list = parseFolderList(value)
-    if (!list) throw new Error('The computer sent an unexpected answer to folders.browse.')
-    return list
   }
 
   async exportMemory(botId: string, dir: string, askId?: string): Promise<boolean> {

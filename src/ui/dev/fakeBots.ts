@@ -10,6 +10,8 @@ import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from '
 import type { AppletSubmission } from '../../connection/types'
 import type { BotBrowsers } from '../../connection/botBrowser'
 import { fakeFollow, refreshChats } from './fakeFollow'
+import { fakeFolders } from './fakeFolders'
+import type { FolderList } from '../../connection/folders'
 import { FakeThreadPanels } from './fakePanels'
 import type { HandedFilePiece } from '../../connection/handedFiles'
 import type {
@@ -19,7 +21,6 @@ import type {
   BotAskAnswer,
   BotFileAccessLevel,
   BotFileAskScope,
-  BotFolderList,
   BotKeptLaunch,
   BotLaunchAnswer,
   BotOpenedServer,
@@ -226,22 +227,6 @@ function limitedBot(): FakeBot {
       { seq: 4, id: 'l-pause', at: minutesAgo(5), author: 'bot', kind: 'notice', text: '', chips: [], error: { text: `Paused until ${until} (your Claude usage limit)`, action: { kind: 'resume', label: 'Resume' } } },
     ],
   }
-}
-
-/** The folders of the demo computer, by path ('' for its starting places). */
-const DEMO_FOLDERS: Record<string, Array<{ name: string; path: string }>> = {
-  '': [{ name: 'Home', path: '/Users/sam' }, { name: 'Builds', path: '/Volumes/Builds' }],
-  '/Users/sam': [{ name: 'Documents', path: '/Users/sam/Documents' }, { name: 'Projects', path: '/Users/sam/Projects' }],
-  '/Users/sam/Documents': [{ name: 'Bots', path: '/Users/sam/Documents/Bots' }],
-  '/Users/sam/Documents/Bots': [],
-  '/Users/sam/Projects': [{ name: 'mousse', path: '/Users/sam/Projects/mousse' }],
-  '/Users/sam/Projects/mousse': [],
-  '/Volumes/Builds': [{ name: 'nightly-logs', path: '/Volumes/Builds/nightly-logs' }],
-  '/Volumes/Builds/nightly-logs': [],
-}
-const parentOf = (path: string): string | null => {
-  if (path === '/Users/sam' || path === '/Volumes/Builds') return null
-  return path.slice(0, path.lastIndexOf('/')) || null
 }
 
 /** The bot shown at Use on its computer: its sandbox, files and system instructions need Full control there. */
@@ -451,10 +436,12 @@ export class FakeBots implements ComputerBots {
     this.changed()
   }
 
-  async folders(path?: string): Promise<BotFolderList> {
-    const folders = DEMO_FOLDERS[path ?? '']
-    if (!folders) throw new Error('That folder is not there. Pick another one.')
-    return { path: path ?? null, parent: path ? parentOf(path) : null, folders }
+  async folders(path?: string): Promise<FolderList> {
+    try {
+      return fakeFolders(path)
+    } catch {
+      throw new Error('That folder is not there. Pick another one.')
+    }
   }
 
   /** The `bots.memory.export` version this demo computer takes: from 2 the export answers its ask itself. */
