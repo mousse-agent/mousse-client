@@ -31,12 +31,12 @@ afterEach(() => vi.unstubAllGlobals())
 const ACCOUNT = ''
 
 /** What this phone saved from Travel laptop the last time it was online. */
-function saveLaptopLists(updatedAt: number): void {
+function saveLaptopLists(updatedAt: number, bots: ComputerLists['bots'] = []): void {
   const lists: ComputerLists = {
     projects: [{ id: 'p-notes', name: 'notes', order: 0, pinned: false }],
     threads: [{ id: 't-hotel', title: 'Hotel wifi notes', projectId: 'p-notes', createdAt: updatedAt, updatedAt, order: 0, pinned: false, settled: false, started: true }],
     chats: [],
-    bots: [],
+    bots,
     status: {},
     receivedAt: updatedAt,
   }
@@ -90,7 +90,49 @@ describe('one thread list', () => {
     const laptop = screen.getByText('Hotel wifi notes').closest('button')!
     expect(within(laptop).getByText('Travel laptop')).toBeInTheDocument()
     expect(within(laptop).getByLabelText('Offline')).toBeInTheDocument()
-    expect(screen.getByText('Travel laptop is offline. Showing saved lists.')).toBeInTheDocument()
+    // The mark is all there is to say it: no box above the list.
+    expect(screen.queryByText(/Showing saved lists/)).not.toBeInTheDocument()
+  })
+
+  it('marks every row of the only computer when it is offline, with no box above any list', async () => {
+    saveLaptopLists(Date.now() - 60_000, [{ id: 'b-otto', name: 'Otto', state: 'idle', look: { colour: 'teal', accessory: 'none' }, unread: 0 } as unknown as ComputerLists['bots'][number]])
+    const listed = vi.spyOn(FakeMousseConnection.prototype, 'listComputers')
+      .mockResolvedValue([{ nodeId: 'node-laptop', name: 'Travel laptop', kind: 'computer', online: false, enrolled: true }])
+    try {
+      renderApp({ signedIn: true })
+      expect(within((await screen.findByText('Hotel wifi notes')).closest('button')!).getByLabelText('Offline')).toBeInTheDocument()
+      expect(screen.queryByText(/is offline/)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
+      expect(screen.getByRole('button', { name: /^notes Travel laptop Offline/ })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('tab', { name: 'Bots' }))
+      expect(within(await screen.findByRole('button', { name: 'Message Otto' })).getByLabelText('Offline')).toBeInTheDocument()
+      expect(screen.queryByText(/is offline/)).not.toBeInTheDocument()
+    } finally {
+      listed.mockRestore()
+    }
+  })
+
+  it('marks the rows of a computer that is there but can’t be opened, and Settings says why, with Retry', async () => {
+    saveLaptopLists(Date.now() - 60_000)
+    const listed = vi.spyOn(FakeMousseConnection.prototype, 'listComputers')
+      .mockResolvedValue([{ nodeId: 'node-laptop', name: 'Travel laptop', kind: 'computer', online: true, enrolled: true }])
+    const opened = vi.spyOn(FakeMousseConnection.prototype, 'openComputer').mockRejectedValue(new NetError('update_needed', 'Travel laptop runs a Mousse that is too old for this app.'))
+    try {
+      renderApp({ signedIn: true })
+      const row = (await screen.findByText('Hotel wifi notes')).closest('button')!
+      expect(await within(row).findByLabelText('Offline')).toBeInTheDocument()
+      expect(screen.queryByText(/too old for this app/)).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+      const devices = await screen.findByRole('region', { name: 'Devices' })
+      expect(within(devices).getByText('Travel laptop runs a Mousse that is too old for this app.')).toBeInTheDocument()
+      const before = opened.mock.calls.length
+      fireEvent.click(within(devices).getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(opened.mock.calls.length).toBeGreaterThan(before))
+    } finally {
+      listed.mockRestore()
+      opened.mockRestore()
+    }
   })
 
   it('opens a thread on its own computer', async () => {

@@ -1,9 +1,11 @@
 import { ProfileAvatar } from '../components/ProfileAvatar'
 import { HiddenEmail } from '../components/HiddenEmail'
-import { useEffect, useId, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import type { Computer } from '../../connection/types'
-import { speechComputerIn, useComputers, useConnection } from '../hooks/connection'
+import { speechComputerIn, useComputers, useComputerStores, useComputerViews, useConnection } from '../hooks/connection'
+import { ConnectionNotice, connectionProblem } from '../components/ConnectionNotice'
+import { threadComputers } from '../lib/newThread'
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
@@ -300,6 +302,8 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   const list = computers.data ?? []
   const desktops = list.filter((device) => device.kind === 'computer')
   const phones = list.filter((device) => device.kind === 'phone')
+  const views = useComputerViews(useMemo(() => threadComputers(computers.data ?? []).map(({ nodeId }) => ({ nodeId, connect: false })), [computers.data]))
+  const stores = useComputerStores()
   // An account computer this phone connected to is in the list above already.
   const notConnected = (account.devices ?? []).filter((device) => !list.some((computer) => computer.nodeId === device.identity))
   const accountRow = (device: AccountDevice) => {
@@ -327,6 +331,9 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       : peer?.reason === 'update_needed' ? 'Update needed'
       : peer?.reason === 'access_denied' ? 'Doesn’t let this phone in'
       : device.kind === 'computer' && !device.enrolled ? `${lastSeen(device)} · not added` : lastSeen(device)
+    // Why this phone couldn't open a computer that is there, with a way to try again: the lists only mark its rows.
+    const view = device.online ? views.get(device.nodeId) : undefined
+    const lost = view && connectionProblem(device.name, view)
     return (
       <div key={device.nodeId}>
         <SettingsRow
@@ -338,7 +345,9 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
               <CircleGauge size={20} />
             </IconButton>
           )}
-        />
+        >
+          {lost && <ConnectionNotice name={device.name} view={view} onRetry={() => stores?.(device.nodeId).retry()} />}
+        </SettingsRow>
       </div>
     )
   }
