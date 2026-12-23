@@ -16,7 +16,7 @@ export function noEngineFailure(cause: unknown): boolean {
 
 /**
  * Creates the phone's connection over the native engine. Rejects with `NO_ENGINE_MESSAGE` where this build has none,
- * and with the engine's own reason where it has one that could not start.
+ * and says so where the engine could not start.
  */
 export async function createMousseConnection(): Promise<MousseConnection> {
   const plugin = nativeMousseNet()
@@ -25,7 +25,6 @@ export async function createMousseConnection(): Promise<MousseConnection> {
     return await createNativeEngineConnection({ plugin })
   } catch (cause) {
     if (noEngineFailure(cause)) throw new Error(NO_ENGINE_MESSAGE)
-    const reason = cause instanceof Error && cause.message ? cause.message : String(cause)
-    throw new Error(`Mousse’s networking engine could not start: ${reason}`, { cause })
+    throw new Error('Mousse’s networking engine could not start. Close Mousse and open it again.', { cause })
   }
 }

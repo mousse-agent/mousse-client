@@ -191,7 +191,7 @@ describe('LoopbackPipeClient', () => {
     const ends: Array<string | undefined> = []
     stream.onEnd((reason) => ends.push(reason))
     socket.push({ op: PIPE_OP.STREAM_OPENED, streamId: 1, ok: false, error: 'refused_stream' })
-    await expect(stream.ready!()).rejects.toThrow()
+    await expect(stream.ready!()).rejects.toMatchObject({ message: 'The other device is offline.', reason: 'refused_stream' })
     expect(ends).toEqual(['refused_stream'])
   })
 

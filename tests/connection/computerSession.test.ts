@@ -515,6 +515,12 @@ describe('computer session', () => {
     routed.session.close()
   })
 
+  it('has no more to say of a drop that came with no words', () => {
+    const { session, leaf } = setup()
+    leaf.close(new NetError('peer_offline', undefined, { reason: 'offline' }))
+    expect([session.endMessage(), session.endCode()]).toEqual([undefined, 'peer_offline'])
+  })
+
   it('keeps the close error message as one short line', async () => {
     const { session, leaf } = setup()
     expect(session.endMessage()).toBeUndefined()
