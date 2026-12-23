@@ -9,7 +9,20 @@ use mousse_net_core::{
     session_cert::{self, CertError, SessionCertificate, ValidityWindow},
     time::UnixTime,
 };
-use mousse_net_io::{pipe::AddrPolicy, rng::os_rng, store::PeerStore, DirectRecordStore};
+use mousse_net_io::{
+    peer_state::{EndName, PeerStateRecord, PeerStateStore, Sources, UnpairEffects},
+    pipe::AddrPolicy,
+    rng::os_rng,
+    DirectRecordStore,
+};
+use mousse_plus_client::account_client::AccountClient;
+
+use crate::{
+    account::PhoneAccount,
+    notices::{NoticeKind, Notices},
+    session_routes::{now_secs, Known},
+    PairingError,
+};
 
 #[derive(Debug, uniffi::Error)]
 pub enum IdentityError {
@@ -60,11 +73,15 @@ impl IdentitySigner for MobileSigner {
 /// Caller state rooted in a private, non-backed-up app directory.
 pub struct MobileIdentity {
     signer: Arc<MobileSigner>,
-    peers: PeerStore,
+    /// All this phone knows of a computer: one record each, whatever links it.
+    peers: PeerStateStore,
     relay: Arc<crate::routes::RelayState>,
     direct: DirectRecordStore,
     enrollments: crate::enrollments::Enrollments,
-    #[allow(dead_code)]
+    notices: Notices,
+    ending: crate::ending::State,
+    /// The Mousse ID this phone is signed in to, while Plus is open.
+    account: Mutex<Weak<PhoneAccount>>,
     pub(crate) sandbox: std::path::PathBuf,
     sessions: Mutex<Weak<crate::MobileSessions>>,
 }
@@ -88,8 +105,173 @@ impl MobileIdentity {
         &self.relay
     }
 
-    pub fn peers(&self) -> &PeerStore {
+    pub fn peers(&self) -> &PeerStateStore {
         &self.peers
+    }
+
+    pub(crate) fn notices(&self) -> &Notices {
+        &self.notices
+    }
+
+    pub(crate) fn ending(&self) -> &crate::ending::State {
+        &self.ending
+    }
+
+    pub(crate) fn use_account(&self, account: &Arc<PhoneAccount>) {
+        *self.account.lock().unwrap() = Arc::downgrade(account);
+    }
+
+    pub(crate) fn account(&self) -> Option<Arc<PhoneAccount>> {
+        self.account.lock().unwrap().upgrade()
+    }
+
+    pub(crate) fn account_client(&self) -> Option<Arc<AccountClient>> {
+        self.account().map(|account| account.client().clone())
+    }
+
+    /// The computers this phone has, each once.
+    pub(crate) fn computers(&self) -> Result<Vec<Known>, PairingError> {
+        Ok(self
+            .peers
+            .load()?
+            .iter()
+            .filter(|record| record.is_listed())
+            .map(Known::of)
+            .collect())
+    }
+
+    pub(crate) fn known(&self, computer: &str) -> Option<Known> {
+        let record = self.peers.get(computer).ok()??;
+        record.is_listed().then(|| Known::of(&record))
+    }
+
+    /// Bring the computers in line with the Mousse ID: `listed` are the ones
+    /// it links now, with their names; `None` when that is not known. One it
+    /// links no more keeps what a pairing gave it, or goes. Then the person
+    /// hears of it, unless this phone did it itself (`quiet`).
+    pub(crate) fn settle_account(
+        &self,
+        listed: Option<&[(String, String)]>,
+        quiet: bool,
+    ) -> Result<(), PairingError> {
+        let (before, after) = {
+            let held = self.peers.lock()?;
+            let before = held.load()?;
+            let mut after = held.settle(&Sources {
+                grants: Vec::new(),
+                account: listed.unwrap_or_default().to_vec(),
+                account_known: listed.is_some(),
+                denied: before
+                    .iter()
+                    .filter(|record| record.blocked)
+                    .map(|record| record.identity.clone())
+                    .collect(),
+                now: now_secs(),
+            })?;
+            // The name a pairing gave stays; one from the Mousse ID follows it.
+            for (identity, name) in listed.unwrap_or_default() {
+                if let Some(record) = after
+                    .iter_mut()
+                    .find(|r| r.identity == *identity && r.account && !r.is_paired())
+                {
+                    if record.name.as_deref() != Some(name) {
+                        *record = held.edit(identity, |r| {
+                            r.name = Some(name.clone());
+                            Ok(())
+                        })?;
+                    }
+                }
+            }
+            (before, after)
+        };
+        if before == after {
+            return Ok(());
+        }
+        for old in before.iter().filter(|r| r.account && r.is_listed()) {
+            let now = after.iter().find(|r| r.identity == old.identity);
+            if now.is_some_and(PeerStateRecord::is_listed) {
+                continue;
+            }
+            if !quiet {
+                let _ = self.notices.say(
+                    NoticeKind::OffAccount,
+                    Some(&old.identity),
+                    old.shown_name(),
+                );
+            }
+            self.forget_files(&old.identity);
+        }
+        self.peers_changed();
+        Ok(())
+    }
+
+    /// Finish a removal that is written down. What it leaves to tell the
+    /// computer stays, with what calling it once more takes.
+    pub(crate) fn finish_end(&self, computer: &str) -> Result<(), PairingError> {
+        struct Nothing;
+        // This phone lets nobody in: there is no grant and no denial, and its
+        // sessions follow the record.
+        impl UnpairEffects for Nothing {
+            fn void_joins_and_completions(
+                &mut self,
+                _: &mousse_net_io::peer_state::PeerStateLock<'_>,
+                _: &str,
+                _: u64,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            fn close_connections(
+                &mut self,
+                _: &mousse_net_io::peer_state::PeerStateLock<'_>,
+                _: &str,
+                _: Option<u64>,
+                _: bool,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            fn revoke_grant(
+                &mut self,
+                _: &mousse_net_io::peer_state::PeerStateLock<'_>,
+                _: &str,
+                _: Option<u64>,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+            fn write_denial(
+                &mut self,
+                _: &mousse_net_io::peer_state::PeerStateLock<'_>,
+                _: &str,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        self.peers
+            .replay_unpair(computer, &mut Nothing)
+            .map_err(|_| PairingError::Storage)?;
+        let _ = self.enrollments.forget(computer);
+        self.forget_files(computer);
+        Ok(())
+    }
+
+    /// The relay credentials and manifest of a computer nothing links any
+    /// more go, once there is nothing left to tell it.
+    pub(crate) fn forget_files(&self, computer: &str) {
+        let Ok(record) = self.peers.get(computer) else {
+            return;
+        };
+        if record.is_some_and(|r| r.is_linked() || r.ended.is_some() || r.unpair_intent.is_some()) {
+            return;
+        }
+        if let Ok(pin) = mousse_net_io::store::identity_from_hex(computer) {
+            let _ = self.relay.forget(&pin);
+        }
+    }
+
+    /// The computer knows of the end `end`: nothing of it is kept.
+    pub(crate) fn end_known(&self, computer: &str, end: &EndName) -> Result<(), PairingError> {
+        self.peers.lock()?.end_known(computer, end)?;
+        self.forget_files(computer);
+        Ok(())
     }
 
     pub fn direct_records(&self) -> &DirectRecordStore {
@@ -130,12 +312,14 @@ impl MobileIdentity {
         if !dir.is_absolute() || !dir.is_dir() {
             return Err(IdentityError::Storage);
         }
+        let notices = Notices::in_dir(dir);
+        crate::old_files::clear(dir, &notices).map_err(|_| IdentityError::Storage)?;
         Ok(Arc::new(Self {
             signer: Arc::new(MobileSigner {
                 public_key,
                 platform,
             }),
-            peers: PeerStore::in_dir(dir),
+            peers: PeerStateStore::in_dir(dir),
             // Only a debug build's malformed test class map fails: then the strict policy.
             relay: Arc::new(crate::routes::RelayState::new(
                 dir,
@@ -143,6 +327,9 @@ impl MobileIdentity {
             )),
             direct: DirectRecordStore::in_dir(dir),
             enrollments: crate::enrollments::Enrollments::in_dir(dir),
+            notices,
+            ending: crate::ending::State::default(),
+            account: Mutex::new(Weak::new()),
             sandbox: dir.into(),
             sessions: Mutex::new(Weak::new()),
         }))
@@ -198,11 +385,7 @@ pub(crate) mod tests {
         identity::SoftwareKey,
         pairing::{DirectAddress, DirectLedger, DirectLookup},
     };
-    use mousse_net_io::{
-        rng::random_bytes,
-        store::{hex, PeerRecord},
-        DirectRecords,
-    };
+    use mousse_net_io::{rng::random_bytes, store::hex, DirectRecords};
 
     struct DerSigner {
         public: PublicKey,
@@ -263,184 +446,157 @@ pub(crate) mod tests {
         ));
     }
 
+    /// Keep a pairing with `pin` as one that offered `routes` and went over
+    /// `over` does. Returns the computer's identity.
+    pub(crate) fn pair(
+        phone: &MobileIdentity,
+        pin: &PublicKey,
+        routes: &[&str],
+        over: &str,
+    ) -> String {
+        let computer = hex(pin.as_bytes());
+        let routes: Vec<String> = routes.iter().map(|r| (*r).to_owned()).collect();
+        crate::pairing::keep_pairing(
+            phone,
+            &crate::pairing::Paired {
+                identity: computer.clone(),
+                name: "Studio".into(),
+            },
+            "owner",
+            mousse_net_io::peer_state::RouteSource::Ticket,
+            &routes,
+            over,
+        )
+        .unwrap();
+        computer
+    }
+
+    /// A relay a computer is registered on, as its hint and as its manifest
+    /// names it.
+    fn relay_at(host: &str, handle: u8) -> mousse_net_core::manifest::ManifestRoute {
+        mousse_net_core::manifest::ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![mousse_net_core::relay_endpoint::RelayEndpoint::parse(host).unwrap()],
+            handle: [handle; 32],
+            region: String::new(),
+        }
+    }
+
+    const TUNNEL: &str = "wss://studio.example.test:443/phone/mousse-net/1";
+
     #[test]
-    fn disabled_route_is_listed_and_excluded_after_restart() {
-        use crate::session_routes::{configured, edit, RouteEdit};
+    fn every_route_of_a_pairing_is_used_and_one_turned_off_stays_off_after_a_restart() {
+        use crate::session_routes::{edit, RouteEdit};
 
         let sandbox = Sandbox::new();
         let key = SoftwareKey::generate(&mut os_rng());
         let pin = SoftwareKey::generate(&mut os_rng()).public_key();
-        let tunnel = "wss://studio.example.test:443/phone/mousse-net/1".to_owned();
-        let custom = "tcp://192.0.2.10:47100".to_owned();
-        let peer = PeerRecord {
-            name: "Studio".into(),
-            identity: hex(pin.as_bytes()),
-            role: "owner".into(),
-            routes: vec![tunnel.clone(), custom.clone()],
-            last_route: Some(tunnel.clone()),
-            addresses: Vec::new(),
-            offered: Vec::new(),
-            paired_at: 1,
-        };
-        let id = {
-            let phone = sandbox.open(key.public_key(), key.clone());
-            phone.peers().upsert(peer.clone()).unwrap();
-            let routes = configured(&phone, &mut peer.clone()).unwrap();
-            let id = routes
-                .listed
-                .iter()
-                .find(|route| route.kind == "tunnel")
-                .unwrap()
-                .id
-                .clone();
-            edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
-            id
-        };
+        let custom = "tcp://192.0.2.10:47100";
+        let phone = sandbox.open(key.public_key(), key.clone());
+        let computer = pair(&phone, &pin, &[TUNNEL, custom], TUNNEL);
+        let known = phone.known(&computer).unwrap();
+        assert_eq!(known.routes.len(), 2, "{:?}", known.routes);
+        let row = known.listed.iter().find(|r| r.kind == "tunnel").unwrap();
+        let id = row.id.clone();
+        edit(&phone, &computer, &id, RouteEdit::Disable).unwrap();
+        drop(phone);
 
         let phone = sandbox.open(key.public_key(), key);
-        let mut available = phone.peers().load().unwrap().remove(0);
-        let routes = configured(&phone, &mut available).unwrap();
-        assert!(routes
-            .listed
-            .iter()
-            .any(|route| route.id == id && !route.enabled));
-        // A ticket's routes beyond the LAN wait for the person to add them.
-        assert!(available.routes.is_empty());
-        assert_eq!(available.last_route, None);
-        edit(&phone, &peer.identity, id.clone(), RouteEdit::Enable).unwrap();
-        let mut available = phone.peers().load().unwrap().remove(0);
-        let listed = configured(&phone, &mut available).unwrap().listed;
-        assert!(listed.iter().any(|route| route.id == id && route.enabled));
-        assert!(listed
-            .iter()
-            .any(|route| route.host == "192.0.2.10:47100" && !route.enabled));
-        assert_eq!(available.routes, [tunnel]);
-        let _ = custom;
+        let known = phone.known(&computer).unwrap();
+        assert!(known.listed.iter().any(|r| r.id == id && !r.enabled));
+        assert_eq!(known.routes, [custom]);
+        assert!(crate::session_routes::blocked(TUNNEL, &known.blocked));
+        edit(&phone, &computer, &id, RouteEdit::Enable).unwrap();
+        let known = phone.known(&computer).unwrap();
+        assert!(known.listed.iter().all(|r| r.enabled));
+        assert_eq!(known.routes.len(), 2);
     }
 
     #[test]
-    fn add_route_requires_a_relay_for_quic_and_keeps_manual_routes() {
-        use crate::session_routes::{add, configured, edit, AddRouteKind, RouteEdit};
+    fn a_typed_address_is_kept_turned_off_removed_and_added_again() {
+        use crate::session_routes::{add, edit, AddRouteKind, RouteEdit};
 
         let sandbox = Sandbox::new();
         let key = SoftwareKey::generate(&mut os_rng());
         let phone = sandbox.open(key.public_key(), key.clone());
         let pin = SoftwareKey::generate(&mut os_rng()).public_key();
-        let peer = PeerRecord {
-            name: "Studio".into(),
-            identity: hex(pin.as_bytes()),
-            role: "owner".into(),
-            routes: Vec::new(),
-            last_route: None,
-            addresses: Vec::new(),
-            offered: Vec::new(),
-            paired_at: 1,
+        let computer = pair(&phone, &pin, &[], "");
+        assert!(add(&phone, &computer, AddRouteKind::Quic, "")
+            .unwrap_err()
+            .contains("needs a relay"));
+        let typed = || {
+            add(
+                &phone,
+                &computer,
+                AddRouteKind::Address,
+                "studio.example:47100",
+            )
         };
-        phone.peers().upsert(peer.clone()).unwrap();
-        assert_eq!(
-            add(&phone, &peer, false, AddRouteKind::Quic, "").unwrap_err(),
-            "Direct QUIC needs a relay route to find public addresses; add a relay route too"
-        );
-        add(
-            &phone,
-            &peer,
-            false,
-            AddRouteKind::Address,
-            "studio.example:47100",
-        )
-        .unwrap();
+        typed().unwrap();
 
-        let phone = sandbox.open(key.public_key(), key);
-        let routes = configured(&phone, &mut peer.clone()).unwrap();
-        let row = &routes.listed[0];
+        let reopened = sandbox.open(key.public_key(), key);
+        let row = reopened.known(&computer).unwrap().listed.remove(0);
         assert!(row.enabled);
         assert_eq!(row.host, "studio.example:47100");
-        edit(&phone, &peer.identity, row.id.clone(), RouteEdit::Disable).unwrap();
-        let routes = configured(&phone, &mut peer.clone()).unwrap();
-        assert!(!routes.listed[0].enabled);
-        edit(&phone, &peer.identity, row.id.clone(), RouteEdit::Remove).unwrap();
-        assert!(configured(&phone, &mut peer.clone())
-            .unwrap()
-            .listed
-            .is_empty());
-        add(
-            &phone,
-            &peer,
-            false,
-            AddRouteKind::Address,
-            "studio.example:47100",
-        )
-        .unwrap();
-        assert!(configured(&phone, &mut peer.clone()).unwrap().listed[0].enabled);
+        edit(&reopened, &computer, &row.id, RouteEdit::Disable).unwrap();
+        assert!(!reopened.known(&computer).unwrap().listed[0].enabled);
+        edit(&reopened, &computer, &row.id, RouteEdit::Remove).unwrap();
+        assert!(reopened.known(&computer).unwrap().listed.is_empty());
+        typed().unwrap();
+        assert!(phone.known(&computer).unwrap().listed[0].enabled);
     }
 
+    /// Direct QUIC comes with any relay in use, and is a way like the others:
+    /// turned off, it stays off until it is turned on.
     #[test]
-    fn add_quic_requires_an_enabled_relay() {
-        use crate::session_routes::{add, edit, route_id, AddRouteKind, RouteEdit};
-        use mousse_net_core::{manifest::ManifestRoute, relay_endpoint::RelayEndpoint};
+    fn direct_quic_comes_with_a_relay_and_goes_with_it() {
+        use crate::session_routes::{add, automatic_id, edit, route_id, AddRouteKind, RouteEdit};
+        use mousse_net_core::route_select::Way;
 
         let sandbox = Sandbox::new();
         let key = SoftwareKey::generate(&mut os_rng());
         let phone = sandbox.open(key.public_key(), key);
         let pin = SoftwareKey::generate(&mut os_rng()).public_key();
-        let relay = ManifestRoute {
-            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
-            endpoints: vec![RelayEndpoint::parse("relay.example:443").unwrap()],
-            handle: [3; 32],
-            region: String::new(),
-        }
-        .routes()[0]
-            .to_hint();
-        let mut peer = PeerRecord {
-            name: "Studio".into(),
-            identity: hex(pin.as_bytes()),
-            role: "owner".into(),
-            routes: vec![relay.clone()],
-            last_route: None,
-            addresses: Vec::new(),
-            offered: Vec::new(),
-            paired_at: 1,
-        };
-        phone.peers().upsert(peer.clone()).unwrap();
+        let relay = relay_at("relay.example:443", 3).routes()[0].to_hint();
+        let computer = pair(&phone, &pin, &[&relay], "");
         let id = route_id(&relay);
-        let add_quic = |peer: &PeerRecord| add(&phone, peer, false, AddRouteKind::Quic, "");
-        let needs_relay =
-            "Direct QUIC needs a relay route to find public addresses; add a relay route too";
+        let ways = || phone.known(&computer).unwrap().usable_ways();
 
-        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
-        edit(&phone, &peer.identity, id.clone(), RouteEdit::Enable).unwrap();
-        add_quic(&peer).unwrap();
+        assert_eq!(ways(), [Way::Lan, Way::Quic, Way::Relay]);
+        edit(
+            &phone,
+            &computer,
+            &automatic_id(Way::Quic),
+            RouteEdit::Disable,
+        )
+        .unwrap();
+        assert_eq!(ways(), [Way::Lan, Way::Relay]);
+        add(&phone, &computer, AddRouteKind::Quic, "").unwrap();
+        assert_eq!(ways(), [Way::Lan, Way::Quic, Way::Relay]);
+        assert!(add(&phone, &computer, AddRouteKind::Quic, "")
+            .unwrap_err()
+            .contains("already on"));
 
-        edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
-        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
-        add(&phone, &peer, false, AddRouteKind::Relay, &relay).unwrap();
-        add_quic(&peer).unwrap();
-
-        edit(&phone, &peer.identity, id, RouteEdit::Remove).unwrap();
-        assert_eq!(add_quic(&peer).unwrap_err(), needs_relay);
-
-        let typed = ManifestRoute {
-            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
-            endpoints: vec![RelayEndpoint::parse("typed.example:443").unwrap()],
-            handle: [4; 32],
-            region: String::new(),
-        }
-        .routes()[0]
-            .to_hint();
-        peer.addresses.push(typed);
-        add_quic(&peer).unwrap();
+        edit(&phone, &computer, &id, RouteEdit::Disable).unwrap();
+        assert_eq!(ways(), [Way::Lan]);
+        assert!(add(&phone, &computer, AddRouteKind::Quic, "")
+            .unwrap_err()
+            .contains("needs a relay"));
+        add(&phone, &computer, AddRouteKind::Relay, &relay).unwrap();
+        assert_eq!(ways(), [Way::Lan, Way::Quic, Way::Relay]);
+        edit(&phone, &computer, &id, RouteEdit::Remove).unwrap();
+        assert_eq!(ways(), [Way::Lan]);
     }
 
     #[test]
-    fn removed_relay_stays_out_of_reconnect_after_a_new_host_manifest() {
+    fn a_removed_relay_stays_out_after_a_new_manifest_and_a_new_pairing() {
         use crate::{
             routes::RelayState,
-            session_routes::{configured, edit, RouteEdit},
+            session_routes::{edit, route_id, RouteEdit},
         };
         use mousse_net_core::{
             identity::{IdentityRecord, IdentitySigner},
             manifest::{Manifest, ManifestRoute},
-            relay_endpoint::RelayEndpoint,
         };
 
         let sandbox = Sandbox::new();
@@ -448,26 +604,10 @@ pub(crate) mod tests {
         let phone = sandbox.open(key.public_key(), key.clone());
         let host = SoftwareKey::generate(&mut os_rng());
         let pin = host.public_key();
-        let relay = ManifestRoute {
-            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
-            endpoints: vec![RelayEndpoint::parse("relay.example:443").unwrap()],
-            handle: [3; 32],
-            region: String::new(),
-        };
-        let relay_hint = relay.routes()[0].to_hint();
-        let tunnel = "wss://studio.example.test:443/phone/mousse-net/1".to_owned();
-        let mut peer = PeerRecord {
-            name: "Studio".into(),
-            identity: hex(pin.as_bytes()),
-            role: "owner".into(),
-            routes: vec![relay_hint.clone(), tunnel.clone()],
-            last_route: Some(relay_hint.clone()),
-            addresses: vec![relay_hint],
-            offered: Vec::new(),
-            paired_at: 1,
-        };
-        phone.peers().upsert(peer.clone()).unwrap();
-        let keep_manifest = |sequence, route: ManifestRoute| {
+        let relay = relay_at("relay.example:443", 3);
+        let hint = relay.routes()[0].to_hint();
+        let computer = pair(&phone, &pin, &[&hint, TUNNEL], &hint);
+        let keep_manifest = |phone: &MobileIdentity, sequence, route: ManifestRoute| {
             let record = IdentityRecord::manifest(&Manifest {
                 host: pin,
                 sequence,
@@ -479,72 +619,38 @@ pub(crate) mod tests {
             let envelope = Manifest::seal(&record, host.sign(&record).unwrap());
             phone.relay().keep_manifest(&pin, &envelope.encode());
         };
-
-        // The first advertisement must leave the explicitly saved relay editable.
-        keep_manifest(1, relay.clone());
-        let id = configured(&phone, &mut peer.clone())
-            .unwrap()
-            .listed
-            .into_iter()
-            .find(|route| route.kind == "relay")
-            .unwrap()
-            .id;
-        edit(&phone, &peer.identity, id.clone(), RouteEdit::Disable).unwrap();
-        let reopened = sandbox.open(key.public_key(), key.clone());
-        let mut available = reopened.peers().load().unwrap().remove(0);
-        let disabled = configured(&reopened, &mut available).unwrap();
-        assert!(disabled
-            .listed
-            .iter()
-            .any(|route| route.id == id && !route.enabled));
-        assert!(reopened
-            .relay()
-            .dial_routes(
-                &pin,
-                RelayState::ticket_routes(&available.routes),
-                None,
-                &disabled.blocked,
-            )
-            .unwrap()
-            .is_empty());
-
-        edit(&phone, &peer.identity, id, RouteEdit::Remove).unwrap();
+        let dials = |phone: &MobileIdentity| {
+            let known = phone.known(&computer).unwrap();
+            let hints = RelayState::ticket_routes(&known.routes);
+            let dials = phone.relay().dial_routes(&pin, hints, None, &known.blocked);
+            dials.unwrap().len()
+        };
+        phone.relay().make_key(&pin);
+        keep_manifest(&phone, 1, relay.clone());
+        assert_eq!(dials(&phone), 1);
+        let id = route_id(&hint);
+        edit(&phone, &computer, &id, RouteEdit::Disable).unwrap();
+        let phone = sandbox.open(key.public_key(), key.clone());
+        assert_eq!(dials(&phone), 0);
+        edit(&phone, &computer, &id, RouteEdit::Remove).unwrap();
 
         // A fresh signature and a rotated handle still cannot authorize a dial.
         let mut rotated = relay;
         rotated.handle = [4; 32];
-        keep_manifest(2, rotated);
+        keep_manifest(&phone, 2, rotated);
         let phone = sandbox.open(key.public_key(), key);
-        let mut available = phone.peers().load().unwrap().remove(0);
-        let configured = configured(&phone, &mut available).unwrap();
-        assert_eq!(configured.listed.len(), 1);
-        assert_eq!(configured.listed[0].kind, "tunnel");
-        // Listed, but a ticket's tunnel waits for the person to add it.
-        assert!(available.routes.is_empty());
-        let _ = tunnel;
-        assert!(available.addresses.is_empty());
-        assert!(crate::session_routes::kept_addresses(&phone, &peer)
-            .unwrap()
-            .is_empty());
-        assert_eq!(available.last_route, None);
-        let dials = phone
-            .relay()
-            .dial_routes(
-                &pin,
-                RelayState::ticket_routes(&available.routes),
-                None,
-                &configured.blocked,
-            )
-            .unwrap();
-        assert!(dials.is_empty());
+        let known = phone.known(&computer).unwrap();
+        assert_eq!(known.listed.len(), 1);
+        assert_eq!(known.listed[0].kind, "tunnel");
+        assert_eq!(known.last_route, None);
+        assert_eq!(dials(&phone), 0);
 
-        // A new pairing of the same computer, offering the relay again, still
-        // cannot bring it back: removed stays removed.
-        peer.paired_at += 1;
-        phone.peers().upsert(peer.clone()).unwrap();
-        let again = crate::session_routes::configured(&phone, &mut peer).unwrap();
-        assert!(again.listed.iter().all(|route| route.kind != "relay"));
-        assert!(peer.routes.iter().all(|hint| !hint.starts_with("relay")));
+        // A new pairing that offers the relay again and went another way
+        // cannot bring it back. One that went over it does.
+        pair(&phone, &pin, &[&hint, TUNNEL], TUNNEL);
+        assert_eq!(dials(&phone), 0);
+        pair(&phone, &pin, &[&hint, TUNNEL], &hint);
+        assert_eq!(dials(&phone), 1);
     }
 
     #[test]
@@ -561,19 +667,7 @@ pub(crate) mod tests {
         };
         {
             let identity = sandbox.open(key.public_key(), key.clone());
-            identity
-                .peers()
-                .upsert(PeerRecord {
-                    name: "Desktop".into(),
-                    identity: hex(pin.as_bytes()),
-                    role: "admin".into(),
-                    routes: Vec::new(),
-                    last_route: None,
-                    addresses: Vec::new(),
-                    offered: Vec::new(),
-                    paired_at: ledger.first_debit.0,
-                })
-                .unwrap();
+            pair(&identity, &pin, &[], "");
             let records = identity.direct_records();
             let _hold = records.hold(&lookup).unwrap().unwrap();
             records.swap_ledger(None, &ledger).unwrap();

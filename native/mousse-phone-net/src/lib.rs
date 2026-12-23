@@ -14,8 +14,11 @@ mod account;
 #[cfg(target_os = "android")]
 mod android_tls;
 mod direct;
+mod ending;
 mod enrollments;
 mod identity;
+mod notices;
+mod old_files;
 mod pairing;
 mod perf;
 pub mod pipe;
@@ -28,6 +31,7 @@ mod session_routes;
 mod spaces;
 mod status;
 mod transfers;
+mod words;
 
 pub use account::{AccountDevice, AccountStatus};
 pub use direct::{
@@ -436,44 +440,6 @@ fn ended(step: &PairingStep) -> bool {
     )
 }
 
-/// An identity as the peer store and the workers name it: lowercase hex of a
-/// valid key, so a paired computer and the same account computer meet.
-fn canonical_identity(identity: &str) -> Result<String, EngineError> {
-    let key = mousse_net_io::store::identity_from_hex(identity.trim())
-        .map_err(|_| EngineError::NotFound)?;
-    Ok(mousse_net_io::store::hex(key.as_bytes()))
-}
-
-/// What reaching an account computer takes: from the last account sync,
-/// or (the computer not in it yet, or its slot moved on) from a fresh one.
-async fn account_access(
-    client: &mousse_plus_client::account_client::AccountClient,
-    computer: mousse_net_core::identity::PublicKey,
-) -> Result<
-    mousse_plus_client::account_client::ComputerAccess,
-    mousse_plus_client::account_client::DialError,
-> {
-    use mousse_plus_client::account_client::DialError;
-    if let Ok(access) = client.computer(&computer).await {
-        return Ok(access);
-    }
-    let view = client
-        .sync()
-        .await
-        .map_err(|e| DialError::Unreachable(format!("account sync: {e}")))?;
-    if !view
-        .computers
-        .iter()
-        .any(|c| c.statement.identity == computer)
-    {
-        return Err(DialError::NotListed);
-    }
-    client
-        .computer(&computer)
-        .await
-        .map_err(|e| DialError::Unreachable(format!("account computer: {e}")))
-}
-
 fn attempt_id() -> String {
     let mut bytes = [0u8; 12];
     let _ = getrandom::fill(&mut bytes);
@@ -498,14 +464,6 @@ impl PhoneNetEngine {
             .as_ref()
             .map(|running| running.sessions.clone())
             .ok_or(EngineError::NotRunning)
-    }
-
-    /// Account computers belong to one Plus account: a switch or sign-out
-    /// stops reaching them.
-    fn forget_account_computers(&self) {
-        if let Ok(sessions) = self.sessions() {
-            let _ = sessions.clear_account_computers();
-        }
     }
 
     fn endpoint(running: &Running) -> BytePathEndpoint {
@@ -566,8 +524,8 @@ impl PhoneNetEngine {
         let plus = plus::PhonePlus::new(identity.clone(), std::path::Path::new(&sandbox));
         let pairing = MobilePairing::new(identity.clone())?;
         let quic = Arc::<quic::DirectQuic>::default();
-        // Which computer may punch is the route selector's: automatic for a Plus
-        // computer, otherwise only a QUIC route the person added.
+        // Which computer may punch is the route selector's: any with a relay,
+        // unless direct QUIC is off for it.
         quic.start();
         Ok(Arc::new(Self {
             identity,
@@ -595,13 +553,18 @@ impl PhoneNetEngine {
         self.plus.resume();
         let mut running = self.running.lock().unwrap();
         if running.is_none() {
-            // Pairings made before enrollments get one before any hello signs it. A
-            // store that can't be read is left as it is: hellos then go unproven.
-            if let Ok(peers) = self.identity.peers().load() {
-                let _ = self
-                    .identity
-                    .enrollments()
-                    .backfill(peers.iter().map(|peer| peer.identity.as_str()));
+            if let Ok(records) = self.identity.peers().load() {
+                // A removal the app was closed in the middle of.
+                for record in records.iter().filter(|r| r.unpair_intent.is_some()) {
+                    let _ = self.identity.finish_end(&record.identity);
+                }
+                // A pairing with no enrollment gets one before any hello signs it.
+                let _ = self.identity.enrollments().backfill(
+                    records
+                        .iter()
+                        .filter(|r| r.is_paired())
+                        .map(|r| r.identity.as_str()),
+                );
             }
             let runtime = pairing::runtime()?;
             let sessions = MobileSessions::new(
@@ -698,10 +661,11 @@ impl PhoneNetEngine {
         if let Ok(sessions) = self.sessions() {
             return Ok(computers_of(&sessions.statuses()));
         }
-        let peers = self.identity.peers().load().map_err(PairingError::from)?;
         Ok(EngineComputersChanged {
             revision: 0,
-            computers: peers
+            computers: self
+                .identity
+                .computers()?
                 .into_iter()
                 .map(|peer| EngineComputerStatus {
                     identity: peer.identity,
@@ -728,8 +692,8 @@ impl PhoneNetEngine {
     /// This phone's endpoint and its enrollment with one paired computer, for the
     /// hello proof. An enrollment is made now for a pairing that has none.
     pub fn proof_context(&self, identity: String) -> Result<ProofContext, EngineError> {
-        let peers = self.identity.peers().load().map_err(PairingError::from)?;
-        if !peers.iter().any(|peer| peer.identity == identity) {
+        // Only a pairing is proven this way, not a place on the Mousse ID.
+        if !self.identity.known(&identity).is_some_and(|k| k.paired) {
             return Err(EngineError::NotFound);
         }
         let enrollment = self
@@ -743,7 +707,8 @@ impl PhoneNetEngine {
         })
     }
 
-    /// Delete this phone's pin, routes and relay credentials for one computer.
+    /// Remove one computer: from this phone, and from the Mousse ID when it is on
+    /// it. The computer is told.
     pub fn forget_computer(&self, identity: String) -> Result<(), EngineError> {
         Ok(self.sessions()?.forget(identity)?)
     }
@@ -929,7 +894,6 @@ impl PhoneNetEngine {
         let previous_group = self.plus.group_link().map(|(_, id, root)| (id, root));
         let status = self.plus.open(&url);
         if self.plus.status().url != before {
-            self.forget_account_computers();
             self.hosted_clear_all(previous_group);
         }
         Ok(status?)
@@ -969,7 +933,6 @@ impl PhoneNetEngine {
         let previous_group = self.plus.group_link().map(|(_, id, root)| (id, root));
         let returned = self.plus.link_returned(&code);
         if self.plus.status().url != before {
-            self.forget_account_computers();
             self.hosted_clear_all(previous_group);
         }
         Ok(returned?)
@@ -987,7 +950,6 @@ impl PhoneNetEngine {
         // Plus may have taken the unlink even when saving it here failed:
         // whatever left the link stops reaching the account's computers.
         if unlinked.is_ok() || !self.plus.status().linked() {
-            self.forget_account_computers();
             self.hosted_clear_all(previous_group);
         }
         Ok(unlinked?)
@@ -1038,43 +1000,6 @@ impl PhoneNetEngine {
         username: String,
     ) -> Result<plus::PlusUsernameCheck, EngineError> {
         Ok(self.plus.check_username(&username)?)
-    }
-
-    /// Reach a computer of this phone's Plus account with no pairing. Its
-    /// status comes in `computersChanged` like a paired computer's: while
-    /// its owner has not chosen Allow yet it stays `offline` with reason
-    /// `awaiting_approval` and is asked again every few seconds; a computer
-    /// that declined shows `access_denied`. A paired computer with the same
-    /// identity wins. Workers stop in the background and start again in
-    /// the foreground, like paired ones; the app re-adds its computers
-    /// after each start.
-    pub fn account_connect(&self, identity: String, name: String) -> Result<(), EngineError> {
-        let identity = canonical_identity(&identity)?;
-        let sessions = self.sessions()?;
-        let (client, _url) = self.plus.account_client()?;
-        let dialler = client.clone();
-        let access: session::AccountAccess = Arc::new(move |computer| {
-            let client = dialler.clone();
-            Box::pin(async move { account_access(&client, computer).await })
-        });
-        sessions
-            .add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
-        // A sign-out or another Plus URL while this ran cleared the account
-        // computers before this one went in: it goes too.
-        let current = self.plus.account_client().ok();
-        if !current.is_some_and(|(now, _)| Arc::ptr_eq(&now, &client)) {
-            sessions.remove_account_computer(&identity)?;
-            return Err(
-                plus::PlusFailure::new("not_linked", "this phone signed out meanwhile").into(),
-            );
-        }
-        Ok(())
-    }
-
-    /// Stop reaching an account computer (Cancel, or the app forgot it).
-    pub fn account_disconnect(&self, identity: String) -> Result<(), EngineError> {
-        let identity = canonical_identity(&identity)?;
-        Ok(self.sessions()?.remove_account_computer(&identity)?)
     }
 
     /// This phone's short device ID as its account computers show it on

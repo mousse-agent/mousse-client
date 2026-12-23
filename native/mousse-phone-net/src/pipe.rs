@@ -774,6 +774,10 @@ enum Control {
     Descriptors {
         request: u32,
     },
+    /// The person has read a notice of the snapshot.
+    NoticeSeen {
+        id: String,
+    },
 }
 
 /// Toward one mux stream, from the WebView.
@@ -1041,6 +1045,10 @@ async fn handle(
                     )
                     .await
                 }
+                Ok(Control::NoticeSeen { id }) => {
+                    engine.notice_seen(&id);
+                    true
+                }
                 Ok(Control::Retry { identity }) => {
                     engine.retry_peer(&identity);
                     true
@@ -1105,6 +1113,7 @@ pub(crate) fn failure_text(kind: CallFailureKind) -> &'static str {
         CallFailureKind::AccessDenied => "access denied",
         CallFailureKind::UpdateNeeded => "update needed",
         CallFailureKind::MayHaveHappened => "may have happened",
+        CallFailureKind::NotPaired | CallFailureKind::SignedOut => "offline",
     }
 }
 

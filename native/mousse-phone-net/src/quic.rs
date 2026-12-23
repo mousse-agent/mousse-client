@@ -59,7 +59,7 @@ mod enabled {
         ConnectionId,
     };
     use mousse_net_io::{
-        punch::{Leg, Ports, PunchError, PunchReport, Puncher, ViewFn},
+        punch::{Denied, Leg, Ports, PunchError, PunchReport, Puncher, ViewFn},
         quic::{Socket, SocketConfig},
         relay::ObserveToken,
         Caller, Connection, SystemClock,
@@ -312,12 +312,14 @@ mod enabled {
 
         /// One attempt over the live relayed `relayed` to the computer pinned as
         /// `pin`: a candidate path (authenticated, not yet current) and the address
-        /// it runs to.
+        /// it runs to. `policy`: whether the computer's routes still allow it,
+        /// asked again right before this phone's addresses are sent.
         pub async fn punch(
             &self,
             caller: &Arc<Caller>,
             relayed: &Connection,
             pin: PublicKey,
+            policy: impl Fn() -> Result<(), Denied>,
         ) -> Result<(Connection, SocketAddr), PunchMiss> {
             let Some(puncher) = self.puncher() else {
                 return Err(PunchMiss::Later("direct QUIC is off".into()));
@@ -330,7 +332,7 @@ mod enabled {
             if let Err(error) = puncher.resume().await {
                 return Err(PunchMiss::Failed(format!("socket: {error}")));
             }
-            match puncher.punch(caller, relayed, pin).await {
+            match puncher.punch(caller, relayed, pin, policy).await {
                 Ok((conn, reached)) => Ok((conn, reached.addr)),
                 Err(PunchError::Busy(secs)) => Err(PunchMiss::Busy(secs)),
                 // Switched off here while it ran.
@@ -392,7 +394,7 @@ mod enabled {
 mod disabled {
     use super::PunchMiss;
     use mousse_net_core::identity::PublicKey;
-    use mousse_net_io::{relay::ObserveToken, Caller, Connection};
+    use mousse_net_io::{punch::Denied, relay::ObserveToken, Caller, Connection};
     use std::{net::SocketAddr, sync::Arc};
 
     /// Direct QUIC is not built in: always off.
@@ -414,6 +416,7 @@ mod disabled {
             _caller: &Arc<Caller>,
             _relayed: &Connection,
             _pin: PublicKey,
+            _policy: impl Fn() -> Result<(), Denied>,
         ) -> Result<(Connection, SocketAddr), PunchMiss> {
             Err(PunchMiss::Later("direct QUIC is not built in".into()))
         }
@@ -593,13 +596,8 @@ mod loopback_tests {
         drop(joined.unwrap());
         // The pairing granted the LAN only: the phone comes in through the
         // relay and over punched QUIC as well.
-        let grant = host.grants().remove(0);
-        host.set_ways(
-            grant.id,
-            grant.revision,
-            WaySet::of(&[Way::Lan, Way::Quic, Way::Relay]),
-        )
-        .unwrap();
+        let phone = host.grants().remove(0).identity;
+        host.set_peer_ways(&phone, Some(WaySet::of(&[Way::Lan, Way::Quic, Way::Relay])));
 
         let (socket, inbound) = Socket::new(SocketConfig {
             v4: (Ipv4Addr::LOCALHOST, 0).into(),
@@ -674,7 +672,7 @@ mod loopback_tests {
             None,
         );
         assert!(!quic.may_punch());
-        let refused = quic.punch(&c.caller, &c.relayed, c.pin()).await;
+        let refused = quic.punch(&c.caller, &c.relayed, c.pin(), || Ok(())).await;
         assert!(matches!(refused, Err(PunchMiss::Later(_))), "{refused:?}");
         quic.set_foreground(false);
         quic.set_foreground(true);
@@ -693,9 +691,12 @@ mod loopback_tests {
         quic.set_foreground(true);
         quic.start();
         assert!(quic.may_punch());
-        let (conn, addr) = within("punch", quic.punch(&c.caller, &c.relayed, c.pin()))
-            .await
-            .unwrap();
+        let (conn, addr) = within(
+            "punch",
+            quic.punch(&c.caller, &c.relayed, c.pin(), || Ok(())),
+        )
+        .await
+        .unwrap();
         assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
         assert_eq!(quic.socket_state(), (true, true));
         assert!(c.caller.is_reopening(&conn), "not a candidate path");
@@ -718,7 +719,7 @@ mod loopback_tests {
         quic.set_foreground(true);
         within(
             "punch on return",
-            quic.punch(&c.caller, &c.relayed, c.pin()),
+            quic.punch(&c.caller, &c.relayed, c.pin(), || Ok(())),
         )
         .await
         .unwrap();
@@ -767,14 +768,17 @@ mod loopback_tests {
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(true);
         quic.start();
-        let (conn, _) = within("punch", quic.punch(&c.caller, &c.relayed, c.pin()))
-            .await
-            .unwrap();
+        let (conn, _) = within(
+            "punch",
+            quic.punch(&c.caller, &c.relayed, c.pin(), || Ok(())),
+        )
+        .await
+        .unwrap();
         quic.set_foreground(false);
         assert_eq!(quic.socket_state(), (true, true), "closed on leaving");
         assert!(!quic.may_punch(), "punching in the background");
         echo(&conn).await;
-        let early = quic.punch(&c.caller, &c.relayed, c.pin()).await;
+        let early = quic.punch(&c.caller, &c.relayed, c.pin(), || Ok(())).await;
         assert!(matches!(early, Err(PunchMiss::Later(_))), "{early:?}");
         // Back within the grace: still the same path, nothing to redo.
         quic.set_foreground(true);
@@ -786,7 +790,7 @@ mod loopback_tests {
         quic.sleep();
         assert_eq!(quic.socket_state(), (true, false), "bound after the grace");
         within("QUIC path closed", conn.closed()).await;
-        let refused = quic.punch(&c.caller, &c.relayed, c.pin()).await;
+        let refused = quic.punch(&c.caller, &c.relayed, c.pin(), || Ok(())).await;
         assert!(matches!(refused, Err(PunchMiss::Later(_))), "{refused:?}");
         // The relayed session is untouched.
         echo(&c.relayed).await;
@@ -808,7 +812,11 @@ mod loopback_tests {
             .await
             .unwrap();
         relayed.hello_minor().await;
-        let again = within("punch on return", quic.punch(&c.caller, &relayed, c.pin())).await;
+        let again = within(
+            "punch on return",
+            quic.punch(&c.caller, &relayed, c.pin(), || Ok(())),
+        )
+        .await;
         // A busy or held-back answer fails here: the punch must land, and carry.
         let (again, _) = again.unwrap_or_else(|miss| panic!("no QUIC path on return: {miss:?}"));
         echo(&again).await;
@@ -824,7 +832,11 @@ mod loopback_tests {
         let quic = DirectQuic::with_view(loopback_view());
         quic.set_foreground(true);
         quic.start();
-        let refused = within("punch", quic.punch(&c.caller, &c.relayed, c.pin())).await;
+        let refused = within(
+            "punch",
+            quic.punch(&c.caller, &c.relayed, c.pin(), || Ok(())),
+        )
+        .await;
         assert!(matches!(refused, Err(PunchMiss::Stop(_))), "{refused:?}");
         echo(&c.relayed).await;
         c.host.close_all(ErrorCode::NoError);
@@ -840,7 +852,11 @@ mod loopback_tests {
         quic.set_foreground(true);
         quic.start();
         let started = tokio::time::Instant::now();
-        let failed = within("punch", quic.punch(&c.caller, &c.relayed, c.pin())).await;
+        let failed = within(
+            "punch",
+            quic.punch(&c.caller, &c.relayed, c.pin(), || Ok(())),
+        )
+        .await;
         assert!(matches!(failed, Err(PunchMiss::Failed(_))), "{failed:?}");
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -852,9 +868,9 @@ mod loopback_tests {
     }
 
     /// Two computers punched at once, one refusing at first and reached on
-    /// the retry: each attempt leaves a `quic report` row in the speed log,
-    /// under that computer's own key, saying how it ended and which try it
-    /// was, with no address in its text.
+    /// the retry: each attempt that ran leaves a `quic report` row in the
+    /// speed log, under that computer's own key, saying how it ended and which
+    /// try it was, with no address in its text.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn each_attempt_leaves_a_report_row_per_computer() {
         let a = computer().await;
@@ -864,16 +880,19 @@ mod loopback_tests {
         quic.start();
         b.puncher.set_enabled(false);
         let (ra, rb) = tokio::join!(
-            within("a", quic.punch(&a.caller, &a.relayed, a.pin())),
-            within("b", quic.punch(&b.caller, &b.relayed, b.pin())),
+            within("a", quic.punch(&a.caller, &a.relayed, a.pin(), || Ok(()))),
+            within("b", quic.punch(&b.caller, &b.relayed, b.pin(), || Ok(()))),
         );
         let (conn, _) = ra.unwrap();
         a.caller.reopened(&conn).unwrap();
         assert!(matches!(rb, Err(PunchMiss::Stop(_))), "{rb:?}");
         b.puncher.set_enabled(true);
-        let (conn, _) = within("b again", quic.punch(&b.caller, &b.relayed, b.pin()))
-            .await
-            .unwrap();
+        let (conn, _) = within(
+            "b again",
+            quic.punch(&b.caller, &b.relayed, b.pin(), || Ok(())),
+        )
+        .await
+        .unwrap();
         b.caller.reopened(&conn).unwrap();
         let key = |pin: PublicKey| crate::perf::short(&mousse_net_io::store::hex(pin.as_bytes()));
         let rows = |pin: PublicKey| -> Vec<String> {
@@ -887,9 +906,10 @@ mod loopback_tests {
         let b_rows = rows(b.pin());
         assert_eq!(a_rows.len(), 1, "{a_rows:?}");
         assert!(a_rows[0].starts_with("won; try 1;"), "{a_rows:?}");
-        assert_eq!(b_rows.len(), 2, "{b_rows:?}");
-        assert!(b_rows[0].starts_with("host_off; try 1;"), "{b_rows:?}");
-        assert!(b_rows[1].starts_with("won; try 2;"), "{b_rows:?}");
+        // Refused before anything was sent: there is nothing to count. The
+        // session's own `quic` row says that the computer refused.
+        assert_eq!(b_rows.len(), 1, "{b_rows:?}");
+        assert!(b_rows[0].starts_with("won; try 1;"), "{b_rows:?}");
         for row in a_rows.iter().chain(&b_rows) {
             assert!(!row.contains("127.0.0.1"), "an address in {row}");
             assert!(

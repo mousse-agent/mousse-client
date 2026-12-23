@@ -312,57 +312,26 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
     // Refresh changes nothing when nothing changed.
     engine.account_refresh().unwrap();
 
-    // Connect to the account's computer with no pairing: it is listed at
-    // once, by the name the app gave, and dialled; the stand-in computer
-    // keeps no relay slot, so it never comes online.
+    // The account's computer is on the list by itself, with no pairing, and is
+    // dialled; the stand-in computer keeps no relay slot, so it never comes
+    // online.
     let short = engine.account_short_id();
     assert_eq!(short.len(), 6, "{short}");
     assert!(short.chars().all(|c| c.is_ascii_hexdigit()), "{short}");
-    assert!(matches!(
-        engine.account_connect("not hex".into(), "Desk".into()),
-        Err(mousse_phone_net::EngineError::NotFound)
-    ));
     engine.start().unwrap();
     engine.on_foreground().unwrap();
-    engine
-        .account_connect(computer.clone(), "Desk".into())
-        .unwrap();
     let listed = |engine: &PhoneNetEngine| {
-        engine
-            .list_computers()
-            .unwrap()
-            .computers
-            .into_iter()
-            .find(|c| c.identity == computer)
+        let mut all = engine.list_computers().unwrap().computers;
+        assert!(all.len() < 2, "{all:?}");
+        all.pop()
     };
     let shown = listed(&engine).expect("the account computer is listed");
-    assert_eq!(shown.name, "Desk");
+    assert_eq!(shown.identity, computer);
+    assert!(!shown.name.is_empty());
     assert_ne!(shown.kind, "connected");
     wait_for("the dial to fail as offline", || {
         listed(&engine).is_some_and(|c| c.kind == "offline")
     });
-    // The same computer in uppercase hex is the same computer, and a new
-    // connect gives it the new name.
-    engine
-        .account_connect(computer.to_uppercase(), "Office".into())
-        .unwrap();
-    let named: Vec<_> = engine
-        .list_computers()
-        .unwrap()
-        .computers
-        .into_iter()
-        .filter(|c| c.identity.eq_ignore_ascii_case(&computer))
-        .collect();
-    assert_eq!(named.len(), 1, "{named:?}");
-    assert_eq!(named[0].name, "Office");
-    // Cancel: no longer listed.
-    engine.account_disconnect(computer.to_uppercase()).unwrap();
-    assert!(listed(&engine).is_none());
-    // Signing out stops reaching the account's computers.
-    engine
-        .account_connect(computer.clone(), "Desk".into())
-        .unwrap();
-    assert!(listed(&engine).is_some());
 
     // Unlink: Plus forgets the phone, and the account view empties. Group
     // requests sent meanwhile finish or end `closed`, never `busy`, and none
@@ -401,10 +370,6 @@ fn a_phone_signs_in_through_the_browser_and_finds_the_account_computer() {
         listed(&engine).is_none(),
         "account computers go with the account"
     );
-    assert!(matches!(
-        engine.account_connect(computer.clone(), "Desk".into()),
-        Err(mousse_phone_net::EngineError::Plus { .. })
-    ));
     wait_for("unlinked event", || {
         seen.plus
             .lock()
@@ -431,7 +396,6 @@ fn an_account_computer_whose_manifest_lists_a_front_is_still_dialled() {
     let standin = PlusStandIn::start();
     standin.set_browser_returns(false);
     let (identity, agreement, desk) = link_computer_keys(&standin);
-    let computer = hex(identity.public_key().as_bytes());
     // The relay address in the manifest: a listener that counts the dials.
     let relay = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let relay_addr = relay.local_addr().unwrap();
@@ -492,7 +456,6 @@ fn an_account_computer_whose_manifest_lists_a_front_is_still_dialled() {
 
     engine.start().unwrap();
     engine.on_foreground().unwrap();
-    engine.account_connect(computer, "Desk".into()).unwrap();
     wait_for("the phone to dial the relay in the manifest", || {
         dials.load(Ordering::SeqCst) > 0
     });
@@ -598,9 +561,6 @@ fn relay_kind_through(region: &str) -> Option<EngineRelayKind> {
 
     engine.start().unwrap();
     engine.on_foreground().unwrap();
-    engine
-        .account_connect(computer.clone(), "Desk".into())
-        .unwrap();
     let mut info = None;
     wait_for("a session through the relay", || {
         info = engine
@@ -847,11 +807,18 @@ fn each_plus_url_keeps_its_own_key_and_account_state() {
     let a_dir = folders[0].clone();
     let a_account = std::fs::read(a_dir.join("account.json")).unwrap();
     let state: serde_json::Value = serde_json::from_slice(&a_account).unwrap();
-    assert!(state["pin"].is_string() && state["checkpoint"].is_object());
     assert!(state.get("agreement").is_none(), "{state}");
+    let a_trust = std::fs::read(a_dir.join("account-client.json")).unwrap();
+    let trust: serde_json::Value = serde_json::from_slice(&a_trust).unwrap();
+    assert!(trust["pin"]["key"].is_string() && trust["checkpoint"].is_object());
 
     #[cfg(unix)]
-    for file in ["plus-key.json", "account-key.json", "account.json"] {
+    for file in [
+        "plus-key.json",
+        "account-key.json",
+        "account.json",
+        "account-client.json",
+    ] {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(a_dir.join(file))
             .unwrap()
@@ -876,6 +843,11 @@ fn each_plus_url_keeps_its_own_key_and_account_state() {
         a_account,
         "the first URL's account state is untouched"
     );
+    assert_eq!(
+        std::fs::read(a_dir.join("account-client.json")).unwrap(),
+        a_trust,
+        "and so is the key it trusts"
+    );
 
     let status = engine.plus_open(a.url()).unwrap();
     assert!(status.linked(), "the first URL is still linked");
@@ -887,13 +859,13 @@ fn each_plus_url_keeps_its_own_key_and_account_state() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Plus starts a new account key chain (a lost key): the phone stops
-/// showing the account until it signs in again.
+/// Plus starts a new account key chain (a lost key): the phone asks to sign in
+/// again and takes no new list. The computers it knows stay, as on the desktop.
 #[test]
 fn a_new_account_key_chain_shows_key_changed() {
     let standin = PlusStandIn::start();
     standin.set_browser_returns(false);
-    link_computer(&standin);
+    let computer = link_computer(&standin);
     let dir = sandbox("keychanged");
     let (engine, _) = engine(&dir);
     engine.plus_open(standin.url()).unwrap();
@@ -907,7 +879,14 @@ fn a_new_account_key_chain_shows_key_changed() {
     wait_for("key changed", || {
         engine.account_status().state == "key_changed"
     });
-    assert!(engine.account_devices().is_empty());
+    let devices = engine.account_devices();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].identity, computer);
+    link_computer(&standin);
+    engine.account_refresh().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(engine.account_status().state, "key_changed");
+    assert_eq!(engine.account_devices().len(), 1, "a list by the new key");
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -918,7 +897,7 @@ fn a_new_account_key_chain_shows_key_changed() {
 fn an_older_list_is_refused_and_the_last_one_stays() {
     let standin = PlusStandIn::start();
     standin.set_browser_returns(false);
-    let computer = link_computer(&standin);
+    let first = link_computer(&standin);
     let dir = sandbox("older");
     let (engine, key) = engine(&dir);
     engine.plus_open(standin.url()).unwrap();
@@ -926,17 +905,15 @@ fn an_older_list_is_refused_and_the_last_one_stays() {
     wait_for("account active", || {
         engine.account_status().state == "active"
     });
-    drop(engine);
+    let older = standin.account_list(account_of(&engine));
 
-    // The phone has seen a newer list than Plus serves now.
-    let file = url_folders(&dir)[0].join("account.json");
-    let mut state: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    let sequence = state["checkpoint"]["sequence"].as_u64().unwrap();
-    state["checkpoint"]["sequence"] = (sequence + 1000).into();
-    std::fs::write(&file, serde_json::to_vec(&state).unwrap()).unwrap();
+    let second = link_computer(&standin);
+    standin.expire_account_cache();
+    engine.account_refresh().unwrap();
+    wait_for("both computers", || engine.account_devices().len() == 2);
 
-    let engine = engine_with(&dir, key);
+    standin.serve_account_list(Some(older));
+    engine.account_refresh().unwrap();
     wait_for("the older list refused", || {
         engine.account_status().state == "error"
     });
@@ -945,9 +922,25 @@ fn an_older_list_is_refused_and_the_last_one_stays() {
         status.why.as_deref().unwrap_or("").contains("older"),
         "{status:?}"
     );
-    let devices = engine.account_devices();
-    assert_eq!(devices.len(), 1);
-    assert_eq!(devices[0].identity, computer);
+    let both = |engine: &PhoneNetEngine| {
+        let mut shown: Vec<String> = engine
+            .account_devices()
+            .into_iter()
+            .map(|d| d.identity)
+            .collect();
+        shown.sort();
+        let mut want = [first.clone(), second.clone()];
+        want.sort();
+        assert_eq!(shown, want);
+    };
+    both(&engine);
+    drop(engine);
+    // Also when it is the first thing Plus says after a restart.
+    let engine = engine_with(&dir, key);
+    wait_for("the older list refused", || {
+        engine.account_status().state == "error"
+    });
+    both(&engine);
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -997,10 +990,10 @@ fn a_phone_plus_no_longer_lists_posts_its_statement_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An account file that can't be read is kept as it is (its pin and
-/// checkpoint are not replaced by a first use) and shows an error.
+/// What the phone keeps of the account's key can't be read: the file is kept
+/// aside, no key is trusted in its place, and the phone asks to sign in again.
 #[test]
-fn an_unreadable_account_file_is_kept_and_shows_an_error() {
+fn a_damaged_account_key_file_is_kept_aside_and_asks_to_sign_in_again() {
     let standin = PlusStandIn::start();
     standin.set_browser_returns(false);
     link_computer(&standin);
@@ -1012,23 +1005,31 @@ fn an_unreadable_account_file_is_kept_and_shows_an_error() {
         engine.account_status().state == "active"
     });
     drop(engine);
-    let file = url_folders(&dir)[0].join("account.json");
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    let mut bad_checkpoint = saved.clone();
-    bad_checkpoint["checkpoint"]["digest"] = "00".into();
+    let folder = url_folders(&dir)[0].clone();
+    let file = folder.join("account-client.json");
+    let mut bad: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    bad["checkpoint"]["digest"] = "00".into();
     let truncated = b"{\"version\":1,\"pin\":".to_vec();
-    for broken in [truncated, serde_json::to_vec(&bad_checkpoint).unwrap()] {
+    for broken in [truncated, serde_json::to_vec(&bad).unwrap()] {
         std::fs::write(&file, &broken).unwrap();
         let engine = engine_with(&dir, key.clone());
-        let status = engine.account_status();
-        assert_eq!(status.state, "error", "{status:?}");
-        assert!(status.why.unwrap().contains("account.json"));
+        wait_for("asks to sign in again", || {
+            engine.account_status().state == "key_changed"
+        });
         engine.account_refresh().unwrap();
         std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(engine.account_status().state, "error");
-        assert!(engine.account_devices().is_empty());
-        assert_eq!(std::fs::read(&file).unwrap(), broken, "the file is kept");
+        assert_eq!(engine.account_status().state, "key_changed");
         drop(engine);
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(state["pin"]["key"].is_null(), "trusted a key: {state}");
+        let aside = std::fs::read_dir(&folder)
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().contains(".damaged-"))
+            .any(|f| std::fs::read(f.path()).unwrap() == broken);
+        assert!(aside, "the damaged file is kept aside");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

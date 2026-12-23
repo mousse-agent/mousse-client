@@ -18,8 +18,9 @@ use mousse_net_io::{
         DirectSetup, JoinOutcome,
     },
     conn::local_minor,
+    peer_state::{PairedPeer, PairedRoute, PeerStateError, RouteSource},
     pipe::{route_from_addr, route_uri, AddrClass, AddrPolicy, LocalRoute, Route},
-    store::{hex, short_id, FlowRecordStore, PeerRecord},
+    store::{hex, short_id, FlowRecordStore},
     Connection, Limits, NetError, SystemClock,
 };
 use std::{
@@ -70,6 +71,13 @@ impl std::fmt::Display for PairingError {
 }
 
 impl std::error::Error for PairingError {}
+
+impl From<PeerStateError> for PairingError {
+    fn from(error: PeerStateError) -> Self {
+        crate::perf::log(&format!("saved computers: {}", error.code()));
+        Self::Storage
+    }
+}
 
 impl From<NetError> for PairingError {
     fn from(error: NetError) -> Self {
@@ -317,7 +325,7 @@ impl MobilePairing {
             Limits::DEFAULT,
         );
         caller.use_addr_policy(policy.clone());
-        caller.use_flow_records(Arc::new(FlowRecordStore::in_dir(identity.peers().dir())));
+        caller.use_flow_records(Arc::new(FlowRecordStore::in_dir(&identity.sandbox)));
         Ok(Arc::new(Self {
             identity,
             caller: Arc::new(caller),
@@ -486,14 +494,11 @@ impl MobilePairing {
         name: &str,
         codes: &mut CodePrompt,
         discovery: &mut watch::Receiver<Vec<(String, SocketAddr)>>,
-    ) -> Result<(PeerRecord, Connection), PairingError> {
+    ) -> Result<(Paired, Connection), PairingError> {
         let pin = hex(ticket.host_identity.as_bytes());
-        let existing = self
-            .identity
-            .peers()
-            .load()?
-            .into_iter()
-            .find(|peer| peer.identity == pin);
+        // A removal of this computer that is still under way ends first.
+        let _pairing = crate::ending::before_pairing(&self.identity, &pin).await?;
+        let existing = self.identity.known(&pin).filter(|known| known.paired);
         let direct_routes: Vec<_> = ticket
             .routes
             .iter()
@@ -588,41 +593,32 @@ impl MobilePairing {
             };
             let peer = match outcome {
                 JoinOutcome::Paired(host) => {
-                    let peer = peer_record(
-                        pin,
-                        host.name,
-                        host.role.as_str().to_owned(),
-                        ticket.routes.clone(),
-                        Some(candidate.hint()),
-                        paired_addresses(
-                            existing
-                                .as_ref()
-                                .map(|peer| {
-                                    crate::session_routes::kept_addresses(&self.identity, peer)
-                                })
-                                .transpose()?
-                                .unwrap_or_default(),
-                            &ticket.routes,
-                            &candidate.hint(),
-                        ),
-                        self.caller.now().0,
-                    );
+                    let peer = Paired {
+                        identity: pin,
+                        name: host.name,
+                    };
                     if candidate.is_relay() {
                         self.identity
                             .relay()
                             .remember_tag(ticket.host_identity, &ticket)?;
                     }
-                    self.identity.peers().upsert(peer.clone())?;
-                    // A new ceremony: a fresh enrollment, so a computer that pinned an older
-                    // pairing with this phone never takes it for this one. Without one the
-                    // pairing could not prove itself, so it does not report success.
-                    self.identity
-                        .enrollments()
-                        .renew(&peer.identity)
-                        .map_err(|_| PairingError::Storage)?;
+                    keep_pairing(
+                        &self.identity,
+                        &peer,
+                        host.role.as_str(),
+                        RouteSource::Ticket,
+                        &ticket.routes,
+                        &candidate.hint(),
+                    )?;
                     peer
                 }
-                JoinOutcome::AlreadyPaired => existing.ok_or(PairingError::NotAuthorized)?,
+                JoinOutcome::AlreadyPaired => {
+                    let existing = existing.ok_or(PairingError::NotAuthorized)?;
+                    Paired {
+                        identity: existing.identity,
+                        name: existing.name,
+                    }
+                }
             };
             self.caller.pin_stored(&ticket)?;
             return Ok((peer, connection));
@@ -727,66 +723,71 @@ struct DirectPeerStore(Arc<MobileIdentity>);
 
 impl DirectPins for DirectPeerStore {
     fn store(&self, paired: &DirectPaired) -> Result<(), NetError> {
-        let route = format!("tcp://{}", paired.address);
-        let now = mousse_net_io::Clock::now(&SystemClock::new()).0;
-        let record = peer_record(
-            hex(paired.identity.as_bytes()),
-            paired.name.clone(),
-            paired.role.as_str().to_owned(),
-            Vec::new(),
-            Some(route.clone()),
-            vec![route],
-            now,
-        );
-        let identity = record.identity.clone();
-        self.0.peers().upsert(record)?;
-        // A new ceremony: a fresh enrollment (see `join_ticket`).
-        self.0
-            .enrollments()
-            .renew(&identity)
-            .map(|_| ())
-            .map_err(|_| NetError::Store("enrollments.json".into()))
+        let peer = Paired {
+            identity: hex(paired.identity.as_bytes()),
+            name: paired.name.clone(),
+        };
+        let failed = |error: PairingError| NetError::Store(format!("{error:?}"));
+        crate::ending::finish_pending(&self.0, &peer.identity).map_err(failed)?;
+        keep_pairing(
+            &self.0,
+            &peer,
+            paired.role.as_str(),
+            // The person typed it.
+            RouteSource::Owner,
+            &[],
+            &format!("tcp://{}", paired.address),
+        )
+        .map_err(failed)
     }
 }
 
-/// A new pairing's addresses: those the person kept, and the route the
-/// pairing completed over (`completed_over`, canonical), which counts as the
-/// person's. The ticket's other routes stay listed and off.
-fn paired_addresses(mut kept: Vec<String>, ticket: &[String], completed_over: &str) -> Vec<String> {
-    let offered: Vec<String> = ticket
-        .iter()
-        .map(|hint| match mousse_net_core::pairing::Route::parse(hint) {
-            Ok(route) => mousse_net_io::pipe::route_uri(&route),
-            Err(_) => hint.clone(),
+/// The computer a pairing ended with.
+pub(crate) struct Paired {
+    pub(crate) identity: String,
+    pub(crate) name: String,
+}
+
+/// Keep a finished pairing: one entry with what the phone knew of the computer
+/// before. Every address it came with is used.
+pub(crate) fn keep_pairing(
+    identity: &MobileIdentity,
+    peer: &Paired,
+    role: &str,
+    source: RouteSource,
+    offered: &[String],
+    completed_over: &str,
+) -> Result<(), PairingError> {
+    let route = |hint: &str| {
+        crate::session_routes::describe(hint).map(|(way, _, destination)| PairedRoute {
+            destination,
+            way,
+            active: true,
+            ssh: None,
         })
-        .collect();
-    for route in mousse_net_core::route_select::added_at_pairing(&offered, completed_over) {
-        if !kept.contains(&route) {
-            kept.push(route);
-        }
+    };
+    {
+        let held = identity.peers().lock()?;
+        held.apply_pairing(&PairedPeer {
+            identity: peer.identity.clone(),
+            name: peer.name.clone(),
+            role: role.to_owned(),
+            number: held.next_pairing_number(&peer.identity)?,
+            at: crate::session_routes::now_secs(),
+            source,
+            routes: offered.iter().filter_map(|hint| route(hint)).collect(),
+            reached: route(completed_over),
+        })?;
     }
-    kept
-}
-
-fn peer_record(
-    identity: String,
-    name: String,
-    role: String,
-    routes: Vec<String>,
-    last_route: Option<String>,
-    addresses: Vec<String>,
-    paired_at: u64,
-) -> PeerRecord {
-    PeerRecord {
-        identity,
-        name,
-        role,
-        routes,
-        last_route,
-        addresses,
-        offered: Vec::new(),
-        paired_at,
-    }
+    // A new ceremony: a fresh enrollment, so a computer that pinned an older
+    // pairing with this phone never takes it for this one. Without one the
+    // pairing could not prove itself, so it does not report success.
+    identity
+        .enrollments()
+        .renew(&peer.identity)
+        .map_err(|_| PairingError::Storage)?;
+    identity.notices().drop_for(&peer.identity);
+    Ok(())
 }
 
 async fn finish_pairing(
@@ -820,6 +821,7 @@ fn direct_end(end: DirectEnd, dial: Option<DirectDialFailure>) -> PairingStep {
             DirectDialFailure::NotMousse => PairingError::NotMousse,
             DirectDialFailure::Forbidden => PairingError::ForbiddenAddress,
             DirectDialFailure::NotFound => PairingError::NotFound,
+            DirectDialFailure::NeedsUpdate => PairingError::NeedsUpdate,
         });
     }
     match end {
@@ -924,39 +926,6 @@ fn tcp_routes(ticket: &Ticket) -> Vec<LocalRoute> {
             _ => None,
         })
         .collect()
-}
-
-#[cfg(test)]
-mod paired_addresses_tests {
-    use super::paired_addresses;
-
-    /// Paired over the owner's tunnel: the tunnel is the person's, the
-    /// ticket's tailnet address is not. Paired on the same Wi-Fi: nothing is
-    /// added (LAN is automatic).
-    #[test]
-    fn the_route_a_pairing_completed_over_is_added() {
-        let tunnel = "wss://t.example.test:443/phone/mousse-net/1".to_owned();
-        let tail = "tcp://100.64.0.2:47100".to_owned();
-        let ticket = [
-            tunnel.clone(),
-            tail.clone(),
-            "tcp://192.168.1.5:47100".into(),
-        ];
-        assert_eq!(
-            paired_addresses(Vec::new(), &ticket, &tunnel),
-            std::slice::from_ref(&tunnel)
-        );
-        assert_eq!(paired_addresses(Vec::new(), &ticket, &tail), [tail]);
-        assert!(
-            paired_addresses(Vec::new(), &ticket, "tcp://192.168.1.5:47100")
-                .iter()
-                .all(|r| r.contains("192.168"))
-        );
-        assert_eq!(
-            paired_addresses(vec![tunnel.clone()], &ticket, &tunnel),
-            [tunnel]
-        );
-    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
-//! A computer that removed this phone while its app was closed: once opened, the app
-//! says that computer doesn't let this phone in, not that it is offline, and pairing
-//! again works. It also comes back by itself when that computer lets it in again. A way
-//! that alone is turned off does not keep it out: it comes by another.
+//! A computer that refuses this phone without saying that their pairing ended (a
+//! desktop says so, see `computers.rs`): the app says that computer doesn't let this
+//! phone in, not that it is offline, and pairing again works. It also comes back by
+//! itself when that computer lets it in again.
 
 use std::{
     net::SocketAddr,
@@ -17,7 +17,7 @@ use mousse_net_core::{
     route_select::{Way, WaySet},
 };
 use mousse_net_io::{
-    pipe::{route_from_addr, route_uri, TEST_CLASS_MAP_VAR},
+    pipe::{route_from_addr, route_uri},
     rng::{os_rng, random_bytes},
     store::hex,
     Host, HostConfig, HostEvent, Limits, SystemClock,
@@ -240,39 +240,4 @@ fn a_refused_phone_still_says_so_when_the_computer_is_switched_off_after() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-/// While the app was closed, the computer turned off the way the phone came by, and only
-/// that one.
-#[test]
-fn a_phone_refused_on_one_way_comes_in_by_another() {
-    let rt = Runtime::new().unwrap();
-    let (host, lan, _lan) = computer(&rt);
-    let (tailnet, _tailnet) = rt.block_on(listen(&host, Way::Tailscale));
-    // The phone takes this loopback port for a tailnet address.
-    std::env::set_var(TEST_CLASS_MAP_VAR, format!("{}=tailnet", tailnet.port()));
-    let dir = new_dir();
-    // The person added the tailnet address on the phone.
-    let choices = dir
-        .join("caller-relay")
-        .join(hex(host.identity().as_bytes()));
-    std::fs::create_dir_all(&choices).unwrap();
-    let added = format!(r#"{{"manual":["tcp://{tailnet}"]}}"#);
-    std::fs::write(choices.join("routes.json"), added).unwrap();
-    let key = SoftwareKey::generate(&mut os_rng());
-    let app = open_app(&dir, &key);
-    pair(&app, &host, &lan);
-    wait_for(&app, "connected", None);
-    app.stop();
-    drop(app);
-
-    let grant = host.grants().remove(0);
-    host.set_ways(grant.id, grant.revision, WaySet::of(&[Way::Tailscale]))
-        .unwrap();
-    let app = open_app(&dir, &key);
-    let before = wait_for(&app, "connected", None);
-    app.stop();
-    let _ = std::fs::remove_dir_all(&dir);
-    let connecting = ("connecting".to_owned(), None);
-    assert_eq!(before, [connecting], "it took more than one attempt");
 }

@@ -1,28 +1,33 @@
 use crate::{
     direct::{self, LanFinder, LocalNetworkBrowser, MobileDirectKind, MobileDirectProblem},
+    ending,
+    notices::Notice,
     pairing::{hello, runtime},
     quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
     routes::{self, RelayPath},
-    session_routes::{self, AddRouteKind, AlternateRoute, ConfiguredRoutes, RouteEdit},
+    session_routes::{
+        self, automatic_id, now_secs, AddRouteKind, AlternateRoute, Known, RouteEdit,
+    },
     transfers::{self, Busy, Running},
     CallFailureKind, ComputerStatus, ComputerStatusKind, EngineRelayKind, MobileIdentity,
     PairingError,
 };
 use mousse_net_core::mux::PriorityClass;
-use mousse_net_core::route_select::{self, Backoff, Link as RouteLink, Selector, Step, Way};
+use mousse_net_core::route_select::{Backoff, Selector, Step, Way, WaySet};
 use mousse_net_core::{
     identity::PublicKey, relay::msg::Class, relay_endpoint::RelayEndpoint, ErrorCode,
 };
 use mousse_net_io::{
     caller::Caller,
-    pipe::{AddrPolicy, LocalRoute, Route},
+    peer_state::{PeerStateError, PeerStateLock, RouteError},
+    pipe::{AddrPolicy, LocalRoute},
+    punch::Denied,
     relay::ObserveToken,
-    store::PeerRecord,
     CloseReason, Connection, Limits, MuxStream, NetError, Reached, SystemClock,
 };
-use mousse_plus_client::account_client::{ComputerAccess, DialError};
+use mousse_plus_client::account_client::{AccountClient, ComputerAccess};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     future::Future,
     sync::{Arc, Mutex},
     time::Duration,
@@ -337,24 +342,12 @@ fn reach_of(hint: &str) -> Option<(String, String)> {
 }
 
 /// Each saved route of `peer` once, the one that worked last first, at most eight. `hosted` holds the hosts of the
-/// hosted relays in the computer's manifest: a ticket relay on one of those hosts is not marked as the owner's, since
-/// its address would show a hosted relay's.
-fn reaches_of(peer: &PeerRecord, hosted: &[String]) -> Vec<MobileReach> {
+/// hosted relays in the computer's manifest: a relay on one of those hosts is not marked as the owner's, since its
+/// address would show a hosted relay's.
+fn reaches_of(peer: &Known, hosted: &[String]) -> Vec<MobileReach> {
     let last = peer.last_route.as_deref().and_then(reach_of);
-    // `routes` holds the pairing ticket's hints and nothing else (`finish_pairing`, `DirectPeerStore::store`).
-    let ticket_relays: Vec<(String, String)> = peer
-        .routes
-        .iter()
-        .filter_map(|hint| reach_of(hint))
-        .filter(|(kind, _)| kind == "relay")
-        .collect();
     let mut found: Vec<MobileReach> = Vec::new();
-    for hint in peer
-        .last_route
-        .iter()
-        .chain(&peer.addresses)
-        .chain(&peer.routes)
-    {
+    for hint in peer.last_route.iter().chain(&peer.routes) {
         let Some((kind, host)) = reach_of(hint) else {
             continue;
         };
@@ -365,10 +358,8 @@ fn reaches_of(peer: &PeerRecord, hosted: &[String]) -> Vec<MobileReach> {
             continue;
         }
         let is_last = last.as_ref() == Some(&(kind.clone(), host.clone()));
+        // A saved relay came with the pairing, or was typed here.
         let own = kind == "relay"
-            && ticket_relays
-                .iter()
-                .any(|(_, ticket_host)| *ticket_host == host)
             && RelayEndpoint::parse(&host)
                 .is_some_and(|endpoint| !hosted.contains(&endpoint.host_text().to_lowercase()));
         found.push(MobileReach {
@@ -394,6 +385,9 @@ pub(crate) struct PeerConnectionState {
     identity: String,
     name: String,
     generation: Option<String>,
+    /// Paired with this phone, on its Mousse ID, or both.
+    paired: bool,
+    account: bool,
     #[serde(skip)]
     kind: ComputerStatusKind,
     state: &'static str,
@@ -410,6 +404,8 @@ pub(crate) struct PeerConnectionState {
 pub(crate) struct PeerSnapshot {
     revision: u64,
     computers: Vec<PeerConnectionState>,
+    /// What the person has not been told yet, one sentence each.
+    notices: Vec<Notice>,
 }
 
 impl PeerSnapshot {
@@ -485,9 +481,14 @@ struct Link {
     change: Option<MobilePathChange>,
     direct_problem: Option<MobileDirectProblem>,
     active_route: Option<String>,
-    route_failures: BTreeSet<Way>,
+    /// Why each way that did not work failed, as a [`crate::words`] code.
+    route_failures: Failures,
+    /// Why no way works, when there is more to say than "offline".
+    why: Option<&'static str>,
     deadline: Option<u64>,
 }
+
+type Failures = BTreeMap<Way, &'static str>;
 
 impl Link {
     fn down(kind: ComputerStatusKind) -> Self {
@@ -504,7 +505,8 @@ impl Link {
             change: None,
             direct_problem: None,
             active_route: None,
-            route_failures: BTreeSet::new(),
+            route_failures: Failures::new(),
+            why: None,
             deadline: None,
         }
     }
@@ -536,11 +538,7 @@ fn unix_ms() -> u64 {
 }
 
 struct Worker {
-    record: PeerRecord,
-    routes: ConfiguredRoutes,
-    /// An account computer (reached through the Plus account), not a paired one.
-    account: bool,
-    account_access: Option<AccountAccess>,
+    record: Known,
     refresh: watch::Sender<()>,
     /// Probe direct paths now: `false` on return to the foreground, `true` when the
     /// person asked (which also lifts a flap hold-off).
@@ -555,28 +553,6 @@ struct State {
     /// When the app last came to the foreground.
     foreground_since: Option<time::Instant>,
     workers: BTreeMap<String, Worker>,
-    /// Account computers to keep a session with, by identity: reached through
-    /// the Plus account with no pairing. A paired record for the same computer
-    /// takes over from one.
-    accounts: BTreeMap<String, AccountComputer>,
-}
-
-/// What dialing one account computer takes, fresh each time it is needed:
-/// its routes and relay caller key from the account (`AccountClient::computer`).
-pub(crate) type AccountAccess = Arc<
-    dyn Fn(
-            PublicKey,
-        )
-            -> std::pin::Pin<Box<dyn Future<Output = Result<ComputerAccess, DialError>> + Send>>
-        + Send
-        + Sync,
->;
-
-/// An account computer the app connected to.
-#[derive(Clone)]
-pub(crate) struct AccountComputer {
-    pub name: String,
-    pub access: AccountAccess,
 }
 
 impl Worker {
@@ -601,23 +577,10 @@ impl State {
 }
 
 struct Book {
+    identity: Arc<MobileIdentity>,
     state: Mutex<State>,
     statuses: watch::Sender<PeerSnapshot>,
     events: broadcast::Sender<ConnEvent>,
-}
-
-/// A computer's listed routes and its link's automatic ones. A saved
-/// same-network address is the LAN route: no second, automatic LAN row.
-fn with_automatic(mut routes: Vec<AlternateRoute>, link: RouteLink) -> Vec<AlternateRoute> {
-    let lan_listed = routes.iter().any(|route| route.kind == Way::Lan.name());
-    routes.extend(
-        link.automatic()
-            .iter()
-            .copied()
-            .filter(|way| !(lan_listed && *way == Way::Lan))
-            .map(AlternateRoute::automatic),
-    );
-    routes
 }
 
 impl Book {
@@ -629,12 +592,7 @@ impl Book {
                 let link = worker.link.borrow();
                 let (state, reason) = crate::kind_text(link.kind);
                 let conn = link.connection.as_ref();
-                let route_link = if worker.account_access.is_some() {
-                    RouteLink::Plus
-                } else {
-                    RouteLink::Paired
-                };
-                let mut routes = with_automatic(worker.routes.listed.clone(), route_link);
+                let mut routes = worker.record.rows();
                 let saved_active = link
                     .active_route
                     .as_ref()
@@ -646,24 +604,29 @@ impl Book {
                                 && route.automatic
                                 && route.kind == "lan"
                                 && link.direct_kind == Some(MobileDirectKind::SameNetwork)));
-                    if route.enabled
-                        && !route.active
-                        && link
-                            .route_failures
-                            .iter()
-                            .any(|way| way.name() == route.kind)
-                    {
-                        route.failure = Some("Could not connect");
-                    }
+                    let failed = link
+                        .route_failures
+                        .iter()
+                        .find(|(way, _)| way.name() == route.kind)
+                        .map(|(_, code)| crate::words::sentence(code));
+                    route.failure = match route.enabled && !route.active {
+                        // An address says why itself; a way as a whole, else.
+                        true => route.failure.or(failed),
+                        false => None,
+                    };
                 }
                 routes.sort_by_key(|route| (route.cost, !route.automatic));
                 PeerConnectionState {
                     identity: worker.record.identity.clone(),
                     name: worker.record.name.clone(),
                     generation: conn.map(|app| app.generation.to_string()),
+                    paired: worker.record.paired,
+                    account: worker.record.account,
                     kind: link.kind,
                     state,
-                    reason,
+                    reason: reason.or(link
+                        .why
+                        .filter(|_| link.kind == ComputerStatusKind::Offline)),
                     path: match (link.path, link.direct_kind) {
                         (Some(MobileConnectionPath::Relay), _) => Some("relay"),
                         (_, Some(MobileDirectKind::SameNetwork)) => Some("lan"),
@@ -687,12 +650,14 @@ impl Book {
                 }
             })
             .collect::<Vec<_>>();
+        let notices = self.identity.notices().waiting();
         self.statuses.send_if_modified(|status| {
-            if status.computers == computers {
+            if status.computers == computers && status.notices == notices {
                 return false;
             }
             status.revision += 1;
             status.computers = computers;
+            status.notices = notices;
             true
         });
     }
@@ -710,6 +675,8 @@ pub struct MobileSessions {
     book: Arc<Book>,
     finder: Arc<LanFinder>,
     quic: Arc<DirectQuic>,
+    /// Tells computers of a pairing that ended here ([`ending::run`]).
+    teller: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl MobileSessions {
@@ -731,20 +698,25 @@ impl MobileSessions {
             caller: Arc::new(caller),
             name: device_name,
             book: Arc::new(Book {
+                identity: identity.clone(),
                 state: Mutex::new(State {
                     foreground: false,
                     background: 0,
                     foreground_since: None,
                     workers: BTreeMap::new(),
-                    accounts: BTreeMap::new(),
                 }),
                 statuses,
                 events,
             }),
             finder: Arc::new(LanFinder::default()),
             quic,
+            teller: Mutex::new(None),
         });
         identity.remember_sessions(&sessions);
+        *sessions.teller.lock().unwrap() = Some(runtime()?.spawn(ending::run(
+            Arc::downgrade(&sessions),
+            ending::wake_of(&identity),
+        )));
         Ok(sessions)
     }
 
@@ -824,6 +796,8 @@ impl MobileSessions {
             self.book.publish(&state);
             return Err(error);
         }
+        // Computers that do not know yet of a pairing that ended here.
+        self.identity.ending().now();
         Ok(())
     }
 
@@ -831,54 +805,61 @@ impl MobileSessions {
         self.reconcile(&mut self.book.state.lock().unwrap())
     }
 
-    /// Keep a session with an account computer: reached through the Plus
-    /// account with no pairing, dialled again while its owner has not allowed
-    /// this phone yet. Connecting again to one already kept starts it over.
-    pub(crate) fn add_account_computer(
-        &self,
-        identity: String,
-        computer: AccountComputer,
-    ) -> Result<(), PairingError> {
-        let mut state = self.book.state.lock().unwrap();
-        let name = computer.name.clone();
-        let before = state.accounts.insert(identity.clone(), computer);
-        if let Err(e) = self.reconcile(&mut state) {
-            // A connect that failed keeps nothing.
-            match before {
-                Some(before) => state.accounts.insert(identity, before),
-                None => state.accounts.remove(&identity),
-            };
-            return Err(e);
-        }
-        // A new connect (after a decline, say) starts its worker over, under
-        // the name it gives now.
-        if let Some(worker) = state.workers.get_mut(&identity).filter(|w| w.account) {
-            worker.record.name = name;
-            // Asked again: it shows connecting until this try answers.
-            let down = Link::down(ComputerStatusKind::Connecting);
-            self.book.emit(&identity, &down);
-            worker.link.send_replace(down);
-            worker.refresh.send_replace(());
-        }
-        self.book.publish(&state);
-        Ok(())
+    /// The app has shown the notice `id`: it is not said again.
+    pub(crate) fn notice_seen(&self, id: &str) {
+        self.identity.notices().seen(id);
+        self.book.publish(&self.book.state.lock().unwrap());
     }
 
-    /// Stop the session with an account computer (the person cancelled).
-    pub(crate) fn remove_account_computer(&self, identity: &str) -> Result<(), PairingError> {
-        let mut state = self.book.state.lock().unwrap();
-        state.accounts.remove(identity);
-        self.reconcile(&mut state)
+    pub(crate) fn in_foreground(&self) -> bool {
+        self.book.state.lock().unwrap().foreground
     }
 
-    /// Stop every account computer's session: the Plus account changed.
-    pub(crate) fn clear_account_computers(&self) -> Result<(), PairingError> {
-        let mut state = self.book.state.lock().unwrap();
-        if state.accounts.is_empty() {
-            return Ok(());
-        }
-        state.accounts.clear();
-        self.reconcile(&mut state)
+    /// The connection to `identity` that is up now.
+    pub(crate) fn live(&self, identity: &str) -> Option<Arc<Connection>> {
+        let state = self.book.state.lock().unwrap();
+        let link = state.workers.get(identity)?.link.borrow();
+        link.connection.as_ref().map(|app| app.transport.clone())
+    }
+
+    /// One call to a computer that is on no list any more, as `known` says it
+    /// was, on every way it had. It is no session: nothing shows it.
+    pub(crate) async fn call_once(
+        self: &Arc<Self>,
+        known: Known,
+        pin: PublicKey,
+    ) -> Result<Connection, CallFailureKind> {
+        let mut caller = Caller::new(
+            self.identity.signer(),
+            Arc::new(SystemClock::new()),
+            Limits::DEFAULT,
+        );
+        caller.use_addr_policy(self.caller.addr_policy().clone());
+        let mut selector = Selector::new(known.usable_ways(), Backoff::DEFAULT);
+        let peer = Peer {
+            caller: Arc::new(caller),
+            identity: self.identity.clone(),
+            finder: self.finder.clone(),
+            quic: self.quic.clone(),
+            name: self.name.clone(),
+            computer: known.identity.clone(),
+            as_it_was: Some(known),
+            failures: Arc::default(),
+            link: watch::channel(Link::down(ComputerStatusKind::Offline)).0,
+            book: self.book.clone(),
+        };
+        let timer = crate::perf::Timer::start_in(
+            "end",
+            &crate::perf::short(&peer.computer),
+            &peer.computer,
+        );
+        let give_up = GiveUp::after(ACCOUNT_DIAL_WITHIN);
+        let dialled = Box::pin(async {
+            let ((connection, ..), _, _) =
+                dial(&peer, pin, &mut selector, None, &timer, &mut None, &give_up).await?;
+            Ok(connection)
+        });
+        within_open(&give_up, dialled).await
     }
 
     /// Tries the computers that are not connected again now; connected ones are left alone.
@@ -911,6 +892,7 @@ impl MobileSessions {
         self.finder.forget();
         // A new UDP socket; punch attempts start over.
         self.quic.network_changed();
+        self.identity.ending().now();
         let state = self.book.state.lock().unwrap();
         if state.foreground {
             for worker in state.workers.values() {
@@ -935,48 +917,28 @@ impl MobileSessions {
         }
     }
 
-    /// Delete what this phone keeps for one computer: its pin and route record,
-    /// relay credentials and manifest, and unsent messages. The phone's own key
-    /// stays because every pairing shares it. Pairing again starts clean.
+    /// Remove one computer: its pairing, and its place on the Mousse ID when it
+    /// has one. It is gone here at once, and the computer is told
+    /// ([`ending`]). The phone's own key stays because every pairing shares it.
     pub fn forget(&self, computer: String) -> Result<(), PairingError> {
-        let pin = mousse_net_io::store::identity_from_hex(&computer)
+        mousse_net_io::store::identity_from_hex(&computer)
             .ok()
             .filter(|pin| mousse_net_io::store::hex(pin.as_bytes()) == computer)
             .ok_or(PairingError::WrongState)?;
-        {
-            let mut state = self.book.state.lock().unwrap();
-            self.identity
-                .peers()
-                .update(|peers| peers.retain(|peer| peer.identity != computer))?;
-            // Stops the session to that computer before its files go.
-            self.reconcile(&mut state)?;
-        }
-        let gone = |result: std::io::Result<()>| match result {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err(PairingError::Storage)
-            }
-            _ => Ok(()),
-        };
-        // A later pairing with this computer gets a new enrollment either way.
-        let _ = self.identity.enrollments().forget(&computer);
+        ending::remove(&self.identity, &computer)?;
         // App caches and outboxes live in the WebView's storage; the app clears them.
-        gone(self.identity.relay().forget(&pin))
+        self.peers_changed()
     }
 
     /// How this phone reaches `computer`: each saved route once, the one that worked last first.
     pub fn reach(&self, computer: String) -> Vec<MobileReach> {
-        let Ok(peers) = self.identity.peers().load() else {
+        let Some(peer) = self.identity.known(&computer) else {
             return Vec::new();
         };
-        let Some(mut peer) = peers.into_iter().find(|peer| peer.identity == computer) else {
-            return Vec::new();
-        };
-        let hosted = mousse_net_io::store::identity_from_hex(&computer)
+        let hosted = peer
+            .pin()
             .map(|pin| self.identity.relay().manifest_hosts(&pin))
             .unwrap_or_default();
-        if session_routes::configured(&self.identity, &mut peer).is_err() {
-            return Vec::new();
-        }
         reaches_of(&peer, &hosted)
     }
 
@@ -987,12 +949,7 @@ impl MobileSessions {
         edit: RouteEdit,
     ) -> Result<(), PairingError> {
         let mut state = self.book.state.lock().unwrap();
-        let account = state
-            .workers
-            .get(identity)
-            .filter(|worker| worker.account)
-            .map(|worker| &worker.record);
-        session_routes::edit_for(&self.identity, identity, route, edit, account)?;
+        session_routes::edit(&self.identity, identity, &route, edit)?;
         self.reconcile(&mut state)
     }
 
@@ -1003,19 +960,9 @@ impl MobileSessions {
         address: &str,
     ) -> Result<(), String> {
         let mut state = self.book.state.lock().unwrap();
-        let worker = state
-            .workers
-            .get(identity)
-            .ok_or("This computer is no longer saved.")?;
-        session_routes::add(
-            &self.identity,
-            &worker.record,
-            worker.account_access.is_some(),
-            kind,
-            address,
-        )?;
+        session_routes::add(&self.identity, identity, kind, address)?;
         self.reconcile(&mut state)
-            .map_err(|error| error.to_string())
+            .map_err(|_| crate::words::sentence("store_failed").to_owned())
     }
 
     pub(crate) fn app_ready(&self, identity: &str, generation: &str) {
@@ -1077,6 +1024,9 @@ impl MobileSessions {
 
 impl Drop for MobileSessions {
     fn drop(&mut self) {
+        if let Some(teller) = self.teller.lock().unwrap().take() {
+            teller.abort();
+        }
         self.book.state.lock().unwrap().stop_all();
     }
 }
@@ -1356,101 +1306,34 @@ fn reconcile(
     book: &Arc<Book>,
     state: &mut State,
 ) -> Result<(), PairingError> {
-    let peers = match identity.peers().load() {
-        Ok(peers) => peers
-            .into_iter()
-            .map(|mut record| {
-                let routes = session_routes::configured(identity, &mut record)?;
-                Ok((record, routes))
-            })
-            .collect::<Result<Vec<_>, PairingError>>()?,
-        Err(e) => {
-            // Account computers no longer wanted stop anyway: their removal
-            // does not depend on the paired store.
-            let accounts = &state.accounts;
-            state.workers.retain(|id, worker| {
-                let keep = !worker.account || accounts.contains_key(id);
-                if !keep {
-                    worker.stop();
-                    let _ = book.events.send(ConnEvent {
-                        identity: id.clone(),
-                        kind: None,
-                        path: None,
-                        connection: None,
-                    });
-                }
-                keep
-            });
+    let computers = match identity.computers() {
+        Ok(computers) => computers,
+        Err(error) => {
             book.publish(state);
-            return Err(e.into());
+            return Err(error);
         }
     };
-    let paired_ids: std::collections::BTreeSet<String> = peers
-        .iter()
-        .map(|(peer, _)| peer.identity.clone())
-        .collect();
     let rt = runtime()?;
-    let accounts = state.accounts.clone();
-    let account_routes = accounts
-        .iter()
-        .filter(|(id, _)| !paired_ids.contains(*id))
-        .map(|(id, computer)| {
-            let mut record = PeerRecord {
-                name: computer.name.clone(),
-                identity: id.clone(),
-                role: "account".into(),
-                routes: Vec::new(),
-                last_route: None,
-                addresses: Vec::new(),
-                offered: Vec::new(),
-                paired_at: 0,
-            };
-            let routes = session_routes::configured(identity, &mut record)?;
-            Ok((record, routes, Some(computer.access.clone()), true))
-        })
-        .collect::<Result<Vec<_>, PairingError>>()?;
+    let foreground = state.foreground;
     state.workers.retain(|id, worker| {
-        let paired = paired_ids.contains(id);
-        let wanted = if worker.account {
-            account_routes.iter().any(|(peer, routes, _, _)| {
-                peer.identity == *id
-                    && same_record(peer, &worker.record)
-                    && routes == &worker.routes
-            })
-        } else {
-            peers.iter().any(|(peer, routes)| {
-                peer.identity == *id
-                    && same_record(peer, &worker.record)
-                    && routes == &worker.routes
-            })
-        };
-        let access = accounts.get(id).map(|computer| &computer.access);
-        let same_access = match (access, worker.account_access.as_ref()) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
+        let now = computers.iter().find(|known| known.identity == *id);
         let terminal = worker.link.borrow().kind == ComputerStatusKind::UpdateNeeded;
-        let keep =
-            wanted && same_access && (terminal || state.foreground != worker.refresh.is_closed());
-        if !keep {
-            worker.stop();
-            let _ = book.events.send(ConnEvent {
-                identity: id.clone(),
-                kind: (paired || accounts.contains_key(id)).then_some(ComputerStatusKind::Offline),
-                path: None,
-                connection: None,
-            });
+        if let Some(now) = now.filter(|now| {
+            worker.record.fits(now) && (terminal || foreground != worker.refresh.is_closed())
+        }) {
+            worker.record = now.clone();
+            return true;
         }
-        keep
+        worker.stop();
+        let _ = book.events.send(ConnEvent {
+            identity: id.clone(),
+            kind: now.map(|_| ComputerStatusKind::Offline),
+            path: None,
+            connection: None,
+        });
+        false
     });
-    let paired = peers.into_iter().map(|(record, routes)| {
-        let access = accounts
-            .get(&record.identity)
-            .map(|computer| computer.access.clone());
-        (record, routes, access, false)
-    });
-    for (record, routes, access, account) in paired.chain(account_routes) {
+    for record in computers {
         if state.workers.contains_key(&record.identity) {
             continue;
         }
@@ -1470,10 +1353,9 @@ fn reconcile(
                     finder: finder.clone(),
                     quic: quic.clone(),
                     name: name.to_owned(),
-                    record: record.clone(),
-                    blocked_routes: routes.blocked.clone(),
-                    access: access.clone(),
-                    paired: !account,
+                    computer: record.identity.clone(),
+                    as_it_was: None,
+                    failures: Arc::new(Mutex::new(record.said.clone())),
                     link: link.clone(),
                     book: book.clone(),
                 },
@@ -1485,9 +1367,6 @@ fn reconcile(
             record.identity.clone(),
             Worker {
                 record,
-                routes,
-                account,
-                account_access: access,
                 refresh,
                 kick,
                 link,
@@ -1498,31 +1377,12 @@ fn reconcile(
     Ok(())
 }
 
-/// Whether a saved record still describes the same computer. `last_route` is left
-/// out: the session itself notes there the direct route that worked. A new pairing
-/// (`paired_at`, `role`) is a new grant: a worker the computer refused before (it
-/// removed this phone) starts over instead of staying refused.
-pub(crate) fn same_record(a: &PeerRecord, b: &PeerRecord) -> bool {
-    a.name == b.name
-        && a.routes == b.routes
-        && a.addresses == b.addresses
-        && a.paired_at == b.paired_at
-        && a.role == b.role
-}
-
 /// The computer's saved direct candidates, in order: the direct route that worked
-/// last in this session, the last route saved, the owner's addresses, the ticket's.
-fn candidates(record: &PeerRecord, learned: Option<&LocalRoute>) -> Vec<LocalRoute> {
-    let saved = record
-        .addresses
-        .iter()
-        .chain(&record.routes)
-        .filter_map(|hint| LocalRoute::from_route(Route::parse(hint).ok()?))
-        .collect::<Vec<_>>();
-    let last = record
-        .last_route
-        .as_deref()
-        .and_then(|hint| LocalRoute::from_route(Route::parse(hint).ok()?));
+/// last in this session, the last route saved, then the others.
+fn candidates(record: &Known, learned: Option<&LocalRoute>) -> Vec<LocalRoute> {
+    let parse = |hint: &String| LocalRoute::parse(hint).ok();
+    let saved: Vec<LocalRoute> = record.routes.iter().filter_map(parse).collect();
+    let last = record.last_route.as_ref().and_then(parse);
     let mut routes = Vec::new();
     for route in learned
         .into_iter()
@@ -1566,21 +1426,32 @@ fn amend(book: &Book, sender: &watch::Sender<Link>, change: impl FnOnce(&mut Lin
 }
 
 /// What one computer's worker needs.
+#[derive(Clone)]
 struct Peer {
     caller: Arc<Caller>,
     identity: Arc<MobileIdentity>,
     finder: Arc<LanFinder>,
     quic: Arc<DirectQuic>,
     name: String,
-    record: PeerRecord,
-    blocked_routes: Arc<BTreeSet<String>>,
-    access: Option<AccountAccess>,
-    paired: bool,
+    /// The computer's identity. What this phone knows of it is read from the
+    /// store at each use ([`Peer::known`]).
+    computer: String,
+    /// A computer on no list any more, as it was: only to tell it so.
+    as_it_was: Option<Known>,
+    /// How each way failed the last time.
+    failures: Arc<Mutex<BTreeMap<Way, RouteError>>>,
     link: watch::Sender<Link>,
     book: Arc<Book>,
 }
 
 impl Peer {
+    /// The computer as the store says now; nothing once it is gone.
+    fn known(&self) -> Option<Known> {
+        self.as_it_was
+            .clone()
+            .or_else(|| self.identity.known(&self.computer))
+    }
+
     async fn dial_relay(
         &self,
         pin: PublicKey,
@@ -1591,8 +1462,8 @@ impl Peer {
     }
 
     /// [`Peer::dial_relay`] on `caller`: the session's own, or one apart from it
-    /// for a relay leg that only sets up a punch. The paired routes and the
-    /// account's routes race together through the shared relay dialer.
+    /// for a relay leg that only sets up a punch. The saved relays and the
+    /// account's race together through the shared relay dialer.
     async fn dial_relay_on(
         &self,
         caller: &Arc<Caller>,
@@ -1600,68 +1471,101 @@ impl Peer {
         access: &mut Option<Arc<ComputerAccess>>,
         give_up: &GiveUp,
     ) -> Result<Opened, NetError> {
+        let known = self.known().ok_or(NetError::NoRoutes)?;
         let relay = self.identity.relay();
-        let hints = || {
-            self.record
-                .routes
-                .iter()
-                .chain(&self.record.addresses)
-                .filter_map(|hint| mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint))
-        };
-        let paired = self.paired
-            || self.record.addresses.iter().any(|hint| {
-                mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint).is_some()
-            });
-        let mut dials = Vec::new();
+        let mut saved = Vec::new();
         let mut failure = None;
-        if paired {
-            match relay.dial_routes(&pin, hints(), None, &self.blocked_routes) {
-                Ok(found) => dials.extend(found),
-                Err(error) => failure = Some(error),
-            }
+        match relay.dial_routes(&pin, known.relays(), None, &known.blocked) {
+            Ok(found) => saved = found,
+            Err(error) => failure = Some(error),
         }
-        if let Some(read) = &self.access {
-            if access
-                .as_ref()
-                .is_none_or(|access| access.usable().is_err())
-            {
-                // With paired routes to race, a slow Plus holds them up only so long.
-                let within = if dials.is_empty() {
+        let client = self.identity.account_client().filter(|_| known.account);
+        if access
+            .as_ref()
+            .is_some_and(|access| access.usable().is_err())
+        {
+            *access = None;
+        }
+        // Newer routes, asked for beside the dial: the account's servers may be
+        // slow or away, and what this phone kept works without them.
+        let mut newer = None;
+        if let Some(client) = client {
+            if access.is_none() {
+                *access = client
+                    .kept_computer(&pin)
+                    .filter(|kept| kept.usable().is_ok())
+                    .map(Arc::new);
+                let asked = tokio::spawn(async move { read_access(&client, pin).await });
+                newer = Some(AbortOnDrop(asked));
+            }
+            if access.is_none() {
+                // Nothing kept yet. With saved relays to race, a slow answer
+                // holds them up only so long.
+                let within = if saved.is_empty() {
                     ACCOUNT_DIAL_WITHIN
                 } else {
                     ACCOUNT_READ_WITHIN
                 };
-                match time::timeout(within, read(pin)).await {
-                    Ok(Ok(read)) => *access = Some(Arc::new(read)),
-                    Ok(Err(error)) => failure = Some(NetError::Refused(error.to_string())),
-                    Err(_) => failure = Some(NetError::Timeout("account relay routes")),
+                if let Some(mut asked) = newer.take() {
+                    match time::timeout(within, &mut asked.0).await {
+                        Ok(Ok(Ok(read))) => *access = Some(Arc::new(read)),
+                        Ok(Ok(Err(error))) => failure = Some(NetError::Refused(error)),
+                        _ => failure = Some(NetError::Timeout("account relay routes")),
+                    }
                 }
             }
             if !self.foreground() {
                 return Err(NetError::Refused("phone went to the background".into()));
             }
+        }
+        loop {
+            let mut dials = saved.clone();
             if let Some(access) = access.as_ref() {
-                match relay.dial_routes(&pin, hints(), Some(access), &self.blocked_routes) {
+                match relay.dial_routes(&pin, std::iter::empty(), Some(access), &known.blocked) {
                     Ok(found) => dials.extend(found),
                     Err(error) => failure = Some(error),
                 }
             }
+            if dials.is_empty() {
+                return Err(failure.unwrap_or(NetError::Relay(
+                    mousse_net_io::relay::RelayError::Unreachable,
+                )));
+            }
+            let connected = routes::connect(
+                relay.dialer(),
+                &dials,
+                caller,
+                pin,
+                Class::Interactive,
+                give_up,
+            )
+            .await;
+            let error = match connected {
+                Ok((connection, token, path)) => {
+                    return Ok((connection, None, token, Some(path)));
+                }
+                Err(error) => error,
+            };
+            if routes::peer_refused(&error) || routes::way_refused(&error) {
+                return Err(error);
+            }
+            // The relays this phone kept did not lead there: once more, if the
+            // account names others now.
+            let Some(mut asked) = newer.take() else {
+                return Err(error);
+            };
+            let read = time::timeout(ACCOUNT_READ_WITHIN, &mut asked.0).await;
+            let Ok(Ok(Ok(read))) = read else {
+                return Err(error);
+            };
+            let same = access
+                .as_ref()
+                .is_some_and(|kept| kept.routes() == read.routes());
+            *access = Some(Arc::new(read));
+            if same {
+                return Err(error);
+            }
         }
-        if dials.is_empty() {
-            return Err(failure.unwrap_or(NetError::Relay(
-                mousse_net_io::relay::RelayError::Unreachable,
-            )));
-        }
-        let (connection, token, path) = routes::connect(
-            relay.dialer(),
-            &dials,
-            caller,
-            pin,
-            Class::Interactive,
-            give_up,
-        )
-        .await?;
-        Ok((connection, None, token, Some(path)))
     }
 
     fn foreground(&self) -> bool {
@@ -1680,23 +1584,113 @@ impl Peer {
         });
     }
 
-    /// Remember the direct route that reached the computer, so the next start tries
-    /// it first. The record is the engine's; only `last_route` changes.
-    fn note(&self, pin: &PublicKey, route: &LocalRoute) {
-        let (identity, pin, route) = (self.identity.clone(), *pin, route.uri());
-        let book = self.book.clone();
-        let link = self.link.clone();
-        tokio::task::spawn_blocking(move || {
-            let state = book.state.lock().unwrap();
-            if state
-                .workers
-                .values()
-                .any(|worker| worker.link.same_channel(&link))
-            {
-                let _ = identity.peers().note_route(&pin, route);
-            }
+    /// Remember what reached the computer, so the next start tries it first: a
+    /// direct route, or a saved relay (`relay`, `None` for the account's).
+    fn note(&self, worked: Worked) {
+        self.write(move |store, computer| match worked {
+            Worked::Direct(reached) => store.note_reached(
+                computer,
+                &reached.route.uri(),
+                reached.class.way(),
+                now_secs(),
+            ),
+            Worked::Relay(relay) => store
+                .note_accepted(computer, relay.as_deref(), now_secs())
+                .map(|()| true),
         });
     }
+
+    /// Remember why `destinations` did not work.
+    fn note_failed(&self, destinations: Vec<String>, error: &NetError) {
+        if destinations.is_empty() {
+            return;
+        }
+        let error = session_routes::route_error(error);
+        self.write(move |store, computer| {
+            let mut new = false;
+            for destination in &destinations {
+                new |= store.note_try(computer, destination, Err(error.clone()), now_secs())?;
+            }
+            Ok(new)
+        });
+    }
+
+    /// Change the computer's record beside the session, and show it.
+    fn write(
+        &self,
+        change: impl FnOnce(&PeerStateLock<'_>, &str) -> Result<bool, PeerStateError> + Send + 'static,
+    ) {
+        if self.as_it_was.is_some() {
+            return;
+        }
+        let (identity, computer) = (self.identity.clone(), self.computer.clone());
+        let (book, link) = (self.book.clone(), self.link.clone());
+        tokio::task::spawn_blocking(move || {
+            let mut state = book.state.lock().unwrap();
+            let Some(worker) = state
+                .workers
+                .get_mut(&computer)
+                .filter(|worker| worker.link.same_channel(&link))
+            else {
+                return;
+            };
+            let changed = identity
+                .peers()
+                .lock()
+                .and_then(|store| change(&store, &computer));
+            if !matches!(changed, Ok(true)) {
+                return;
+            }
+            if let Some(now) = identity.known(&computer) {
+                if worker.record.fits(&now) {
+                    worker.record = now;
+                }
+            }
+            book.publish(&state);
+        });
+    }
+
+    /// Remember why `way` did not work. What the computer itself said of it
+    /// stays until the way works again: a relay it let this phone in by no
+    /// more only says that nobody is there.
+    fn failed_on(&self, way: Way, error: &NetError) {
+        let error = session_routes::route_error(error);
+        let mut failures = self.failures.lock().unwrap();
+        if failures.get(&way).is_none_or(|kept| error.replaces(kept)) {
+            failures.insert(way, error);
+        }
+    }
+
+    fn worked_on(&self, way: Way) {
+        self.failures.lock().unwrap().remove(&way);
+    }
+}
+
+/// What reached a computer.
+enum Worked {
+    Direct(Reached),
+    Relay(Option<String>),
+}
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// What reaching a computer of the account takes: from the last account sync, or
+/// (the computer not in it yet, or its slot moved on) from a fresh one.
+async fn read_access(client: &AccountClient, pin: PublicKey) -> Result<ComputerAccess, String> {
+    if let Ok(access) = client.computer(&pin).await {
+        return Ok(access);
+    }
+    client.sync().await.map_err(|error| error.to_string())?;
+    client
+        .computer(&pin)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The connection a worker holds now.
@@ -1705,6 +1699,8 @@ struct Live {
     path: MobileConnectionPath,
     /// The way it is on.
     way: Way,
+    /// The saved route it is on, if it is on one.
+    route: Option<String>,
     may_punch: bool,
     since: time::Instant,
 }
@@ -1736,50 +1732,39 @@ fn now_ms() -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The ways this phone may reach `peer`, cheapest first
-/// ([`mousse_net_core::route_select`], the same code the desktop runs). A Plus
-/// computer gets LAN, direct QUIC and its managed relay; any other gets LAN, and
-/// the routes the person added. The record holds only routes that are added
-/// and not removed ([`crate::session_routes::configured`]).
+/// The ways this phone may reach `peer` now, cheapest first
+/// ([`Known::usable_ways`]).
 fn ways_of(peer: &Peer) -> Vec<Way> {
-    ways_for(
-        peer.access.is_some(),
-        peer.record.routes.iter().chain(&peer.record.addresses),
-        peer.caller.addr_policy(),
-    )
+    peer.known()
+        .map(|known| known.usable_ways())
+        .unwrap_or_default()
 }
 
-/// [`ways_of`] for a computer on the account (`plus`) with `hints` saved.
-fn ways_for<'a>(
-    plus: bool,
-    hints: impl Iterator<Item = &'a String>,
-    policy: &AddrPolicy,
-) -> Vec<Way> {
-    let link = if plus {
-        RouteLink::Plus
-    } else {
-        RouteLink::Paired
-    };
-    let mut added = Vec::new();
-    for hint in hints {
-        if hint == route_select::QUIC_ROUTE {
-            added.push(Way::Quic);
-        } else if mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint).is_some() {
-            added.push(Way::Relay);
-        } else if let Ok(route) = LocalRoute::parse(hint) {
-            if let Some(way) = mousse_net_io::route_way(policy, &route) {
-                added.push(way);
-            }
-        }
-    }
-    route_select::allowed(link, &added, &[])
-}
-
-fn route_failures(selector: &Selector) -> BTreeSet<Way> {
+/// The ways that did not work the last time, and why.
+fn route_failures(peer: &Peer, selector: &Selector) -> Failures {
+    let why = peer.failures.lock().unwrap();
     Way::ALL
         .into_iter()
         .filter(|way| selector.health(*way).last == Some(false))
+        .map(|way| {
+            let code = why.get(&way).map_or("unreachable", |e| e.code.as_str());
+            (way, crate::words::known(code))
+        })
         .collect()
+}
+
+/// Why no way to `peer` works, when the person can do something about it.
+fn no_way(peer: &Peer, failures: &Failures) -> Option<&'static str> {
+    let known = peer.known()?;
+    if known.ways.is_empty() {
+        return Some("ways_off");
+    }
+    if known.usable_ways().is_empty() {
+        return Some("no_routes");
+    }
+    ["route_not_allowed", "pin_mismatch"]
+        .into_iter()
+        .find(|code| failures.values().any(|why| why == code))
 }
 
 // A dial cancelled on the old network says nothing about the ways on the new one.
@@ -1806,7 +1791,7 @@ fn failed(peer: &Peer, selector: &mut Selector, ways: &[Way]) {
         selector.failed(*way, now);
     }
     amend(&peer.book, &peer.link, |link| {
-        link.route_failures = route_failures(selector);
+        link.route_failures = route_failures(peer, selector);
         true
     });
 }
@@ -1822,7 +1807,7 @@ fn direct_ways(ways: &[Way]) -> Vec<Way> {
 async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::Receiver<u64>) {
     use ComputerStatusKind::*;
     let (book, link) = (&peer.book, &peer.link);
-    let Ok(pin) = peer.record.pin() else {
+    let Ok(pin) = mousse_net_io::store::identity_from_hex(&peer.computer) else {
         update(book, link, Link::down(Offline));
         return;
     };
@@ -1859,20 +1844,30 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 }
             }
         }
-        let within = if peer.access.is_some() {
+        // The pairing this attempt is about: an answer about it says nothing of
+        // one made meanwhile.
+        let Some(known) = peer.known() else {
+            // Gone from the store: whoever took it out stops this worker.
+            update(book, link, Link::down(Offline));
+            if signal.changed().await.is_err() {
+                return;
+            }
+            continue;
+        };
+        let within = if known.account {
             ACCOUNT_DIAL_WITHIN
         } else {
             OPEN_WITHIN
         };
         if !matches!(link.borrow().kind, AwaitingApproval | AccessDenied) {
             let mut connecting = Link::down(Connecting).until(within);
-            connecting.route_failures = route_failures(&selector);
+            connecting.route_failures = route_failures(&peer, &selector);
             update(book, link, connecting);
         }
         let timer = crate::perf::Timer::start_in(
             "connect",
-            &crate::perf::short(&peer.record.identity),
-            &peer.record.identity,
+            &crate::perf::short(&peer.computer),
+            &peer.computer,
         );
         let started = time::Instant::now();
         let opened = tokio::select! {
@@ -1898,8 +1893,17 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 drop(timer);
                 if let Some(reached) = &opened.direct {
                     learned = Some(reached.route.clone());
-                    peer.note(&pin, &reached.route);
+                    peer.note(Worked::Direct(reached.clone()));
                 }
+                if let Some(relay) = &opened.relay {
+                    peer.note(Worked::Relay(relay.dial.saved_hint()));
+                }
+                peer.worked_on(opened.way);
+                let route = match (&opened.direct, &opened.relay) {
+                    (Some(reached), _) => Some(reached.route.uri()),
+                    (None, Some(relay)) => relay.dial.saved_hint(),
+                    (None, None) => None,
+                };
                 let relayed = opened.way == Way::Relay;
                 let now = time::Instant::now();
                 // Wire minor 5: the host names the grant's role in the handshake.
@@ -1934,6 +1938,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     app: Arc::new(app),
                     path,
                     way: opened.way,
+                    route,
                     may_punch,
                     since: now,
                 };
@@ -1961,11 +1966,13 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         deadline: None,
                         direct_problem: relayed.then_some(MobileDirectProblem::Looking),
                         active_route,
-                        route_failures: route_failures(&selector),
+                        why: None,
+                        route_failures: route_failures(&peer, &selector),
                     },
                 );
                 let ended = online(
                     &peer,
+                    &known,
                     pin,
                     &mut live,
                     &mut selector,
@@ -1979,7 +1986,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     Ended::Wake(stopped) => {
                         if live.way == Way::Quic {
                             record_quic_closed(
-                                &peer.record.identity,
+                                &peer.computer,
                                 &live.app.transport,
                                 live.since.elapsed(),
                                 if peer.foreground() {
@@ -2005,6 +2012,11 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         if let Some(bulk) = &live.app.bulk {
                             bulk.path.leg.closed(&reason);
                         }
+                        let error = live.app.transport.closed_error(reason.clone());
+                        peer.failed_on(live.way, &error);
+                        if routes::way_refused(&error) {
+                            peer.note_failed(live.route.iter().cloned().collect(), &error);
+                        }
                         // Health: the way the path died on backs off, so the rest
                         // are tried in cost order.
                         failed(&peer, &mut selector, &[live.way]);
@@ -2016,7 +2028,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                             };
                             let why = live.app.transport.closed_error(reason.clone());
                             record_quic_end(
-                                &peer.record.identity,
+                                &peer.computer,
                                 &quic_end_note(
                                     live.since.elapsed(),
                                     state,
@@ -2030,11 +2042,21 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                             why = MobilePathChange::DirectLost;
                             at_once = true;
                         }
-                        CallFailureKind::from_net(&live.app.transport.closed_error(reason)).status()
+                        CallFailureKind::from_net(&live.app.transport.closed_error(reason))
                     }
                 }
             }
-            Err(error) => error.status(),
+            Err(error) => error,
+        };
+        if ending::refused(&peer.identity, &known, kind) {
+            // It is gone here too, or only the Mousse ID links the two now.
+            peer.identity.peers_changed();
+            continue;
+        }
+        let kind = match kind {
+            // On the Mousse ID, and that computer has not heard of this phone yet.
+            CallFailureKind::NotPaired if known.account => AwaitingApproval,
+            kind => kind.status(),
         };
         // An attempt that got no answer says nothing new about a computer that refused this phone.
         let kind = if kind == Offline && link.borrow().kind == AccessDenied {
@@ -2063,7 +2085,8 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             _ => None,
         };
         let mut down = Link::down(if quiet { Connecting } else { kind });
-        down.route_failures = route_failures(&selector);
+        down.route_failures = route_failures(&peer, &selector);
+        down.why = no_way(&peer, &down.route_failures);
         update(
             book,
             link,
@@ -2111,6 +2134,7 @@ const ACCOUNT_READ_WITHIN: Duration = Duration::from_secs(5);
 #[allow(clippy::too_many_arguments)]
 async fn online(
     peer: &Peer,
+    known: &Known,
     pin: PublicKey,
     live: &mut Live,
     selector: &mut Selector,
@@ -2136,8 +2160,15 @@ async fn online(
             }
             reason = connection.closed() => return Ended::Closed(reason),
             _ = async {
-                tokio::join!(relay.receive_manifests(&connection), async {
-                    if peer.paired { relay.exchange_key(&connection).await; }
+                tokio::join!(relay.receive(&connection, |stream| {
+                    // Apart from this session, which it ends.
+                    let (identity, known) = (peer.identity.clone(), known.clone());
+                    let connection = connection.clone();
+                    tokio::spawn(async move {
+                        ending::serve(&identity, &known, &connection, stream).await;
+                    });
+                }), async {
+                    if known.paired { relay.exchange_key(&connection).await; }
                 });
                 std::future::pending::<()>().await;
             } => unreachable!(),
@@ -2195,7 +2226,7 @@ async fn online(
             });
             if way == Way::Quic {
                 record_quic_closed(
-                    &peer.record.identity,
+                    &peer.computer,
                     candidate,
                     candidate_since.elapsed(),
                     if peer.foreground() {
@@ -2213,7 +2244,7 @@ async fn online(
         connection.close(ErrorCode::PathReplaced);
         if live.way == Way::Quic {
             record_quic_closed(
-                &peer.record.identity,
+                &peer.computer,
                 &connection,
                 live.since.elapsed(),
                 "foreground",
@@ -2223,11 +2254,16 @@ async fn online(
         live.app = app.clone();
         live.path = MobileConnectionPath::Direct;
         live.way = way;
+        live.route = match &via {
+            Via::Route(reached) => Some(reached.route.uri()),
+            Via::Quic => None,
+        };
+        peer.worked_on(way);
         live.since = time::Instant::now();
         let direct_kind = match &via {
             Via::Route(reached) => {
                 *learned = Some(reached.route.clone());
-                peer.note(&pin, &reached.route);
+                peer.note(Worked::Direct(reached.clone()));
                 MobileDirectKind::of(reached.class)
             }
             // A punched address is never kept as a route.
@@ -2241,10 +2277,9 @@ async fn online(
             link.direct_kind = Some(direct_kind);
             link.active_route = Some(match &via {
                 Via::Route(reached) => session_routes::route_id(&reached.route.uri()),
-                Via::Quic if peer.access.is_some() => AlternateRoute::automatic(Way::Quic).id,
-                Via::Quic => session_routes::route_id(route_select::QUIC_ROUTE),
+                Via::Quic => automatic_id(Way::Quic),
             });
-            link.route_failures = route_failures(selector);
+            link.route_failures = route_failures(peer, selector);
             link.direct_failed = false;
             // The connect time shown was the old path's.
             link.connect_ms = None;
@@ -2497,8 +2532,8 @@ async fn climb(
         if !direct.is_empty() {
             let timer = crate::perf::Timer::start_in(
                 "direct",
-                &crate::perf::short(&peer.record.identity),
-                &peer.record.identity,
+                &crate::perf::short(&peer.computer),
+                &peer.computer,
             );
             match probe(peer, pin, learned, &direct, &timer).await {
                 Ok((connection, hello, reached)) => {
@@ -2520,8 +2555,8 @@ async fn climb(
         if tries.contains(&Way::Quic) {
             let timer = crate::perf::Timer::start_in(
                 "quic",
-                &crate::perf::short(&peer.record.identity),
-                &peer.record.identity,
+                &crate::perf::short(&peer.computer),
+                &peer.computer,
             );
             let tried = punch_once(peer, pin, live, selector).await;
             // Misses of one kind in a row are one row of the speed log, with a count.
@@ -2607,12 +2642,43 @@ fn direct_search(
     ways: &[Way],
 ) -> (mousse_net_io::Search, Arc<direct::Seen>) {
     let policy = peer.caller.addr_policy();
+    let known = peer.known();
     let (mut search, seen) = direct::direct_search(
-        candidates(&peer.record, learned),
+        known
+            .as_ref()
+            .map(|known| candidates(known, learned))
+            .unwrap_or_default(),
         policy,
         &peer.finder,
-        peer.blocked_routes.clone(),
+        known
+            .as_ref()
+            .map(|known| known.blocked.clone())
+            .unwrap_or_default(),
     );
+    search.ways = Some(WaySet::of(ways));
+    search.failed = Some({
+        let (peer, policy) = (peer.clone(), policy.clone());
+        Arc::new(move |route, error| {
+            // Given up by this phone: that says nothing of the route.
+            if matches!(error, NetError::Closed(CloseReason::Local(_))) {
+                return;
+            }
+            if let Some(way) = mousse_net_io::route_way(&policy, route) {
+                peer.failed_on(way, error);
+            }
+            peer.note_failed(vec![route.uri()], error);
+        })
+    });
+    search.still = Some({
+        let (peer, policy) = (peer.clone(), policy.clone());
+        Arc::new(move |route| {
+            peer.known().is_some_and(|known| {
+                !session_routes::blocked(&route.uri(), &known.blocked)
+                    && mousse_net_io::route_way(&policy, route)
+                        .is_none_or(|way| known.ways.contains(way))
+            })
+        })
+    });
     search
         .candidates
         .retain(|route| match mousse_net_io::route_way(policy, route) {
@@ -2650,6 +2716,21 @@ impl Drop for SetupLeg {
     fn drop(&mut self) {
         self.0.close(ErrorCode::NoError);
     }
+}
+
+/// Whether direct QUIC may be used with `peer` at this moment: asked again right
+/// before anything of this phone's addresses is sent.
+fn may_punch_now(peer: &Peer) -> Result<(), Denied> {
+    let known = peer
+        .known()
+        .ok_or_else(|| Denied::new("route_removed", "the computer was removed"))?;
+    if !known.usable_ways().contains(&Way::Quic) {
+        return Err(Denied::new(
+            "way_off",
+            "direct QUIC is off for this computer",
+        ));
+    }
+    Ok(())
 }
 
 /// One punch, then the app hello on the QUIC path. A punch learns public
@@ -2706,10 +2787,13 @@ async fn punch_once(
     // LAN candidates unless a fresh browse found the phone off a local network.
     // Mobile data interfaces are never offered (`quic.rs` `view`).
     peer.quic.set_on_lan(!peer.finder.off_local_network());
-    let (connection, _addr) =
-        time::timeout(PUNCH_WITHIN, peer.quic.punch(&peer.caller, relayed, pin))
-            .await
-            .map_err(|_| PunchMiss::Failed("the punch took too long".into()))??;
+    let (connection, _addr) = time::timeout(
+        PUNCH_WITHIN,
+        peer.quic
+            .punch(&peer.caller, relayed, pin, || may_punch_now(peer)),
+    )
+    .await
+    .map_err(|_| PunchMiss::Failed("the punch took too long".into()))??;
     let hello = match hello::exchange(&connection, &peer.name).await {
         Ok(hello) => hello,
         Err(error) => {
@@ -2806,8 +2890,16 @@ async fn dial(
             }
             Err(error) => {
                 crate::perf::log(&format!("relay failed: {error:?}"));
-                failed(peer, selector, &[Way::Relay]);
                 last = CallFailureKind::from_net(&error);
+                // The computer's own word: the relay did its part.
+                if !routes::peer_refused(&error) {
+                    peer.failed_on(Way::Relay, &error);
+                    if let Some(known) = peer.known() {
+                        let relays = known.relays().map(|relay| relay.to_hint()).collect();
+                        peer.note_failed(relays, &error);
+                    }
+                    failed(peer, selector, &[Way::Relay]);
+                }
             }
         }
     }
@@ -3166,37 +3258,111 @@ mod reach_tests {
     }
 }
 
+/// What a phone knows of a computer, as its store says after a pairing or
+/// after the Mousse ID listed it.
 #[cfg(test)]
-mod same_record_tests {
+mod known_fixture {
     use super::*;
+    use crate::identity::tests::{pair, Sandbox};
+    use mousse_net_core::identity::SoftwareKey;
+    use mousse_net_io::rng::os_rng;
 
-    fn record(paired_at: u64) -> PeerRecord {
-        serde_json::from_value(serde_json::json!({
-            "name": "Desktop", "identity": "04ab", "role": "owner",
-            "routes": ["tcp://10.0.0.2:1"], "last_route": null, "paired_at": paired_at
-        }))
-        .unwrap()
+    pub(super) struct Phone {
+        _sandbox: Sandbox,
+        identity: Arc<MobileIdentity>,
+        pin: PublicKey,
     }
 
+    impl Phone {
+        pub fn new() -> Self {
+            let key = SoftwareKey::generate(&mut os_rng());
+            let sandbox = Sandbox::new();
+            Self {
+                identity: sandbox.open(key.public_key(), key),
+                _sandbox: sandbox,
+                pin: SoftwareKey::generate(&mut os_rng()).public_key(),
+            }
+        }
+
+        /// Pair with the computer; it offered `routes` and went over `over`.
+        pub fn pair(&self, routes: &[&str], over: &str) -> Known {
+            pair(&self.identity, &self.pin, routes, over);
+            self.known()
+        }
+
+        /// The Mousse ID lists the computer.
+        pub fn list(&self) -> Known {
+            let computer = mousse_net_io::store::hex(self.pin.as_bytes());
+            let listed = [(computer, "Studio".to_owned())];
+            self.identity.settle_account(Some(&listed), true).unwrap();
+            self.known()
+        }
+
+        pub fn known(&self) -> Known {
+            let computer = mousse_net_io::store::hex(self.pin.as_bytes());
+            self.identity.known(&computer).unwrap()
+        }
+
+        pub fn off(&self, way: Way) -> Known {
+            let id = session_routes::automatic_id(way);
+            let computer = self.known().identity;
+            session_routes::edit(&self.identity, &computer, &id, RouteEdit::Disable).unwrap();
+            self.known()
+        }
+    }
+
+    /// A relay's hint with `host` in it.
+    pub(super) fn relay(host: &str) -> String {
+        mousse_net_core::manifest::ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![RelayEndpoint::parse(host).unwrap()],
+            handle: [3; 32],
+            region: String::new(),
+        }
+        .routes()[0]
+            .to_hint()
+    }
+}
+
+#[cfg(test)]
+mod same_record_tests {
+    use super::{known_fixture::Phone, *};
+
+    const LAN: &str = "tcp://10.0.0.2:47100";
+
     #[test]
-    fn cached_direct_routes_do_not_authorize_dials() {
-        let mut peer = record(1);
-        peer.last_route = Some("wss://removed.example/mousse-net/1".into());
+    fn an_address_that_is_no_route_of_the_computer_is_never_dialled() {
+        let mut known = Phone::new().pair(&[LAN], LAN);
+        known.last_route = Some("wss://removed.example/mousse-net/1".into());
         let learned = LocalRoute::parse("wss://learned.example/mousse-net/1").unwrap();
-        let allowed = LocalRoute::parse(&peer.routes[0]).unwrap();
-        assert_eq!(candidates(&peer, Some(&learned)), [allowed]);
+        let allowed = LocalRoute::parse(LAN).unwrap();
+        assert_eq!(candidates(&known, Some(&learned)), [allowed]);
     }
 
     #[test]
     fn a_new_pairing_of_the_same_computer_restarts_its_worker() {
-        assert!(same_record(&record(1), &record(1)));
-        assert!(!same_record(&record(1), &record(2)));
+        let phone = Phone::new();
+        let first = phone.pair(&[LAN], LAN);
+        assert!(first.fits(&phone.known()));
+        assert!(!first.fits(&phone.pair(&[LAN], LAN)));
+    }
+
+    /// The name another device gave it changes nothing for the connection.
+    #[test]
+    fn a_new_name_keeps_the_connection() {
+        let known = Phone::new().pair(&[LAN], LAN);
+        let mut named = known.clone();
+        named.name = "Attic".into();
+        assert!(known.fits(&named));
     }
 }
 
 #[cfg(test)]
 mod own_reach_tests {
-    use super::*;
+    use super::{
+        known_fixture::{relay, Phone},
+        *,
+    };
 
     fn reach(kind: &str, host: &str, last: bool, own: bool) -> MobileReach {
         MobileReach {
@@ -3208,21 +3374,13 @@ mod own_reach_tests {
     }
 
     #[test]
-    fn only_a_relay_from_the_pairing_ticket_is_the_owners() {
-        let peer: PeerRecord = serde_json::from_value(serde_json::json!({
-            "name": "Desktop", "identity": "04ab", "role": "owner",
-            "routes": ["relay://198.51.100.7:8443/AA/BB", "tcp://192.168.1.20:47100"],
-            "last_route": "relay://198.51.100.7:8443/AA/BB",
-            "addresses": ["relay://203.0.113.5:443/CC/DD", "wss://studio.example.net:443/mousse-net/1"],
-            "paired_at": 1
-        }))
-        .unwrap();
+    fn a_relay_of_the_pairing_is_the_owners() {
+        let own = relay("198.51.100.7:8443");
+        let known = Phone::new().pair(&[&own, "tcp://192.168.1.20:47100"], &own);
         assert_eq!(
-            reaches_of(&peer, &[]),
+            reaches_of(&known, &[]),
             [
                 reach("relay", "198.51.100.7:8443", true, true),
-                reach("relay", "203.0.113.5:443", false, false),
-                reach("tunnel", "studio.example.net:443", false, false),
                 reach("network", "192.168.1.20:47100", false, false),
             ]
         );
@@ -3230,35 +3388,40 @@ mod own_reach_tests {
 
     #[test]
     fn a_ticket_relay_on_a_hosted_relays_host_is_not_the_owners() {
-        let peer: PeerRecord = serde_json::from_value(serde_json::json!({
-            "name": "Desktop", "identity": "04ab", "role": "owner",
-            "routes": ["relay://203.0.113.5:8443/AA/BB", "relay://198.51.100.7:8443/CC/DD"],
-            "last_route": null, "paired_at": 1
-        }))
-        .unwrap();
+        let own = relay("198.51.100.7:8443");
+        let known = Phone::new().pair(&[&own, &relay("203.0.113.5:8443")], &own);
         // The manifest's hosted relay listens on 203.0.113.5 (another port): showing the ticket relay would show its IP.
-        let own: Vec<bool> = reaches_of(&peer, &["203.0.113.5".into()])
+        let own: Vec<bool> = reaches_of(&known, &["203.0.113.5".into()])
             .iter()
             .map(|reach| reach.own)
             .collect();
-        assert_eq!(own, [false, true]);
+        assert_eq!(own, [true, false]);
     }
 }
 
 #[cfg(test)]
 mod route_select_tests {
-    use super::*;
+    use super::{
+        known_fixture::{relay, Phone},
+        *,
+    };
 
     fn ways(plus: bool, hints: &[&str]) -> Vec<Way> {
-        let hints: Vec<String> = hints.iter().map(|h| (*h).to_owned()).collect();
-        ways_for(plus, hints.iter(), &AddrPolicy::release())
+        let phone = Phone::new();
+        if !hints.is_empty() || !plus {
+            phone.pair(hints, "");
+        }
+        if plus {
+            phone.list();
+        }
+        phone.known().usable_ways()
     }
 
-    /// Each setup's ways on the phone: a paired computer gets LAN and what the
-    /// person added, never a relay or QUIC it did not add; a Plus computer gets
-    /// LAN, QUIC and its managed relay.
+    /// Each setup's ways on the phone: the local network always, every route the
+    /// pairing brought, the managed relay of the Mousse ID, and direct QUIC
+    /// wherever a relay can set it up.
     #[test]
-    fn the_four_setups_get_their_ways() {
+    fn the_setups_get_their_ways() {
         assert_eq!(ways(false, &["tcp://192.168.1.20:47100"]), [Way::Lan]);
         assert_eq!(
             ways(false, &["tcp://100.101.102.103:47100"]),
@@ -3268,12 +3431,23 @@ mod route_select_tests {
             ways(false, &["wss://studio.example.test:443/phone/mousse-net/1"]),
             [Way::Lan, Way::Tunnel]
         );
-        assert_eq!(ways(true, &[]), [Way::Lan, Way::Quic, Way::Relay]);
-        // QUIC added to a paired computer: it still needs a relay to punch.
         assert_eq!(
-            ways(false, &[route_select::QUIC_ROUTE]),
-            [Way::Lan, Way::Quic]
+            ways(false, &[&relay("relay.example:443")]),
+            [Way::Lan, Way::Quic, Way::Relay]
         );
+        assert_eq!(ways(true, &[]), [Way::Lan, Way::Quic, Way::Relay]);
+        assert_eq!(
+            ways(true, &["wss://studio.example.test:443/phone/mousse-net/1"]),
+            [Way::Lan, Way::Quic, Way::Tunnel, Way::Relay]
+        );
+    }
+
+    #[test]
+    fn a_way_turned_off_is_never_tried() {
+        let phone = Phone::new();
+        phone.list();
+        assert_eq!(phone.off(Way::Relay).usable_ways(), [Way::Lan, Way::Quic],);
+        assert_eq!(phone.off(Way::Lan).usable_ways(), [Way::Quic]);
     }
 
     #[test]
@@ -3340,16 +3514,13 @@ mod route_fix_tests {
 
     #[test]
     fn a_saved_lan_address_is_the_only_lan_row() {
-        let saved = AlternateRoute::automatic(Way::Lan);
-        let saved = AlternateRoute {
-            id: "saved".into(),
-            automatic: false,
-            ..saved
-        };
-        let routes = with_automatic(vec![saved], RouteLink::Plus);
-        assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
-        assert!(routes.iter().any(|r| r.kind == "quic"));
-        let routes = with_automatic(Vec::new(), RouteLink::Paired);
-        assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
+        let phone = super::known_fixture::Phone::new();
+        phone.pair(&["tcp://192.168.1.20:47100"], "");
+        let rows = phone.list().rows();
+        assert_eq!(rows.iter().filter(|r| r.kind == "lan").count(), 1);
+        assert!(rows.iter().any(|r| r.kind == "quic"));
+        let rows = super::known_fixture::Phone::new().pair(&[], "").rows();
+        assert_eq!(rows.iter().filter(|r| r.kind == "lan").count(), 1);
+        assert!(rows.iter().all(|r| r.kind != "quic"));
     }
 }

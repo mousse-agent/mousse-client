@@ -340,7 +340,10 @@ fn hosted_key_adapter_creates_reopens_signs_and_cleans_up_invalid_keys() {
     };
     assert!(Login::open_body(&challenge, GROUP, [5; 16], reopened.as_ref()).is_ok());
     mousse_spaces_client::HostedKeyStore::delete(&adapter, &alias);
-    assert_eq!(store.deleted.lock().unwrap().as_slice(), std::slice::from_ref(&alias));
+    assert_eq!(
+        store.deleted.lock().unwrap().as_slice(),
+        std::slice::from_ref(&alias)
+    );
     assert!(mousse_spaces_client::HostedKeyStore::open(&adapter, &alias).is_err());
 
     let bad = Arc::new(FakeHostedKeyStore {
@@ -458,7 +461,12 @@ fn discovery_requires_enrollment_flag_uint_one_on_first_page() {
         .unwrap();
 
     // Absent, uint 0, uint 2, and text "1" all return empty complete sync without fetching page 2.
-    for flag in [None, Some(Value::Uint(0)), Some(Value::Uint(2)), Some(Value::Text("1".into()))] {
+    for flag in [
+        None,
+        Some(Value::Uint(0)),
+        Some(Value::Uint(2)),
+        Some(Value::Text("1".into())),
+    ] {
         let reply = make_page(flag, Some(s1));
         let calls = std::cell::Cell::new(0usize);
         let (rows, complete) = rt
@@ -519,9 +527,7 @@ fn hosted_sync_and_clear_persist_discovered_and_delete_keystore_aliases() {
     .to_string();
     rt.block_on(profile.request(Operation::HostedSync, &payload))
         .unwrap();
-    let listed = rt
-        .block_on(profile.request(Operation::List, "{}"))
-        .unwrap();
+    let listed = rt.block_on(profile.request(Operation::List, "{}")).unwrap();
     let entries = listed["groups"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["discovered"], true);
@@ -529,9 +535,7 @@ fn hosted_sync_and_clear_persist_discovered_and_delete_keystore_aliases() {
 
     rt.block_on(profile.request(Operation::HostedClear, "{}"))
         .unwrap();
-    let after = rt
-        .block_on(profile.request(Operation::List, "{}"))
-        .unwrap();
+    let after = rt.block_on(profile.request(Operation::List, "{}")).unwrap();
     assert!(after["groups"].as_array().unwrap().is_empty());
 }
 

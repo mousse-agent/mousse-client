@@ -1,5 +1,6 @@
 //! A real `mousse-relay` on loopback and a computer registered on it, for the
 //! phone's relay tests.
+#![allow(dead_code)] // Each test file uses its own part.
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -71,11 +72,22 @@ impl TestRelay {
         }
     }
 
+    /// A fresh enrollment link, for a computer to register with.
+    pub fn link(&self) -> String {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let mut rng = mousse_relay::os_rng();
+        let mut link = self.dir.enroll(UnixTime(now), 600, &mut rng).unwrap();
+        link.host = mousse_net_core::pairing::RouteHost::Ipv4(std::net::Ipv4Addr::LOCALHOST);
+        link.port = self.running().local_addr.port();
+        // The relay reads new codes every RELAY_STATE_POLL_MS.
+        std::thread::sleep(Duration::from_millis(300));
+        link.to_text()
+    }
+
     pub fn running(&self) -> &Running {
         self.running.as_ref().unwrap()
     }
 
-    #[allow(dead_code)] // The dial tests go by the relay id.
     pub fn identity_key(&self) -> PublicKey {
         self.dir.identity().unwrap().public_key()
     }
@@ -218,12 +230,7 @@ pub async fn paired_host(identity: SharedSigner, caller: &Caller) -> Host {
     drop(joined.unwrap());
     pairing.abort();
     // The pairing granted the LAN only: the phone comes in through a relay too.
-    let grant = host.grants().remove(0);
-    host.set_ways(
-        grant.id,
-        grant.revision,
-        WaySet::of(&[Way::Lan, Way::Relay]),
-    )
-    .unwrap();
+    let phone = host.grants().remove(0).identity;
+    host.set_peer_ways(&phone, Some(WaySet::of(&[Way::Lan, Way::Relay])));
     host
 }

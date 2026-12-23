@@ -31,6 +31,10 @@ pub enum CallFailureKind {
     AccessDenied,
     UpdateNeeded,
     MayHaveHappened,
+    /// The computer says that nothing pairs the two.
+    NotPaired,
+    /// The computer is on this phone's Mousse ID no more.
+    SignedOut,
 }
 
 impl CallFailureKind {
@@ -53,6 +57,8 @@ impl CallFailureKind {
             ErrorCode::Cancelled => Self::Connecting,
             ErrorCode::AwaitingApproval => Self::AwaitingApproval,
             ErrorCode::NotAuthorized | ErrorCode::GrantRevoked => Self::AccessDenied,
+            ErrorCode::NotPaired => Self::NotPaired,
+            ErrorCode::SignedOut => Self::SignedOut,
             ErrorCode::UnsupportedVersion => Self::UpdateNeeded,
             ErrorCode::RefusedStream => Self::Busy,
             // The phone moved to a better path: readers open their streams again there.

@@ -242,7 +242,10 @@ impl Hosted {
     }
 
     fn is_current(&self, engine: &PhoneNetEngine) -> bool {
-        engine.hosted_generation.load(std::sync::atomic::Ordering::SeqCst) == self.generation
+        engine
+            .hosted_generation
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == self.generation
             && engine
                 .plus
                 .group_link()
@@ -294,10 +297,7 @@ impl SpaceSigner for HostedKeySigner {
 struct HostedKeyAdapter(Arc<dyn PlatformHostedKeyStore>);
 
 impl mousse_spaces_client::HostedKeyStore for HostedKeyAdapter {
-    fn create(
-        &self,
-        space: Id,
-    ) -> Result<(String, Box<dyn SpaceSigner>), SignerError> {
+    fn create(&self, space: Id) -> Result<(String, Box<dyn SpaceSigner>), SignerError> {
         let created = self
             .0
             .create_key(space.to_vec())
@@ -380,9 +380,7 @@ fn decode_spaces_list_page(
     }
     let next = match f.optional(2) {
         None => None,
-        Some(Value::Bytes(bytes)) => {
-            Some(bytes.try_into().map_err(|_| failure("unavailable"))?)
-        }
+        Some(Value::Bytes(bytes)) => Some(bytes.try_into().map_err(|_| failure("unavailable"))?),
         Some(_) => return Err(failure("unavailable")),
     };
     // Plus sets top-level key 3 to uint 1 only when new-device enrollment is on.
@@ -545,10 +543,7 @@ impl PhoneNetEngine {
                 Ok(g) => g,
                 Err(_) => return,
             };
-            if slot
-                .as_ref()
-                .is_some_and(|h| Arc::ptr_eq(h, target))
-            {
+            if slot.as_ref().is_some_and(|h| Arc::ptr_eq(h, target)) {
                 self.hosted_generation
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 slot.take()
@@ -572,7 +567,9 @@ impl PhoneNetEngine {
             return;
         };
         let plus = self.plus.clone();
-        let gen = self.hosted_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let gen = self
+            .hosted_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
         let gen_ref = self.hosted_generation_arc();
         let listener = self.groups_listener.lock().ok().and_then(|g| g.clone());
         runtime.spawn(async move {
@@ -699,7 +696,11 @@ impl PhoneNetEngine {
             self.hosted_clear_all(None);
             return Err(failure("closed"));
         };
-        let existing = self.hosted.lock().map_err(|_| failure("unavailable"))?.clone();
+        let existing = self
+            .hosted
+            .lock()
+            .map_err(|_| failure("unavailable"))?
+            .clone();
         let needs_open = !existing
             .as_ref()
             .is_some_and(|h| h.endpoint == endpoint && Arc::ptr_eq(&h.link, &link));
@@ -871,7 +872,11 @@ impl PhoneNetEngine {
         let Ok(hosted) = self.hosted_snapshot(&session_id) else {
             return;
         };
-        let prev = hosted.watches.lock().ok().and_then(|mut map| map.remove(&group_id));
+        let prev = hosted
+            .watches
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&group_id));
         if let Some(task) = prev {
             task.abort();
         }

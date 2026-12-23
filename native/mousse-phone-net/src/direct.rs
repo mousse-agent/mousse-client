@@ -380,6 +380,7 @@ pub(crate) fn direct_search(
     let search = Search {
         candidates,
         later: Some(later),
+        ..Search::default()
     };
     (search, seen)
 }

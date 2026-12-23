@@ -1,6 +1,6 @@
 use crate::{
     session::{GiveUp, ADMIT_WITHIN},
-    session_routes::AlternateRoute,
+    session_routes::automatic_id,
     EngineRelayKind,
 };
 use mousse_net_core::route_select::Way;
@@ -27,7 +27,7 @@ use mousse_net_io::{
     },
     rng::random_bytes,
     store::{hex, write_atomic},
-    Caller, CloseReason, Connection, NetError, StreamReader,
+    Caller, CloseReason, Connection, MuxStream, NetError, StreamReader,
 };
 use mousse_plus_client::account_client::ComputerAccess;
 use serde::{Deserialize, Serialize};
@@ -171,6 +171,12 @@ impl RelayState {
                 .map_err(|_| NetError::Store("could not encode relay credentials".into()))?,
         );
         write_atomic(&self.file(pin, "credentials"), &bytes)
+    }
+
+    /// This phone's key for the relays of `pin`, as connecting to it makes one.
+    #[cfg(test)]
+    pub(crate) fn make_key(&self, pin: &PublicKey) {
+        self.credentials(pin, true).unwrap();
     }
 
     pub(crate) fn remember_tag(&self, pin: PublicKey, ticket: &Ticket) -> Result<(), NetError> {
@@ -327,8 +333,14 @@ impl RelayState {
         }
     }
 
-    pub(crate) async fn receive_manifests(&self, connection: &Connection) {
+    /// Serve the streams the computer opens on `connection`: its manifests,
+    /// and its word that the pairing ended, which goes to `ended`.
+    pub(crate) async fn receive(&self, connection: &Connection, ended: impl Fn(MuxStream)) {
         while let Some(stream) = connection.accept_stream().await {
+            if stream.label() == crate::ending::LABEL {
+                ended(stream);
+                continue;
+            }
             let is_manifest = stream.label() == "mousse-manifest";
             let (reader, writer) = stream.split();
             if is_manifest {
@@ -381,9 +393,14 @@ impl RelayDial {
 
     pub(crate) fn row_id(&self) -> String {
         match self.auth {
-            RelayAuth::Account(_) => AlternateRoute::automatic(Way::Relay).id,
+            RelayAuth::Account(_) => automatic_id(Way::Relay),
             RelayAuth::Paired(..) => crate::session_routes::route_id(&self.route.to_hint()),
         }
+    }
+
+    /// The saved route this is; `None`: the account's.
+    pub(crate) fn saved_hint(&self) -> Option<String> {
+        matches!(self.auth, RelayAuth::Paired(..)).then(|| self.route.to_hint())
     }
 
     fn usable(&self) -> Result<(), NetError> {
@@ -435,8 +452,9 @@ impl RelayLeg {
     /// dropped it early cools off, so the next dial starts on another.
     pub(crate) fn closed(&self, reason: &CloseReason) {
         self.end(match reason {
-            CloseReason::Local(_) => Ended::Closed,
-            CloseReason::Peer(_) | CloseReason::PipeClosed => Ended::Dropped,
+            // The computer's own word, not the relay's doing.
+            CloseReason::Local(_) | CloseReason::Peer(_) => Ended::Closed,
+            CloseReason::PipeClosed => Ended::Dropped,
             CloseReason::Io(_) | CloseReason::Unresponsive => Ended::Failed,
         });
     }
@@ -518,7 +536,7 @@ pub(crate) async fn connect(
     let conn = match met.await {
         Ok(conn) => conn,
         Err(error) => {
-            leg.end(if peer_refused(&error) {
+            leg.end(if peer_refused(&error) || way_refused(&error) {
                 Ended::Closed
             } else {
                 Ended::Failed
@@ -552,8 +570,19 @@ pub(crate) fn peer_refused(error: &NetError) -> bool {
                 ErrorCode::AwaitingApproval
                     | ErrorCode::NotAuthorized
                     | ErrorCode::GrantRevoked
+                    | ErrorCode::NotPaired
+                    | ErrorCode::SignedOut
                     | ErrorCode::UnsupportedVersion
             ))
+    )
+}
+
+/// The computer let the call in and said no to this one way: the others may
+/// still work.
+pub(crate) fn way_refused(error: &NetError) -> bool {
+    matches!(
+        error,
+        NetError::Closed(CloseReason::Peer(ErrorCode::RouteNotAllowed))
     )
 }
 
@@ -564,7 +593,7 @@ fn open_manifest(pin: &PublicKey, bytes: &[u8]) -> Option<Manifest> {
     Manifest::open(&Envelope::decode(bytes).ok()?, pin).ok()
 }
 
-async fn read_frame(mut reader: StreamReader, limit: usize) -> Option<Vec<u8>> {
+pub(crate) async fn read_frame(mut reader: StreamReader, limit: usize) -> Option<Vec<u8>> {
     let mut frame = Vec::new();
     while let Some(chunk) = reader.read().await.ok()? {
         if chunk.len() > limit + 4 - frame.len() {
@@ -735,6 +764,9 @@ mod refusal_tests {
         let closed = |code| NetError::Closed(mousse_net_io::CloseReason::Peer(code));
         assert!(!peer_refused(&closed(ErrorCode::Cancelled)));
         assert!(peer_refused(&closed(ErrorCode::NotAuthorized)));
+        // A way that is off says nothing of the others, nor of the relay.
+        assert!(!peer_refused(&closed(ErrorCode::RouteNotAllowed)));
+        assert!(way_refused(&closed(ErrorCode::RouteNotAllowed)));
     }
 }
 

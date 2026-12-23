@@ -25,7 +25,6 @@ use mousse_net_io::{
     store::{hex, write_atomic_checked},
     SystemClock,
 };
-use mousse_plus_client::account_client::AccountClient;
 use mousse_plus_client::{
     client::ReturnTarget, Failure, KeyLoad, Plus, PlusKeyStore, PlusSigner, Returned, Settings,
 };
@@ -39,7 +38,7 @@ use crate::secret_file;
 
 /// The Plus folder, inside the engine's sandbox: the saved URL, and a
 /// folder per Plus URL ([`url_folder`]).
-const PLUS_DIR: &str = "plus";
+pub(crate) const PLUS_DIR: &str = "plus";
 /// The Plus URL the app last opened, so a cold start (the browser handing a
 /// code back to a killed app) reopens it before the app asks.
 const URL_FILE: &str = "plus-url";
@@ -371,7 +370,7 @@ impl PlusKeyStore for FilePlusKeys {
 /// would: the endpoint, the account and usage it named, the last result and
 /// the relay requests. The Plus key stays (a new sign-in makes a new link
 /// with it). The account client's view of that account goes too.
-fn forget_link_in(dir: &Path) -> Result<(), PlusFailure> {
+pub(crate) fn forget_link_in(dir: &Path) -> Result<(), PlusFailure> {
     let failed = |e: String| PlusFailure::new("state_file", e);
     let path = dir.join(mousse_plus_client::client::PLUS_FILE);
     let bytes = match std::fs::read(&path) {
@@ -394,10 +393,16 @@ fn forget_link_in(dir: &Path) -> Result<(), PlusFailure> {
     }
     let bytes = serde_json::to_vec(&file).map_err(|e| failed(e.to_string()))?;
     write_atomic_checked(&path, &bytes).map_err(|f| failed(f.error.to_string()))?;
-    match std::fs::remove_file(dir.join(mousse_plus_client::account_client::STATE_FILE)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(failed(e.to_string())),
-        _ => Ok(()),
+    use mousse_plus_client::account_client::{KEPT_FILE, STATE_FILE};
+    for file in [STATE_FILE, KEPT_FILE] {
+        match std::fs::remove_file(dir.join(file)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(e.to_string()))
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 struct Opened {
@@ -405,9 +410,6 @@ struct Opened {
     dir: PathBuf,
     plus: Arc<Plus>,
     account: Arc<PhoneAccount>,
-    /// The client role of account trust (reaching the account's computers
-    /// with no pairing), opened on first use.
-    client: Mutex<Option<Arc<AccountClient>>>,
     pump: tokio::task::JoinHandle<()>,
 }
 
@@ -488,6 +490,7 @@ impl PhonePlus {
             if opened.as_ref().is_some_and(|o| o.url == url) {
                 return Ok(PlusStatus::of(&opened.as_ref().unwrap().plus.status()));
             }
+            let another = self.saved_url().is_some_and(|saved| saved != url);
             let saved = std::fs::create_dir_all(&self.dir)
                 .map_err(|e| (e.to_string(), false))
                 .and_then(|()| {
@@ -500,6 +503,10 @@ impl PhonePlus {
                 Err((e, false)) => return Err(PlusFailure::new("state_file", e)),
             };
             *opened = None;
+            if another {
+                // The computers of the account there; the one here names its own.
+                let _ = self.identity.settle_account(Some(&[]), true);
+            }
             let made = self.make(&url).map(|made| {
                 let status = PlusStatus::of(&made.plus.status());
                 *opened = Some(made);
@@ -573,7 +580,10 @@ impl PhonePlus {
 
     /// Reopen the saved Plus (a pending sign-in polls again), if any.
     pub(crate) fn resume(&self) {
-        let _ = self.current();
+        if self.current().is_err() && self.saved_url().is_none() {
+            // No Plus: only pairings link this phone to a computer.
+            let _ = self.identity.settle_account(Some(&[]), true);
+        }
     }
 
     fn make(&self, url: &str) -> Result<Opened, PlusFailure> {
@@ -607,11 +617,11 @@ impl PhonePlus {
         plus.set_link_kind(CLIENT_APP);
         let account = PhoneAccount::new(
             &dir,
-            self.identity.signer(),
+            &self.identity,
             plus.clone(),
             self.listener.clone(),
             self.foreground.load(Ordering::SeqCst),
-        );
+        )?;
         {
             let account = Arc::downgrade(&account);
             plus.on_link_change(Arc::new(move || {
@@ -645,7 +655,6 @@ impl PhonePlus {
             dir,
             plus,
             account,
-            client: Mutex::new(None),
             pump,
         })
     }
@@ -908,35 +917,6 @@ impl PhonePlus {
             listener.account_changed();
         }
         Ok(())
-    }
-
-    /// The account client of the open Plus URL, and that URL: what dialing
-    /// the account's computers takes. It syncs the account itself when a dial
-    /// needs it.
-    pub(crate) fn account_client(&self) -> Result<(Arc<AccountClient>, String), PlusFailure> {
-        self.current()?;
-        let opened = self.opened.lock().unwrap();
-        let opened = opened
-            .as_ref()
-            .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))?;
-        if !opened.plus.is_linked() {
-            return Err(PlusFailure::from(Failure::NotLinked));
-        }
-        let mut client = opened.client.lock().unwrap();
-        if let Some(client) = client.as_ref() {
-            return Ok((client.clone(), opened.url.clone()));
-        }
-        let agreement = opened.account.agreement_key()?;
-        let made = AccountClient::open(
-            opened.plus.clone(),
-            &opened.dir,
-            self.identity.signer(),
-            agreement,
-            Arc::new(SystemClock::new()),
-            mousse_net_io::Limits::DEFAULT,
-        );
-        *client = Some(made.clone());
-        Ok((made, opened.url.clone()))
     }
 
     /// The account of the open client, for reads: None when Plus is off or
