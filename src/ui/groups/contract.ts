@@ -89,7 +89,7 @@ export type JoinRequest = { requestId: string; displayName: string; comparison: 
 
 export type Message = { messageId: string; sequence: string; memberId: string; text: string }
 export type Page = Channel & { head: string; maxRead?: string; messages: Message[] }
-export type Send = Channel & { clientMessageId: string; text: string; mentions: [] }
+export type Send = Channel & { clientMessageId: string; text: string; mentions: string[] }
 
 const maxMessageBytes = 16 * 1024
 // Mirrors the desktop and Spaces check: some non-space text, no lone surrogates, at most 16 KiB.
