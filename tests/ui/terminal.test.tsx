@@ -100,9 +100,17 @@ function sent() {
 }
 
 describe('the terminal screen', () => {
-  it('opens from the thread, shows the terminal, types into it and opens and closes terminals', async () => {
+  it('opens from the thread and goes back to it', async () => {
     renderApp({ signedIn: true, routes: PANEL.slice(0, 2) })
     fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
+    await title('Terminal 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
+    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
+  })
+
+  it('shows what the terminal says, runs a command typed into it and keeps that command to run again', async () => {
+    renderApp({ signedIn: true, routes: PANEL })
     const { type } = await typing()
     const output = screen.getByRole('log', { name: 'Terminal 1 output' })
     await waitFor(() => expect(output.textContent).toContain('Tests  551 passed'))
@@ -111,11 +119,14 @@ describe('the terminal screen', () => {
     await type('pwd')
     await type('pwd\n')
     await waitFor(() => expect(output.textContent).toContain('/home/mousse/project'), { timeout: 3_000 })
-    // The command is one to run again.
     fireEvent.click(screen.getByRole('button', { name: 'More keys' }))
     fireEvent.click(screen.getByRole('tab', { name: 'History' }))
     expect(screen.getByRole('button', { name: 'Run pwd' })).toBeInTheDocument()
+  })
 
+  it('opens another terminal, closes them both and opens a first one again', async () => {
+    renderApp({ signedIn: true, routes: PANEL })
+    await title('Terminal 1')
     fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
     await title('Terminal 2')
     fireEvent.click(within(openList()).getByRole('button', { name: 'Close Terminal 2' }))
@@ -124,10 +135,6 @@ describe('the terminal screen', () => {
     const empty = (await screen.findByText('No terminals open')).parentElement!
     fireEvent.click(within(empty).getByRole('button', { name: 'New terminal' }))
     await title('Terminal 1')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Back to thread' }))
-    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
   })
 
   it('sends each letter as it is typed, and holds Ctrl for the next one', async () => {
