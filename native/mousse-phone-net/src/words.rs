@@ -84,3 +84,23 @@ pub(crate) fn sentence(code: &str) -> &'static str {
         .find(|(known, _)| *known == code)
         .map_or("Networking couldn't do that. Try again.", |(_, text)| text)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mousse_net_core::codes::ErrorCode;
+
+    /// Every end the wire has reads as a sentence, never as its code.
+    #[test]
+    fn every_code_reads_as_a_sentence() {
+        let codes = ErrorCode::ALL.iter().map(|code| code.name().to_lowercase());
+        for code in codes.chain(["a_code_of_a_newer_computer".into()]) {
+            let text = sentence(known(&code));
+            assert!(text.ends_with('.') && !text.contains('_'), "{code}: {text}");
+            assert!(text.starts_with(char::is_uppercase), "{code}: {text}");
+        }
+        assert_eq!(known("not_paired"), "not_paired");
+        assert_eq!(known("signed_out"), "signed_out");
+        assert_eq!(known("route_not_allowed"), "route_not_allowed");
+    }
+}

@@ -143,7 +143,7 @@ describe('settings', () => {
     expect(within(computers).getByText('Waiting for Allow')).toBeInTheDocument()
     expect(within(computers).queryByRole('button', { name: 'Connect to Studio' })).not.toBeInTheDocument()
     fireEvent.click(within(computers).getByRole('button', { name: 'Connect to Laptop' }))
-    expect(await screen.findByRole('heading', { name: 'Waiting for Laptop to allow this phone' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Connecting to Laptop…' })).toBeInTheDocument()
   })
 
   it('explains Direct QUIC from an info button on its row and in its routes, and says End-to-end encrypted once', async () => {

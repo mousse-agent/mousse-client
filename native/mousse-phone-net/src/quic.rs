@@ -682,6 +682,26 @@ mod loopback_tests {
         c.host.close_all(ErrorCode::NoError);
     }
 
+    /// The phone's own say on the way holds up to the last moment: with a no, no
+    /// path comes up, and the relayed session goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_punch_the_phone_does_not_allow_opens_nothing() {
+        let c = computer().await;
+        let quic = DirectQuic::with_view(loopback_view());
+        quic.set_foreground(true);
+        quic.start();
+        let off = || {
+            Err(mousse_net_io::punch::Denied::new(
+                "way_off",
+                "direct QUIC is off",
+            ))
+        };
+        let refused = within("punch", quic.punch(&c.caller, &c.relayed, c.pin(), off)).await;
+        assert!(refused.is_err());
+        echo(&c.relayed).await;
+        c.host.close_all(ErrorCode::NoError);
+    }
+
     /// Switched on in the foreground, the phone punches to its computer; the QUIC
     /// path is a candidate path that, once reopened, carries the session.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

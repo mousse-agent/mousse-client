@@ -529,3 +529,44 @@ fn a_phone_with_the_old_files_starts_over_and_says_so() {
     phone.pair(&mut desk, "lan");
     phone.connected("lan");
 }
+
+/// The same for a phone that was signed in: one sentence says both, the old
+/// list and the old link go, and the phone is not signed in.
+#[test]
+fn a_phone_that_was_signed_in_before_the_update_says_so_too() {
+    let plus = PlusStandIn::start();
+    let mut phone = Phone::new();
+    phone.sign_in(&plus);
+    phone.close();
+    let listed = "0a".repeat(65);
+    let account = phone
+        .files()
+        .into_iter()
+        .find(|file| file.ends_with("/account.json"))
+        .expect("the phone's account file");
+    std::fs::write(
+        phone.dir.join(&account),
+        json!({"version": 1, "devices": [{"identity": listed}]}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        phone.dir.join("peers.json"),
+        json!({"version": 1, "peers": [{"name": "Studio", "identity": listed,
+            "role": "owner", "routes": [], "last_route": null, "paired_at": 1}]})
+        .to_string(),
+    )
+    .unwrap();
+    phone.open();
+    told_once(
+        &mut phone,
+        "After this update, pair your computers once more and sign in to your Mousse ID again.",
+    );
+    assert!(phone.computers().is_empty());
+    for file in phone.files() {
+        let text = std::fs::read(phone.dir.join(&file)).unwrap();
+        assert!(!String::from_utf8_lossy(&text).contains(&listed), "{file}");
+    }
+    let status = phone.app().plus_open(plus.url()).unwrap();
+    assert_eq!(status.state, "unlinked");
+    phone.sign_in(&plus);
+}

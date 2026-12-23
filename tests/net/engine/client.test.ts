@@ -168,12 +168,12 @@ describe('EngineClient', () => {
       stream.send({ t: 'end', error: { code: 'forbidden', reason: 'setting_off' } })
       stream.fin()
     })
-    await expect(client.snapshot('s1')).rejects.toMatchObject({ code: 'forbidden', reason: 'setting_off', message: 'forbidden (setting_off)' })
+    await expect(client.snapshot('s1')).rejects.toMatchObject({ code: 'forbidden', reason: 'setting_off', message: 'That isn’t allowed from this device.' })
   })
 
   it('names the reset reason when a stream ends without an answer', async () => {
     const { client } = make((stream) => stream.reset('internal'))
-    await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'peer_offline', message: 'peer_offline (stream ended: internal)' })
+    await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'peer_offline', reason: 'internal', message: 'The other device is offline.' })
   })
 
   it('keeps a removal final instead of reading it as the computer being offline', async () => {

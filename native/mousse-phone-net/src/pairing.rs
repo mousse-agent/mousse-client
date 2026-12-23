@@ -995,3 +995,28 @@ mod link_arrival_tests {
         assert_eq!(in_person_host("not a link"), None);
     }
 }
+
+#[cfg(test)]
+mod direct_end_tests {
+    use super::*;
+
+    /// Another version of Mousse at the typed address reads as "update", not as
+    /// a computer that is not there.
+    #[test]
+    fn another_version_at_the_address_asks_for_an_update() {
+        let end = direct_end(
+            DirectEnd::Closed(None),
+            Some(DirectDialFailure::NeedsUpdate),
+        );
+        assert!(
+            matches!(
+                end,
+                PairingStep::Failed {
+                    error: PairingError::NeedsUpdate,
+                    ..
+                }
+            ),
+            "{end:?}"
+        );
+    }
+}

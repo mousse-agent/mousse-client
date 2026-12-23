@@ -140,8 +140,8 @@ export function filesMessage(error: unknown, fallback: string): string {
     if (error.reason === 'work_off') return 'This computer lets this phone view threads only.'
     if (error.code === 'upgrade_required' || error.code === 'unsupported_version') return 'Update Mousse on this computer to see its files from the phone.'
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer.'
-    if (error.code === 'forbidden' && error.message === 'forbidden') return 'This computer does not let this phone see its files.'
-    if (error.message && error.message !== error.code) return error.message
+    if (error.code === 'forbidden' && error.unsaid) return 'This computer does not let this phone see its files.'
+    if (!error.unsaid) return error.message
   }
   return fallback
 }

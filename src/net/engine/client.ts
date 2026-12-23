@@ -103,7 +103,7 @@ export function fromEngineError(error: unknown): NetError {
   const wire = error as { code?: unknown; reason?: unknown; message?: unknown; details?: unknown } | undefined
   const code = typeof wire?.code === 'string' ? wire.code : 'internal'
   const reason = typeof wire?.reason === 'string' && /^[a-z_]{1,64}$/.test(wire.reason) ? wire.reason : undefined
-  const message = typeof wire?.message === 'string' && wire.message ? wire.message : reason ? `${code} (${reason})` : code
+  const message = typeof wire?.message === 'string' && wire.message ? wire.message : undefined
   const nested = typeof wire?.details === 'object' && wire.details !== null ? (wire.details as Record<string, unknown>) : {}
   const details: Record<string, number> = {}
   for (const key of ENGINE_ERROR_NUMBERS) {
@@ -125,7 +125,7 @@ function linkLost(reason: string | undefined): NetError {
   return reason === 'unresponsive'
     ? new NetError('peer_offline', 'The other computer stopped answering.', { reason })
     : reason
-      ? new NetError('peer_offline', `peer_offline (stream ended: ${reason})`)
+      ? new NetError('peer_offline', undefined, { reason })
       : new NetError('peer_offline')
 }
 

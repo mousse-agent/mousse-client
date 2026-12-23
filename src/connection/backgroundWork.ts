@@ -302,7 +302,7 @@ export function backgroundMessage(error: unknown, fallback: string): string {
     return 'This computer lets this phone view its threads only, so stop it on the computer.'
   if (error instanceof NetError) {
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer.'
-    if (error.message && error.message !== error.code) return error.message
+    if (!error.unsaid) return error.message
   }
   return fallback
 }

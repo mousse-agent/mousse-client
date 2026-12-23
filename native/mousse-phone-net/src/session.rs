@@ -2718,12 +2718,10 @@ impl Drop for SetupLeg {
     }
 }
 
-/// Whether direct QUIC may be used with `peer` at this moment: asked again right
+/// Whether direct QUIC may be used with a computer, by what is `known` of it at this moment: asked again right
 /// before anything of this phone's addresses is sent.
-fn may_punch_now(peer: &Peer) -> Result<(), Denied> {
-    let known = peer
-        .known()
-        .ok_or_else(|| Denied::new("route_removed", "the computer was removed"))?;
+fn may_punch_now(known: Option<Known>) -> Result<(), Denied> {
+    let known = known.ok_or_else(|| Denied::new("route_removed", "the computer was removed"))?;
     if !known.usable_ways().contains(&Way::Quic) {
         return Err(Denied::new(
             "way_off",
@@ -2790,7 +2788,7 @@ async fn punch_once(
     let (connection, _addr) = time::timeout(
         PUNCH_WITHIN,
         peer.quic
-            .punch(&peer.caller, relayed, pin, || may_punch_now(peer)),
+            .punch(&peer.caller, relayed, pin, || may_punch_now(peer.known())),
     )
     .await
     .map_err(|_| PunchMiss::Failed("the punch took too long".into()))??;
@@ -3415,6 +3413,17 @@ mod route_select_tests {
             phone.list();
         }
         phone.known().usable_ways()
+    }
+
+    /// A punch asks right before it sends this phone's addresses: turned off
+    /// meanwhile, or removed, the computer is sent none.
+    #[test]
+    fn a_punch_stops_once_direct_quic_is_off_or_the_computer_is_gone() {
+        let phone = Phone::new();
+        phone.pair(&[&relay("relay.example:443")], "");
+        assert!(may_punch_now(Some(phone.known())).is_ok());
+        assert!(may_punch_now(Some(phone.off(Way::Quic))).is_err());
+        assert!(may_punch_now(None).is_err());
     }
 
     /// Each setup's ways on the phone: the local network always, every route the

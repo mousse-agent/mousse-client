@@ -221,7 +221,7 @@ describe('recovering an open thread on its own stream', () => {
     await opening
     computer.end({ code: 'forbidden', reason: 'blocked' })
     await settle()
-    expect(seen.at(-1)).toMatchObject({ items: [], state: { accessError: expect.stringContaining('forbidden') } })
+    expect(seen.at(-1)).toMatchObject({ items: [], state: { accessError: expect.stringContaining('That isn’t allowed from this device') } })
     expect(computer.log.filter((entry) => entry === 'open')).toHaveLength(1)
     session.close()
   })
@@ -238,7 +238,7 @@ describe('recovering an open thread on its own stream', () => {
     expect(lastText(seen)).toEqual(['Old private row'])
     expect(seen.at(-1)?.state?.fromCache).toBe(true)
     await settle()
-    expect(seen.at(-1)).toMatchObject({ items: [], state: { accessError: expect.stringContaining('forbidden') } })
+    expect(seen.at(-1)).toMatchObject({ items: [], state: { accessError: expect.stringContaining('That isn’t allowed from this device') } })
     expect(scope.peek('t1')).toBeUndefined()
     expect(await scope.read('t1')).toBeUndefined()
     opening.release()
