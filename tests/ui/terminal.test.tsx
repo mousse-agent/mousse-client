@@ -350,6 +350,7 @@ describe('the terminal screen', () => {
     const empty = (await screen.findByText('No terminals open')).parentElement!
     fireEvent.click(within(empty).getByRole('button', { name: 'New terminal' }))
     await title('Terminal 1')
+    expect(screen.queryByRole('list', { name: 'Open terminals' })).toBeNull()
   })
 
   it('sends each letter as it is typed, and holds Ctrl for the next one', async () => {

@@ -65,6 +65,7 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
 
   const create = async () => {
     if (!terminals || busy) return
+    setListOpen(false)
     setBusy(true)
     setError(undefined)
     let id: string
@@ -139,10 +140,6 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
     )
   }
 
-  const newTerminal = () => {
-    setListOpen(false)
-    void create()
-  }
   return (
     <div className="m-screen m-terminal">
       <header className="m-terminal__bar">
@@ -157,7 +154,7 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
             </button>
           ) : <span className="m-terminal__title"><b>Terminal</b></span>}
         </h1>
-        {terminals && <IconButton label="New terminal" onClick={newTerminal} disabled={busy}>{busy ? <Spinner size={18} /> : <Plus />}</IconButton>}
+        {terminals && <IconButton label="New terminal" onClick={() => void create()} disabled={busy}>{busy ? <Spinner size={18} /> : <Plus />}</IconButton>}
         {trailing}
       </header>
       {body ?? (
@@ -199,7 +196,7 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
                     )
                   })}
                   <li>
-                    <button type="button" className="m-terminal__row" disabled={busy} onClick={newTerminal}><Plus size={16} />New terminal</button>
+                    <button type="button" className="m-terminal__row" disabled={busy} onClick={() => void create()}><Plus size={16} />New terminal</button>
                   </li>
                 </ul>
               </div>
