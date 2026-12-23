@@ -400,9 +400,9 @@ export class AttachedTerminal implements TerminalAttachment {
     const { size, told } = this
     if (!size || !this.accepts(this.generation) || (!this.claims && told?.cols === size.cols && told.rows === size.rows)) return
     this.told = size
-    // One that waits becomes this one, in its place: only the latest size matters, and what was typed after it fits it.
-    const waiting = this.actions.find((action) => action.kind === 'resize')
-    if (waiting) Object.assign(waiting, size)
+    // One that waits becomes this one, unless something typed at that size waits after it.
+    const last = this.actions.at(-1)
+    if (last?.kind === 'resize') Object.assign(last, size)
     else this.actions.push({ kind: 'resize', ...size })
     void this.drain(this.generation)
   }

@@ -354,15 +354,18 @@ describe('an attached terminal', () => {
       terminal.stop()
     })
 
-    it('takes it before what was typed goes in, also when the size changes meanwhile', async () => {
+    it('takes it before what was typed goes in, at the size that was typed at', async () => {
       const answers: Array<(reply: unknown) => void> = []
       const { terminal, generation, calls } = await opened({ 'routed.pty.resize': () => new Promise((resolve) => answers.push(resolve)) })
-      terminal.write(generation, 'x')
       terminal.resize(generation, 60, 40)
-      answers[0](ok({}))
-      await vi.waitFor(() => expect(answers).toHaveLength(2))
-      answers[1](ok({}))
-      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '60!', 'x']))
+      terminal.write(generation, 'x')
+      terminal.resize(generation, 65, 40)
+      terminal.resize(generation, 70, 40)
+      for (let at = 0; at < 3; at += 1) {
+        await vi.waitFor(() => expect(answers).toHaveLength(at + 1))
+        answers[at](ok({}))
+      }
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '60!', 'x', '70']))
       terminal.stop()
     })
 
