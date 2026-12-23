@@ -1415,3 +1415,36 @@ fn a_busy_upload_says_how_long_to_wait() {
     drop(engine);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A phone signed in with an older version stays signed in once the app is updated: what
+/// that version saved is all there is to go on.
+#[test]
+fn a_sign_in_saved_by_an_older_version_survives_the_update() {
+    let standin = PlusStandIn::start();
+    standin.set_browser_returns(false);
+    link_computer(&standin);
+    let dir = sandbox("update");
+    let (engine, key) = engine(&dir);
+    engine.plus_open(standin.url()).unwrap();
+    sign_in(&engine, &standin);
+    engine.stop();
+    drop(engine);
+
+    // As 0.5.2-rc.9 saves it: only the fields its engine knows.
+    let file = url_folders(&dir)[0].join("plus.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(saved["endpoint_id"].is_string(), "{saved}");
+    saved.as_object_mut().unwrap().remove("link_id");
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let updated = engine_with(&dir, key);
+    let status = updated.plus_open(standin.url()).unwrap();
+    assert!(status.linked(), "signed out by the update: {status:?}");
+    wait_for("the account's computers", || {
+        !updated.account_devices().is_empty()
+    });
+    updated.stop();
+    drop(updated);
+    let _ = std::fs::remove_dir_all(&dir);
+}

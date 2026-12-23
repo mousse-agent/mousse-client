@@ -124,6 +124,18 @@ mod enabled {
             }
         }
 
+        /// Tests: every later use of the puncher fails.
+        #[cfg(test)]
+        pub(crate) fn break_down(&self) {
+            std::thread::scope(|scope| {
+                let broken = scope.spawn(|| {
+                    let _held = self.puncher.lock();
+                    panic!("broken for a test");
+                });
+                assert!(broken.join().is_err());
+            });
+        }
+
         /// Tests: how many tokens wait for the foreground.
         #[cfg(test)]
         pub(crate) fn pending_tokens(&self) -> usize {
@@ -253,6 +265,11 @@ mod enabled {
         pub fn network_changed(&self) {
             self.lan.store(true, Ordering::SeqCst);
             if let Some(puncher) = self.puncher() {
+                // An open socket is replaced here and now, on the caller's thread.
+                let Ok(runtime) = crate::pairing::runtime() else {
+                    return;
+                };
+                let _entered = runtime.enter();
                 if self.awake.load(Ordering::SeqCst) {
                     puncher.network_changed();
                 }
@@ -421,10 +438,10 @@ mod disabled {
 }
 
 #[cfg(all(test, feature = "quic"))]
-mod loopback_tests {
+pub(crate) mod loopback_tests {
     use super::*;
     use mousse_net_core::{
-        grants::OwnerRef,
+        grants::{OwnerRef, Role},
         identity::{PublicKey, SoftwareKey},
         mux::PriorityClass,
         pairing::{Arrival, CpaceExchangeFactory, InvitationKind, Ticket},
@@ -439,6 +456,7 @@ mod loopback_tests {
         rng::os_rng,
         Caller, Connection, Host, HostConfig, HostEvent, Limits, ManualClock, SharedSigner,
     };
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::{
         net::{Ipv4Addr, SocketAddr},
         sync::Arc,
@@ -458,7 +476,7 @@ mod loopback_tests {
         Arc::new(SoftwareKey::generate(&mut os_rng()))
     }
 
-    fn loopback_view() -> ViewFn {
+    pub(crate) fn loopback_view() -> ViewFn {
         Arc::new(|ports: mousse_net_io::punch::Ports| {
             (
                 ports
@@ -481,7 +499,7 @@ mod loopback_tests {
         Arc::new(|_| (Vec::new(), LanScope::default()))
     }
 
-    async fn echo(conn: &Connection) {
+    pub(crate) async fn echo(conn: &Connection) {
         let mut stream = within(
             "open",
             conn.open_stream(PriorityClass::Interactive, "terminal"),
@@ -496,11 +514,12 @@ mod loopback_tests {
         assert_eq!(got, b"hello");
     }
 
-    fn serve(host: Host, puncher: Arc<Puncher>, conn: Connection) {
+    fn serve(host: Host, puncher: Arc<Puncher>, conn: Connection, offers: Arc<AtomicUsize>) {
         let conn = Arc::new(conn);
         tokio::spawn(async move {
             while let Some(stream) = conn.accept_stream().await {
                 if stream.label() == PUNCH_LABEL {
+                    offers.fetch_add(1, SeqCst);
                     let (host, puncher, conn) = (host.clone(), puncher.clone(), conn.clone());
                     tokio::spawn(async move { puncher.serve_punch(&host, &conn, stream).await });
                     continue;
@@ -518,22 +537,35 @@ mod loopback_tests {
         });
     }
 
-    struct Computer {
-        host: Host,
+    pub(crate) struct Computer {
+        pub(crate) host: Host,
+        /// Where it listens on the LAN.
+        pub(crate) lan: SocketAddr,
+        /// How many offers of direct QUIC reached it.
+        pub(crate) offers: Arc<AtomicUsize>,
         puncher: Arc<Puncher>,
         relay: SocketAddr,
-        caller: Arc<Caller>,
-        relayed: Connection,
+        pub(crate) caller: Arc<Caller>,
+        pub(crate) relayed: Connection,
     }
 
     impl Computer {
-        fn pin(&self) -> PublicKey {
+        pub(crate) fn pin(&self) -> PublicKey {
             self.host.identity()
         }
     }
 
     /// A paired computer with direct QUIC on, and a live relayed connection to it.
     async fn computer() -> Computer {
+        computer_with(
+            Role::owner(),
+            WaySet::of(&[Way::Lan, Way::Quic, Way::Relay]),
+        )
+        .await
+    }
+
+    /// [`computer`], with the role and the ways it gives this phone.
+    pub(crate) async fn computer_with(role: Role, ways: WaySet) -> Computer {
         let clock = Arc::new(ManualClock::new());
         let config = HostConfig {
             name: "studio".into(),
@@ -581,7 +613,7 @@ mod loopback_tests {
             loop {
                 match within("approval", events.recv()).await {
                     Some(HostEvent::ApprovalRequested(request)) => {
-                        host.approve(&request).unwrap();
+                        host.approve_as(&request, Some(role.clone())).unwrap();
                         return;
                     }
                     Some(_) => continue,
@@ -594,12 +626,7 @@ mod loopback_tests {
         // The pairing granted the LAN only: the phone comes in through the
         // relay and over punched QUIC as well.
         let grant = host.grants().remove(0);
-        host.set_ways(
-            grant.id,
-            grant.revision,
-            WaySet::of(&[Way::Lan, Way::Quic, Way::Relay]),
-        )
-        .unwrap();
+        host.set_ways(grant.id, grant.revision, ways).unwrap();
 
         let (socket, inbound) = Socket::new(SocketConfig {
             v4: (Ipv4Addr::LOCALHOST, 0).into(),
@@ -627,12 +654,13 @@ mod loopback_tests {
         // The "relay": any live connection the host accepts as a relay leg.
         let relay_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let relay = relay_listener.local_addr().unwrap();
+        let offers = Arc::new(AtomicUsize::new(0));
         {
-            let (host, puncher) = (host.clone(), puncher.clone());
+            let (host, puncher, offers) = (host.clone(), puncher.clone(), offers.clone());
             tokio::spawn(async move {
                 while let Ok((tcp, _)) = relay_listener.accept().await {
                     if let Ok(conn) = host.accept_relay(tcp).await {
-                        serve(host.clone(), puncher.clone(), conn);
+                        serve(host.clone(), puncher.clone(), conn, offers.clone());
                     }
                 }
             });
@@ -644,6 +672,8 @@ mod loopback_tests {
         relayed.hello_minor().await;
         Computer {
             host,
+            lan: addr,
+            offers,
             puncher,
             relay,
             caller,
@@ -681,6 +711,37 @@ mod loopback_tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(quic.socket_state(), (false, false), "a UDP socket was made");
         echo(&c.relayed).await;
+        c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// The app calls the engine from threads of its own, outside the runtime. With a
+    /// socket open, as after any direct QUIC, each of its lifecycle calls must work
+    /// there: one that fails leaves the rest of its work undone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_apps_calls_work_outside_the_runtime_with_a_socket_open() {
+        type Call = (&'static str, fn(&DirectQuic));
+        const CALLS: [Call; 5] = [
+            ("a network change", |quic| quic.network_changed()),
+            ("to the background", |quic| quic.set_foreground(false)),
+            ("the grace ends", |quic| quic.sleep()),
+            ("back", |quic| quic.set_foreground(true)),
+            ("started again", |quic| quic.start()),
+        ];
+        let c = computer().await;
+        let quic = Arc::new(DirectQuic::with_view(loopback_view()));
+        quic.set_foreground(true);
+        quic.start();
+        let punched = within("punch", quic.punch(&c.caller, &c.relayed, c.pin())).await;
+        let (_conn, _) = punched.unwrap();
+        assert_eq!(quic.socket_state(), (true, true));
+        for (name, call) in CALLS {
+            let app = quic.clone();
+            let done = std::thread::spawn(move || call(&app)).join();
+            assert!(done.is_ok(), "{name}");
+            if name == "a network change" {
+                assert_eq!(quic.socket_state(), (true, true), "no new socket");
+            }
+        }
         c.host.close_all(ErrorCode::NoError);
     }
 
