@@ -114,6 +114,8 @@ describe('linkTarget', () => {
     expect(linkTarget(link, 'Plan the release', 'n1', paired({ lists: lists({ unlisted: [thread('t-far', 'Plan')] }) }))).toMatchObject(opens)
     // Gone there: it says which computer, not that the phone isn't paired with it.
     expect(linkTarget(link, 'Plan the release', 'n1', paired({ lists: lists() }))).toMatchObject({ status: "Can't open here", open: { notice: { text: expect.stringContaining('Laptop') } } })
+    // Offline, its saved lists can't tell: it says that, not that the thread is not shared.
+    expect(linkTarget(link, 'Plan the release', 'n1', paired({ offline: true, lists: lists() }))).toMatchObject({ status: 'Offline', open: { notice: { text: expect.stringContaining('Laptop is offline') } } })
     // A pairing that has not proved its id yet is still found by the thread it lists; without either it is elsewhere.
     expect(linkTarget(link, 'Plan the release', 'n1', paired({ computer: undefined, lists: lists({ threads: [thread('t-far', 'Plan')] }) }))).toMatchObject(opens)
     expect(linkTarget({ ...link, node: 'nod_8sgqzw1bm3zhskkjv5bza33apt' }, 'Plan the release', 'n1', paired({ computer: undefined, lists: lists() }))).toMatchObject({ status: 'Other computer' })

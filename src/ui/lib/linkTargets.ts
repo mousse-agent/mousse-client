@@ -155,6 +155,8 @@ function threadTarget(link: MousseLink, label: string | undefined, from: string 
   const single = where.length === 1 ? where[0] : undefined
   if (single && !single.lists) return { label: fallback, tone: 'neutral', icon: 'thread', open: { route: { name: 'thread', nodeId: single.nodeId, threadId: link.id } } }
   if (!where.length) return { label: fallback, status: "Can't open here", tone: 'neutral', quiet: true, icon: 'lock', open: { notice: { title: "Can't open this thread here", text: 'No computer paired with this phone has it. Open it in Mousse on your computer.' } } }
+  // Its saved lists leave out what the sidebar does not show, so they can't say that the thread is gone.
+  if (single?.offline) return { label: fallback, status: 'Offline', tone: 'neutral', quiet: true, icon: 'thread', open: { notice: { title: "Can't open this thread now", text: `${single.name} is offline, so this phone can't look the thread up. Try again when it's back.` } } }
   const name = single?.name
   return {
     label: fallback,
