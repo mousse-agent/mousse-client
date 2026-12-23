@@ -3,7 +3,8 @@
 // destructive command), Not now, and Details when there is more to read. A memory export ask's Allow picks a folder on
 // the bot's computer first (BotFolderSheet), and saves the memory there.
 import { useState } from 'react'
-import type { BotAskAnswer, BotAskCard, BotFolderList } from '../../connection/bots'
+import type { BotAskAnswer, BotAskCard } from '../../connection/bots'
+import type { FolderList } from '../../connection/folders'
 import { BotFolderSheet } from './BotFolderSheet'
 
 /** How a memory export ask is answered from here: the bot's computer's folders, and the save into one. */
@@ -11,7 +12,7 @@ export interface BotExportFolder {
   /** The bot's computer, by name. */
   computerName?: string
   botName: string
-  browse(path?: string): Promise<BotFolderList>
+  browse(path?: string): Promise<FolderList>
   /** Saves the memory in `dir` and allows the ask; resolves to why it was refused, or nothing once it is saved. */
   save(dir: string): Promise<string | undefined>
 }

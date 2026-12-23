@@ -29,7 +29,6 @@ import type {
   ListsHandlers,
   ThreadStatus,
   MousseConnection,
-  OpenProjectResult,
   Project,
   SessionEndReason,
   PendingQuestions,
@@ -53,6 +52,8 @@ import { foldItems } from '../../connection/timelineItems'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
+import { fakeFolders } from './fakeFolders'
+import type { FolderList } from '../../connection/folders'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
@@ -463,17 +464,22 @@ export class FakeSession implements ComputerSession {
     return { ...thread }
   }
 
+  async browseFolders(path?: string): Promise<FolderList> {
+    await sleep(this.opts.latencyMs)
+    return fakeFolders(path)
+  }
+
   /** Opens any full path as a project, as a computer would a folder that exists; a relative path is refused. */
-  async openProject(path: string): Promise<OpenProjectResult> {
+  async openProject(path: string): Promise<Project> {
     await sleep(this.opts.latencyMs)
     const trimmed = path.trim().replace(/\/+$/, '')
-    if (!trimmed.startsWith('/') && !trimmed.startsWith('~/')) return { ok: false, error: 'Enter the full path of a folder, starting from the root.' }
+    if (!trimmed.startsWith('/') && !trimmed.startsWith('~/')) throw new NetError('invalid_params', 'Enter the full path of a folder, starting from the root.')
     const existing = this.projects.find((project) => project.path === trimmed)
-    if (existing) return { ok: true, project: { ...existing } }
+    if (existing) return { ...existing }
     const project: Project = { id: `p-new-${this.nextId++}`, name: trimmed.split('/').pop() || trimmed, path: trimmed }
     this.projects.push(project)
     this.emitLists()
-    return { ok: true, project: { ...project } }
+    return { ...project }
   }
 
   openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): () => void {
