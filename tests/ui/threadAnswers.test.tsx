@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AnswerSender, ANSWER_QUIET_MS } from '../../src/connection/answerSender'
-import { withRelease } from '../../src/connection/threadOpening'
 import { LinkDownError, type ChatItem, type ComputerSession, type PendingQuestions, type QuestionAnswerOutcome, type ThreadDisplayState } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
 import { useThread } from '../../src/ui/hooks/useThread'
@@ -15,7 +14,7 @@ function sessionWith(display: ThreadDisplayState, answerQuestions = vi.fn(async 
   const session = {
     openThread: (_threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void) => {
       onItems([], display)
-      return withRelease(Promise.resolve(() => undefined), () => undefined)
+      return () => undefined
     },
     isTurnActive: async () => false,
     send: vi.fn(async () => undefined),

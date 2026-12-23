@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ComputerLists, ListProject, ListThread, RunState } from '../../src/connection/types'
+import { rolledUp } from '../../src/connection/lists'
 import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unarchiveTargets, unreadTargets } from '../../src/ui/sidebar/batch'
-import { mergeLists, rolledUpStates, threadsAtWork, triageCounts, triageMatches, TRIAGE_FILTERS, type TriageFilter } from '../../src/ui/sidebar/model'
+import { mergeLists, threadsAtWork, triageCounts, triageMatches, TRIAGE_FILTERS, type TriageFilter } from '../../src/ui/sidebar/model'
 import { placeFor, projectGroups } from '../../src/ui/lib/newThread'
 
 const thread = (id: string, extra: Partial<ListThread> = {}): ListThread => ({ id, title: id, createdAt: 1, updatedAt: 1, order: 0, pinned: false, settled: false, started: true, ...extra })
@@ -20,8 +21,7 @@ describe('triage filters', () => {
     expect(triageMatches(undefined, 'working')).toBe(false)
     expect(triageMatches(undefined, 'all')).toBe(true)
     const all = [thread('a'), thread('b'), thread('c')]
-    const states: Record<string, RunState> = { a: 'completed', b: 'processing' }
-    expect(triageCounts(all, (entry) => states[entry.id])).toEqual({ all: 3, idle: 2, unread: 1, input: 0, working: 1, waiting: 0 })
+    expect(triageCounts(all, { a: { state: 'completed' }, b: { state: 'processing' } })).toEqual({ all: 3, idle: 2, unread: 1, input: 0, working: 1, waiting: 0 })
   })
 })
 
@@ -43,7 +43,7 @@ describe('subagents counted, as the desktop rolls them up', () => {
     const status: ComputerLists['status'] = {}
     if (own) status.p = { state: own }
     below.forEach((state, index) => { if (state) status[`c${index}`] = { state } })
-    return rolledUpStates(lists([thread('p'), ...children], status)).get('p')
+    return rolledUp([thread('p'), ...children], status).p?.state
   }
   it('puts Needs you first, its own or below', () => {
     expect(family('awaiting_input', ['processing'])).toBe('awaiting_input')
@@ -67,13 +67,13 @@ describe('subagents counted, as the desktop rolls them up', () => {
 describe('threads at work (Group by status)', () => {
   it('counts a subagent’s work for its parent, unless something below waits for the person', () => {
     const family = [thread('idle'), thread('run'), thread('parent'), thread('child', { parentId: 'parent' }), thread('grandchild', { parentId: 'child' }), thread('asks'), thread('asking', { parentId: 'asks' }), thread('helper', { parentId: 'asks' })]
-    const atWork = threadsAtWork(lists(family, {
+    const atWork = threadsAtWork(lists(family, rolledUp(family, {
       run: { state: 'processing' },
       grandchild: { state: 'processing' },
-      asks: { state: 'processing' },
+      asks: { state: 'processing', since: 5 },
       asking: { state: 'awaiting_input' },
       helper: { state: 'processing' },
-    }))
+    })))
     expect([...atWork].sort()).toEqual(['child', 'grandchild', 'helper', 'parent', 'run'])
   })
 
@@ -83,7 +83,7 @@ describe('threads at work (Group by status)', () => {
 
   it('survives a loop in the parent links', () => {
     const loop = [thread('a', { parentId: 'b' }), thread('b', { parentId: 'a' })]
-    expect([...threadsAtWork(lists(loop, { b: { state: 'processing' } }))].sort()).toEqual(['a', 'b'])
+    expect([...threadsAtWork(lists(loop, rolledUp(loop, { b: { state: 'processing' } })))].sort()).toEqual(['a', 'b'])
   })
 })
 

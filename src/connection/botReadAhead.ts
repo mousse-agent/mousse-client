@@ -1,9 +1,10 @@
 // Keeps one computer's saved bot chats (botChatCache.ts) in step with its live lists: chats of bots the
 // lists no longer show are forgotten, and the newest chats that changed are read ahead, each at most once
-// in a while. Runs on its own, beside the session's thread read-ahead, with the existing bot calls only.
+// in a while, with the existing bot calls only.
 import { savedChat, withLatestPage, type BotChatCacheScope } from './botChatCache'
 import { BotGoneError, BotsNotSharedError, type ComputerBots, type ListBot } from './bots'
-import type { ComputerLists, ListsState } from './types'
+import type { LiveState } from '../net/liveReader'
+import type { ComputerLists } from './types'
 
 /** This many recent bot chats (by their last message) are read ahead into the saved copies. */
 export const PREFETCH_BOT_CHATS = 2
@@ -25,13 +26,13 @@ export class BotReadAhead {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** A lists listener. Only live lists name every bot; polled lists (older computers) carry none. */
-  listener(state: () => ListsState, current: () => ComputerLists | undefined) {
+  /** A lists listener: only while the lists are live. */
+  listener(state: () => LiveState, current: () => ComputerLists | undefined) {
     return {
       lists: (lists: ComputerLists) => {
         if (state() === 'live') this.run(lists)
       },
-      state: (next: ListsState) => {
+      state: (next: LiveState) => {
         const lists = current()
         if (next === 'live' && lists) this.run(lists)
       },

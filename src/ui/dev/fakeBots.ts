@@ -9,6 +9,7 @@ import { NetError } from '../../net/errors'
 import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
 import type { BotBrowsers } from '../../connection/botBrowser'
+import { fakeFollow, refreshChats } from './fakeFollow'
 import { FakeThreadPanels } from './fakePanels'
 import type { HandedFilePiece } from '../../connection/handedFiles'
 import type {
@@ -319,8 +320,15 @@ export class FakeBots implements ComputerBots {
     return botFolderListingOf({ entries: [...seen.values()] })
   }
 
+  readonly follow = fakeFollow.follow
+  private readonly changed: () => void
+
   /** `none`: a computer with no bots. */
-  constructor(private readonly changed: () => void, private readonly replyMs = 1200, none = false) {
+  constructor(changed: () => void, private readonly replyMs = 1200, none = false) {
+    this.changed = () => {
+      changed()
+      void refreshChats()
+    }
     this.bots = none ? [] : initialBots()
   }
 
@@ -857,7 +865,7 @@ export class FakeBots implements ComputerBots {
     return { ...entry.bot }
   }
 
-  /** The `talk.usage` each bot's chat stream snapshot carries (desktop `BotTalkUsage`), parsed as the session reads it. */
+  /** The `talk.usage` each bot's chat carries (desktop `BotTalkUsage`), parsed as the session reads it. */
   async talkUsage(botId: string): Promise<BotTalkUsage | undefined> {
     this.find(botId)
     return parseTalkUsage(DEMO_TALK_USAGE[botId])
@@ -918,7 +926,7 @@ const DEMO_MODEL_ANSWER = {
 
 const hoursFromNow = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString()
 
-/** Each bot's `talk.usage`, as its chat stream's row carries it. */
+/** Each bot's `talk.usage`, as its chat's row carries it. */
 const DEMO_TALK_USAGE: Record<string, unknown> = {
   'bot-inbox': { state: 'shown', provider: 'openai-codex', readAt: minutesAgo(3), limits: [{ label: '5-hour', left: 18, resetsAt: hoursFromNow(1.5) }, { label: 'Weekly', left: 64, resetsAt: hoursFromNow(80) }] },
   'bot-release': { state: 'shown', provider: 'claude-subscription', readAt: minutesAgo(1), limits: [{ label: '5-hour', left: 72.4, resetsAt: hoursFromNow(3.3) }, { label: 'Weekly', left: 41, resetsAt: hoursFromNow(52) }] },

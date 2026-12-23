@@ -1,6 +1,6 @@
 // A thread's menu on the computer that runs it: rename, pin, archive, regenerate its title and set when it deletes
 // itself. The methods are the ones the computer offers phones (mousse/src/mms/bridge/remote/capabilities.ts,
-// BRIDGE_REMOTE_METHODS); each answers with the changed thread, and the lists stream then shows the change.
+// BRIDGE_REMOTE_METHODS); each answers with the changed thread, and the lists then show the change.
 // Archive is `threads.archive` (`threads.settle` on an older computer). Mark seen exists only as a routed method
 // (`routed.threads.markSeen`, mousse/src/shared/bridge/routed.ts), and every routed method needs the `settings`
 // grant (OwnerRoutes.methodFor), which a phone does not get by default: the phone offers it only once a harmless

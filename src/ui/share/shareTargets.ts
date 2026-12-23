@@ -27,7 +27,7 @@ export function sourceTargets(source: ShareSource): ShareTargetRow[] {
   // A chat's backing thread opens as that chat, not here.
   const chatThreads = new Set(lists.chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : [])))
   for (const thread of lists.threads) {
-    if (!thread.started || thread.settled || thread.hidden || thread.automationManager || thread.sideChat || chatThreads.has(thread.id)) continue
+    if (!thread.started || thread.settled || thread.automationManager || thread.sideChat || chatThreads.has(thread.id)) continue
     rows.push({ kind: 'thread', key: `t:${source.nodeId}:${thread.id}`, title: thread.title || 'New thread', computer: source.name, at: thread.updatedAt, draftKey: threadDraftKey(source.nodeId, thread.id), route: { name: 'thread', nodeId: source.nodeId, threadId: thread.id } })
   }
   for (const bot of lists.bots) {

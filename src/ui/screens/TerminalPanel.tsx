@@ -29,6 +29,9 @@ function useAttachedTerminal(terminals: ThreadTerminals, threadId: string, ptyId
   const [text, setText] = useState('')
   const [state, setState] = useState<AttachState>({ kind: 'connecting' })
   const attachment = useRef<TerminalAttachment>()
+  // An attach goes on over the next link by itself: a new session changes nothing here.
+  const latest = useRef(terminals)
+  latest.current = terminals
 
   useEffect(() => {
     model.current = new TerminalText()
@@ -42,7 +45,7 @@ function useAttachedTerminal(terminals: ThreadTerminals, threadId: string, ptyId
         setText(model.current.toString())
       })
     }
-    const attached = terminals.attach(threadId, ptyId, (event) => {
+    const attached = latest.current.attach(threadId, ptyId, (event) => {
       if (event.type === 'output') {
         if (event.reset) model.current.reset()
         model.current.write(event.text)
@@ -58,7 +61,7 @@ function useAttachedTerminal(terminals: ThreadTerminals, threadId: string, ptyId
       attached.stop()
       attachment.current = undefined
     }
-  }, [terminals, threadId, ptyId])
+  }, [threadId, ptyId])
 
   const generation = state.kind === 'ready' ? state.generation : 0
   const write = useCallback((data: string) => attachment.current?.write(generation, data) ?? false, [generation])
@@ -168,7 +171,8 @@ export const showTerminalNext = (nodeId: string, threadId: string, ptyId: string
  */
 export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId: string; threadId: string; leading: ReactNode; trailing?: ReactNode }) {
   const { session, lists, link, error: linkError, store } = useComputer(nodeId)
-  const terminals = session?.terminals
+  // While the link comes back the terminal stays as it is, with what was being typed.
+  const terminals = (session ?? (link === 'connecting' ? store.latestSession() : undefined))?.terminals
   const thread = lists?.threads.find((entry) => entry.id === threadId)
   const chat = lists?.chats.find((entry) => entry.threadId === threadId)
   const [rows, setRows] = useState<TerminalRow[]>()
@@ -253,7 +257,7 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing }: { nodeId:
         <Button onClick={() => store.retry()}>Try again</Button>
       </div>
     )
-  } else if (!session) body = <div className="m-loading"><Spinner label="Connecting" /><span>Connecting…</span></div>
+  } else if (!session && !rows?.length) body = <div className="m-loading"><Spinner label="Connecting" /><span>Connecting…</span></div>
   else if (!terminals) body = <Notice>This computer does not offer terminals to phones.</Notice>
   else if (!rows && !error) body = <div className="m-loading"><Spinner label="Loading terminals" /></div>
   else if (!rows?.length) {

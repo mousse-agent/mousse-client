@@ -17,11 +17,35 @@ that. This is the rule for every screen that talks to a computer.
    retry never sends it twice. Reads wait for the link too. Other actions (pause, resume, stop, settings) carry no key
    or precondition, so they are never replayed later: while the link is down they fail at once with a calm "not
    connected", and the person does them again once it is back.
-5. **Resync only what changed.** When the link is back, a screen reads the newest part again and merges it into what
-   it shows; it does not throw away what it has and read everything again.
+5. **Resync only what changed.** When the link is back, a live view goes on from the last thing it was given, and gets
+   only what changed since. A screen that reads by calls reads the newest part again and merges it into what it shows.
+   Neither throws away what it has and reads everything again.
 6. **Show only real failures.** An error shows only when the link is still down after the quiet window, or when the
    computer refused (removed this phone, access withdrawn, over the account's budget). It is a calm line with Retry
    (`ConnectionNotice`), never a red alert, and a screen does not add a second error or toast for the same cause.
+
+## Live views
+
+What the phone shows of a computer (its lists, a thread, a terminal, a bot's chat) is a live view: the whole state once,
+then only what changed. The desktop's `docs/plans/live-views.md` says how it works; the rules both sides share are in
+`src/net/live.ts`, `liveReader.ts` and `liveLists.ts`, kept the same as the desktop's `src/shared/bridge` files.
+
+- `LiveViews` (`src/connection/liveViews.ts`) holds one computer's views. They outlive links and sessions: when a link
+  drops, a view keeps what it shows and goes on over the next one, from its last whole batch. Only when the computer no
+  longer has those changes does it send the whole state again.
+- What a view shows is its model: `FollowedLists` (`lists.ts`), `FollowedThread`, `FollowedBot` and `TerminalScreen`
+  (`terminals.ts`). Screens that follow the same thing share one.
+- A view has one state: `loading`, `live`, `catching_up`, `offline` (only the computer's own status says so) or
+  `refused`. One that could not be given is asked for again after 1 second, then longer, up to a minute. A refused one
+  is asked for again when a screen follows it anew, on a new link, and as soon as the computer says that what this
+  phone may do there changed (`onAccessChange`): a thread left open goes on by itself once the phone is let in again.
+- A view nobody follows closes at once. The last 4 keep what they show, so coming back to one is instant.
+- The copy saved on the phone (`threadCache.ts`, `botChatCache.ts`) shows until the computer answers. A view never goes
+  on from it: the whole state replaces it.
+- When this phone may no longer read something, the computer ends its view, and what the phone kept of it goes.
+- Anything that sounds or notifies may follow only a change on a view that was already live (`LiveModel.apply` says
+  so), never a first load or a catch-up. Today only voice chat follows one, and it reads aloud only the reply to what
+  was just said.
 
 ## The shared layer
 
@@ -49,7 +73,7 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
 - **A busy computer.** A stream the computer refuses unread because it has no room for another yet is opened again
   by the engine client (`src/net/engine/client.ts`), after a wait that grows from 50 ms to a second, for up to 30
   seconds within the call's own deadline. Nothing ran there, so a short burst never shows; only a computer still busy
-  after that says so (`rate_limited`).
+  after that says so (`rate_limited`). A live view with no room keeps what it shows and is asked for again quietly.
 - **Sends with files.** A message with pictures or files keeps one key on every attempt, so a send tried again goes on
   from the bytes the computer holds instead of from the start. Each file is read from the phone's storage a piece at a
   time (`src/net/engine/stagedFiles.ts`), once for its digest and again only from where the computer stands, so a
@@ -78,14 +102,14 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   `ConnectionNotice` covers it.
 - Send through the outbox with an idempotency key; show a pending mark from its items, and a failed item with Retry
   and Delete.
-- On the link coming back (`link` returns to `open`), read what may have changed and merge it.
+- Follow a live view for what has one; it catches up by itself. For the rest, on the link coming back (`link` returns
+  to `open`), read what may have changed and merge it.
 
 ## Where the app is now
 
 Bot chats follow this. These screens still key on `view.session` or show their own error and move over next:
 
-- Threads (`ThreadPane` and `ThreadView`): the thread unmounts while the link reconnects; sends and steers need the
-  outbox.
+- Threads (`ThreadPane` and `ThreadView`): sends and steers need the outbox.
 - Home and the lists: the red "Lost the connection… Showing saved lists" banner moves to `ConnectionNotice`.
 - Files, the Files panel and downloads, terminals and the Browser panel.
 - Speech: dictation and read aloud through the computer.

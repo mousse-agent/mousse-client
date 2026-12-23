@@ -277,6 +277,28 @@ describe('voice chat', () => {
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Let me look.', 'Found it: the token expired.']))
   })
 
+  // Voice chat is the app's only sound that follows a live view; a first load or a catch-up must not set it off.
+  it('says nothing of what a thread catches up on, only the reply to what was just said', async () => {
+    const ctx = setup({ replyTimeoutMs: 10_000 })
+    ctx.change({ messages: [] })
+    await ctx.voice.start()
+    // The thread's whole state comes while voice chat listens: on first load, and again after the link was away.
+    const history = [{ id: 'q1', text: 'Earlier question', mine: true }, { id: 'a1', text: 'An earlier reply.' }]
+    ctx.change({ messages: history })
+    ctx.change({ messages: [...history, { id: 'q2', text: 'Asked on the computer', mine: true }, { id: 'a2', text: 'Answered meanwhile.' }] })
+    await pause(40)
+    expect(ctx.speech.spoken).toEqual([])
+    expect(ctx.voice.get().phase).toBe('listening')
+    // The link drops after the person spoke; the state it comes back with holds the finished reply.
+    await speakTurn(ctx)
+    ctx.reply('r1', 'Here is the answer.', false)
+    await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is the answer.']))
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+    ctx.change({ messages: [...ctx.conversation.messages] })
+    await pause(40)
+    expect(ctx.speech.spoken).toEqual(['Here is the answer.'])
+  })
+
   it('reads only the replies to its own message, not an earlier turn it was queued behind or older history', async () => {
     const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
     await ctx.voice.start()

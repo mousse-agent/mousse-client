@@ -57,7 +57,6 @@ import {
   savedGroupByStatus,
   savedWorkingOpen,
   saveWorkingOpen,
-  rolledUpStates,
   threadsAtWork,
   triageCounts,
   triageMatches,
@@ -76,6 +75,9 @@ import './sidebar.css'
 import { shownStatus } from '../../connection/lists'
 import { SECRET_WAIT } from '../lib/linkTargets'
 import { Collapse } from '../components/Collapse'
+
+/** How often the threads archived long ago are read again while Archived or a search shows them. */
+export const ARCHIVED_REFRESH_MS = 60_000
 
 /** The status icon of a compact row (Projects tab). Idle threads show nothing. */
 export function StatusIcon({ status }: { status?: ThreadStatus }) {
@@ -288,14 +290,14 @@ function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { t
   )
 }
 
-function Collapsible({ title, count, open, onToggle, icon, label, children }: { title: string; count: number; open: boolean; onToggle(): void; icon?: ReactNode; label?: string; children: ReactNode }) {
+function Collapsible({ title, count, open, onToggle, icon, label, children }: { title: string; count?: number; open: boolean; onToggle(): void; icon?: ReactNode; label?: string; children: ReactNode }) {
   return (
     <section className="m-sb-section" aria-label={label}>
       <button type="button" className="m-sb-section__toggle" aria-expanded={open} aria-label={label} onClick={onToggle}>
         <ChevronDown size={14} className={`m-sb-chevron${open ? ' is-open' : ''}`} aria-hidden="true" />
         {icon}
         <span>{title}</span>
-        <span className="m-sb-section__count">{count}</span>
+        {count !== undefined && <span className="m-sb-section__count">{count}</span>}
       </button>
       <Collapse open={open}>{children}</Collapse>
     </section>
@@ -506,9 +508,9 @@ function FilterLines({ size = 24 }: { size?: number }) {
 interface ThreadScope {
   projectId?: string
   nodeId?: string
-  /** My threads (default), Bot threads or All, as the desktop's Show. */
+  /** My threads (default) or Bot threads, as the desktop's Show. */
   show?: ThreadShow
-  /** One bot (merged id): the threads it started or answers, hidden or not. Overrides `show`. */
+  /** One bot (merged id): the threads it started or answers. Overrides `show`. */
   botId?: string
 }
 
@@ -615,7 +617,7 @@ function ThreadFilterSheet({ open, onClose, scope, onScope, projects, computers,
             selected={!scope.botId && (scope.show ?? 'mine') === show}
             onClick={() => onScope({ ...without(scope, 'botId', 'show'), ...(show === 'mine' ? {} : { show }) })}
             title={SHOW_LABELS[show]}
-            detail={show === 'mine' ? 'Leaves out hidden threads' : show === 'bots' ? 'Threads bots started' : 'Includes hidden threads'}
+            detail={show === 'bots' ? 'Threads bots started' : undefined}
           />
         ))}
       </div>
@@ -669,8 +671,6 @@ export interface SidebarProps {
   onNewBot?(): void
   /** The home dock's + makes a bot now; the empty Bots line then says so. */
   canMakeBots?: boolean
-  /** The lists come from polls, which carry no bots: an empty Bots section can't say none are shared. */
-  botsUnknown?: boolean
   /** The open bot's id. */
   selectedBotId?: string
   /** Shown above the list, under the search field: connection notices and the like. */
@@ -700,6 +700,8 @@ export interface SidebarProps {
   projectIcons?: ReadonlyMap<string, string>
   /** Switches the Threads tab between the list and the projects (the search row's swap button). */
   onSwapView?(): void
+  /** Reads the threads archived too long ago to be in the lists: Archived opened, or a search. Its identity changes when a computer connects. */
+  onArchived?(): void
 }
 
 function useNow(ms = 30_000): number {
@@ -711,7 +713,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, botsUnknown, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView }: SidebarProps) {
+export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView, onArchived }: SidebarProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -729,6 +731,14 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
   const model = useMemo(() => scopedModel(sidebarModel(lists, query, order, now), scope), [lists, query, order, scope, now])
 
   const searching = !!query.trim()
+  const wantsArchived = tab === 'threads' && (settledOpen || searching)
+  // The live lists leave out threads archived long ago, so they do not say when one of those is deleted: read again while they show.
+  useEffect(() => {
+    if (!wantsArchived || !onArchived) return
+    onArchived()
+    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') onArchived() }, ARCHIVED_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [wantsArchived, onArchived])
   const needle = query.trim().toLowerCase()
   const toggleChatSection = (key: string) => {
     setChatsCollapsed((current) => {
@@ -773,8 +783,8 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
     ...(scope.nodeId ? [{ key: 'computer', label: computers.find((entry) => entry.nodeId === scope.nodeId)?.name ?? 'Computer', clear: () => setScope((current) => without(current, 'nodeId')) }] : []),
     ...(scope.botId
       ? [{ key: 'bot', label: lists.bots.find((bot) => bot.id === scope.botId)?.name ?? 'Bot', clear: () => setScope((current) => without(current, 'botId')) }]
-      : scope.show === 'bots' || scope.show === 'all'
-        ? [{ key: 'show', label: scope.show === 'bots' ? 'Bot threads' : 'All threads', clear: () => setScope((current) => without(current, 'show')) }]
+      : scope.show === 'bots'
+        ? [{ key: 'show', label: 'Bot threads', clear: () => setScope((current) => without(current, 'show')) }]
         : []),
   ]
   const card = (thread: ListThread, showHidden = false) => (
@@ -795,13 +805,9 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
       {...(onSwipeArchive ? { onSwipe: () => onSwipeArchive(thread) } : {})}
     />
   )
-  // Every chip reads a thread's state with its subagents counted, as the Working section does, so the Working and
-  // Waiting chips together list what that section holds.
-  const rolled = useMemo(() => rolledUpStates(lists), [lists])
-  const stateOf = (thread: ListThread) => (rolled.has(thread.id) ? rolled.get(thread.id) : lists.status[thread.id]?.state)
   const atWork = useMemo(() => threadsAtWork(lists), [lists])
-  const counts = triageCounts(model.threads, stateOf)
-  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(stateOf(thread), filter, !!thread.openSecretRequests))
+  const counts = triageCounts(model.threads, lists.status)
+  const filtered = filter === 'all' ? model.threads : model.threads.filter((thread) => triageMatches(lists.status[thread.id]?.state, filter, !!thread.openSecretRequests))
   // With Group by status on, All lists the threads free for a next task, and the ones at work (Working or Waiting, as
   // on the desktop) fold into a Working section under them, above Archived; a thread moves back up, to its place, once
   // its work ends. The Working and Waiting chips list them plainly. The open thread (beside the list on a wide screen)
@@ -946,8 +952,9 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
                 <div className="m-sb-feed">{workingRows.map((thread) => card(thread))}</div>
               </Collapsible>
             )}
-            {filter === 'all' && model.settled.length > 0 && (
-              <Collapsible title="Archived" count={model.settled.length} open={settledOpen} onToggle={() => setSettledOpen((value) => !value)}>
+            {filter === 'all' && (model.settled.length > 0 || (onArchived && !searching)) && (
+              <Collapsible title="Archived" count={model.settled.length || undefined} open={settledOpen} onToggle={() => setSettledOpen((value) => !value)}>
+                {model.settled.length === 0 && <p className="m-sb-empty">No archived threads.</p>}
                 <div className="m-sb-feed">{model.settled.map((thread) => card(thread))}</div>
               </Collapsible>
             )}
@@ -986,11 +993,9 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
                       <div className="bot-empty-page">
                         <Mascot size={88} />
                         {/* A computer lists only the bots this phone reaches: its bot access on and each bot's Devices including it. */}
-                        <p className="bot-empty-page__title">{botsUnknown ? 'Bots aren’t listed right now' : 'No bots shared with this phone'}</p>
+                        <p className="bot-empty-page__title">No bots shared with this phone</p>
                         <p className="bot-empty-page__body">
-                          {botsUnknown
-                            ? 'Your bots show here once the computer sends its live lists again.'
-                            : 'A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.'}
+                          A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.
                           {canMakeBots ? ' Or make a new bot from here.' : ''}
                         </p>
                         {canMakeBots && onNewBot && (
