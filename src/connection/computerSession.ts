@@ -57,7 +57,7 @@ import type {
   ThreadOpening,
   ThreadSummary,
 } from './types'
-import { isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
+import { canReorderQueued, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
 import { pendingQuestionsOf } from './timelineItems'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
@@ -1641,7 +1641,7 @@ export class RealComputerSession implements ComputerSession {
       await this.removeQueued(threadId, copy).catch(() => undefined)
       throw error
     }
-    const now = (await this.listQueue(threadId)).map((item) => item.id)
+    const now = (await this.listQueue(threadId)).filter(canReorderQueued).map((item) => item.id)
     const after = order.slice(order.indexOf(current.id) + 1).find((id) => id !== copy && now.includes(id))
     const ids = now.filter((id) => id !== copy)
     ids.splice(after ? ids.indexOf(after) : ids.length, 0, copy)
@@ -1661,6 +1661,11 @@ export class RealComputerSession implements ComputerSession {
       // was refused; when the queue cannot be read, the refusal stands.
       if (await this.stillQueued(threadId, itemId, answer).catch(() => true)) throw withReplyGoneCode(error, answer)
     }
+  }
+
+  async resolveUncertain(threadId: string, itemId: string, action: 'resend' | 'dismiss'): Promise<void> {
+    const clientRequestId = crypto.randomUUID()
+    refusal(await this.leaf.rpc('queue.resolveUncertain', { threadId, itemId, action, clientRequestId }, { idem: clientRequestId }))
   }
 
   /** Whether `itemId` still waits in the thread's queue: from a promote's answer when it lists the queue, else read again. */

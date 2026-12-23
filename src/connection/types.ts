@@ -288,6 +288,8 @@ export interface ChatItem {
   steered?: boolean
   /** On a steered message: the queue item it is the copy of, as the computer names it (`steerItemId`). */
   steerItemId?: string
+  /** On a message a turn started from: the queued message it was. */
+  queueItemId?: string
   /**
    * A steer this phone sent that the computer's copy has not replaced yet: drawn where it will land, at the end of the
    * running reply, in a quiet "Steering" state (`steersOnTheWay.ts`).
@@ -618,6 +620,16 @@ export interface QueuedMessage {
   state: string
 }
 
+/** Whether the message may have been delivered: the computer stopped while a reply had it, and waits for a decision. */
+export function isUncertain(item: QueuedMessage): boolean {
+  return item.state === 'uncertain'
+}
+
+/** Whether the computer lets this message's place in the queue change: it refuses an order with any other in it. */
+export function canReorderQueued(item: QueuedMessage): boolean {
+  return item.state === 'pending' || item.state === 'steering'
+}
+
 /**
  * What an edit of a queued message answers: the saved message, or, with `changed`, the message as it is
  * now when its text changed after the edit started; then nothing was saved.
@@ -767,6 +779,11 @@ export interface ComputerSession {
    * computer refuses (`run_not_active`) and the message stays queued.
    */
   steerQueued(threadId: string, itemId: string, expectedRunId?: string, signal?: AbortSignal): Promise<void>
+  /**
+   * Answers a queued message whose delivery is uncertain (`isUncertain`): `resend` queues it again as a turn of its own,
+   * `dismiss` removes it. The computer takes no other action on such a message.
+   */
+  resolveUncertain(threadId: string, itemId: string, action: 'resend' | 'dismiss'): Promise<void>
   contextUsage(threadId: string): Promise<ContextUsage | undefined>
   /**
    * A picture file the reply `messageId` names by its path on the computer (`![…](/tmp/shot.png)`), read there

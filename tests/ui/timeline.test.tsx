@@ -996,6 +996,8 @@ describe('timeline', () => {
     expect(toChatItem({ id: 'p', role: 'user', content: 'Plain', timestamp: '2026-10-21T10:00:30Z' })?.steered).toBeUndefined()
     // The queue item a steered copy names: a steer sent from the phone knows its copy by it.
     expect(toChatItem({ id: 's9', role: 'user', content: 'Go on', timestamp: '2026-10-21T10:00:30Z', steered: true, steerItemId: 'q9' })?.steerItemId).toBe('q9')
+    // The queued message a turn started from.
+    expect(toChatItem({ id: 'p9', role: 'user', content: 'Go on', timestamp: '2026-10-21T10:00:30Z', queueItemId: 'q9' })?.queueItemId).toBe('q9')
     const turn: ChatItem[] = [
       items[0],
       { ...items[2], id: 'b1', createdAt: at + 2000 },

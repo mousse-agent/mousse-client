@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message you steer into a running reply shows once, not also as a queued message, and stays in view until it is read.
+- A message that may not have arrived stays in view, so you can send it again or remove it.
 - Forgetting a computer now also takes the phone off that computer's list, so it no longer stays there as offline.
 - When a computer has removed this phone, the app says so and how to fix it, instead of calling the computer offline.
 - Connection and speed shows since when it is connected again, instead of "Address hidden" where the time belongs.
