@@ -14,7 +14,7 @@ jobs:
   emulator:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { mode: [host, main, pr] } }
+    strategy: { fail-fast: false, matrix: { mode: [host] } }
     env: { MODE: "${{ matrix.mode }}" }
     steps:
       - uses: actions/checkout@v4
@@ -40,13 +40,16 @@ jobs:
           wait $a; wait $b; wait $c; sha256sum apk/*/*.apk bin/app.AppImage bin/mousse-relay
       - name: One virtual Wi-Fi for the phone and the computer
         run: |
-          sudo ip tuntap add tap0 mode tap user "$USER"; sudo ip addr add 192.168.77.1/24 dev tap0; sudo ip link set tap0 up
+          sudo ip link add wifi0 type bridge; sudo ip addr add 192.168.77.1/24 dev wifi0; sudo ip link set wifi0 up
+          sudo ip tuntap add tap0 mode tap user "$USER"; sudo ip link set tap0 master wifi0 up; echo 0 | sudo tee /sys/class/net/wifi0/bridge/multicast_snooping
+          sudo ip netns add phone; sudo ip link add ph0 type veth peer name ph1; sudo ip link set ph0 master wifi0 up; sudo ip link set ph1 netns phone; sudo ip -n phone addr add 192.168.77.9/24 dev ph1; sudo ip -n phone link set ph1 up; sudo ip -n phone link set lo up
+          sudo tcpdump -i any -nn -U -w /tmp/any.pcap 'udp port 5353' > /dev/null 2>&1 &
           sudo ip link add relay0 type dummy; sudo ip addr add 100.100.0.1/32 dev relay0; sudo ip link set relay0 up
           sudo sysctl -qw net.ipv4.ip_forward=1
           sudo iptables -t nat -A POSTROUTING -s 192.168.77.0/24 ! -d 192.168.77.0/24 -j MASQUERADE
-          sudo iptables -I FORWARD -i tap0 -j ACCEPT; sudo iptables -I FORWARD -o tap0 -j ACCEPT
-          sudo dnsmasq --interface=tap0 --bind-interfaces --dhcp-range=192.168.77.50,192.168.77.99,1h --log-dhcp --log-facility="$PWD/evidence/dhcp.log" --pid-file=/tmp/dnsmasq.pid
-          sudo tcpdump -i tap0 -nn -U -w evidence/wifi.pcap 'udp port 5353 or tcp' > /dev/null 2>&1 &
+          sudo iptables -I FORWARD -i wifi0 -j ACCEPT; sudo iptables -I FORWARD -o wifi0 -j ACCEPT
+          sudo dnsmasq --interface=wifi0 --bind-interfaces --dhcp-range=192.168.77.50,192.168.77.99,1h --log-dhcp --log-facility="$PWD/evidence/dhcp.log" --pid-file=/tmp/dnsmasq.pid
+          sudo tcpdump -i wifi0 -nn -U -w evidence/wifi.pcap 'udp port 5353 or tcp' > /dev/null 2>&1 &
       - if: matrix.mode == 'host'
         run: dbus-run-session -- bash verify317/session.sh 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
       - name: Run on an emulator

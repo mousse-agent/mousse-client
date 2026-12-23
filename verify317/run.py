@@ -29,7 +29,7 @@ RELAY = '100.100.0.1'  # The phone takes no relay on a private network from anot
 RELAY_ENV = {**os.environ, 'MOUSSE_RELAY_STATE': '/tmp/relay'}
 ENV = {**os.environ, 'MOUSSE_HOME': HOME, 'APPIMAGE_EXTRACT_AND_RUN': '1', 'ELECTRON_DISABLE_SANDBOX': '1',
        'MOUSSE_NET_QUIC': '0'}
-ADVERTS = ('OUTPUT', '-o', 'tap0', '-p', 'udp', '--dport', '5353', '-j', 'DROP')
+ADVERTS = ('OUTPUT', '-o', 'wifi0', '-p', 'udp', '--dport', '5353', '-j', 'DROP')
 SCREENLESS = ['--ozone-platform=headless', '--disable-gpu', '--password-store=gnome-libsecret']
 RUNNING = {}
 HOST_ONLY = os.environ.get('MODE') == 'host'
@@ -59,7 +59,7 @@ class Phone:
     def call(self, method, **p): return self.page.evaluate('([m, p]) => window.Capacitor.Plugins.MousseNet[m](p)', [method, p])
     def info(self): return self.call('connectionInfo', identity=self.id)
     def path(self):
-        i = self.info(); return f"{i.get('path')}/{i.get('directKind') or i.get('relayKind') or ''}" if i.get('kind') == 'online' else i.get('kind')
+        i = self.info(); return f"{i.get('path')}/{i.get('directKind') or i.get('relayKind') or ''}" if i.get('kind') == 'connected' and i.get('path') else i.get('kind')
     def wait(self, want, t):
         """Seconds until the path is `want`, and the paths seen on the way."""
         start = time.time(); seen = []
@@ -121,7 +121,7 @@ def dials(port):
     """Tries at the computer's LAN address that came over mobile data."""
     out = sh('sudo', 'iptables', '-nvxL', 'INPUT'); return sum(int(l.split()[0]) for l in out.splitlines() if LAN in l and str(port) in l)
 def answers(on, port):
-    for rule in (('INPUT', '-i', 'tap0', '-p', 'tcp', '--dport', str(port), '-j', 'REJECT', '--reject-with', 'tcp-reset'),): ipt(not on, *rule)
+    for rule in (('INPUT', '-i', 'wifi0', '-p', 'tcp', '--dport', str(port), '-j', 'REJECT', '--reject-with', 'tcp-reset'),): ipt(not on, *rule)
 def shot(name): open(f'evidence/{BUILD}-{name}.png', 'wb').write(png())
 def speed(phone, name):
     """What Connection and speed says, read by a person's taps, once per build."""
@@ -164,6 +164,9 @@ def main():
     global BUILD
     port = bench()
     if HOST_ONLY:
+        log(sh('bash', '-c', 'for i in /sys/class/net/*; do echo $(basename $i) $(cat $i/operstate) $(cat $i/flags); done; ip -br addr; sudo ss -lunp | grep 5353; sudo iptables -S INPUT; ls /tmp/peer; env | grep -i mdns', ok=False))
+        time.sleep(5); log('a client on the Wi-Fi asks:', sh('sudo', 'ip', 'netns', 'exec', 'phone', 'python3', 'verify317/ask.py', ok=False))
+        log(sh('bash', '-c', 'sudo tcpdump -nn -e -r /tmp/any.pcap 2>/dev/null | cut -c1-230 | grep -v "10.1.0.*mdns.*_microsoft" | head -40', ok=False))
         made = peer('netEngine.invite', way='relay'); log('invite', {k: str(v)[:60] for k, v in made.items()})
         s = peer('netEngine.status'); log(json.dumps({k: s[k] for k in s if k not in ('identity',)})[:3000]); return
     adb('shell', 'svc data enable')
