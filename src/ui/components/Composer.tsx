@@ -568,7 +568,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const queryRange = midSkillQuery ?? atQuery
   useEffect(() => setHighlight(0), [suggestions.length, commandQuery, atQuery?.query, midSkillQuery?.query])
 
-  const hasContent = text.trim().length > 0 || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0
+  // Words in the text, as Send counts them: spaces alone are none. The microphone steps aside on the same test, so the
+  // two never disagree; a reply quote, a picture or a file alone leaves the text empty.
+  const hasText = text.trim().length > 0
+  const hasContent = hasText || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0
   // Shared files still getting ready hold Send (the button and Enter) until each is added, refused or removed.
   const canSend = !disabled && hasContent && readying.length === 0
   // Steer applies while a reply runs, to text alone, and in a thread to files too: pictures and skills still queue.
@@ -1278,13 +1281,13 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const steersText = steers && !skill && !images.length && (!files.length || !!threadFiles)
   const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
-  // The microphone sits left of send, with or without text, so dictation can add to a message already started, and
-  // while a reply runs too: the words then go as typed text does, queued or steered by the send setting. Dictating
-  // puts Done in send's place (in place of Stop during a reply).
+  // The microphone sits left of send while the text is empty, keyboard up or down, with a reply quote or files waiting,
+  // and while a reply runs too: the words then go as typed text does, queued or steered by the send setting. Once the
+  // text has words it slides away and gives the text its room, and comes back when the text is emptied or sent.
+  // Dictating puts Done in send's place (in place of Stop during a reply) and keeps its own controls until it ends.
   const dictateShown = !!voice && !dictating
   // One row, as the phone app's thread composer (ThreadComposer.kt): emoji at the start of the field, attach and the
-  // microphone at its end, and send as its own circle beside it. Unlike the phone app, emoji and the microphone stay
-  // while there is text: both add at the caret, as on the desktop.
+  // microphone at its end, and send as its own circle beside it. Emoji stays while there is text: it adds at the caret.
   const inline = oneRow
   // A thread's files (pictures aside): their count and size, shown only while near a limit.
   const fileBytes = files.reduce((sum, entry) => sum + entry.file.size, 0)
@@ -1447,7 +1450,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                     <Paperclip size={20} />
                   </button>
                 )}
-                {dictateShown && <DictateButton voice={voice} />}
+                {dictateShown && <DictateButton voice={voice} away={hasText} />}
                 {dictating && <span className="m-composer__gap" aria-hidden="true" />}
               </div>
               {recorder}
@@ -1466,7 +1469,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
                   <Paperclip size={18} />
                 </button>
               )}
-              {dictateShown && <DictateButton voice={voice} />}
+              {dictateShown && <DictateButton voice={voice} away={hasText} />}
               <ActionButton label={actionLabel} hasContent={hasContent} active={active} canSend={canSend} onStop={onStop} voice={voice} onVoiceChat={onVoiceChat} />
             </div>
             {recorder}
@@ -1670,15 +1673,21 @@ interface VoiceAction {
   onStop(): void
 }
 
-/** The quiet microphone beside send (composer-dictate-btn); a spinner while it checks the model or transcribes. */
-function DictateButton({ voice }: { voice: VoiceAction }) {
+/**
+ * The quiet microphone beside send (composer-dictate-btn); a spinner while it checks the model or transcribes. `away`
+ * (the text has words): it stays in place but slides out of sight (app.css), out of reach of taps, focus and screen
+ * readers, so the text and the keyboard are never disturbed.
+ */
+function DictateButton({ voice, away }: { voice: VoiceAction; away: boolean }) {
   return (
     <button
       type="button"
       className="m-composer__icon m-composer__dictate"
       aria-label="Voice input"
       aria-busy={voice.busy || undefined}
-      disabled={voice.disabled}
+      aria-hidden={away || undefined}
+      data-away={away || undefined}
+      disabled={voice.disabled || away}
       // The box keeps focus, so the caret and selection it had are where the words go.
       onPointerDown={(event) => event.preventDefault()}
       onClick={voice.onStart}

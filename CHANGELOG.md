@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can dictate a reply again: the microphone stays until you type, then slides away.
 - A message you steer into a running reply shows once, not also as a queued message, and stays in view until it is read.
 - A message that may not have arrived stays in view, so you can send it again or remove it.
 - Forgetting a computer now also takes the phone off that computer's list, so it no longer stays there as offline.
