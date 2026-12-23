@@ -1277,6 +1277,13 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
    prompt's bubble, dimmed until it sends, with a line of actions under it. A phone has no hover, so the
    line's buttons always show, at half strength. */
 .m-queued { display: flex; flex-direction: column; margin-top: 10px; }
+/* What other agents sent, waiting: the one line each will be (notices.css), its two actions at the line's end. */
+.m-queued__agents { display: flex; align-items: flex-start; margin-bottom: 8px; color: var(--an-foreground-muted); }
+.m-queued__agents:last-child { margin-bottom: 0; }
+.m-queued__agents > .m-tl-notice { flex: 1 1 auto; min-width: 0; }
+.m-queued__agents > .m-queued__state { flex: none; height: 32px; }
+.m-queued__agents .m-agent-message:has(> .m-queued__line) { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-right: 0; }
+.m-queued__agents .m-agent-message > .m-queued__line { align-self: start; min-height: 32px; }
 .m-queued__item { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .m-queued__bubble { opacity: 0.6; transition: opacity 150ms ease; -webkit-touch-callout: none; }
 .m-queued__note { margin: 2px 4px 0; color: var(--an-foreground-muted); font-size: 12.5px; }

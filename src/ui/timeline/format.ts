@@ -725,23 +725,21 @@ export const isRunningCall = (item: ChatItem): boolean => (item.kind === 'tool' 
 /** A thought still being written. */
 export const isLiveThought = (item: ChatItem | undefined): boolean => item?.kind === 'thinking' && item.status === 'streaming'
 
-/** `steers`: messages steered into the reply one after another by the same sender, with nothing between them. */
+/** `steers`: messages steered into the reply one after another by the person, or by agents, with nothing between them. */
 export type Segment =
   | { kind: 'item'; item: ChatItem }
   | { kind: 'group'; items: ChatItem[] }
   | { kind: 'cards'; items: ChatItem[] }
   | { kind: 'steers'; items: ChatItem[] }
 
-/** Who sent a steered message: the person, or another thread's agent (or a bot). Only one sender's steers group. */
-function senderOf(item: ChatItem): string {
-  return item.agent ? `agent:${item.agent.threadId ?? ''}:${item.agent.bot ?? ''}` : 'person'
-}
+/** Who sent a steered message: the person, or other threads' agents (and bots), whose messages share one line. */
+const senderOf = (item: ChatItem): 'agents' | 'person' => (item.agent ? 'agents' : 'person')
 
 /**
  * Runs of activity rows with two or more calls fold into one group; narration between them splits them. While the
  * turn runs (`live`), every run with a call is a group, even a run of one, so a row never turns into a group (or back)
  * as the turn goes on (message-list.tsx `partitionTurnSegments`). The run at the very end is the live row's
- * (`liveRunOf`) until text closes it. Messages steered into the reply one after another by the same sender are one
+ * (`liveRunOf`) until text closes it. Messages steered into the reply one after another by the person, or by agents, are one
  * block (`steers`, message-list.tsx `steerGroupRow`), a single steer too, so a second one joins it in place.
  */
 export function segmentReplies(replies: ChatItem[], live = false): Segment[] {

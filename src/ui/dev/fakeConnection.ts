@@ -43,6 +43,7 @@ import type {
 } from '../../connection/types'
 import { isUncertain } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
+import { AGENT_THREAD_ID, agentThreadItems, agentThreadQueue } from './agentThread'
 import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
 import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
@@ -184,6 +185,7 @@ function initialItems(threadId: string, title: string): ChatItem[] {
     return pageAsk ? [...showcaseItems(BASE_TIME), { id: 'page-ask', role: 'tool', kind: 'tool', text: '', createdAt: BASE_TIME, status: 'done', tool: { name: 'Mcp', rawName: 'mcp__mousse__browser_request_human', title: 'Browser', summary: '', details: [], input: { reason: 'example.com: type the 6-digit code' } } }] : showcaseItems(BASE_TIME)
   }
   if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
+  if (threadId === AGENT_THREAD_ID) return agentThreadItems(BASE_TIME)
   if (threadId === SECRET_THREAD_ID) return secretThreadItems(BASE_TIME)
   if (threadId === LONG_MESSAGES_THREAD_ID) return longMessageItems(BASE_TIME)
   if (threadId === LONG_THREAD_ID) registerQuote(LONG_THREAD_QUOTE)
@@ -308,7 +310,7 @@ export class FakeSession implements ComputerSession {
   private done = new Set<string>(['t-relay'])
   private waiting = new Set<string>(['t-voices'])
   private models = new Map<string, ModelChoice>()
-  private queues = new Map<string, QueuedMessage[]>([[SHOWCASE_THREAD_ID, showcaseQueue()]])
+  private queues = new Map<string, QueuedMessage[]>([[SHOWCASE_THREAD_ID, showcaseQueue()], [AGENT_THREAD_ID, agentThreadQueue(BASE_TIME)]])
   /** The computer's speech models (dictation and read aloud). */
   readonly speech: FakeComputerSpeech
   /** The owner's bots on this computer. */

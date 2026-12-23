@@ -224,8 +224,8 @@ describe('a steer the reply has and has not read yet, which the computer still l
     expect(inReply()).toEqual(['From the desk', 'And this'])
   })
 
-  it('shows under the agent that sent it, without the header around its words', async () => {
-    const { hook } = open([steer('q1', '[Message from an agent in thread "Build" (t9), not from the user.]\n\nUse the new port.\n[End of message from an agent]', 'claimed')])
+  it('shows under the agent that sent it, with its words alone', async () => {
+    const { hook } = open([{ ...steer('q1', '[Message from an agent in thread "Build" (t9), not from the user.]\n\nUse the new port.\n[End of message from an agent]', 'claimed'), agent: { threadId: 't9', title: 'Build' }, agentWords: 'Use the new port.' }])
     await waitFor(() => expect(hook.result.current.steersOnTheWay).toHaveLength(1))
     expect(withSteersOnTheWay(thread, hook.result.current.steersOnTheWay).at(-1)).toMatchObject({ text: 'Use the new port.', agent: { threadId: 't9', title: 'Build' }, steering: true })
   })

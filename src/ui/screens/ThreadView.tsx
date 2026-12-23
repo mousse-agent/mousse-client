@@ -370,7 +370,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         // A message behind its turn's Worked line gets its row once the fold opens.
         let turnKey: string | false | undefined = false
         const found = id
-        for (let frame = 0; frame < 20 && current() && !(turnKey = turnWindow.current?.showTurnOf(found, { openFold: true })); frame += 1) await nextFrame()
+        for (let frame = 0; frame < 20 && current() && !(turnKey = turnWindow.current?.showTurnOf(found, { openFold: true, openItem: true })); frame += 1) await nextFrame()
         for (let frame = 0; frame < 20 && current() && !(element = rowOf(element0, found) as HTMLElement | null); frame += 1) await nextFrame()
         // Found but drawn with no row of its own: its turn instead. A found message never reads as not found.
         if (!element && turnKey) element = element0.querySelector<HTMLElement>(`.m-tl-turn[data-turn-key="${CSS.escape(turnKey)}"]`)

@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A message another agent sends to a thread is now one small line you can tap to read, not a big message in your chat.
 - You can dictate a reply again: the microphone stays until you type, then slides away.
 - A message you steer into a running reply shows once, not also as a queued message, and stays in view until it is read.
 - A message that may not have arrived stays in view, so you can send it again or remove it.

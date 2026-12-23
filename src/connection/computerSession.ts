@@ -57,6 +57,7 @@ import type {
   ThreadOpening,
   ThreadSummary,
 } from './types'
+import { sentByAgent } from './mousseNotices'
 import { canReorderQueued, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
 import { pendingQuestionsOf } from './timelineItems'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
@@ -172,9 +173,11 @@ function queued(value: unknown): QueuedMessage | undefined {
   if (!isObject(value) || typeof value.id !== 'string' || typeof value.content !== 'string') return undefined
   const mode = chatMode(value.mode)
   const at = typeof value.enqueuedAt === 'string' ? Date.parse(value.enqueuedAt) : NaN
+  const sent = sentByAgent(value.content, value.origin)
   return {
     id: value.id,
     content: value.content,
+    ...(sent ? { agent: sent.origin, agentWords: sent.words } : {}),
     ...(mode ? { mode } : {}),
     imageCount: Array.isArray(value.images) ? value.images.length : 0,
     enqueuedAt: Number.isFinite(at) ? at : 0,
