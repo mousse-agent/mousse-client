@@ -86,6 +86,8 @@ export interface FakeConnectionOptions {
    * way and nothing is kept, so a send that fails for real, and its Retry, can be seen.
    */
   botSendDownMs?: number
+  /** Studio Mac goes offline this long after the start, in ms (default 0: it stays), as when it is shut (`goOffline`). */
+  offlineAfterMs?: number
   /**
    * How long the computer takes to set up a new thread's first turn (making its worktree) before the message shows
    * and the reply starts, in ms (default 0), as a real computer does on a large project.
@@ -528,6 +530,9 @@ export class FakeSession implements ComputerSession {
 
   /** The computer's turn for a message it took: the message shows, then the reply streams. */
   private beginTurn(threadId: string, text: string, options: SendOptions | undefined, runId: string): void {
+    // The person's turn lets go what a Stop held: it goes after this reply.
+    const held = this.queues.get(threadId)
+    if (held?.some((item) => item.heldAfterStop)) this.queues.set(threadId, held.map(({ heldAfterStop: _held, ...item }) => item))
     const now = Date.now()
     const list = this.itemsFor(threadId)
     // As the computer keeps it: pictures beside the text, and other files named in the attached-files line.
@@ -548,11 +553,13 @@ export class FakeSession implements ComputerSession {
   }
 
   async abort(threadId: string): Promise<void> {
-    const timer = this.streams.get(threadId)
-    if (!timer) return
-    clearInterval(timer)
+    if (!this.isActive(threadId)) return
+    clearInterval(this.streams.get(threadId))
     this.streams.delete(threadId)
     this.runIds.delete(threadId)
+    // Like the computer: what waited stays, held, until the person's next message or their Send now.
+    const queue = this.queues.get(threadId)
+    if (queue) this.queues.set(threadId, queue.map((item) => (item.state === 'pending' ? { ...item, heldAfterStop: true } : item)))
     const list = this.itemsFor(threadId)
     for (const item of list) if (item.status === 'streaming') item.status = 'done'
     list.push({ id: `s${this.nextId++}`, role: 'system', text: 'Stopped', createdAt: Date.now(), status: 'done' })
@@ -937,8 +944,10 @@ export class FakeMousseConnection implements MousseConnection {
       usageDemo: options.usageDemo ?? false,
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,
-      botSendDownMs: options.botSendDownMs ?? 0
+      botSendDownMs: options.botSendDownMs ?? 0,
+      offlineAfterMs: options.offlineAfterMs ?? 0
     }
+    if (this.opts.offlineAfterMs) setTimeout(() => this.goOffline('node-studio'), this.opts.offlineAfterMs)
     if (this.opts.usageDemo) this.computers.push(...usageDemoComputers(BASE_TIME))
   }
 
@@ -957,10 +966,26 @@ export class FakeMousseConnection implements MousseConnection {
     if (computer) computer.online = online
   }
 
+  /** Computers shut while the phone had them open: every dial finds no way there, as with a real one. */
+  private readonly gone = new Set<string>()
+
+  /** The computer is shut: its link is lost, and each try to reach it fails until `comeBack`. */
+  goOffline(nodeId: string): void {
+    this.gone.add(nodeId)
+    this.setOnline(nodeId, false)
+    this.sessions.get(nodeId)?.close(undefined, 'lost')
+  }
+
+  comeBack(nodeId: string): void {
+    this.gone.delete(nodeId)
+    this.setOnline(nodeId, true)
+  }
+
   async openComputer(nodeId: string): Promise<ComputerSession> {
     await sleep(this.opts.latencyMs)
     const computer = this.computers.find((entry) => entry.nodeId === nodeId)
     if (!computer) throw new Error('That computer is not paired.')
+    if (this.gone.has(nodeId)) throw new NetError('peer_offline', `${computer.name} is offline.`)
     if (!computer.online) throw new Error(`${computer.name} is offline.`)
     if (!computer.enrolled) throw new Error(`Add this phone to ${computer.name} first.`)
     let threads = this.threadsByNode.get(nodeId)

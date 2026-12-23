@@ -71,7 +71,7 @@ import { answeredApproval } from './approvalPrompt'
 import { SentAttachments } from './SentFiles'
 import { mousseToolLabels, mousseToolOf, mousseToolSubject, webSearchSites } from './mousseTools'
 import { CodeBlock, Markdown } from './Markdown'
-import { LiveRunBodyContext, RecoveredFailuresContext, useTimelineActions } from './context'
+import { LiveRunBodyContext, RecoveredFailuresContext, useOfflineComputer, useTimelineActions } from './context'
 import { copyText } from './actions'
 import { ProviderIcon } from '../components/providerIcons'
 import { Collapse } from '../components/Collapse'
@@ -640,15 +640,17 @@ function StatusMark({ state }: { state: ToolState }) {
 
 // ---- Subagents (SubagentCard.tsx) ----
 
-function useNow(active: boolean): number {
+/** The time now, each second while `active`; undefined while its computer is out of reach, so nothing counts up. */
+function useNow(active: boolean): number | undefined {
+  const offline = useOfflineComputer() !== undefined
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    if (!active) return
+    if (!active || offline) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [active])
-  return now
+  }, [active, offline])
+  return offline ? undefined : now
 }
 
 const SUBAGENT_TONES: Record<SubagentState, string> = { starting: 'running', working: 'running', done: 'done', failed: 'failed', interrupted: 'failed', limited: 'limited' }
@@ -685,7 +687,7 @@ function SubagentRow({ item, tool, live, nested }: { item: ChatItem; tool: ChatT
   const plain = plainResultText(report)
   // The avatar's dot says the state (its name is read): the line shows only what the subagent wrote.
   const text = state === 'limited' ? 'Hit a usage limit' : plain
-  const duration = running ? (item.createdAt > 0 ? now - item.createdAt : undefined) : subagentDuration(tool)
+  const duration = running ? (now !== undefined && item.createdAt > 0 ? now - item.createdAt : undefined) : subagentDuration(tool)
   const expandable = nested.length > 0 || !!report
   return (
     <div className="m-tl-sub" data-testid="tool-task" data-state={state}>
@@ -744,11 +746,11 @@ export function SubagentGroup({ items, live, nested }: { items: ChatItem[]; live
   const parts = (['running', 'failed', 'limited', 'done'] as const)
     .map((tone) => {
       const count = states.filter((state) => SUBAGENT_TONES[state] === tone).length
-      return count ? { tone, text: `${count} ${tone === 'running' ? 'working' : tone === 'limited' ? 'hit a usage limit' : tone}` } : undefined
+      return count ? { tone, text: `${count} ${tone === 'running' ? (now !== undefined ? 'working' : count === 1 ? 'was working' : 'were working') : tone === 'limited' ? 'hit a usage limit' : tone}` } : undefined
     })
     .filter((part): part is { tone: 'running' | 'failed' | 'limited' | 'done'; text: string } => !!part)
   const starts = shown.map((item) => item.createdAt).filter((at) => at > 0)
-  const elapsed = running && starts.length ? formatElapsed(now - Math.min(...starts)) : undefined
+  const elapsed = running && now !== undefined && starts.length ? formatElapsed(now - Math.min(...starts)) : undefined
   return (
     <div className="m-tl-subs m-tl-subs--group" role="group" aria-label={[`${shown.length} subagents`, ...parts.map((part) => part.text)].join(' · ')}>
       <button type="button" className="m-tl-sub__row" aria-expanded={open} onClick={() => setChosen(!open)}>

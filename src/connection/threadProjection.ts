@@ -111,6 +111,7 @@ export function queuedMessage(value: unknown): QueuedMessage | undefined {
     enqueuedAt: Number.isFinite(at) ? at : 0,
     intent: typeof value.intent === 'string' ? value.intent : 'normal',
     state: typeof value.state === 'string' ? value.state : 'pending',
+    ...(value.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
   }
 }
 
