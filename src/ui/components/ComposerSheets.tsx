@@ -3,6 +3,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { isUncertain, type ComposerSkill, type ContextUsage, type LlmProviderOption, type ModelChoice, type PermissionMode, type QueuedMessage } from '../../connection/types'
 import { withoutAttachedFiles } from '../../connection/attachedFilesMarker'
+import { wordsBesideImages } from '../../connection/timelineItems'
 import { formatEffortLabel, groupModelsByFamily, type ModelFamily } from '../lib/modelVariants'
 import { describeChoice, familyOfChoice, pickEffort, pickSpeed, pickVariant } from '../lib/modelChoice'
 import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Copy, LayoutGrid, Pencil, ShieldCheck, ShieldOff, Sparkles, Star, Trash2, Wand2, Zap } from './icons'
@@ -431,16 +432,17 @@ export function QueueItemSheet({ item, onClose, canSteer, canEdit, isFirst, isLa
   onRemove(item: QueuedMessage): void
 }) {
   const run = (action: (item: QueuedMessage) => void) => () => { if (item) action(item); onClose() }
+  const words = item && wordsBesideImages(withoutAttachedFiles(item.content).text, item.images)
   return (
     <Sheet open={!!item} title="Queued message" onClose={onClose}>
       {item && (
         <div className="m-options" role="menu" aria-label="Queued message">
-          <p className="m-queue-preview">{withoutAttachedFiles(item.content).text}</p>
+          {words && <p className="m-queue-preview">{words}</p>}
           {canSteer && <SheetOption leading={<ArrowTurnForward size={16} />} title={isUncertain(item) ? 'Send again' : 'Send now'} onClick={run(onSteer)} />}
           {canEdit && <SheetOption leading={<Pencil size={16} />} title="Edit" detail="Edits it in place; it keeps its place" onClick={run(onEdit)} />}
           {!isFirst && <SheetOption leading={<ArrowUp size={16} />} title="Move up" onClick={run((entry) => onMove(entry, -1))} />}
           {!isLast && <SheetOption leading={<ArrowDown size={16} />} title="Move down" onClick={run((entry) => onMove(entry, 1))} />}
-          <SheetOption leading={<Copy size={16} />} title="Copy text" onClick={run((entry) => { void navigator.clipboard?.writeText(withoutAttachedFiles(entry.content).text).catch(() => undefined) })} />
+          {words && <SheetOption leading={<Copy size={16} />} title="Copy text" onClick={run(() => { void navigator.clipboard?.writeText(words).catch(() => undefined) })} />}
           <SheetOption leading={<Trash2 size={16} />} title="Remove" onClick={run(onRemove)} />
         </div>
       )}

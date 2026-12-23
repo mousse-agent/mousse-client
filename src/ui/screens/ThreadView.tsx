@@ -517,7 +517,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}
           {!accessLost && !thread.loading && (
-            <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName} queued>
+            <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
               <QueuedMessages queue={queue} />
             </ThreadPicturesProvider>
           )}
