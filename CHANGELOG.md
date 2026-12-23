@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - New project lists your computer's folders to tap through, and no longer says it failed after adding one.
+- Tag a bot by its name in a Group from your phone and it now answers.
 - Your computers now list this phone by its model, like Pixel 8, instead of Phone.
 - A message you send while a reply runs shows once, not twice, and shows its pictures, which open on a tap.
 - No more box over your lists when a computer is offline. Its rows are marked, and Settings, Devices says why.
