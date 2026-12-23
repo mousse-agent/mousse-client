@@ -46,13 +46,24 @@ export function matchingFolders(folders: FolderList['folders'], typedName: strin
   return folders.filter(({ name }) => name.toLowerCase().includes(typed)).sort((a, b) => rank(a) - rank(b))
 }
 
-function problemOf(error: unknown, computer: string): string {
-  if (error instanceof NetError) {
-    if (error.reason === 'work_off') return `${computer} lets this phone view threads only.`
-    if (error.code === 'forbidden') return 'That folder can’t be browsed from this phone.'
-    if (error.code === 'invalid_params') return `Not a full folder path on ${computer}.`
-  }
-  return isUnreachable(error) ? `${computer} didn’t answer.` : 'That folder can’t be listed.'
+/** What stops this phone there altogether, whatever it asked. */
+function stopped(error: unknown, computer: string): string | undefined {
+  if (error instanceof NetError && error.reason === 'work_off') return `${computer} lets this phone view threads only.`
+  return isUnreachable(error) ? `${computer} didn’t answer.` : undefined
+}
+
+function listProblem(error: unknown, computer: string): string {
+  const code = error instanceof NetError ? error.code : undefined
+  return stopped(error, computer)
+    ?? (code === 'forbidden' ? 'That folder can’t be browsed from this phone.'
+      : code === 'invalid_params' ? `Not a full folder path on ${computer}.`
+      : 'That folder can’t be listed.')
+}
+
+/** Why the computer did not add a folder: in its own words when it gave any, and never as a bare code. */
+export function addProblem(error: unknown, computer: string): string {
+  const said = error instanceof Error && !/^[a-z_]*$/.test(error.message) ? error.message : 'The folder was not added.'
+  return stopped(error, computer) ?? said
 }
 
 /** What the computer says of the path in the field. */
@@ -137,7 +148,7 @@ export function useTypedFolders(browse: ((path?: string) => Promise<FolderList>)
   const missing = error instanceof NetError && error.code === 'not_found'
   const listed = current ?? last
   const note = missing ? `No folder ${text.trim()}`
-    : error ? problemOf(error, computer)
+    : error ? listProblem(error, computer)
     : list?.truncated ? `Only the first ${list.folders.length} folders are listed.`
     : list && list.folders.length === 0 && !typed.name ? 'No folders here.'
     : undefined

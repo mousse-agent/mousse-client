@@ -29,7 +29,7 @@ afterEach(() => vi.useRealTimers())
 
 async function open(browse: (path?: string) => Promise<FolderList>, props: Partial<NewProjectSheetProps> = {}) {
   const asked = vi.fn(browse)
-  const openProject = vi.fn(async (path: string) => ({ ok: true as const, project: { id: 'p1', name: 'app', path } }))
+  const openProject = vi.fn(async (path: string) => ({ id: 'p1', name: 'app', path }))
   const onCreated = vi.fn()
   const sheet = (more: Partial<NewProjectSheetProps> = {}) =>
     <NewProjectSheet open computerName="mini" openProject={openProject} browse={asked} projectPaths={['/Users/me/code/site']} onClose={vi.fn()} onCreated={onCreated} {...props} {...more} />
@@ -135,6 +135,20 @@ describe('New project', () => {
     expect(said()).toBe(words)
     expect(screen.queryByRole('list', { name: 'Folders on mini' })).not.toBeInTheDocument()
     expect(add()).toBeEnabled()
+  })
+
+  it.each([
+    ['its own words', new NetError('project_refused', 'That folder holds credentials or settings.'), 'That folder holds credentials or settings.'],
+    ['view access', new NetError('forbidden', 'forbidden', { reason: 'work_off' }), 'mini lets this phone view threads only.'],
+    ['no answer', new NetError('peer_offline'), 'mini didn’t answer.'],
+    ['a bare code', new NetError('internal'), 'The folder was not added.'],
+  ])('keeps the sheet open with why a folder was not added: %s', async (_what, refusal, words) => {
+    const { onCreated } = await open(answersOf(MAC), { openProject: () => Promise.reject(refusal) })
+    await tap('Home')
+    await tap('Add me')
+    expect(screen.getByRole('alert')).toHaveTextContent(words)
+    expect(field()).toHaveValue('/Users/me/')
+    expect(onCreated).not.toHaveBeenCalled()
   })
 
   it('says when only the first folders are listed', async () => {

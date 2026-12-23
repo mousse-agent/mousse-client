@@ -76,13 +76,13 @@ describe('computer session', () => {
 
     // A folder on the computer becomes a project; the computer's refusal comes back in its words.
     const opened = session.openProject('/home/me/code/notes')
-    const openCall = await remote.answer('projects.open', { ok: true, project: { id: 'p9', name: 'notes', path: '/home/me/code/notes' } })
+    const openCall = await remote.answer('projects.open', { project: { id: 'p9', name: 'notes', path: '/home/me/code/notes' }, projects: [] })
     expect(openCall.params).toEqual({ path: '/home/me/code/notes' })
     expect(openCall.idem).toBeTruthy()
-    expect(await opened).toEqual({ ok: true, project: { id: 'p9', name: 'notes', path: '/home/me/code/notes' } })
+    expect(await opened).toEqual({ id: 'p9', name: 'notes', path: '/home/me/code/notes' })
     const refused = session.openProject('/')
-    await remote.answer('projects.open', { ok: false, error: 'Pick a folder, not the root of the disk.' })
-    expect(await refused).toEqual({ ok: false, error: 'Pick a folder, not the root of the disk.' })
+    await remote.send({ t: 'rpc.result', id: (await remote.next()).id, error: { code: 'project_refused', message: 'Pick a folder, not the root of the disk.' } })
+    await expect(refused).rejects.toThrow('Pick a folder, not the root of the disk.')
 
     // Its folders, to find that one: the call it answers for its other computers too.
     const listed = session.browseFolders('/home/me')

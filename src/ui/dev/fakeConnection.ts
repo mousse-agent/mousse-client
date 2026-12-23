@@ -29,7 +29,6 @@ import type {
   ListsHandlers,
   ThreadStatus,
   MousseConnection,
-  OpenProjectResult,
   Project,
   SessionEndReason,
   PendingQuestions,
@@ -471,16 +470,16 @@ export class FakeSession implements ComputerSession {
   }
 
   /** Opens any full path as a project, as a computer would a folder that exists; a relative path is refused. */
-  async openProject(path: string): Promise<OpenProjectResult> {
+  async openProject(path: string): Promise<Project> {
     await sleep(this.opts.latencyMs)
     const trimmed = path.trim().replace(/\/+$/, '')
-    if (!trimmed.startsWith('/') && !trimmed.startsWith('~/')) return { ok: false, error: 'Enter the full path of a folder, starting from the root.' }
+    if (!trimmed.startsWith('/') && !trimmed.startsWith('~/')) throw new NetError('invalid_params', 'Enter the full path of a folder, starting from the root.')
     const existing = this.projects.find((project) => project.path === trimmed)
-    if (existing) return { ok: true, project: { ...existing } }
+    if (existing) return { ...existing }
     const project: Project = { id: `p-new-${this.nextId++}`, name: trimmed.split('/').pop() || trimmed, path: trimmed }
     this.projects.push(project)
     this.emitLists()
-    return { ok: true, project: { ...project } }
+    return { ...project }
   }
 
   openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): () => void {

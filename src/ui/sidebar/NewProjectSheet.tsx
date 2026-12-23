@@ -4,17 +4,17 @@
 // folder is opened, never created.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { FolderList } from '../../connection/folders'
-import type { OpenProjectResult, Project } from '../../connection/types'
+import type { Project } from '../../connection/types'
 import { FolderRows } from '../components/FolderRows'
 import { Sheet } from '../components/Sheet'
 import { Button, Field, Notice, Spinner } from '../components/primitives'
-import { folderName, insideFolder, isFolderPath, matchingFolders, useTypedFolders } from './typedFolders'
+import { addProblem, folderName, insideFolder, isFolderPath, matchingFolders, useTypedFolders } from './typedFolders'
 
 export interface NewProjectSheetProps {
   open: boolean
   computerName: string
   /** Opens the folder on the computer; missing while the computer is not connected. */
-  openProject?(path: string): Promise<OpenProjectResult>
+  openProject?(path: string): Promise<Project>
   /** The computer's folders; missing while the computer is not connected. A new one is asked again. */
   browse?(path?: string): Promise<FolderList>
   /** Says why the computer can't be reached, once that is so (`ConnectionNotice`). */
@@ -48,15 +48,11 @@ export function NewProjectSheet({ open, computerName, openProject, browse, conne
     setBusy(true)
     setError(undefined)
     try {
-      const result = await openProject(await fullPath(typed))
-      if (!result.ok) {
-        setError(result.error)
-        return
-      }
+      const project = await openProject(await fullPath(typed))
       setPath({ path: '', filled: true })
-      onCreated(result.project)
+      onCreated(project)
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : `Could not reach ${computerName}.`)
+      setError(addProblem(failure, computerName))
     } finally {
       setBusy(false)
     }
