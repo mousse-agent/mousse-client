@@ -29,14 +29,15 @@ RELAY_ENV = {**os.environ, 'MOUSSE_RELAY_STATE': '/tmp/relay'}
 ENV = {**os.environ, 'MOUSSE_HOME': HOME, 'APPIMAGE_EXTRACT_AND_RUN': '1', 'ELECTRON_DISABLE_SANDBOX': '1',
        'MOUSSE_NET_QUIC': '0'}
 ADVERTS = ('OUTPUT', '-o', 'tap0', '-p', 'udp', '--dport', '5353', '-j', 'DROP')
+SCREENLESS = ['--ozone-platform=headless', '--disable-gpu', '--password-store=gnome-libsecret']
 RUNNING = {}
 HOST_ONLY = os.environ.get('MODE') == 'host'
 def service(on):
     if on:
-        RUNNING['mousse'] = subprocess.Popen(['bin/mousse-cli', 'service', 'run', '--home', HOME], env=ENV, stdout=open('evidence/service.txt', 'a'), stderr=subprocess.STDOUT, start_new_session=True)
+        RUNNING['mousse'] = subprocess.Popen(['bin/mousse-cli', *SCREENLESS, 'service', 'run', '--home', HOME], env=ENV, stdout=open('evidence/service.txt', 'a'), stderr=subprocess.STDOUT, start_new_session=True)
         until('the service answers', lambda: peer('netEngine.status'), 90)
     else:
-        subprocess.run(['bin/mousse-cli', 'service', 'stop', '--home', HOME], env=ENV, capture_output=True, timeout=60)
+        subprocess.run(['bin/mousse-cli', *SCREENLESS, 'service', 'stop', '--home', HOME], env=ENV, capture_output=True, timeout=60)
         try: RUNNING['mousse'].wait(30)
         except subprocess.TimeoutExpired: os.killpg(RUNNING['mousse'].pid, 9)
 def helper_log():
