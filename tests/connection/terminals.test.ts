@@ -71,9 +71,15 @@ function attach(overrides: Record<string, Handler> = {}) {
   const computer = fakeLink(attachHandlers(overrides))
   views.attach(computer.link)
   const events: TerminalEvent[] = []
+  /** What was printed, and in between whether this phone is the screen in use. */
+  const uses: unknown[] = []
   const terminals = new SessionTerminals(computer.link, views)
-  const terminal = terminals.attach('t1', PTY, (event) => events.push(event))
-  return { ...computer, views, terminals, terminal, events, view: () => vi.waitFor(() => expect(computer.opened.length).toBeGreaterThan(0)).then(() => computer.opened.at(-1)!) }
+  const terminal = terminals.attach('t1', PTY, (event) => {
+    if (event.type === 'used') return void uses.push(event.here)
+    if (event.type === 'output') uses.push(event.text)
+    events.push(event)
+  })
+  return { ...computer, views, terminals, terminal, events, uses, view: () => vi.waitFor(() => expect(computer.opened.length).toBeGreaterThan(0)).then(() => computer.opened.at(-1)!) }
 }
 
 /** The same, once it takes input. */
@@ -249,6 +255,150 @@ describe('an attached terminal', () => {
     terminal.stop()
   })
 
+  describe('with another screen', () => {
+    /** The computer says whether this phone is the screen in use; nothing when none is. */
+    const use = (here?: boolean): LiveChange => ({ type: 'pty.used', data: { ptyId: PTY, here } })
+    const used = (seq: number, here?: boolean): LiveBatch => ({ at: { run: 'r1', seq }, changes: [use(here)] })
+    type Calls = Array<{ method: string; params: Record<string, unknown> }>
+    /** What the computer was sent: a size, `!` after one that takes the terminal, and what was typed. */
+    const sent = (calls: Calls) =>
+      calls.flatMap(({ method, params }) => (method === 'routed.pty.resize' ? [`${params.cols}${params.use ? '!' : ''}`] : method === 'routed.pty.write' ? [params.data] : []))
+    const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+    /** The terminal opened here at 55 columns while the computer uses it, on a link that can be lost and come back. */
+    async function opened(handlers = {}) {
+      const at = await ready(handlers)
+      at.view.batch(used(1, false))
+      at.terminal.resize(at.generation, 55, 40)
+      await vi.waitFor(() => expect(sent(at.calls)).toEqual(['55!']))
+      const back = async (batch: LiveBatch, lastSeq = 5) => {
+        const next = fakeLink(attachHandlers({ 'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq }) }))
+        at.views.attach(next.link)
+        await vi.waitFor(() => expect(next.opened).toHaveLength(1))
+        next.opened[0].batch(batch)
+        await vi.waitFor(() => expect(at.events.at(-1)?.type).toBe('ready'))
+        const { generation } = at.events.at(-1) as { generation: number }
+        at.terminal.resize(generation, 55, 40)
+        await settled()
+        return { generation, calls: next.calls }
+      }
+      return { ...at, back }
+    }
+
+    it('takes the terminal when it is used here, and else only tells its size', async () => {
+      const { view, terminal, generation, calls } = await opened()
+      view.batch(used(2, true))
+      terminal.use()
+      terminal.resize(generation, 60, 40)
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '60']))
+      calls.length = 0
+      view.batch(used(3, false))
+      terminal.resize(generation, 65, 40)
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['65']))
+      calls.length = 0
+      terminal.write(generation, 'ls')
+      terminal.use()
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['65!', 'ls', '65!']))
+      // The computer forgot this screen, as after a long absence.
+      view.batch(used(4))
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['65!', 'ls', '65!', '65']))
+      terminal.stop()
+    })
+
+    it('says in its place in the output whether this phone is the screen in use', async () => {
+      const { view, terminal, uses } = await ready()
+      uses.length = 0
+      const print = (sequence: number, data: string): LiveChange => ({ type: 'pty.data', data: { ptyId: PTY, sequence, data } })
+      view.batch({ at: { run: 'r1', seq: 3 }, changes: [print(1, 'a'), use(false), print(2, 'b')] })
+      expect(uses).toEqual(['a', false, 'b'])
+      uses.length = 0
+      view.batch({ at: { run: 'r1', seq: 9 }, full: { ptyId: PTY, alive: true, sequence: 9, scrollback: 'all', here: true } })
+      expect(uses).toEqual(['all', true])
+      terminal.stop()
+    })
+
+    it.each([
+      ['had it', 5, []],
+      ['did not', 4, ['55!']],
+    ])('takes it once, whatever becomes of the answer: the computer %s', async (_what, lastSeq, again) => {
+      let cancelled!: (error: Error) => void
+      const { lose, terminal, back } = await opened({ 'routed.pty.resize': () => new Promise((_, reject) => { cancelled = reject }) })
+      lose()
+      cancelled(new NetError('peer_offline'))
+      const { calls } = await back(used(2, false), lastSeq)
+      // Its size is told again: the computer may have forgotten this screen.
+      expect(sent(calls)).toEqual(again.length ? again : ['55'])
+      terminal.stop()
+    })
+
+    it('takes it again when the computer refused it as too much, though it took its number', async () => {
+      let lastSeq = 4
+      const { terminal, events, generation, calls } = await opened({
+        'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq }),
+        'routed.pty.resize': () => { if (++lastSeq > 5) return ok({}); throw new NetError('rate_limited') },
+      })
+      await vi.waitFor(() => expect((events.at(-1) as { generation?: number }).generation).toBeGreaterThan(generation), 2_000)
+      terminal.resize((events.at(-1) as { generation: number }).generation, 55, 40)
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '55!']))
+      terminal.stop()
+    })
+
+    it('takes it once more when it is used here again before the first answer', async () => {
+      const answers: Array<(reply: unknown) => void> = []
+      const { view, terminal, calls } = await opened({ 'routed.pty.resize': () => new Promise((resolve) => answers.push(resolve)) })
+      view.batch(used(2, true))
+      view.batch(used(3, false))
+      terminal.use()
+      answers[0](ok({}))
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '55!']))
+      terminal.stop()
+    })
+
+    it('takes it before what was typed goes in, at the size that was typed at', async () => {
+      const answers: Array<(reply: unknown) => void> = []
+      const { terminal, generation, calls } = await opened({ 'routed.pty.resize': () => new Promise((resolve) => answers.push(resolve)) })
+      terminal.resize(generation, 60, 40)
+      terminal.write(generation, 'x')
+      terminal.resize(generation, 65, 40)
+      terminal.resize(generation, 70, 40)
+      for (let at = 0; at < 3; at += 1) {
+        await vi.waitFor(() => expect(answers).toHaveLength(at + 1))
+        answers[at](ok({}))
+      }
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '60!', 'x', '70']))
+      terminal.stop()
+    })
+
+    it('takes nothing when only the connection comes back', async () => {
+      const { lose, terminal, back } = await opened()
+      lose()
+      const { generation, calls } = await back(used(2, false))
+      expect(sent(calls)).toEqual(['55'])
+      terminal.write(generation, 'x')
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55', '55!', 'x']))
+      terminal.stop()
+    })
+
+    it('takes it when the person comes back to the app, also over a connection that went meanwhile', async () => {
+      const { view, lose, terminal, calls, back } = await opened()
+      view.batch(used(2, true))
+      terminal.use(true)
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '55!']))
+      lose()
+      terminal.use(true)
+      expect(sent((await back(used(3, false))).calls)).toEqual(['55!'])
+      terminal.stop()
+    })
+
+    it('tells a computer that does not say which screen is in use only sizes', async () => {
+      const { terminal, generation, calls } = await ready()
+      terminal.resize(generation, 55, 40)
+      terminal.use(true)
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55', '55']))
+      terminal.stop()
+    })
+  })
+
   it('says the computer is offline only when its status does', async () => {
     const { views, lose, events, terminal } = await ready()
     lose()
@@ -256,6 +406,20 @@ describe('an attached terminal', () => {
     views.setOnline(false)
     expect(events.at(-1)).toEqual({ type: 'paused', message: 'The computer is offline.', final: false })
     terminal.stop()
+  })
+
+  it('says what happened and no advice to try again while it tries again itself', async () => {
+    const line = async (error: NetError) => {
+      const { view, events, terminal } = attach({ 'routed.pty.lookup': () => { throw error } })
+      ;(await view()).batch(full(0, '$ '))
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false }))
+      terminal.stop()
+      return (events.at(-1) as { message: string }).message
+    }
+    expect(await line(new NetError('rate_limited', 'rate_limited'))).toBe('The terminal was interrupted.')
+    expect(await line(new NetError('internal'))).toBe('The terminal was interrupted.')
+    expect(await line(new NetError('deadline_exceeded'))).toBe('The computer didn’t answer.')
+    expect(await line(new NetError('conflict', 'The terminal is busy.'))).toBe('The terminal is busy.')
   })
 
   it('stops for good, with that reason, when the computer refuses for the grant', async () => {

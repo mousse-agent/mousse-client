@@ -80,6 +80,8 @@ export class PhoneTerminal {
   private modifier?: Modifier
   /** Above 0 while output is drawn that is old, or another terminal's. */
   private replaying = 0
+  /** This is the screen of the terminal in use, as of what is drawn so far: only that one answers programs. */
+  private answers = true
   /** What xterm sends next is the person's own key or text, not its answer to a program. */
   private byHand = false
   private fontSize: number
@@ -127,7 +129,7 @@ export class PhoneTerminal {
     // typed into the shell. What the person types meanwhile goes on.
     terminal.onKey(() => { this.byHand = true })
     terminal.onData((data) => {
-      if (this.byHand || !this.replaying) options.send(data, this.byHand)
+      if (this.byHand || (!this.replaying && this.answers)) options.send(data, this.byHand)
       this.byHand = false
     })
     terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (modes) => {
@@ -180,6 +182,11 @@ export class PhoneTerminal {
     // xterm draws later, in order: only this text is old, not what came just before it.
     if (past) this.terminal.write('', () => { this.replaying += 1 })
     this.terminal.write(reset ? `\x1bc${text}` : text, () => { if (past) this.replaying -= 1 })
+  }
+
+  /** Whether this screen is the one in use from the output so far on; nothing when none is. */
+  used(here?: boolean): void {
+    this.terminal.write('', () => { this.answers = here !== false })
   }
 
   /** Clears the screen for another terminal's. */

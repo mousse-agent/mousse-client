@@ -191,6 +191,22 @@ describe('what goes to the shell', () => {
     expect(sent).toEqual(['x', '\x1b[1;3R'])
   })
 
+  it('answers what a program asked while this was the screen in use, and leaves the rest to the other one', async () => {
+    const { terminal, sent, type, drawn } = await open()
+    const asks = '\r\x1b[6n', answer = '\x1b[1;1R'
+    terminal.output(asks, false, false)
+    terminal.used(false)
+    terminal.output(asks, false, false)
+    await drawn()
+    await type('x')
+    expect(sent).toEqual([answer, 'x'])
+    terminal.used(true)
+    terminal.output(asks, false, false)
+    terminal.used(false)
+    await drawn()
+    expect(sent).toEqual([answer, 'x', answer])
+  })
+
   it.each([
     ['at a shell’s prompt', '\x1b[?2004h~/site ', ['ls']],
     ['at the prompt of a shell that takes no paste as one text', 'PS C:\\site> ', ['ls']],
@@ -499,6 +515,11 @@ describe('the terminal screen', () => {
     expect(data).toEqual([])
     await tell({ type: 'output', text: '\x1b[6n', reset: false, past: false })
     await waitFor(() => expect(data).toEqual([expect.stringMatching(/^answer \x1b\[\d+;\d+R$/)]))
+    // The computer is used now: it answers.
+    await tell({ type: 'used', here: false })
+    await tell({ type: 'output', text: '\x1b[6n', reset: false, past: false })
+    await act(() => new Promise((resolve) => { setTimeout(resolve, 30) }))
+    expect(data).toHaveLength(1)
   })
 
   it('answers what the shell of a new terminal asked as it started, once', async () => {
@@ -531,7 +552,7 @@ describe('the terminal screen', () => {
       if (id !== 'pty-2') return attach.call(this, threadId, id, onEvent)
       onEvent({ type: 'output', text: '\x1b[6n', reset: true, past: true })
       if (open) onEvent({ type: 'ready', generation: 1 })
-      return { write: (_generation, text) => got.push(text) > 0, resize: () => true, stop: () => undefined }
+      return { write: (_generation, text) => got.push(text) > 0, resize: () => true, use: () => undefined, stop: () => undefined }
     })
     vi.spyOn(FakeTerminals.prototype, 'create').mockResolvedValue('pty-2')
     const list = vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([{ id: 'pty-1', label: 'Terminal 1' }])
@@ -576,11 +597,12 @@ describe('the terminal screen', () => {
     expect(screen.getByLabelText('Type into the terminal')).toBe(field)
   })
 
-  it('tells each terminal its size when it is shown, also one that is ready at once', async () => {
+  it('tells each terminal its size when it is shown, also one that is ready at once, and that it is used when touched or come back to', async () => {
     const resized: Array<[string, number, number]> = []
+    const use = vi.fn()
     vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation((_threadId, id, onEvent) => {
       queueMicrotask(() => onEvent({ type: 'ready', generation: 1 }))
-      return { write: () => true, resize: (_generation, cols, rows) => { resized.push([id, cols, rows]); return true }, stop: () => undefined }
+      return { write: () => true, resize: (_generation, cols, rows) => { resized.push([id, cols, rows]); return true }, use, stop: () => undefined }
     })
     vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([{ id: 'a', label: 'Terminal 1' }, { id: 'b', label: 'Terminal 2' }])
     renderApp({ signedIn: true, routes: PANEL })
@@ -588,6 +610,11 @@ describe('the terminal screen', () => {
     await waitFor(() => expect(resized).toEqual([['a', 80, 24]]))
     fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 2' }))
     await waitFor(() => expect(resized).toEqual([['a', 80, 24], ['b', 80, 24]]))
+    use.mockClear()
+    fireEvent.pointerDown(screen.getByRole('log'))
+    expect(use.mock.calls).toEqual([[]])
+    fireEvent(document, new Event('visibilitychange'))
+    expect(use.mock.calls).toEqual([[], [true]])
   })
 
   it('types nothing into a terminal that is closing', async () => {

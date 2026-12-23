@@ -246,6 +246,8 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         const made = latest.current.made === row.id
         if (early.current && !made) early.current.shown += event.text
         view.output(event.text, event.reset, event.past && !made)
+      } else if (event.type === 'used') {
+        view.used(event.here)
       } else if (event.type === 'ready') {
         change({ kind: 'ready', generation: event.generation })
         latest.current.onOpened(row.id)
@@ -279,6 +281,11 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     if (view && state.kind === 'ready') attachment.current?.resize(state.generation, view.size.cols, view.size.rows)
   }, [view, state])
   useEffect(() => { if (view && made === row.id) view.focus() }, [view, made, row.id])
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') attachment.current?.use(true) }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [])
 
   // The strip lies over the last lines, and the terminal moves up only as far as its cursor needs: a new size would
   // make the shell draw its line again each time Ctrl is tapped.
@@ -340,7 +347,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   const barTop = spot && (spot.top - lift >= BAR_PX + BAR_GAP ? spot.top - lift - BAR_PX - BAR_GAP : Math.min(Math.max(BAR_GAP, spot.bottom - lift + BAR_GAP), Math.max(BAR_GAP, height - BAR_PX - BAR_GAP)))
 
   return (
-    <div className="m-terminal__body">
+    <div className="m-terminal__body" onPointerDownCapture={() => attachment.current?.use()}>
       <div ref={area} className="m-terminal__area">
         <div className="m-terminal__lift" style={{ transform: lift ? `translateY(${-lift}px)` : undefined }}>
           <div ref={host} className="m-terminal__host" data-no-page-swipe="" />

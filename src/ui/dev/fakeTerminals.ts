@@ -122,6 +122,7 @@ export class FakeTerminals implements ThreadTerminals {
         this.resizes.push({ id: ptyId, cols, rows })
         return true
       },
+      use: () => undefined,
       stop: () => {
         stopped = true
         clearTimeout(timer)
