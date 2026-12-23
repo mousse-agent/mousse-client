@@ -234,13 +234,13 @@ async function typing(name = 'Terminal 1') {
     },
   }
 }
-/** What the shells of the open terminals got. */
+/** What the shells of the open terminals got, and what of it was only the answer to a program. */
 function sent() {
   const data: string[] = []
   const attach = FakeTerminals.prototype.attach
   vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, ...args) {
     const attachment = attach.apply(this, args)
-    return { ...attachment, write: (generation, text) => attachment.write(generation, text) && data.push(text) > 0 }
+    return { ...attachment, write: (generation, text, typed) => attachment.write(generation, text, typed) && data.push(typed ? text : `answer ${text}`) > 0 }
   })
   return data
 }
@@ -498,7 +498,7 @@ describe('the terminal screen', () => {
     await waitFor(() => expect(screen.getByRole('log').textContent).toContain('551 passed'))
     expect(data).toEqual([])
     await tell({ type: 'output', text: '\x1b[6n', reset: false, past: false })
-    await waitFor(() => expect(data).toEqual([expect.stringMatching(/^\x1b\[\d+;\d+R$/)]))
+    await waitFor(() => expect(data).toEqual([expect.stringMatching(/^answer \x1b\[\d+;\d+R$/)]))
   })
 
   it('answers what the shell of a new terminal asked as it started, once', async () => {
@@ -515,12 +515,12 @@ describe('the terminal screen', () => {
     list.mockResolvedValue([{ id: 'pty-1', label: 'Terminal 1' }])
     fireEvent.click(screen.getAllByRole('button', { name: 'New terminal' }).at(-1)!)
     await typing()
-    await waitFor(() => expect(data).toEqual(['\x1b[1;1R']))
+    await waitFor(() => expect(data).toEqual(['answer \x1b[1;1R']))
     await tell({ type: 'connecting' })
     await tell({ type: 'output', text: '\x1b[6n', reset: true, past: true })
     await tell({ type: 'ready', generation: 1 })
     await act(() => new Promise((resolve) => { setTimeout(resolve, 30) }))
-    expect(data).toEqual(['\x1b[1;1R'])
+    expect(data).toEqual(['answer \x1b[1;1R'])
   })
 
   it('still answers a new terminal’s shell that was left before it was open', async () => {

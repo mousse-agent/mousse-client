@@ -57,8 +57,11 @@ export type TerminalEvent =
   | { type: 'exited' }
 
 export interface TerminalAttachment {
-  /** Types into the terminal; false when `generation` is not the current, ready one or too much waits already. */
-  write(generation: number, data: string): boolean
+  /**
+   * Types into the terminal; false when `generation` is not the current, ready one or too much waits already. Not
+   * `typed`: the answer to what a program asked, which is never handed back, as the program may no longer wait for it.
+   */
+  write(generation: number, data: string, typed?: boolean): boolean
   /** Sets the terminal's size; false when `generation` is not the current, ready one. */
   resize(generation: number, cols: number, rows: number): boolean
   /** Detaches; the terminal keeps running on the computer. */
@@ -267,7 +270,7 @@ class TerminalScreen implements LiveModel {
   }
 }
 
-type Action = { kind: 'write'; data: string; bytes: number; since: number; shown: string } | { kind: 'resize'; cols: number; rows: number }
+type Action = { kind: 'write'; data: string; typed: boolean; bytes: number; since: number; shown: string } | { kind: 'resize'; cols: number; rows: number }
 
 /** The computer had already applied an input number it was sent: what this phone typed may or may not have arrived. */
 const UNCERTAIN = 'Some of what you typed may not have reached the terminal. Check it before typing again.'
@@ -327,11 +330,11 @@ export class AttachedTerminal implements TerminalAttachment {
     return this.views.current ?? this.link
   }
 
-  write(generation: number, data: string): boolean {
+  write(generation: number, data: string, typed = true): boolean {
     if (!this.accepts(generation) || !data) return false
     const bytes = utf8Length(data)
     if (this.queuedBytes + bytes > INPUT_LIMIT) return false
-    for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part, bytes: utf8Length(part), since: performance.now(), shown: '' })
+    for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part, typed, bytes: utf8Length(part), since: performance.now(), shown: '' })
     this.queuedBytes += bytes
     void this.drain(generation)
     return true
@@ -358,16 +361,16 @@ export class AttachedTerminal implements TerminalAttachment {
     return !this.stopped && this.ready && generation !== 0 && generation === this.generation
   }
 
-  /** The input the computer has not answered yet, oldest first. */
+  /** What was typed and the computer has not answered yet, oldest first. */
   private unanswered() {
-    return [this.inFlight, ...this.actions].filter((action) => action?.kind === 'write')
+    return [this.inFlight, ...this.actions].filter((action) => action?.kind === 'write').filter((input) => input.typed)
   }
 
   /** Leaves the current generation: its queued input is dropped and its calls cancelled. Hands back what got no answer. */
   private endGeneration(): { unsent?: UnsentInput } {
     const { inFlight } = this
     const [first, ...more] = this.unanswered()
-    if (inFlight?.kind === 'write') this.onItsWay = { seq: inFlight.seq, length: inFlight.data.length }
+    if (inFlight?.kind === 'write') this.onItsWay = { seq: inFlight.seq, length: inFlight.typed ? inFlight.data.length : 0 }
     this.generation += 1
     this.ready = false
     this.actions = []

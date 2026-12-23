@@ -234,6 +234,21 @@ describe('an attached terminal', () => {
     terminal.stop()
   })
 
+  it('does not hand back the answer to what a program asked, nor count it as typed', async () => {
+    const { views, lose, terminal, events, generation, writes } = await ready({ 'routed.pty.write': pending })
+    terminal.write(generation, '\x1b[1;1R', false)
+    terminal.write(generation, 'ls')
+    await vi.waitFor(() => expect(writes()).toHaveLength(1))
+    lose()
+    expect(events.at(-1)).toMatchObject({ type: 'connecting', unsent: { text: 'ls' } })
+    const next = fakeLink(attachHandlers({ 'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq: 5 }) }))
+    views.attach(next.link)
+    await vi.waitFor(() => expect(next.opened).toHaveLength(1))
+    next.opened[0].batch(output(2))
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number), had: 0 }))
+    terminal.stop()
+  })
+
   it('says the computer is offline only when its status does', async () => {
     const { views, lose, events, terminal } = await ready()
     lose()

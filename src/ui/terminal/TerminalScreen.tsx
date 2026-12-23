@@ -164,8 +164,8 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     setAsked(undefined)
   }
   const generation = () => (now.current.kind === 'ready' ? now.current.generation : 0)
-  const write = (data: string) => {
-    const sent = attachment.current?.write(generation(), data)
+  const write = (data: string, typed = true) => {
+    const sent = attachment.current?.write(generation(), data, typed)
     if (sent === false && data.length > 1_000) showToast({ message: 'Couldn’t paste all of that into the terminal', tone: 'error', key: 'terminal-paste' })
   }
   /** What was typed while the terminal is being reached, after what got no answer just before. */
@@ -196,7 +196,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
             early.current.text += data
             return
           }
-          write(data)
+          write(data, typed)
         },
         resized: (cols, rows) => attachment.current?.resize(generation(), cols, rows),
         title: (title) => latest.current.onTitle(latest.current.row.id, title),
