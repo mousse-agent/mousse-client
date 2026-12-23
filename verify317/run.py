@@ -27,7 +27,7 @@ def ipt(on, *rule): sh('sudo', 'iptables', '-I' if on else '-D', *rule, ok=on)
 ETH = re.search(r'src (\S+)', sh('ip', 'route', 'get', '1.1.1.1')).group(1)
 RELAY_ENV = {**os.environ, 'MOUSSE_RELAY_STATE': '/tmp/relay'}
 ENV = {**os.environ, 'MOUSSE_HOME': HOME, 'APPIMAGE_EXTRACT_AND_RUN': '1', 'ELECTRON_DISABLE_SANDBOX': '1',
-       'MOUSSE_NET_QUIC': '0', 'MOUSSE_NET_ENGINE_INSECURE_FILE_KEY': '1'}
+       'MOUSSE_NET_QUIC': '0'}
 ADVERTS = ('OUTPUT', '-o', 'tap0', '-p', 'udp', '--dport', '5353', '-j', 'DROP')
 RUNNING = {}
 HOST_ONLY = os.environ.get('MODE') == 'host'

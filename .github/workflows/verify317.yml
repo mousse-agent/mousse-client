@@ -31,7 +31,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           mkdir -p bin apk evidence
-          sudo apt-get update -q && sudo apt-get install -y -q dnsmasq-base tcpdump libfuse2t64
+          sudo apt-get update -q && sudo apt-get install -y -q dnsmasq-base tcpdump libfuse2t64 gnome-keyring dbus-x11 libsecret-1-0
           pip install -q playwright pillow
           (cd net && CARGO_TARGET_DIR=$HOME/relay-target cargo build -q --locked -p mousse-relay && cp $HOME/relay-target/debug/mousse-relay ../bin/) & a=$!
           (cd desktop && git rev-parse HEAD && npm ci --ignore-scripts --no-audit --no-fund > /dev/null && cp ../verify317/peer.ts src/cli/verifyPeer.ts && npx esbuild src/cli/verifyPeer.ts --bundle --platform=node --format=cjs --packages=external --outfile=verifyPeer.cjs --log-level=error) & b=$!
@@ -47,7 +47,7 @@ jobs:
           sudo dnsmasq --interface=tap0 --bind-interfaces --dhcp-range=192.168.77.50,192.168.77.99,1h --log-dhcp --log-facility="$PWD/evidence/dhcp.log" --pid-file=/tmp/dnsmasq.pid
           sudo tcpdump -i tap0 -nn -U -w evidence/wifi.pcap 'udp port 5353 or tcp' > /dev/null 2>&1 &
       - if: matrix.mode == 'host'
-        run: python -u verify317/run.py 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
+        run: dbus-run-session -- bash verify317/session.sh 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
       - name: Run on an emulator
         if: matrix.mode == 'phone'
         run: |
@@ -62,7 +62,9 @@ jobs:
           for i in {1..120}; do kill -0 $pid || { cat evidence/emulator.log; exit 1; }; [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
           adb shell input keyevent 82; adb shell settings put global hide_error_dialogs 1
           trap 'adb logcat -d -t 4000 > evidence/logcat.txt; adb exec-out screencap -p > evidence/end.png; sudo chmod -R a+r evidence' EXIT
-          python -u verify317/run.py 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
+          dbus-run-session -- bash verify317/session.sh 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
+      - if: always()
+        run: sudo chmod -R a+rX evidence
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "evidence-${{ matrix.mode }}", path: evidence, retention-days: 5 }
