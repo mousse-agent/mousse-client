@@ -203,24 +203,31 @@ describe('an attached terminal', () => {
   })
 
   it.each([
-    ['nothing of it', 4, undefined],
-    ['its first part, which was on its way', 5, 2],
+    ['nothing of it', 5, undefined],
+    ['its first part, which was on its way', 6, 2],
   ])('hands back what got no answer when the link goes, and says once ready that the computer had %s', async (_what, lastSeq, had) => {
     let cancelled!: (error: Error) => void
-    const { views, lose, terminal, events, generation, writes } = await ready({ 'routed.pty.write': () => new Promise((_, reject) => { cancelled = reject }) })
+    let answer!: (reply: unknown) => void
+    const { views, view, lose, terminal, events, generation, writes } = await ready({ 'routed.pty.write': () => new Promise((resolve, reject) => { [answer, cancelled] = [resolve, reject] }) })
+    terminal.write(generation, 'ls\r')
     terminal.write(generation, 'ec')
+    view.batch(output(1, 'ls\r\n'))
     terminal.write(generation, 'ho ok')
+    answer(ok({}))
+    await vi.waitFor(() => expect(writes()).toHaveLength(2))
+    view.batch(output(2, 'README\r\n$ ', 'ec'))
     terminal.write(generation, '\r')
     lose()
     cancelled(new NetError('peer_offline'))
-    expect(events.at(-1)).toEqual({ type: 'connecting', unsent: 'echo ok\r' })
+    // With what came out since the first of it was typed.
+    expect(events.at(-1)).toEqual({ type: 'connecting', unsent: { text: 'echo ok\r', shown: 'ls\r\nREADME\r\n$ ec', since: expect.any(Number) } })
     const next = fakeLink(attachHandlers({ 'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq }) }))
     views.attach(next.link)
     await vi.waitFor(() => expect(next.opened).toHaveLength(1))
-    next.opened[0].batch(output(2))
+    next.opened[0].batch(output(3))
     await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number), ...(had ? { had } : {}) }))
     // It is not sent again by itself, and its number is free for what is.
-    expect(writes()).toHaveLength(1)
+    expect(writes()).toHaveLength(2)
     expect(next.writes()).toHaveLength(0)
     terminal.write((events.at(-1) as { generation: number }).generation, 'x')
     await vi.waitFor(() => expect(next.writes()[0]?.params.seq).toBe(lastSeq + 1))
@@ -305,10 +312,12 @@ describe('an attached terminal', () => {
     vi.useFakeTimers()
     terminal.write(generation, 'a')
     terminal.write(generation, 'b')
-    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, message: expect.stringContaining('may not have reached') }))
+    // Nobody knows whether `a` arrived, so it never counts as something to send again.
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, message: expect.stringContaining('may not have reached'), unsent: { text: 'ab', since: -Infinity } }))
     // `b` was dropped with the generation, not sent after the uncertain one.
     expect(writes()).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1_000)
+    expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number) })
     expect(terminal.write((events.at(-1) as { generation: number }).generation, 'c')).toBe(true)
     await vi.advanceTimersByTimeAsync(0)
     expect(writes()[1].params).toMatchObject({ seq: 10, data: 'c' })
@@ -323,13 +332,26 @@ describe('an attached terminal', () => {
     expect(writes()[0].options?.signal?.aborted).toBe(true)
   })
 
-  it('takes no input while the connection is not open', async () => {
-    const { terminal, link, writes, generation } = await ready({ 'routed.pty.write': pending })
-    expect(terminal.write(generation, 'a')).toBe(true)
-    ;(link as unknown as { state: string }).state = 'connecting'
-    expect(terminal.write(generation, 'b')).toBe(false)
+  it('hands back what the computer refused as too much, though it took its number', async () => {
+    let lastSeq = 4
+    const { events, terminal, generation } = await ready({
+      'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq }),
+      'routed.pty.write': () => { lastSeq = 5; throw new NetError('rate_limited') },
+    })
+    vi.useFakeTimers()
+    terminal.write(generation, 'a')
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, unsent: { text: 'a', since: expect.any(Number) } }))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number) })
+    terminal.stop()
+  })
+
+  it('hands back what is typed on a connection that just closed', async () => {
+    const { terminal, link, events, generation } = await ready({ 'routed.pty.write': () => { throw new NetError('peer_offline') } })
+    ;(link as unknown as { state: string }).state = 'closed'
+    expect(terminal.write(generation, 'b')).toBe(true)
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, unsent: { text: 'b' } }))
     expect(terminal.resize(generation, 80, 24)).toBe(false)
-    expect(writes()).toHaveLength(1)
     terminal.stop()
   })
 

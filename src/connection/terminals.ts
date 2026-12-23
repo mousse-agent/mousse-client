@@ -31,6 +31,13 @@ export interface TerminalRow {
   detail?: string
 }
 
+/** What was typed and got no answer, since when (`performance.now()`), and what the terminal printed meanwhile. */
+export interface UnsentInput {
+  text: string
+  since: number
+  shown: string
+}
+
 export type TerminalEvent =
   /**
    * Output to show; `reset` clears what was shown first (the terminal's scrollback follows). `past`: it was printed
@@ -38,19 +45,19 @@ export type TerminalEvent =
    */
   | { type: 'output'; text: string; reset: boolean; past: boolean }
   /**
-   * Attached and caught up: input and resizes for this generation go through. `had`: so many characters of what was
-   * `unsent` had arrived after all.
+   * Attached and caught up: input and resizes for this generation go through. `had`: so many characters of the
+   * `unsent` text had arrived after all.
    */
   | { type: 'ready'; generation: number; had?: number }
-  /** Attaching again at once, with nothing to say: input waits for the next `ready`. `unsent`: no answer came for it. */
-  | { type: 'connecting'; unsent?: string }
+  /** Attaching again at once, with nothing to say: input waits for the next `ready`. */
+  | { type: 'connecting'; unsent?: UnsentInput }
   /** Not attached now. `final`: it will not try again (no access, or the computer's Mousse is too old). */
-  | { type: 'paused'; message: string; final: boolean; unsent?: string }
+  | { type: 'paused'; message: string; final: boolean; unsent?: UnsentInput }
   /** The terminal's shell ended, or the terminal is gone. */
   | { type: 'exited' }
 
 export interface TerminalAttachment {
-  /** Types into the terminal; false when `generation` is not the current, ready one or the text is too long. */
+  /** Types into the terminal; false when `generation` is not the current, ready one or too much waits already. */
   write(generation: number, data: string): boolean
   /** Sets the terminal's size; false when `generation` is not the current, ready one. */
   resize(generation: number, cols: number, rows: number): boolean
@@ -260,7 +267,7 @@ class TerminalScreen implements LiveModel {
   }
 }
 
-type Action = { kind: 'write'; data: string; bytes: number } | { kind: 'resize'; cols: number; rows: number }
+type Action = { kind: 'write'; data: string; bytes: number; since: number; shown: string } | { kind: 'resize'; cols: number; rows: number }
 
 /** The computer had already applied an input number it was sent: what this phone typed may or may not have arrived. */
 const UNCERTAIN = 'Some of what you typed may not have reached the terminal. Check it before typing again.'
@@ -299,7 +306,13 @@ export class AttachedTerminal implements TerminalAttachment {
   ) {
     const { model, release } = views.follow({ kind: 'terminal', threadId, ptyId }, () => new TerminalScreen())
     this.screen = model
-    const listener = { output: (text: string, reset: boolean, past: boolean) => this.emit({ type: 'output', text, reset, past }), state: () => this.look() }
+    const listener = {
+      output: (text: string, reset: boolean, past: boolean) => {
+        for (const input of this.unanswered()) input.shown += text
+        this.emit({ type: 'output', text, reset, past })
+      },
+      state: () => this.look(),
+    }
     model.listeners.add(listener)
     this.release = () => {
       model.listeners.delete(listener)
@@ -315,11 +328,10 @@ export class AttachedTerminal implements TerminalAttachment {
   }
 
   write(generation: number, data: string): boolean {
-    // Nothing is queued while the connection is not open: it could only go on a new one.
-    if (!this.accepts(generation) || !data || this.at.state !== 'open') return false
+    if (!this.accepts(generation) || !data) return false
     const bytes = utf8Length(data)
     if (this.queuedBytes + bytes > INPUT_LIMIT) return false
-    for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part, bytes: utf8Length(part) })
+    for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part, bytes: utf8Length(part), since: performance.now(), shown: '' })
     this.queuedBytes += bytes
     void this.drain(generation)
     return true
@@ -346,10 +358,15 @@ export class AttachedTerminal implements TerminalAttachment {
     return !this.stopped && this.ready && generation !== 0 && generation === this.generation
   }
 
-  /** Leaves the current generation: its queued input is dropped and its calls cancelled. What was typed and got no answer. */
-  private endGeneration(): { unsent?: string } {
+  /** The input the computer has not answered yet, oldest first. */
+  private unanswered() {
+    return [this.inFlight, ...this.actions].filter((action) => action?.kind === 'write')
+  }
+
+  /** Leaves the current generation: its queued input is dropped and its calls cancelled. Hands back what got no answer. */
+  private endGeneration(): { unsent?: UnsentInput } {
     const { inFlight } = this
-    const unsent = [...(inFlight ? [inFlight] : []), ...this.actions].map((action) => (action.kind === 'write' ? action.data : '')).join('')
+    const [first, ...more] = this.unanswered()
     if (inFlight?.kind === 'write') this.onItsWay = { seq: inFlight.seq, length: inFlight.data.length }
     this.generation += 1
     this.ready = false
@@ -359,7 +376,7 @@ export class AttachedTerminal implements TerminalAttachment {
     this.abort?.abort()
     this.abort = undefined
     clearTimeout(this.retry)
-    return unsent ? { unsent } : {}
+    return first ? { unsent: { text: first.data + more.map((input) => input.data).join(''), since: first.since, shown: first.shown } } : {}
   }
 
   /** The view's state, as what this attach can do now. */
@@ -431,8 +448,13 @@ export class AttachedTerminal implements TerminalAttachment {
   /** Input or its numbering failed while the terminal still shows: it is numbered again soon. */
   private fail(error: unknown): void {
     if (error instanceof NetError && error.code === 'pty_not_found') return this.exited()
-    const final = error instanceof NetError && FINAL_CODES.has(error.code)
-    this.emit({ type: 'paused', message: terminalMessage(error), final, ...this.endGeneration() })
+    const code = error instanceof NetError ? error.code : ''
+    const final = FINAL_CODES.has(code)
+    const typed = this.endGeneration()
+    // The computer took its number and not the input; or something else had the number, and who can say what arrived?
+    if (code === 'rate_limited' || code === 'outcome_uncertain') this.onItsWay = undefined
+    if (code === 'outcome_uncertain' && typed.unsent) typed.unsent.since = -Infinity
+    this.emit({ type: 'paused', message: terminalMessage(error), final, ...typed })
     if (!final)
       this.retry = setTimeout(() => {
         if (this.screen.live === 'live') void this.number()

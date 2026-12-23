@@ -430,16 +430,19 @@ describe('the terminal screen', () => {
     await tell({ type: 'ready', generation: 1 })
     expect(field.value).toBe('\u200b')
 
-    // A computer that is offline says so: nothing waits for it.
+    // Also what was typed while the computer was offline for a moment.
+    expect(data).toEqual([])
     await tell({ type: 'connecting' })
     await type('a')
     await tell({ type: 'paused', message: 'The computer is offline.', final: false })
     await type('ab')
     await tell({ type: 'connecting' })
     await tell({ type: 'ready', generation: 1 })
-    expect(data).toEqual([])
-    expect(field.value).toBe('\u200b')
+    expect(data).toEqual(['ab'])
+    expect(field.value).toBe('\u200bab')
   })
+
+  const unsent = (text: string, shown = '') => ({ text, shown, since: performance.now() })
 
   it('sends the rest of what was typed as the connection went, when nothing but its echo came since', async () => {
     const data = sent()
@@ -448,7 +451,7 @@ describe('the terminal screen', () => {
     const { field, type } = await typing()
     await type('echo o')
     expect(data.splice(0)).toEqual(['echo o'])
-    await tell({ type: 'connecting', unsent: 'ho o' })
+    await tell({ type: 'connecting', unsent: unsent('ho o') })
     await type('echo ok')
     await tell({ type: 'output', text: 'h', reset: false, past: true })
     await tell({ type: 'ready', generation: 1, had: 1 })
@@ -456,20 +459,31 @@ describe('the terminal screen', () => {
     expect(field.value).toBe('\u200becho ok')
 
     // All of it had arrived.
-    await tell({ type: 'connecting', unsent: 'k' })
+    await tell({ type: 'connecting', unsent: unsent('k', 'k') })
     await tell({ type: 'ready', generation: 1, had: 1 })
     expect(screen.queryByText(/^Not typed/)).toBeNull()
-    // Another program asks something now, or the computer was away: it says what was not typed.
+    // Another program asks something now: it says that this was not typed.
     await type('\n')
     data.length = 0
-    await tell({ type: 'connecting', unsent: '\r' })
+    await tell({ type: 'connecting', unsent: unsent('\r') })
     await tell({ type: 'output', text: '\r\nSure? ', reset: false, past: true })
     await tell({ type: 'ready', generation: 1 })
     expect(await screen.findByText(/^Not typed/)).toBeInTheDocument()
-    await tell({ type: 'paused', message: 'The computer is offline.', final: false, unsent: 'y' })
+    expect(data).toEqual([])
+    // An answer that failed may be heard of before the connection is known to be gone.
+    await tell({ type: 'paused', message: 'The computer didn’t answer.', final: false, unsent: unsent('n') })
     await tell({ type: 'connecting' })
     await tell({ type: 'ready', generation: 1 })
-    expect(data).toEqual([])
+    expect(data.splice(0)).toEqual(['n'])
+    // It asked in the moment before the connection went; and nobody knows whether this one arrived.
+    for (const typed of [unsent('y', '\r\nDelete it all? '), { ...unsent('y'), since: -Infinity }]) {
+      await type(`${field.value}y`)
+      data.length = 0
+      await tell({ type: 'connecting', unsent: typed })
+      await tell({ type: 'ready', generation: 1 })
+      expect(data).toEqual([])
+      expect(field.value).toBe('\u200b')
+    }
   })
 
   it('answers what a program asks the terminal now, and not what one asked before it was opened', async () => {

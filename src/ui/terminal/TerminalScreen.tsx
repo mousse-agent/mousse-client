@@ -1,7 +1,7 @@
 // A terminal on the phone: the terminal itself, the row of keys under it, and what opens in the keyboard's place. One
 // screen shows whichever of a thread's terminals is picked, so the keyboard stays open from one to the next.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { TerminalAttachment, TerminalRow, ThreadTerminals } from '../../connection/terminals'
+import type { TerminalAttachment, TerminalRow, ThreadTerminals, UnsentInput } from '../../connection/terminals'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Copy, MessageSquarePlus, MoreHorizontal } from '../components/icons'
 import { Notice, Spinner } from '../components/primitives'
 import { useMotionScale } from '../bots/motion'
@@ -168,11 +168,8 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     const sent = attachment.current?.write(generation(), data)
     if (sent === false && data.length > 1_000) showToast({ message: 'Couldn’t paste all of that into the terminal', tone: 'error', key: 'terminal-paste' })
   }
-  /**
-   * What was typed while the terminal is being reached, or just before and got no answer, and since when. `shown` is
-   * what came out since, and `stale` says that was more than the echo of what was typed last.
-   */
-  const early = useRef<{ text: string; since: number; shown: string; stale?: boolean }>()
+  /** What was typed while the terminal is being reached, after what got no answer just before. */
+  const early = useRef<UnsentInput>()
   const lastTyped = useRef('')
 
   // What the terminal calls back with is as it is then, not as when the terminal was made.
@@ -193,7 +190,8 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
             setAsked(undefined)
             lastTyped.current = (lastTyped.current + data).slice(-LAST_TYPED)
           }
-          if (now.current.kind === 'connecting' && (typed || !now.current.again)) {
+          const at = now.current
+          if (at.kind === 'connecting' ? typed || !at.again : at.kind === 'paused' && !at.final && typed) {
             early.current ??= { text: '', since: performance.now(), shown: '' }
             early.current.text += data
             return
@@ -246,11 +244,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
       if (event.type === 'output') {
         // A shell that just started still waits for the answer to what it asked, and what is typed is for its prompt.
         const made = latest.current.made === row.id
-        const waits = early.current
-        if (waits && !made) {
-          waits.shown += event.text
-          waits.stale ||= !lastTyped.current.includes(waits.shown)
-        }
+        if (early.current && !made) early.current.shown += event.text
         view.output(event.text, event.reset, event.past && !made)
       } else if (event.type === 'ready') {
         change({ kind: 'ready', generation: event.generation })
@@ -258,7 +252,8 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         const typed = early.current
         early.current = undefined
         const rest = typed?.text.slice(event.had)
-        if (typed && rest && !typed.stale && !latest.current.closing && performance.now() - typed.since < EARLY_MS) return write(rest)
+        // It still fits when nothing came out since but the echo of what was typed.
+        if (typed && rest && !latest.current.closing && performance.now() - typed.since < EARLY_MS && lastTyped.current.includes(typed.shown)) return write(rest)
         // What was typed while there was no connection went nowhere.
         view.forgetTyped()
         if (rest) showToast({ message: 'Not typed: the terminal wasn’t ready. Type it again.', key: 'terminal-typed' })
@@ -266,11 +261,9 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         early.current = undefined
         change({ kind: 'exited' })
       } else {
-        if (event.unsent) early.current = { text: event.unsent, since: performance.now(), shown: '' }
-        if (event.type === 'connecting') return change({ kind: 'connecting', again: now.current.kind !== 'connecting' || now.current.again })
-        // It is told once the terminal is back that this was not typed.
-        if (early.current) early.current.stale = true
-        change({ kind: 'paused', message: event.message, final: event.final })
+        if (event.unsent) early.current = event.unsent
+        if (event.type === 'connecting') change({ kind: 'connecting', again: now.current.kind !== 'connecting' || now.current.again })
+        else change({ kind: 'paused', message: event.message, final: event.final })
       }
     })
     attachment.current = attached
