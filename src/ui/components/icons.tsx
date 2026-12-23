@@ -73,6 +73,7 @@ import StopIcon from '@hugeicons/core-free-icons/StopIcon'
 import Tick02Icon from '@hugeicons/core-free-icons/Tick02Icon'
 import UserCircleIcon from '@hugeicons/core-free-icons/UserCircleIcon'
 import UserIcon from '@hugeicons/core-free-icons/UserIcon'
+import UserMultiple02Icon from '@hugeicons/core-free-icons/UserMultiple02Icon'
 import Wrench01Icon from '@hugeicons/core-free-icons/Wrench01Icon'
 import BubbleChatAddIcon from '@hugeicons/core-free-icons/BubbleChatAddIcon'
 import FolderLibraryIcon from '@hugeicons/core-free-icons/FolderLibraryIcon'
@@ -213,6 +214,7 @@ export const Smile = /* @__PURE__ */ createIcon('Smile', SmileIcon)
 export const Keyboard = /* @__PURE__ */ createIcon('Keyboard', KeyboardIcon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
 export const User = /* @__PURE__ */ createIcon('User', UserIcon)
+export const Users = /* @__PURE__ */ createIcon('Users', UserMultiple02Icon)
 /** An account: the person in a circle (the Settings account heading). */
 export const UserCircle = /* @__PURE__ */ createIcon('UserCircle', UserCircleIcon)
 export const Wrench = /* @__PURE__ */ createIcon('Wrench', Wrench01Icon)

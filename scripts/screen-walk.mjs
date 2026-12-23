@@ -25,8 +25,9 @@ export const SCREENS = [
   { name: 'new-thread', query: '?signedIn&screen=new:node-studio' },
   { name: 'settings', query: '?signedIn&screen=settings' },
   { name: 'bot-chat', query: '?signedIn&screen=bot:node-studio:bot-inbox' },
-  // The Usage tab across several computers, with synthetic accounts (src/ui/dev/fakeUsageLimits.ts).
-  { name: 'usage', query: '?signedIn&usageDemo', tab: 'usage', ready: '.usage-tab[aria-busy="false"]' }
+  { name: 'groups', query: '?signedIn', tab: 'groups', ready: '.m-empty' },
+  // Usage limits across several computers, with synthetic accounts (src/ui/dev/fakeUsageLimits.ts).
+  { name: 'usage', query: '?signedIn&usageDemo&screen=usage', ready: '.usage-page[aria-busy="false"]' }
 ]
 const THEMES = ['light', 'dark']
 

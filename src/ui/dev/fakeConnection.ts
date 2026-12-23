@@ -100,7 +100,7 @@ export interface FakeConnectionOptions {
   steerReadMs?: number
   /** How long the read aloud voice takes for each character, in ms (default 0: a moment), so a read lasts as a real one. */
   speakMsPerChar?: number
-  /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
+  /** The Usage limits demo: more computers, one without bots (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
   /** Each computer has 14 projects, for a long Project sheet. */
   manyProjects?: boolean
@@ -321,7 +321,7 @@ export class FakeSession implements ComputerSession {
   readonly speech: FakeComputerSpeech
   /** The owner's bots on this computer. */
   readonly bots: FakeBots
-  /** The computer's limits (`usage.limits`), in the Usage tab's demo. */
+  /** The computer's limits (`usage.limits`), in the Usage limits demo. */
   readonly usageLimits?: FakeUsageLimits
   /** The thread menu: rename, pin, archive, regenerate title, delete after. */
   readonly threadMenu: FakeThreadMenu

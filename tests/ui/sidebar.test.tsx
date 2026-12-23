@@ -11,7 +11,7 @@ describe('sidebar', () => {
   const computer = [{ name: 'home' as const }]
 
   describe('thread list', () => {
-    it('has Threads (as a list or by project) and Bots tabs that all work', async () => {
+    it('has Threads (as a list or by project), Bots and Groups tabs that all work', async () => {
       renderApp({ signedIn: true, routes: computer })
       const tabs = await screen.findByRole('tablist', { name: 'Home' })
       const threadsTab = within(tabs).getByRole('tab', { name: 'Threads' })
@@ -43,14 +43,18 @@ describe('sidebar', () => {
       expect(project).toHaveAttribute('aria-expanded', 'true')
       expect(screen.getByText('Relay reconnect backoff')).toBeInTheDocument()
 
-      // Bots: bots, groups and direct chats; a chat opens in the thread view.
-      fireEvent.click(within(tabs).getByRole('tab', { name: 'Bots' }))
+      // Groups: also the group chats of the computers.
+      fireEvent.click(within(tabs).getByRole('tab', { name: 'Groups' }))
       expect(screen.getByText('Release crew')).toBeInTheDocument()
       expect(screen.getByText('Space conversation')).toBeInTheDocument()
       fireEvent.click(screen.getByText('Team space'))
       // A note that comes and goes: a toast over the dock, not a line under the search.
       const note = await screen.findByText(/is a Space conversation/)
       expect(screen.getByRole('region', { name: 'Notifications' })).toContainElement(note)
+      // Bots: bots and direct chats; a chat opens in the thread view.
+      fireEvent.click(within(tabs).getByRole('tab', { name: 'Bots' }))
+      expect(screen.queryByText('Release crew')).toBeNull()
+      expect(screen.queryByRole('region', { name: 'Groups' })).toBeNull()
       fireEvent.click(screen.getByText('Reviewer'))
       expect(await screen.findByRole('heading', { name: 'Reviewer' })).toBeInTheDocument()
       expect(screen.getByText('Chat · Studio Mac')).toBeInTheDocument()
