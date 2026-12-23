@@ -7,7 +7,12 @@ use mousse_net_core::{
     grants::OwnerRef,
     identity::{PublicKey, SoftwareKey},
     pairing::{Arrival, CpaceExchangeFactory, InvitationKind, Ticket},
-    relay::{machine::AuthorizedKey, proof::RelayClientKey, RelayId, RelayLimits},
+    relay::{
+        machine::AuthorizedKey,
+        msg::InvitationEntry,
+        proof::{tag_hash, RelayClientKey},
+        RelayId, RelayLimits,
+    },
     route_select::{Way, WaySet},
     time::UnixTime,
 };
@@ -30,6 +35,13 @@ pub async fn within<T>(what: &str, fut: impl std::future::Future<Output = T>) ->
     tokio::time::timeout(WAIT, fut)
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 pub fn relay_key() -> Arc<RelayClientKey> {
@@ -88,10 +100,7 @@ impl TestRelay {
     /// host connections.
     pub async fn register(&self, host: &Host, caller: &RelayClientKey) -> Registered {
         let reg = relay_key();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now = unix_now();
         self.dir
             .update(UnixTime(now), |list| {
                 list.authorized
@@ -147,7 +156,7 @@ impl TestRelay {
             _task: task,
             _serve: serve,
             _commands: commands,
-            _allow: allow,
+            allow,
         }
     }
 }
@@ -165,7 +174,28 @@ pub struct Registered {
     _task: JoinHandle<RelayError>,
     _serve: JoinHandle<()>,
     _commands: tokio::sync::mpsc::UnboundedSender<mousse_net_io::relay::TargetCommand>,
-    _allow: watch::Sender<AllowSet>,
+    allow: watch::Sender<AllowSet>,
+}
+
+impl Registered {
+    /// Replaces who the relay lets through: `caller`'s key, or whoever holds the invitation `tag`.
+    #[allow(dead_code)] // The dial tests use it.
+    pub async fn let_in(&self, caller: Option<&RelayClientKey>, tag: Option<[u8; 32]>) {
+        self.allow.send_replace(AllowSet {
+            callers: caller
+                .map(RelayClientKey::fingerprint)
+                .into_iter()
+                .collect(),
+            invitations: tag
+                .map(|tag| InvitationEntry {
+                    tag_hash: tag_hash(&tag),
+                    expires_at: unix_now() + 600,
+                })
+                .into_iter()
+                .collect(),
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
 }
 
 /// The computer `identity`, with the phone's `caller` paired to it.

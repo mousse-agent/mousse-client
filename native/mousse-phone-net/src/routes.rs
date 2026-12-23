@@ -396,13 +396,14 @@ impl RelayDial {
     }
 
     /// `CALL` on `target` with this route's key; with a saved invitation tag,
-    /// a `JOIN` when the relay does not know the key yet.
+    /// a `JOIN` when the relay does not know the key yet. Says too whether it
+    /// joined ([`RelayPath::joined`]).
     async fn splice(
         &self,
         target: &RelayTarget,
         class: Class,
         deadline: Instant,
-    ) -> Result<WsPipe, RelayError> {
+    ) -> Result<(WsPipe, bool), RelayError> {
         let left = || deadline.saturating_duration_since(Instant::now());
         let (relay, handle) = (target.route.relay, target.route.handle);
         let (key, tag) = match &self.auth {
@@ -412,9 +413,11 @@ impl RelayDial {
         match dial_call(&target.addr, relay, handle, key, class, left()).await {
             Err(RelayError::Unreachable) if class == Class::Interactive && tag.is_some() => {
                 let tag = tag.expect("checked");
-                dial_join(&target.addr, relay, handle, tag, left()).await
+                dial_join(&target.addr, relay, handle, tag, left())
+                    .await
+                    .map(|pipe| (pipe, true))
             }
-            called => called,
+            called => called.map(|pipe| (pipe, false)),
         }
     }
 }
@@ -447,6 +450,10 @@ pub(crate) struct RelayPath {
     /// The route and credentials that won, for a companion on the same relay.
     pub dial: RelayDial,
     pub leg: RelayLeg,
+    /// The relay let this phone in with its invitation, not with its key: right
+    /// after a pairing, before the computer listed the key. Such a leg never
+    /// has an observe token.
+    pub joined: bool,
 }
 
 /// A connection through a relay, its leg's observe token for direct QUIC,
@@ -500,7 +507,7 @@ pub(crate) async fn connect(
         target: won.target,
         established: won.established,
     };
-    let mut pipe = won.conn;
+    let (mut pipe, joined) = won.conn;
     let token = pipe.take_observe_token();
     // Bound only the steps with the computer: the relay already spliced.
     let met = async {
@@ -530,7 +537,7 @@ pub(crate) async fn connect(
         conn.close(ErrorCode::GrantRevoked);
         return Err(error);
     }
-    Ok((conn, token, RelayPath { dial, leg }))
+    Ok((conn, token, RelayPath { dial, leg, joined }))
 }
 
 /// The error a relay race that found no winner reports.
