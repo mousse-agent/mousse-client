@@ -112,7 +112,7 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
   }
   const closeList = useCallback(() => setListOpen(false), [])
   useBackLayer(listOpen, closeList)
-  const opened = useCallback(() => setMade(undefined), [])
+  const opened = useCallback((id: string) => setMade((now) => (now === id ? undefined : now)), [])
   const refresh = useCallback(() => void load({ keepError: true }), [load])
   const setTitle = useCallback((id: string, title: string) => setTitles((now) => ({ ...now, [id]: terminalTitle(title) })), [])
 

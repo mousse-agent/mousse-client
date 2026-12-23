@@ -77,11 +77,11 @@ describe('what goes to the shell', () => {
   async function open({ plain = false } = {}) {
     const host = document.body.appendChild(document.createElement('div'))
     const sent: string[] = []
-    const asked: string[] = []
+    const asked: Array<{ text: string; paste(): void }> = []
     const ran: string[] = []
     const none = () => undefined
     const terminal = new PhoneTerminal(host, {
-      fontSize: 12, send: (data) => sent.push(data), asksToPaste: (text) => asked.push(text),
+      fontSize: 12, send: (data) => sent.push(data), asksToPaste: (text, paste) => asked.push({ text, paste }),
       resized: none, title: none, selected: none, modifierUsed: none, ran: (command) => ran.push(command), settled: none, shows: none, openLink: none, slide: none, slid: none, fontSizeChosen: none,
     })
     opened.push(terminal)
@@ -131,7 +131,19 @@ describe('what goes to the shell', () => {
     // Also when they take the place of what was typed.
     await type('gti')
     await type('git\nls\n')
-    expect(sent).toEqual(['gti', '\x7f', '\x7f', paste('it\rls\r')])
+    expect(sent).toEqual(['gti', `\x7f\x7f${paste('it\rls\r')}`])
+  })
+
+  it('runs and deletes nothing for several lines of the keyboard before the person says so', async () => {
+    const { sent, asked, type } = await open({ plain: true })
+    await type('gti')
+    await type('git\nls\n')
+    expect(sent).toEqual(['gti'])
+    asked[0]!.paste()
+    expect(sent.splice(0)).toEqual(['gti', '\x7f\x7fit\rls'])
+    // One line and an empty one run nothing either.
+    await type('pwd\n\n')
+    expect(sent).toEqual(['pwd'])
   })
 
   it('ends a word the keyboard is composing before another terminal shows', async () => {
@@ -164,8 +176,8 @@ describe('what goes to the shell', () => {
     expect(sent.splice(0)).toEqual(['npm test'])
     terminal.paste('cd src\rls\r\n')
     expect(sent).toEqual([])
-    expect(asked).toEqual(['cd src\nls\n'])
-    terminal.paste(asked[0]!, true)
+    expect(asked.map(({ text }) => text)).toEqual(['cd src\nls\n'])
+    asked[0]!.paste()
     expect(sent).toEqual(['cd src\rls'])
   })
 
@@ -183,6 +195,8 @@ describe('what goes to the shell', () => {
     ['at a shell’s prompt', '\x1b[?2004h~/site ', ['ls']],
     ['at the prompt of a shell that takes no paste as one text', 'PS C:\\site> ', ['ls']],
     ['as the answer to a question', 'Token: ', []],
+    ['as the answer to one that ends like a prompt', 'Token > ', []],
+    ['as the answer to one in a shell that marks its prompt', '\x1b[?2004h$ \x1b[?2004l\r\nToken $ ', []],
     ['ahead of the prompt', '', []],
   ])('keeps as a command only what is typed at a prompt: %s', async (_where, prompt, commands) => {
     const { terminal, ran, type, drawn } = await open({ plain: true })
@@ -294,7 +308,12 @@ describe('the terminal screen', () => {
     await type('pwd\nls\n')
     act(() => void closeTopLayer())
     expect(screen.queryByRole('alertdialog')).toBeNull()
+    // Nor is it for a line that changed since.
     await type('pwd\nls\n')
+    await type('x')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(data.splice(0)).toEqual(['x'])
+    await type('xpwd\nls\n')
     expect(screen.getByRole('alertdialog')).toHaveTextContent('Paste 2 lines?')
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Paste' }))
     expect(data).toEqual(['pwd\rls'])
@@ -458,6 +477,31 @@ describe('the terminal screen', () => {
     expect(data).toEqual(['\x1b[1;1R'])
   })
 
+  it('still answers a new terminal’s shell that was left before it was open', async () => {
+    const got: string[] = []
+    let open = false
+    const { attach } = FakeTerminals.prototype
+    vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, threadId, id, onEvent) {
+      if (id !== 'pty-2') return attach.call(this, threadId, id, onEvent)
+      onEvent({ type: 'output', text: '\x1b[6n', reset: true, past: true })
+      if (open) onEvent({ type: 'ready', generation: 1 })
+      return { write: (_generation, text) => got.push(text) > 0, resize: () => true, stop: () => undefined }
+    })
+    vi.spyOn(FakeTerminals.prototype, 'create').mockResolvedValue('pty-2')
+    const list = vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([{ id: 'pty-1', label: 'Terminal 1' }])
+    renderApp({ signedIn: true, routes: PANEL })
+    await typing()
+    list.mockResolvedValue([{ id: 'pty-1', label: 'Terminal 1' }, { id: 'pty-2', label: 'Terminal 2' }])
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    await title('Terminal 2')
+    fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 1' }))
+    await typing()
+    open = true
+    fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 2' }))
+    await typing('Terminal 2')
+    await waitFor(() => expect(got).toEqual(['\x1b[1;1R']))
+  })
+
   it('shows each terminal by its program and folder, and goes to one picked from the list', async () => {
     vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([
       { id: 'pty-1', label: 'Terminal 1', program: 'zsh', busy: false, detail: 'website' },
@@ -503,9 +547,14 @@ describe('the terminal screen', () => {
   it('types nothing into a terminal that is closing', async () => {
     const data = sent()
     vi.spyOn(FakeTerminals.prototype, 'kill').mockReturnValue(new Promise(() => undefined))
+    const tell = teller()
     renderApp({ signedIn: true, routes: PANEL })
     const { type } = await typing()
+    // Nor what was typed before it closed, and waited.
+    await tell({ type: 'connecting' })
+    await type('exit\n')
     fireEvent.click(within(openList()).getByRole('button', { name: 'Close Terminal 1' }))
+    await tell({ type: 'ready', generation: 1 })
     await type('ls\n')
     expect(data).toEqual([])
   })

@@ -126,7 +126,7 @@ export interface TerminalScreenProps {
   closing: boolean
   /** The terminal just made, until it is open: the keyboard opens on it. */
   made?: string
-  onOpened(): void
+  onOpened(id: string): void
   /** The title a program gave the terminal shown. */
   onTitle(id: string, title: string): void
   /** Another program may run in it now, or it ended. */
@@ -147,7 +147,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   const [lift, setLift] = useState(0)
   const [spot, setSpot] = useState<SelectionSpot>()
   /** Lines to paste that would each run at once, until the person says so. */
-  const [asked, setAsked] = useState<string>()
+  const [asked, setAsked] = useState<{ text: string; paste(): void }>()
   const [panel, setPanel] = useState(false)
   const keyboardOpen = useKeyboardOpen()
   const still = useMotionScale() === 0
@@ -162,6 +162,10 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     setAsked(undefined)
   }
   const generation = () => (now.current.kind === 'ready' ? now.current.generation : 0)
+  const write = (data: string) => {
+    const sent = attachment.current?.write(generation(), data)
+    if (sent === false && data.length > 1_000) showToast({ message: 'Couldn’t paste all of that into the terminal', tone: 'error', key: 'terminal-paste' })
+  }
   /** What was typed while the terminal is being reached, and since when. `stale`: it shows something else since. */
   const early = useRef<{ text: string; since: number; stale?: boolean }>()
 
@@ -178,13 +182,14 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         fontSize: savedFontSize(),
         send: (data, typed) => {
           if (latest.current.closing) return
+          // The lines asked about were for what the line held then.
+          if (typed) setAsked(undefined)
           if (now.current.kind === 'connecting' && (typed || !now.current.again)) {
             early.current ??= { text: '', since: performance.now() }
             early.current.text += data
             return
           }
-          const sent = attachment.current?.write(generation(), data)
-          if (sent === false && data.length > 1_000) showToast({ message: 'Couldn’t paste all of that into the terminal', tone: 'error', key: 'terminal-paste' })
+          write(data)
         },
         resized: (cols, rows) => attachment.current?.resize(generation(), cols, rows),
         title: (title) => latest.current.onTitle(latest.current.row.id, title),
@@ -192,7 +197,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         modifierUsed: () => setModifier(undefined),
         // Nor is what a program with a prompt of its own is told.
         ran: (command) => { if (!latest.current.row.busy) rememberCommand(nodeId, command) },
-        asksToPaste: setAsked,
+        asksToPaste: (text, paste) => setAsked({ text, paste }),
         settled: () => latest.current.onChanged(),
         shows: setText,
         openLink: (url) => void openLink(url),
@@ -235,10 +240,10 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         view.output(event.text, event.reset, event.past && !made)
       } else if (event.type === 'ready') {
         change({ kind: 'ready', generation: event.generation })
-        latest.current.onOpened()
+        latest.current.onOpened(row.id)
         const typed = early.current
         early.current = undefined
-        if (typed && !typed.stale && performance.now() - typed.since < EARLY_MS) return void attachment.current?.write(event.generation, typed.text)
+        if (typed && !typed.stale && !latest.current.closing && performance.now() - typed.since < EARLY_MS) return write(typed.text)
         // What was typed while there was no connection went nowhere.
         view.forgetTyped()
         if (typed) showToast({ message: 'Not typed: the terminal wasn’t ready. Type it again.', key: 'terminal-typed' })
@@ -333,9 +338,9 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         {note && <div className="m-terminal__note">{note}</div>}
         {asked !== undefined && (
           <div className="m-terminal__ask" role="alertdialog" aria-label="Paste these lines?">
-            <p>Paste {asked.trimEnd().split('\n').length} lines? Each one runs as soon as it is pasted.</p>
+            <p>Paste {asked.text.trimEnd().split('\n').length} lines? Each one runs as soon as it is pasted.</p>
             <button type="button" {...keepFocus} onClick={dontPaste}>Cancel</button>
-            <button type="button" disabled={!ready} {...keepFocus} onClick={() => { view?.paste(asked, true); setAsked(undefined) }}>Paste</button>
+            <button type="button" disabled={!ready} {...keepFocus} onClick={asked.paste}>Paste</button>
           </div>
         )}
         {spot && barTop !== undefined && (

@@ -23,8 +23,8 @@ export interface PhoneTerminalOptions {
   modifierUsed(): void
   /** A command was run: its text as the terminal showed it. */
   ran(command: string): void
-  /** Pasting this would run its lines at once: `paste(text, true)` does it. */
-  asksToPaste(text: string): void
+  /** Pasting this would run its lines at once: `paste` does it. */
+  asksToPaste(text: string, paste: () => void): void
   /** Output came and stopped again: another program may run now. */
   settled(): void
   /** The lines on screen, for a screen reader. */
@@ -63,8 +63,9 @@ const FONT = '"Geist Mono", ui-monospace, monospace'
 const WORD_END = /[\s"'`(){}[\]<>|,;]/
 /** What may not be pasted: keys that act at once, as Ctrl O runs a line, and the escape that ends a paste early. */
 const CONTROLS = /[^\P{Cc}\t\n]/gu
-/** How a shell's prompt ends. */
-const PROMPT_END = /[$#%>❯]\s*$/
+/** How a shell's prompt ends: with `>` only on Windows, after a folder, and in PowerShell. */
+const PROMPT_END = /(?:[$#%❯]|(?:^PS |\\)[^>]*>)\s*$/
+const BRACKETED_PASTE = 2004
 const URL_START = /https?:\/\/[^\s"'<>]+/g
 
 interface Cell { col: number; row: number }
@@ -90,6 +91,8 @@ export class PhoneTerminal {
   /** Where the command being typed starts (null: not known, or it is no command), and the one Enter just ran. */
   private line?: { marker: IMarker; col: number } | null
   private entered?: { marker: IMarker; col: number; at: number }
+  /** The shell says when it takes a paste as one text, which it does only at its prompt. */
+  private marksPrompt = false
 
   constructor(private readonly host: HTMLElement, private readonly options: PhoneTerminalOptions) {
     this.fontSize = options.fontSize
@@ -124,6 +127,10 @@ export class PhoneTerminal {
     terminal.onData((data) => {
       if (this.byHand || !this.replaying) options.send(data, this.byHand)
       this.byHand = false
+    })
+    terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (modes) => {
+      if (modes.includes(BRACKETED_PASTE)) this.marksPrompt = true
+      return false
     })
     terminal.onTitleChange((title) => options.title(title))
     terminal.onSelectionChange(() => { if (!terminal.hasSelection() && !this.anchor) options.selected(undefined) })
@@ -177,7 +184,7 @@ export class PhoneTerminal {
   clear(): void {
     // What is still to be drawn asked the terminal before.
     this.replaying += 1
-    this.terminal.write('', () => { this.replaying -= 1 })
+    this.terminal.write('', () => { this.replaying -= 1; this.marksPrompt = false })
     this.forgetTyped()
     this.forgetLine()
     this.terminal.reset()
@@ -205,18 +212,19 @@ export class PhoneTerminal {
   /**
    * Puts text on the terminal's line. Most shells and editors take several lines as one paste and run nothing; for any
    * other program a line break is Enter, so there the last one is left out, and more lines are pasted only when `sure`.
+   * It takes the place of the last `over` letters.
    */
-  paste(text: string, sure = false): void {
+  paste(text: string, sure = false, over = 0): void {
     this.forgetTyped()
     const lines = text.replace(/\r\n?/g, '\n').replace(CONTROLS, '')
     let data = lines.replaceAll('\n', '\r')
     if (this.terminal.modes.bracketedPasteMode) data = `\x1b[200~${data}\x1b[201~`
     else {
       data = data.replace(/\r+$/, '')
-      if (!sure && data.includes('\r')) return this.options.asksToPaste(lines)
+      if (!sure && data.includes('\r')) return this.options.asksToPaste(lines, () => this.paste(text, true, over))
     }
     this.startLine()
-    this.emit(data)
+    this.emit('\x7f'.repeat(over) + data)
   }
 
   /**
@@ -386,11 +394,9 @@ export class PhoneTerminal {
     queueMicrotask(() => {
       const parts = this.edit.splice(0)
       const end = parts.indexOf('\r')
-      if (end >= 0 && parts.slice(end).some((part) => part !== '\r')) {
-        // What the lines replace goes first.
-        const gone = parts.filter((part) => part === '\x7f')
-        for (const part of gone) this.input(part)
-        return this.paste(parts.slice(gone.length).map((part) => (part === '\r' ? '\n' : part)).join(''))
+      if (end >= 0 && end < parts.length - 1) {
+        const over = parts.filter((part) => part === '\x7f').length
+        return this.paste(parts.slice(over).map((part) => (part === '\r' ? '\n' : part)).join(''), false, over)
       }
       const held = this.modifier
       for (const part of parts) {
@@ -409,10 +415,10 @@ export class PhoneTerminal {
   private startLine(): void {
     const buffer = this.terminal.buffer.active
     if (this.line !== undefined || buffer.type !== 'normal') return
-    // Without a prompt it is typed ahead, or answers what `read` asks. Most shells take a paste as one text only at
-    // their prompt; another's is known by how it ends.
+    // Without a prompt it is typed ahead, or answers what `read` asks. Most shells mark their prompt; another's is
+    // known by how it ends.
     const before = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false, 0, buffer.cursorX) ?? ''
-    const prompt = !this.entered && before && (this.terminal.modes.bracketedPasteMode || PROMPT_END.test(before))
+    const prompt = !this.entered && before && (this.marksPrompt ? this.terminal.modes.bracketedPasteMode : PROMPT_END.test(before))
     const marker = prompt ? this.terminal.registerMarker(0) : undefined
     this.line = marker ? { marker, col: buffer.cursorX } : null
   }
