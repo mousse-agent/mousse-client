@@ -60,13 +60,16 @@ internal class MousseNetLanBrowser(context: Context) : LocalNetworkBrowser {
         }
     }
 
-    /** One browse: discover, resolve each service in turn, and stop after the wait. */
+    /** One browse: discover, look up each service, and stop after the wait. */
     private inner class Browse(private val waitMs: Long, private val results: LocalNetworkBrowse) {
         private val lock = runCatching {
             wifi.createMulticastLock("mousse-browse").apply { setReferenceCounted(false) }
         }.getOrNull()
-        private val pending = ArrayDeque<NsdServiceInfo>()
-        private var resolving = false
+        private val lookups = LanLookups(
+            lookUp = ::lookUp,
+            found = { results.found(it) },
+            later = { delay, task -> main.postDelayed(task, delay) },
+        )
         private var listening = false
         private var done = false
 
@@ -82,11 +85,7 @@ internal class MousseNetLanBrowser(context: Context) : LocalNetworkBrowser {
             }
 
             override fun onServiceFound(info: NsdServiceInfo) {
-                main.post {
-                    if (done || pending.size >= 16) return@post
-                    pending.addLast(info)
-                    resolveNext()
-                }
+                main.post { lookups.add(info) }
             }
 
             override fun onServiceLost(info: NsdServiceInfo) = Unit
@@ -104,45 +103,42 @@ internal class MousseNetLanBrowser(context: Context) : LocalNetworkBrowser {
             main.postDelayed({ finish(LocalNetworkOutcome.DONE) }, waitMs)
         }
 
-        // Older Android versions only allow one resolution at a time.
         @Suppress("DEPRECATION")
-        private fun resolveNext() {
-            if (done || resolving || pending.isEmpty()) return
-            val service = pending.removeFirst()
-            resolving = true
-            val sent = runCatching {
-                nsd.resolveService(service, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(info: NsdServiceInfo, error: Int) {
-                        main.post { resolved(null) }
-                    }
+        private fun lookUp(service: NsdServiceInfo, answer: (LanLookup) -> Unit): () -> Unit {
+            val listener = object : NsdManager.ResolveListener {
+                override fun onResolveFailed(info: NsdServiceInfo, error: Int) {
+                    main.post { answer(LanLookup.Missed) }
+                }
 
-                    override fun onServiceResolved(info: NsdServiceInfo) {
-                        main.post { resolved(info) }
-                    }
-                })
-            }.isSuccess
-            if (!sent) resolved(null)
+                override fun onServiceResolved(info: NsdServiceInfo) {
+                    main.post { answer(LanLookup.Found(sockets(info))) }
+                }
+
+                override fun onResolutionStopped(info: NsdServiceInfo) = Unit
+                override fun onStopResolutionFailed(info: NsdServiceInfo, error: Int) = Unit
+            }
+            if (runCatching { nsd.resolveService(service, listener) }.isFailure) {
+                main.post { answer(LanLookup.Missed) }
+            }
+            return {
+                if (Build.VERSION.SDK_INT >= 34) runCatching { nsd.stopServiceResolution(listener) }
+            }
         }
 
         @Suppress("DEPRECATION")
-        private fun resolved(result: NsdServiceInfo?) {
-            resolving = false
-            if (done) return
-            if (result != null) {
-                val hosts = if (Build.VERSION.SDK_INT >= 34) result.hostAddresses else listOfNotNull(result.host)
-                val sockets = hosts.mapNotNull { host ->
-                    val address = host.hostAddress ?: return@mapNotNull null
-                    if (host is Inet6Address) "[${address.substringBefore('%')}]:${result.port}"
-                    else "$address:${result.port}"
-                }
-                if (sockets.isNotEmpty()) results.found(sockets)
+        private fun sockets(info: NsdServiceInfo): List<String> {
+            val hosts = if (Build.VERSION.SDK_INT >= 34) info.hostAddresses else listOfNotNull(info.host)
+            return hosts.mapNotNull { host ->
+                val address = host.hostAddress ?: return@mapNotNull null
+                if (host is Inet6Address) "[${address.substringBefore('%')}]:${info.port}"
+                else "$address:${info.port}"
             }
-            resolveNext()
         }
 
         private fun finish(outcome: LocalNetworkOutcome) {
             if (done) return
             done = true
+            lookups.stop()
             if (listening) {
                 listening = false
                 runCatching { nsd.stopServiceDiscovery(listener) }

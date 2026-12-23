@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Your computers now list this phone by its model, like Pixel 8, instead of Phone.
 - A message you send while a reply runs shows once, not twice, and shows its pictures, which open on a tap.
 - No more box over your lists when a computer is offline. Its rows are marked, and Settings, Devices says why.
+- On Android, your computer is found on the same Wi-Fi also right after Mousse on it restarted.
 - A steered message stops looking like it waits once the agent has it. Until then, it says what it waits for.
 - When a computer goes offline, its threads stop counting and say they were working when it went offline.
 - Queued messages no longer say they wait for compacting when they do not, and it stops spinning when offline.
