@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The phone leaves the relay for a direct connection again, once Mousse on the computer is updated too.
+- A steered message stops looking like it waits once the agent has it. Until then, it says what it waits for.
 - When a computer goes offline, its threads stop counting and say they were working when it went offline.
 - A message still waiting after you stop a reply says it was not sent, with a Send now button.
 - Tapping Edit twice on a waiting message no longer closes the editor again.

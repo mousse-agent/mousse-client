@@ -438,11 +438,13 @@ describe('composer controls', () => {
       expect(drawn).toHaveAttribute('data-steering')
       expect(drawn.closest('.m-tl-answer')).not.toBeNull()
       expect(drawn.closest('.m-tl-steers')).toHaveTextContent('Steering…')
-      // The two steers sent one after another are one block.
-      expect(within(screen.getByRole('group', { name: 'Steered messages' })).getByText('Later')).toBeInTheDocument()
+      // Apart from the steer the reply has taken already, until it takes this one too.
+      expect(drawn.closest('.m-tl-steers')).not.toHaveTextContent('Later')
       // The computer's copy takes its place: the time and actions show, and the queue (read again after the steer, while
       // the computer still lists the steer as moving into the reply) never shows it.
       await waitFor(() => expect(within(timeline).getByText('Use the cached icons').closest('[data-steering]')).toBeNull())
+      // The two steers sent one after another are one block.
+      expect(within(screen.getByRole('group', { name: 'Steered messages' })).getByText('Later')).toBeInTheDocument()
       expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Use the cached icons'])
       await waitFor(() => expect(listed).toHaveBeenCalled())
       await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
