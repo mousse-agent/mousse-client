@@ -740,7 +740,8 @@ const senderOf = (item: ChatItem): 'agents' | 'person' => (item.agent ? 'agents'
  * turn runs (`live`), every run with a call is a group, even a run of one, so a row never turns into a group (or back)
  * as the turn goes on (message-list.tsx `partitionTurnSegments`). The run at the very end is the live row's
  * (`liveRunOf`) until text closes it. Messages steered into the reply one after another by the person, or by agents, are one
- * block (`steers`, message-list.tsx `steerGroupRow`), a single steer too, so a second one joins it in place.
+ * block (`steers`, message-list.tsx `steerGroupRow`), a single steer too, so a second one joins it in place. Those the
+ * reply has not taken yet are a block apart: what the agent does now stands above them (`waitingSteersFrom`).
  */
 export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
   const segments: Segment[] = []
@@ -758,7 +759,7 @@ export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
     if (isSteered(item)) {
       flush()
       const last = segments.at(-1)
-      if (last?.kind === 'steers' && senderOf(last.items[0]) === senderOf(item)) last.items.push(item)
+      if (last?.kind === 'steers' && senderOf(last.items[0]) === senderOf(item) && !last.items[0].steering === !item.steering) last.items.push(item)
       else segments.push({ kind: 'steers', items: [item] })
     } else if (isSubagentItem(item)) {
       if (run.length) flush()
@@ -775,14 +776,25 @@ export function segmentReplies(replies: ChatItem[], live = false): Segment[] {
   return segments
 }
 
+/** Where the steers the reply has not taken yet begin, at the end of its segments; their number when none waits. */
+export function waitingSteersFrom(segments: Segment[]): number {
+  let from = segments.length
+  while (from > 0) {
+    const segment = segments[from - 1]
+    if (segment.kind !== 'steers' || !segment.items[0].steering) break
+    from -= 1
+  }
+  return from
+}
+
 /**
- * The turn's current run of work while it runs: its last segment, when that is thoughts and calls (message-list.tsx
- * `liveRun`). The live row stands for it, so it has no group line of its own until text starts or the turn ends.
- * Answers the segment's index and its rows, or undefined.
+ * The turn's current run of work while it runs: its last segment before the steers that still wait, when that is
+ * thoughts and calls (message-list.tsx `liveRun`). The live row stands for it, so it has no group line of its own
+ * until text starts or the turn ends. Answers the segment's index and its rows, or undefined.
  */
 export function liveRunOf(segments: Segment[], live: boolean): { index: number; items: ChatItem[] } | undefined {
   if (!live) return undefined
-  const index = segments.length - 1
+  const index = waitingSteersFrom(segments) - 1
   const last = segments[index]
   if (!last || last.kind === 'cards' || last.kind === 'steers') return undefined
   if (last.kind === 'group') return { index, items: last.items }
@@ -1098,8 +1110,9 @@ export function startingLabel(setup: TurnSetupStep | undefined): string {
 export function describeTurnProgress(replies: ChatItem[], phase: string | undefined, waiting: boolean, start: { setup?: TurnSetupStep; starting?: boolean } = {}): TurnProgress | null {
   if (waiting || phase === 'awaiting_input') return null
   if (!replies.length && (phase === undefined || phase === 'queued') && (start.setup || start.starting)) return { kind: 'starting', label: startingLabel(start.setup) }
-  const last = replies[replies.length - 1]
-  if (last?.kind === 'compaction' && last.status === 'streaming') return null
+  // Its row says it, also with a steer that came in since under it.
+  if (replies.some((item) => item.kind === 'compaction' && item.status === 'streaming')) return null
+  const last = replies.filter((item) => !item.steering).at(-1)
   // Subagents still starting have no row yet: the line stands for them until each has a name.
   const spawning = replies.filter((item) => isSubagentItem(item) && !subagentStarted(item)).length
   if (spawning) return { kind: 'preparing-tool', label: spawning === 1 ? 'Starting subagent…' : `Starting ${spawning} subagents…` }

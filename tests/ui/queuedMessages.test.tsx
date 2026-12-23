@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import type { QueuedMessage } from '../../src/connection/types'
-import { QueuedMessages } from '../../src/ui/components/QueuedMessages'
-import type { ThreadQueue } from '../../src/ui/hooks/useThreadQueue'
+import { useState } from 'react'
+import { DOUBLE_TAP_MS, QueuedMessages } from '../../src/ui/components/QueuedMessages'
+import type { QueueEditDraft, ThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 
 const message = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending', ...extra })
 
@@ -50,5 +51,62 @@ describe('the actions of a queued message', () => {
     expect(menu.getByText('Send again')).toBeInTheDocument()
     expect(menu.queryByText('Edit')).toBeNull()
     expect(menu.queryByText('Move down')).toBeNull()
+  })
+})
+
+describe('a message a Stop held', () => {
+  const HELD = 'Not sent: the reply was stopped'
+  it('says it was not sent, with Send now in words, where one that waits for the reply has the clock', () => {
+    const { rows, queue } = show([message('a', 'Write the summary', { heldAfterStop: true })])
+    expect(rows[0].getByText(HELD)).toBeInTheDocument()
+    expect(rows[0].queryByRole('img', { name: 'Queued' })).toBeNull()
+    fireEvent.click(rows[0].getByText('Send now'))
+    expect(queue.steer).toHaveBeenCalledWith('a')
+
+    cleanup()
+    const waiting = show([message('a', 'Write the summary')]).rows[0]
+    expect(waiting.queryByText(HELD)).toBeNull()
+    expect(waiting.getByRole('img', { name: 'Queued' })).toBeInTheDocument()
+    expect(waiting.queryByText('Send now')).toBeNull()
+    expect(waiting.getByLabelText('Send now')).toBeInTheDocument()
+  })
+
+  it('says it once for several, and for what another agent sent', () => {
+    show([message('a', 'First', { heldAfterStop: true }), message('b', 'Second', { heldAfterStop: true })])
+    expect(screen.getAllByText(HELD)).toHaveLength(1)
+    cleanup()
+    show([message('c', 'Done with the tests', { heldAfterStop: true, agent: { kind: 'thread', threadId: 't-2', name: 'Test runner' } as QueuedMessage['agent'], agentWords: 'Done with the tests' })])
+    expect(screen.getByText(HELD)).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'Queued' })).toBeNull()
+  })
+})
+
+describe('a double tap on Edit', () => {
+  afterEach(() => vi.useRealTimers())
+  function Editable() {
+    const [editDraft, setEditDraft] = useState<QueueEditDraft>()
+    const noop = () => undefined
+    const queue: ThreadQueue = {
+      items: [message('a', 'First'), message('b', 'Second')], busyIds: new Set(), clearError: noop, hold: null, refresh: noop, enqueue: async () => true, steer: noop, steersOnTheWay: [],
+      beginSteer: noop, endSteer: noop, remove: noop, move: noop, saveEdit: noop, editDraft,
+      startEdit: (item) => setEditDraft({ itemId: item.id, base: item.content, draft: item.content }),
+      updateEdit: (patch) => setEditDraft((draft) => (draft ? { ...draft, ...patch } : draft)),
+      closeEdit: () => setEditDraft(undefined),
+    }
+    return <QueuedMessages queue={queue} />
+  }
+
+  it('keeps the editor open, though Cancel is where the pencil was; a later tap on Cancel closes it', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    render(<Editable />)
+    fireEvent.click(screen.getAllByLabelText('Edit queued message')[0]!)
+    vi.advanceTimersByTime(120)
+    // The second tap: its press would take the focus from the text, and its click would cancel.
+    expect(fireEvent.mouseDown(screen.getByLabelText('Cancel'))).toBe(false)
+    fireEvent.click(screen.getByLabelText('Cancel'))
+    expect(screen.getByRole('textbox', { name: 'Edit queued message' })).toBeInTheDocument()
+    vi.advanceTimersByTime(DOUBLE_TAP_MS)
+    fireEvent.click(screen.getByLabelText('Cancel'))
+    expect(screen.queryByRole('textbox', { name: 'Edit queued message' })).toBeNull()
   })
 })

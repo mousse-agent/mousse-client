@@ -10,7 +10,8 @@ import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { Pause } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
-import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
+import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, type TimelineActions } from './context'
+import { WORKING_PHASES } from '../hooks/useThread'
 import {
   describeTurnProgress,
   foldTurnWork,
@@ -38,6 +39,7 @@ import {
   threadImages,
   toolFailed,
   turnEdits,
+  waitingSteersFrom,
   workGroupHeading,
   workGroupIcon,
   type FoldRow,
@@ -243,15 +245,15 @@ function SteerMark() {
 
 /**
  * The time, Copy and Select under a message of yours, or under a block of steers for them all: the newest one's time,
- * and all their words. While a steer is on its way (`steering`), a quiet "Steering…" stands in its place until the
- * computer's copy replaces it.
+ * and all their words. While steers still wait for the reply to take them (`steering`), a quiet "Steering…", or what
+ * they wait for once the computer has said, stands in its place.
  */
 function UserToolbar({ items }: { items: ChatItem[] }) {
   const last = items[items.length - 1]
-  if (items.some((item) => item.steering))
+  if (last.steering)
     return (
       <div className="m-tl-toolbar m-tl-toolbar--user">
-        <span className="m-tl-toolbar__time m-tl-steering">Steering…</span>
+        <span className="m-tl-toolbar__time m-tl-steering">{items.find((item) => item.steerWait)?.steerWait ?? 'Steering…'}</span>
       </div>
     )
   const words = items.map((item) => item.text.trim()).filter(Boolean).join('\n\n')
@@ -278,7 +280,7 @@ function SteerGroup({ items, unfold }: { items: ChatItem[]; unfold?: Unfold }) {
     )
   }
   return (
-    <div className="m-tl-steers" role="group" aria-label={items.length > 1 ? 'Steered messages' : 'Steered message'} data-steered data-steering={items.some((item) => item.steering) || undefined}>
+    <div className="m-tl-steers" role="group" aria-label={items.length > 1 ? 'Steered messages' : 'Steered message'} data-steered data-steering={items[0]!.steering || undefined}>
       <SteerMark />
       {items.map((item) => <PersonMessage key={item.id} item={item} grouped />)}
       <UserToolbar items={items} />
@@ -413,8 +415,7 @@ function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
         <div className="m-tl-chrome m-tl-row" data-testid="chat-item" data-role="system" data-animating={compacting || undefined}>
           <div className="m-tl-row__header">
             <span className="m-tl-row__icon">{compacting ? <Spinner size={16} /> : <Check size={16} />}</span>
-            <Shimmer active={compacting} className="m-tl-row__label">{compacting ? 'Compacting context…' : 'Context compacted'}</Shimmer>
-            {!compacting && item.text.trim() && <span className="m-tl-row__detail">{item.text.trim().split('\n')[0]}</span>}
+            <Shimmer active={compacting} className="m-tl-row__label">{compacting ? 'Compacting context…' : item.text.trim().split('\n')[0] || 'Context compacted'}</Shimmer>
           </div>
         </div>
       )
@@ -480,6 +481,7 @@ function ReplyItem({ item: raw, live, nested }: { item: ChatItem; live: boolean;
 
 function WorkStatus({
   live,
+  atWork,
   startedAt,
   durationMs,
   fold,
@@ -488,6 +490,8 @@ function WorkStatus({
   foldedSubagents = 0,
 }: {
   live: boolean
+  /** Whether a running turn was last known to work, not only to be on its way or waiting on the person. */
+  atWork: boolean
   startedAt?: number
   durationMs?: number
   /** A finished turn whose work folds behind this line: the line opens it in place ("Worked for 32s ›"). */
@@ -499,13 +503,21 @@ function WorkStatus({
   /** How many subagents the fold hides. */
   foldedSubagents?: number
 }) {
+  const offline = useOfflineComputer()
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    if (!live) return
+    if (!live || offline) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [live])
+  }, [live, offline])
+  if (live && offline) {
+    return (
+      <div className="m-tl-work" data-testid="work-status">
+        <span className="m-tl-work__label m-tl-work__label--offline">{atWork ? `Was working when ${offline} went offline` : `${offline} is offline`}</span>
+      </div>
+    )
+  }
   if (live) {
     const elapsed = startedAt ? Math.max(0, now - startedAt) : undefined
     if (elapsed === undefined) return null
@@ -599,7 +611,9 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const progress = describeTurnProgress(replies, phase, waiting, start)
+  // Out of reach, the turn may be over: the line says nothing it does now, and the steps it had stay to open.
+  const offline = useOfflineComputer() !== undefined
+  const progress = offline ? undefined : describeTurnProgress(replies, phase, waiting, start)
   const rows = run ?? []
   const runKey = rows[0]?.id
   const hasThinking = rows.some((item) => item.kind === 'thinking')
@@ -624,7 +638,7 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
   if (latestHeadline) {
     lastHeadlineRef.current = { runKey, headline: latestHeadline, title: liveThoughtText(thought?.text) || latestHeadline }
   }
-  const headline = hasThinking ? (latestHeadline || lastHeadlineRef.current.headline) : ''
+  const headline = hasThinking && !offline ? (latestHeadline || lastHeadlineRef.current.headline) : ''
   const headlineTitle = latestHeadline ? (liveThoughtText(thought?.text) || latestHeadline) : lastHeadlineRef.current.title
   // While the turn runs, a failure nothing has got past yet counts, as it will if the turn ends there.
   const failed = useMemo(() => {
@@ -903,6 +917,7 @@ const TurnView = memo(function TurnView({
         {turn.user && (
           <WorkStatus
             live={live}
+            atWork={!waiting && (turn.replies.length > 0 || (phase !== undefined && WORKING_PHASES.has(phase)))}
             startedAt={startedAt ?? turn.user.createdAt}
             durationMs={durationMs}
             fold={hasFold ? { open: workOpen, onToggle: () => setWorkOpen((open) => !open) } : undefined}
@@ -934,25 +949,30 @@ const TurnView = memo(function TurnView({
             const first = folded.indexOf(true)
             const last = folded.lastIndexOf(true)
             const oneRun = first >= 0 && folded.slice(first, last + 1).every(Boolean)
-            if (!oneRun) return segments.map((segment, index) => (folded[index] && !workOpen ? null : drawSegment(segment, index)))
+            if (!oneRun) {
+              const rows = segments.map((segment, index) => (folded[index] && !workOpen ? null : drawSegment(segment, index)))
+              // What the agent does now, above the steers it has not taken yet.
+              if (live) rows.splice(waitingSteersFrom(segments), 0, (
+                <TurnProgressRow
+                  key="live"
+                  replies={flow}
+                  phase={phase}
+                  waiting={waiting}
+                  {...(start ? { start } : {})}
+                  run={liveRun?.items}
+                  nested={nested}
+                  open={!!liveRunKey && openRuns.has(liveRunKey)}
+                  onOpenChange={(open) => setRunOpen(liveRunKey, open)}
+                />
+              ))
+              return rows
+            }
             return [
               ...segments.slice(0, first).map((segment, index) => drawSegment(segment, index)),
               <Collapse key="worked-fold" open={workOpen}>{segments.slice(first, last + 1).map((segment, index) => drawSegment(segment, first + index))}</Collapse>,
               ...segments.slice(last + 1).map((segment, index) => drawSegment(segment, last + 1 + index)),
             ]
           })()}
-          {live && (
-            <TurnProgressRow
-              replies={flow}
-              phase={phase}
-              waiting={waiting}
-              {...(start ? { start } : {})}
-              run={liveRun?.items}
-              nested={nested}
-              open={!!liveRunKey && openRuns.has(liveRunKey)}
-              onOpenChange={(open) => setRunOpen(liveRunKey, open)}
-            />
-          )}
         </div>
         {!live && <EditSummary replies={turn.replies} />}
       </div>

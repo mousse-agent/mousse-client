@@ -569,8 +569,8 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-answer > .m-tl-steers { margin-block: 6px; }
 .m-tl-steers > .m-tl-steer { align-self: flex-end; margin-bottom: 0; }
 .m-tl-steers > .m-tl-toolbar { margin-top: 2px; }
-/* A steer on its way into the reply: drawn where it will land, a little quieter until the computer's copy replaces it,
-   with "Steering…" where its time will be. */
+/* A steer the reply has not taken yet: drawn where it will land, a little quieter until the agent has it, with
+   "Steering…" or what it waits for where its time will be. */
 .m-tl-user[data-steering] .m-tl-user__bubble { opacity: .72; }
 .m-tl-user__pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: calc(100% - 24px); }
 .m-tl-pill {
@@ -617,6 +617,7 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-toolbar { display: flex; align-items: center; gap: 2px; min-height: 28px; color: var(--an-foreground-muted); }
 .m-tl-toolbar--user { justify-content: flex-end; }
 .m-tl-toolbar__time { margin-right: 4px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--an-foreground-muted); }
+.m-tl-steering { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-tl-action {
   display: inline-flex;
   align-items: center;
@@ -680,6 +681,8 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 /* global.css .turn-work + .turn-answer: the work under the line starts 16px below it. */
 .m-tl-work + .m-tl-answer { margin-top: 6px; }
 .m-tl-work__label { flex: none; font-variant-numeric: tabular-nums; }
+/* "Was working when Studio went offline": a long name takes a second line. */
+.m-tl-work__label--offline { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 /* "Stopped after 32s": the same quiet line. */
 .m-tl-work__end { color: inherit; }
 .m-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

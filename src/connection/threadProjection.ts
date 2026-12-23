@@ -1,7 +1,7 @@
 // Turns a thread's live view (`net/liveReader.ts`) into the phone's chat items: the thread as the computer's own window
 // has it, then the same events that window gets.
 import type { LiveChange } from '../net/live'
-import type { ChatItem, ChatMode, PendingQuestions, QueuedMessage, RunPause, ThreadDisplayState, TurnPhase, TurnSetupStep } from './types'
+import type { ChatItem, ChatMode, PendingQuestions, QueuedMessage, RunPause, SteerWait, ThreadDisplayState, TurnPhase, TurnSetupStep } from './types'
 import { sentByAgent } from './mousseNotices'
 import { foldItems, pendingQuestionsOf, toChatItem } from './timelineItems'
 
@@ -13,6 +13,20 @@ const SETUP_STEPS = new Set<TurnSetupStep>(['check', 'worktree', 'restore', 'sna
 function setupStepOf(turn: Record<string, unknown>): TurnSetupStep | undefined {
   const what = turn.phase === 'queued' && isObject(turn.step) && turn.step.kind === 'preparing' ? turn.step.what : undefined
   return typeof what === 'string' && SETUP_STEPS.has(what as TurnSetupStep) ? (what as TurnSetupStep) : undefined
+}
+
+const STEER_WAITS = new Set<SteerWait['kind']>(['tool', 'approval', 'compaction', 'turn_end'])
+
+const idsOf = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && !!id) : [])
+
+/** What a turn state's waiting steers wait for; undefined when none waits, or for a reason this app does not know. */
+function steerWaitOf(value: unknown): SteerWait | undefined {
+  if (!isObject(value) || !isObject(value.reason)) return undefined
+  const kind = value.reason.kind as SteerWait['kind']
+  const messageIds = idsOf(value.messageIds)
+  if (!messageIds.length || !STEER_WAITS.has(kind)) return undefined
+  const calls: unknown[] = kind === 'tool' && Array.isArray(value.reason.calls) ? value.reason.calls : []
+  return { messageIds, kind, tools: calls.map((call) => (isObject(call) && typeof call.name === 'string' ? call.name : '')) }
 }
 
 /** The desktop's ChatMessage (shared/types.ts), as far as the phone reads it. Every field is untrusted. */
@@ -111,6 +125,7 @@ export function queuedMessage(value: unknown): QueuedMessage | undefined {
     enqueuedAt: Number.isFinite(at) ? at : 0,
     intent: typeof value.intent === 'string' ? value.intent : 'normal',
     state: typeof value.state === 'string' ? value.state : 'pending',
+    ...(value.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
   }
 }
 
@@ -131,6 +146,9 @@ export class ThreadProjection {
   runId?: string
   /** The turn's setup step shown now (`turn.state`'s step `preparing`). */
   setup?: TurnSetupStep
+  /** What the turn's waiting steers wait for, and the steers its agent has and has not answered yet. */
+  steerWait?: SteerWait
+  steersTaken?: string[]
   questions: PendingQuestions[] = []
   /** The messages waiting for the turn to end; undefined until the computer said. */
   queue?: QueuedMessage[]
@@ -245,6 +263,8 @@ export class ThreadProjection {
       ...(this.turnError ? { turnError: this.turnError } : {}),
       ...(this.runId ? { runId: this.runId } : {}),
       ...(this.setup ? { setup: this.setup } : {}),
+      ...(this.steerWait ? { steerWait: this.steerWait } : {}),
+      ...(this.steersTaken ? { steersTaken: this.steersTaken } : {}),
       questions: this.questions,
       ...(this.queue ? { queue: this.queue } : {}),
       ...(this.connectionFailed ? { connectionFailed: this.connectionFailed } : {}),
@@ -272,6 +292,8 @@ export class ThreadProjection {
       case 'turn.started':
         this.active = true
         this.setup = undefined
+        this.steerWait = undefined
+        this.steersTaken = undefined
         this.pause = undefined
         this.connectionFailed = undefined
         this.turnError = undefined
@@ -279,6 +301,8 @@ export class ThreadProjection {
       case 'turn.completed':
         this.active = false
         this.setup = undefined
+        this.steerWait = undefined
+        this.steersTaken = undefined
         this.pause = undefined
         this.phase = 'completed'
         this.runId = undefined
@@ -287,6 +311,8 @@ export class ThreadProjection {
       case 'turn.aborted':
         this.active = false
         this.setup = undefined
+        this.steerWait = undefined
+        this.steersTaken = undefined
         this.pause = undefined
         this.phase = 'stopped'
         this.runId = undefined
@@ -304,6 +330,8 @@ export class ThreadProjection {
         this.runId = this.active && typeof data.turnId === 'string' && data.turnId ? data.turnId : undefined
         // A turn still being set up says what it does once that takes a moment; any later state ends it.
         this.setup = setupStepOf(data)
+        this.steerWait = this.active ? steerWaitOf(data.steerWait) : undefined
+        this.steersTaken = this.active && idsOf(data.steersTaken).length ? idsOf(data.steersTaken) : undefined
         return true
       }
       case 'connection.failed': {

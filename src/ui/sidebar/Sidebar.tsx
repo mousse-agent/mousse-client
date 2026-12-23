@@ -60,6 +60,7 @@ import {
   threadsAtWork,
   triageCounts,
   triageMatches,
+  withoutUnknownWork,
   dockTabOf,
   splitKey,
   matchesThreadShow,
@@ -673,8 +674,6 @@ export interface SidebarProps {
   canMakeBots?: boolean
   /** The open bot's id. */
   selectedBotId?: string
-  /** Shown above the list, under the search field: connection notices and the like. */
-  banner?: ReactNode
   /** For lists merged from several computers: the computer of a row, by its id. Rows then name their computer. */
   computerOf?(id: string): RowComputer | undefined
   /**
@@ -713,7 +712,9 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, banner, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView, onArchived }: SidebarProps) {
+export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView, onArchived }: SidebarProps) {
+  const whereRuns = threadComputerOf ?? computerOf
+  const lists = useMemo(() => withoutUnknownWork(given, (key) => whereRuns?.(key)?.offline === true), [given, whereRuns])
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<TriageFilter>('all')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -796,7 +797,7 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
       status={lists.status[thread.id]}
       active={thread.id === selectedId}
       now={now}
-      computer={(threadComputerOf ?? computerOf)?.(thread.id)}
+      computer={whereRuns?.(thread.id)}
       showHidden={showHidden}
       {...(selection ? { selected: selection.has(thread.id) } : {})}
       onOpen={() => (selection ? onToggleSelect?.(thread) : onOpenThread(thread))}
@@ -875,7 +876,6 @@ export function Sidebar({ lists, directory, tab, selectedId, onOpenThread, onOpe
           {...(tab === 'threads' ? { byStatus, onByStatus: (on: boolean) => { setByStatus(on); saveGroupByStatus(on); setFilterOpen(false) } } : {})}
         />
       )}
-      {banner}
       <div className="m-sidebar__panel" role="tabpanel" id={`m-sidebar-panel-${tab}`} aria-labelledby={`m-sidebar-tab-${dockTabOf(tab)}`}>
         {tab === 'projects' && scopeChips.length > 0 && <ScopeChips chips={scopeChips} />}
         {tab === 'usage' && usage}
