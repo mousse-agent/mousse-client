@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- When a workflow step waits for your permission or an answer, a card shows it in the thread. Tap Allow or Refuse, or answer it there.
+- When a workflow step waits for you, a card in the thread shows it. Allow or refuse it, or answer its question, there.
 - Groups have their own tab now, next to Bots. Its round button makes a Group or joins one.
 - Usage limits open from the gauge next to Settings: one line per limit, and each account once across your computers.
 - A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
