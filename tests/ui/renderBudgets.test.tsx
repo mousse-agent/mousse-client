@@ -251,35 +251,35 @@ describe('bot images', () => {
 
 describe('long Markdown', () => {
   it('draws a long settled text in part with a button for the rest', () => {
-    const text = Array.from({ length: 400 }, (_, i) => `Paragraph ${i} ${'word '.repeat(10)}`).join('\n\n')
+    const text = Array.from({ length: 800 }, (_, i) => `Paragraph ${i} ${'word '.repeat(10)}`).join('\n\n')
     expect(text.length).toBeGreaterThan(LONG_TEXT)
     const plain = render(<Markdown text={text} />)
     // Not asked to shorten (a bot chat, where Find in chat searches the text): drawn in full.
-    expect(screen.getByText(/Paragraph 399/)).toBeTruthy()
+    expect(screen.getByText(/Paragraph 799/)).toBeTruthy()
     plain.unmount()
     render(<Markdown text={text} shorten />)
-    expect(screen.queryByText(/Paragraph 399/)).toBeNull()
+    expect(screen.queryByText(/Paragraph 799/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /Show full message/ }))
-    expect(screen.getByText(/Paragraph 399/)).toBeTruthy()
+    expect(screen.getByText(/Paragraph 799/)).toBeTruthy()
   })
 
   it('never cuts inside a code block, so Copy copies all of it', () => {
     const prose = 'Some words here.\n\n'.repeat(200)
     const text = prose + '~~~~\n' + 'line\n'.repeat(3000) + '~~~~\nafter'
-    expect(shortenedText(text)).toBe(prose.trimEnd())
+    expect(shortenedText(text, 8_000)).toBe(prose.trimEnd())
     // A tilde block closed by backticks is still open: the cut still moves before it.
     const mixed = prose + '~~~\n' + 'a\n```\n'.repeat(2000) + '~~~\nafter'
-    expect(shortenedText(mixed)).toBe(prose.trimEnd())
+    expect(shortenedText(mixed, 8_000)).toBe(prose.trimEnd())
   })
 
   it('never cuts a code block inside a quote', () => {
     const prose = 'Some words here.\n\n'.repeat(200)
     const quoted = '> Quoted code:\n>\n> ```\n' + '> line\n'.repeat(3000) + '> ```\n'
-    expect(shortenedText(prose + quoted + '\nafter')).toBe(prose.trimEnd())
+    expect(shortenedText(prose + quoted + '\nafter', 8_000)).toBe(prose.trimEnd())
   })
 
   it('draws a reply that is mostly one long code block in full', () => {
-    expect(shortenedText('```\n' + 'line\n'.repeat(3000) + '```\nafter')).toBeUndefined()
+    expect(shortenedText('```\n' + 'line\n'.repeat(3000) + '```\nafter', 8_000)).toBeUndefined()
   })
 
   it('reuses parsed tokens across mounts', () => {

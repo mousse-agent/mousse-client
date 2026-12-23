@@ -1,4 +1,5 @@
-// A very long chat message folded to a short preview, with Show more / Show less in place: a pasted log, a long reply.
+// A very long chat message folded to a short preview, with Show more / Show less in place: a pasted log, a bot's
+// long reply. An agent's replies in a thread always show in full, as on the computer.
 // The whole message stays drawn under the fold (Find in chat, Select text, screen readers and Copy still reach all of
 // it); only its height is cut. A short line at its end, such as the question under a pasted log, still shows under the
 // fold. A message is folded only when it runs well past the preview, measured in its own lines, so large text folds
@@ -15,7 +16,7 @@ export interface FoldShape {
 
 /** Your own messages (a pasted log): a short preview, as the thread's long prompts always had. */
 export const PERSON_FOLD: FoldShape = { lines: 8, over: 2 }
-/** Replies: a longer preview, and only a reply of several screens folds. */
+/** A bot's replies: a longer preview, and only a reply of several screens folds. */
 export const REPLY_FOLD: FoldShape = { lines: 14, over: 2.5 }
 
 /** The event a fold sends up from its Show more: a view that follows the end lets go, so the message is read from where it was. */
@@ -90,26 +91,26 @@ export interface FoldedTextProps {
   renderTail?(text: string): ReactNode
   /** Open it, and keep it open: a Find match in it, or its words being picked. */
   reveal?: boolean
-  /** It is still coming in: never folded, and once seen coming in it stays open. */
-  live?: boolean
+  /** The newest reply: never folded, and it stays open once a newer one comes. */
+  newest?: boolean
   /** Classes of the button, which sits under the words. */
   toggleClassName?: string
 }
 
-export function FoldedText({ text, shape, children, renderTail, reveal, live, toggleClassName = '' }: FoldedTextProps) {
+export function FoldedText({ text, shape, children, renderTail, reveal, newest, toggleClassName = '' }: FoldedTextProps) {
   const id = useId()
   const inner = useRef<HTMLDivElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
-  // A reply read as it came in is left open: folding it once it ends would pull it away under the reader.
-  const [open, setOpen] = useState(Boolean(live || reveal))
-  if ((live || reveal) && !open) setOpen(true)
+  // The newest reply is left open: folding it once a newer one comes would pull it away under the reader.
+  const [open, setOpen] = useState(Boolean(newest || reveal))
+  if ((newest || reveal) && !open) setOpen(true)
   const [preview, setPreview] = useState<number>()
   // Where the button was on screen when Show less was tapped: it is kept there as the words above it fold.
   const keep = useRef<number>()
 
   useLayoutEffect(() => {
     const content = inner.current
-    if (!content || live) return undefined
+    if (!content || newest) return undefined
     const measure = () => {
       const line = lineHeight(content.firstElementChild ?? content)
       const height = Math.round(line * shape.lines)
@@ -120,9 +121,9 @@ export function FoldedText({ text, shape, children, renderTail, reveal, live, to
     const observer = new ResizeObserver(measure)
     observer.observe(content)
     return () => observer.disconnect()
-  }, [text, live, shape])
+  }, [text, newest, shape])
 
-  const folded = preview !== undefined && !open && !live
+  const folded = preview !== undefined && !open && !newest
   useLayoutEffect(() => {
     const at = keep.current
     keep.current = undefined
@@ -177,7 +178,7 @@ export function FoldedText({ text, shape, children, renderTail, reveal, live, to
           {renderTail!(tail)}
         </div>
       )}
-      {preview !== undefined && !live && (
+      {preview !== undefined && !newest && (
         <button
           ref={toggle}
           type="button"

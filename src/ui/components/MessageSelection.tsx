@@ -1,6 +1,7 @@
 // Message selection, as the mobile app's (ChatMessageActions MessageSelection and MessageSelectionBar): a long press
 // selects a message and taps add or remove more; a bar over the top then offers Reply and Select text (one message),
-// Copy and Share (the selected messages, oldest first). A swipe to the left replies to a message (as Telegram's); a
+// Copy and Share (the selected messages, oldest first). A tap on the words of the one selected message opens them for
+// picking too, from the word tapped; Back leaves either step. A swipe to the left replies to a message (as Telegram's); a
 // swipe right is left to the screen (a bot's chat opens its page with it). Select text opens
 // one message's words for picking with the phone's own handles, and the bar beside the selection (SelectionActions)
 // replies with them, reads them aloud or copies them.
@@ -14,7 +15,8 @@ import { copyText } from '../timeline/actions'
 import { ReadAloudButton } from '../speech/readAloud'
 import { picksText } from '../lib/textPicking'
 import '../theme/selection.css'
-import { preselectWithHandles } from '../lib/preselect'
+import { preselectWithHandles, wordAt, type Point } from '../lib/preselect'
+import { useBackLayer } from '../state/backLayers'
 
 /** How long (ms) a finger rests on a message before it is selected. */
 export const LONG_PRESS_MS = 450
@@ -36,9 +38,11 @@ export interface MessageSelection {
   selecting: boolean
   /** The message whose words are open for picking (Select text). */
   textOf?: string
+  /** Where its words were tapped: picking starts from the word there. */
+  textAt?: Point
   toggle(id: string): void
   clear(): void
-  pickText(id: string): void
+  pickText(id: string, at?: Point): void
   endText(): void
 }
 
@@ -65,6 +69,7 @@ function useInputModality(): void {
 export function useMessageSelection(resetKey: string | undefined, eligible: ReadonlySet<string>): MessageSelection {
   const [ids, setIds] = useState<ReadonlySet<string>>(() => new Set())
   const [textOf, setTextOf] = useState<string>()
+  const [textAt, setTextAt] = useState<Point>()
   useInputModality()
   useEffect(() => {
     setIds(new Set())
@@ -83,12 +88,14 @@ export function useMessageSelection(resetKey: string | undefined, eligible: Read
     })
   }, [])
   const clear = useCallback(() => setIds(new Set()), [])
-  const pickText = useCallback((id: string) => {
+  const pickText = useCallback((id: string, at?: Point) => {
     setIds(new Set())
     setTextOf(id)
+    setTextAt(at)
   }, [])
   const endText = useCallback(() => setTextOf(undefined), [])
   const selecting = ids.size > 0
+  useBackLayer(selecting || !!textOf, selecting ? clear : endText)
   // Escape leaves the selection, then Select text; a quote taken from the picked words ends Select text.
   useEffect(() => {
     if (!selecting && !textOf) return undefined
@@ -105,7 +112,7 @@ export function useMessageSelection(resetKey: string | undefined, eligible: Read
       window.removeEventListener(COMPOSER_QUOTE_EVENT, onQuote)
     }
   }, [selecting, textOf, clear, endText])
-  return useMemo(() => ({ ids, selecting, textOf, toggle, clear, pickText, endText }), [ids, selecting, textOf, toggle, clear, pickText, endText])
+  return useMemo(() => ({ ids, selecting, textOf, textAt, toggle, clear, pickText, endText }), [ids, selecting, textOf, textAt, toggle, clear, pickText, endText])
 }
 
 interface RowContext {
@@ -138,8 +145,8 @@ export interface MessageRowProps {
 }
 
 /**
- * Makes a message row selectable: a long press selects it, a tap toggles it while messages are selected, and a swipe
- * to the left replies. A row outside the conversation's eligible messages is left as it was.
+ * Makes a message row selectable: a long press selects it, a tap toggles it while messages are selected (on the words
+ * of the only one selected, it opens them for picking), and a swipe to the left replies. A row outside the conversation's eligible messages is left as it was.
  */
 export function useMessageRow(id: string): MessageRowProps {
   const context = useContext(MessageSelectionContext)
@@ -154,12 +161,17 @@ export function useMessageRow(id: string): MessageRowProps {
   const latest = useRef({ context, id, picking })
   latest.current = { context, id, picking }
 
-  // Select text starts with a visible sentence picked, so the handles and the selection bar show at once.
+  // Select text starts with the tapped word, else a visible sentence, picked, so the handles and the selection bar show
+  // at once. Leaving it lets the words go.
+  const textAt = picking ? selection?.textAt : undefined
   useEffect(() => {
     if (!picking || !element) return undefined
-    const frame = requestAnimationFrame(() => { void preselectWithHandles(element) })
-    return () => cancelAnimationFrame(frame)
-  }, [picking, element])
+    const frame = requestAnimationFrame(() => { void preselectWithHandles(element, textAt) })
+    return () => {
+      cancelAnimationFrame(frame)
+      window.getSelection()?.removeAllRanges()
+    }
+  }, [picking, element, textAt])
 
   useEffect(() => {
     if (!element || !active) return undefined
@@ -251,7 +263,8 @@ export function useMessageRow(id: string): MessageRowProps {
         latest.current.context?.reply?.(latest.current.id)
       }
     }
-    // While messages are selected a tap on a message selects it instead of doing what it would.
+    // While messages are selected a tap on a message selects it instead of doing what it would. On the words of the only
+    // one selected, it picks words from there.
     const onClick = (event: MouseEvent) => {
       if (swallowClick) {
         swallowClick = false
@@ -265,7 +278,10 @@ export function useMessageRow(id: string): MessageRowProps {
       if (event.detail === 0 && (event.target as Element | null)?.closest?.('button, a, input, textarea, select, summary, [role="button"]')) return
       event.preventDefault()
       event.stopPropagation()
-      current.selection.toggle(latest.current.id)
+      const { selection } = current
+      const tapped = { x: event.clientX, y: event.clientY }
+      if (selection.ids.size === 1 && selection.ids.has(latest.current.id) && wordAt(element, tapped)) selection.pickText(latest.current.id, tapped)
+      else selection.toggle(latest.current.id)
     }
     // The long press is the selection, not the phone's menu for a link or picture.
     const onMenu = (event: Event) => {
@@ -390,7 +406,7 @@ export function MessageSelectionBar({ selection, picked, onReply, canPickText, r
     return createPortal(
       <div className="m-selection-bar" role="toolbar" aria-label="Select text">
         <span className="m-selection-bar__title">Select text</span>
-        <span className="m-selection-bar__hint">Press and hold words to select them</span>
+        <span className="m-selection-bar__hint">Drag the ends to select more</span>
         <button type="button" className="m-selection-bar__done" onClick={selection.endText}>Done</button>
       </div>,
       document.body,

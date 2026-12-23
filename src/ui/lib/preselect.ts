@@ -106,6 +106,29 @@ export function visibleBlock(row: HTMLElement): Range | null {
   return nearest(nodes, SENTENCE, band, false, row) ?? nearest(nodes, LINE, band, true, row) ?? nearest(nodes, WORD, band, null, row)
 }
 
+export interface Point { x: number; y: number }
+
+/** How far (CSS px) beside its letters a tap still means a word: the gap between two lines or two words. */
+const TAP_SLOP = 8
+
+/** The word of the message under a tap at `at`, or null when the tap is clear of its words. */
+export function wordAt(row: HTMLElement, at: Point): Range | null {
+  const distance = (range: Range) => Math.min(...[...range.getClientRects()].map((box) =>
+    Math.max(box.left - at.x, at.x - box.right, box.top - at.y, at.y - box.bottom, 0)))
+  let best: { range: Range; away: number } | null = null
+  for (const node of textNodes(row)) {
+    const range = row.ownerDocument.createRange()
+    range.selectNodeContents(node)
+    if (!(distance(range) <= TAP_SLOP)) continue
+    for (const match of node.data.matchAll(WORD)) {
+      const word = rangeOf([node], match.index!, match.index! + match[0].length)
+      const away = distance(word)
+      if (away <= TAP_SLOP && (!best || away < best.away)) best = { range: word, away }
+    }
+  }
+  return best?.range ?? null
+}
+
 /** Selects `visibleBlock(row)`, so the selection bar shows. Returns whether it did. */
 export function preselectVisible(row: HTMLElement): boolean {
   const range = visibleBlock(row)
@@ -123,12 +146,12 @@ interface MousseSelectionPlugin {
 let selectionPlugin: MousseSelectionPlugin | undefined
 
 /**
- * Preselects as preselectVisible, with the system's drag handles on Android: the WebView draws them only for a
+ * Preselects as preselectVisible, or the word tapped at `at`, with the system's drag handles on Android: the WebView draws them only for a
  * selection a finger made, so the app presses and holds on the sentence's first word, then widens the selection to
  * the sentence; the handles follow it.
  */
-export async function preselectWithHandles(row: HTMLElement): Promise<boolean> {
-  const range = visibleBlock(row)
+export async function preselectWithHandles(row: HTMLElement, at?: Point): Promise<boolean> {
+  const range = (at && wordAt(row, at)) ?? visibleBlock(row)
   const selection = row.ownerDocument.getSelection()
   if (!range || !selection) return false
   if (Capacitor.getPlatform() === 'android' && (await pressAndStretch(range, selection))) return true

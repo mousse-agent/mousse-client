@@ -416,6 +416,8 @@ interface MessageProps {
   onRetrySend?(key: string): void
   settled?: boolean
   found?: boolean
+  /** The bot's newest reply: shown in full, however long. */
+  newest?: boolean
   onReply?(message: BotChatMessage): void
   onShow(id: string): void
   /** Shows the message a reply's quote came from, or says it is not found. */
@@ -490,6 +492,7 @@ const Message = memo(function Message({
   onRetrySend,
   settled,
   found,
+  newest,
   onReply,
   onShow,
   onShowQuote,
@@ -677,7 +680,7 @@ const Message = memo(function Message({
               {from
                 ? <Markdown text={words} className="bot-msg__text" />
                 : (
-                  <FoldedText text={words} shape={REPLY_FOLD} reveal={found || selectable.picking} renderTail={botTail}>
+                  <FoldedText text={words} shape={REPLY_FOLD} newest={newest} reveal={found || selectable.picking} renderTail={botTail}>
                     <Markdown text={words} className="bot-msg__text" />
                   </FoldedText>
                 )}
@@ -1411,6 +1414,8 @@ export function BotChat({
     if (exchange && !runOpen(exchange)) setRunOpen(exchange, true)
   }
 
+  const newestReply = useMemo(() => messages.reduce((id, message) => (message.author === 'bot' && message.text ? message.id : id), ''), [messages])
+
   const retryOn = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!
@@ -2061,6 +2066,7 @@ export function BotChat({
                       onRetrySend={sending && outbox ? retrySend : undefined}
                       settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn}
                       found={find.open && find.currentMessageId === message.id}
+                      newest={message.id === newestReply}
                       quote={quote}
                       starts={place.starts}
                       onReply={sending ? undefined : reply}

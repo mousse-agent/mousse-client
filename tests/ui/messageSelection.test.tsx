@@ -6,6 +6,7 @@ import { joinMessages, shareText } from '../../src/ui/lib/messageShare'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { COMPOSER_QUOTE_EVENT, type ComposerQuoteDetail } from '../../src/ui/lib/composerQuotes'
 import { ToastHost } from '../../src/ui/toast/ToastHost'
+import { closeTopLayer } from '../../src/ui/state/backLayers'
 
 const at = Date.parse('2026-10-21T10:00:00Z')
 const items: ChatItem[] = [
@@ -18,6 +19,8 @@ const idle: ThreadDisplayState = { questions: [] }
 let written: string[]
 beforeEach(() => {
   written = []
+  // jsdom has no layout: no word has a place, so a tap is never on one.
+  Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async (text: string) => { written.push(text) }) } })
 })
 afterEach(() => {
@@ -158,6 +161,37 @@ describe('message selection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Select text' }))
     act(() => { window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail: {} })) })
     expect(row('a1')).not.toHaveClass('is-picking')
+  })
+
+  it('a tap on the words of the one selected message picks the word there, and Back leaves', async () => {
+    // jsdom lays nothing out: only the word "relay" (and the text around it) has a place.
+    const rects = vi.fn(function (this: Range) {
+      const on = /^(relay|The relay retries now\.)$/.test(this.toString())
+      return (on ? [{ left: 40, right: 80, top: 100, bottom: 120, width: 40, height: 20 }] : []) as unknown as DOMRectList
+    })
+    const before = Range.prototype.getClientRects
+    Range.prototype.getClientRects = rects
+    try {
+      renderThread()
+      fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
+      fireEvent.click(row('a1'), { clientX: 60, clientY: 124, detail: 1 })
+      expect(screen.getByRole('toolbar', { name: 'Select text' })).toBeInTheDocument()
+      expect(row('a1')).toHaveClass('is-picking')
+      await waitFor(() => expect(window.getSelection()?.toString()).toBe('relay'))
+      act(() => { expect(closeTopLayer()).toBe(true) })
+      expect(row('a1')).not.toHaveClass('is-picking')
+      expect(window.getSelection()?.toString()).toBe('')
+      // Clear of the words, or with more than one selected, a tap selects and deselects as before.
+      fireEvent.click(within(row('a1')).getByRole('button', { name: 'Select message' }))
+      fireEvent.click(row('u1'), { detail: 1 })
+      fireEvent.click(row('a1'), { clientX: 60, clientY: 110, detail: 1 })
+      expect(screen.getByText('1 selected')).toBeInTheDocument()
+      act(() => { expect(closeTopLayer()).toBe(true) })
+      expect(screen.queryByRole('toolbar')).not.toBeInTheDocument()
+      expect(closeTopLayer()).toBe(false)
+    } finally {
+      Range.prototype.getClientRects = before
+    }
   })
 
   it('shares the selected messages through the share sheet', async () => {
@@ -342,7 +376,7 @@ describe('message selection: touches beyond the row', () => {
 
 describe('Select text on long or folded replies', () => {
   it('draws the whole of a shortened reply while its words are picked', () => {
-    const head = Array.from({ length: 60 }, (_, index) => `Paragraph ${index} ${'word '.repeat(30)}`).join('\n\n')
+    const head = Array.from({ length: 300 }, (_, index) => `Paragraph ${index} ${'word '.repeat(30)}`).join('\n\n')
     const long: ChatItem[] = [items[0]!, { id: 'long', role: 'assistant', kind: 'message', text: `${head}\n\nTAIL`, createdAt: at + 1000, status: 'done' }]
     render(
       <div data-quote-source="">
