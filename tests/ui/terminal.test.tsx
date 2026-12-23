@@ -95,7 +95,7 @@ describe('what goes to the shell', () => {
     const drawn = () => new Promise((resolve) => { setTimeout(resolve, 20) })
     terminal.output(plain ? '$ ' : '\x1b[?2004h$ ', true, true)
     await drawn()
-    return { terminal, sent, asked, ran, field, type, drawn }
+    return { terminal, host, sent, asked, ran, field, type, drawn }
   }
   const paste = (text: string) => `\x1b[200~${text}\x1b[201~`
 
@@ -206,6 +206,48 @@ describe('what goes to the shell', () => {
     terminal.used(false)
     await drawn()
     expect(sent).toEqual([answer, 'x', answer])
+  })
+
+  it('shows all of the screen in use, at its size, in smaller text where it must, until this one is used', async () => {
+    // A character is 0.6 of the text size wide and 1.2 of it high.
+    const font = (element: HTMLElement) => parseFloat(element.style.fontSize)
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.textContent!.length * font(this) * 0.6 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return font(this) * 1.2 })
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
+    const { terminal, drawn, host } = await open()
+    const { size } = terminal
+    const rows = () => [...host.querySelector('.xterm-rows')!.children].map((row) => row.textContent!.trimEnd())
+    const pixels = () => { const { width, height } = host.querySelector<HTMLElement>('.xterm-screen')!.style; return [parseFloat(width), parseFloat(height)] as const }
+    const usual = pixels()
+    expect(size.cols).toBe(50)
+    expect(usual[0]).toBe(360)
+
+    const long = 'd'.repeat(110)
+    terminal.used(false, { cols: 110, rows: 60 })
+    terminal.output(`\r${long}\r\n`, false, false)
+    await drawn()
+    expect(rows()).toHaveLength(60)
+    expect(rows()[0]).toBe(long)
+    expect(pixels()[0]).toBeLessThanOrEqual(360)
+    expect(pixels()[1]).toBeLessThanOrEqual(600)
+    // Not much smaller than it must be.
+    expect(pixels()[0]).toBeGreaterThan(300)
+    // It still knows what fits here, and shows that again with its own text size.
+    expect(terminal.size).toEqual(size)
+    terminal.used(true, size)
+    terminal.output('e'.repeat(60), false, false)
+    await drawn()
+    expect(pixels()).toEqual(usual)
+    expect(rows().filter((row) => row)).toEqual(['d'.repeat(50), 'd'.repeat(50), 'd'.repeat(10), 'e'.repeat(50), 'e'.repeat(10)])
+
+    // Opened here, it turns to its own size once what was printed for the other one is drawn: a shell goes to the next
+    // line with a space at the end of a full one.
+    terminal.output(`${long} \r!\r\n`, true, true, { cols: 110, rows: 60 })
+    terminal.used(false)
+    await drawn()
+    expect(pixels()).toEqual(usual)
+    expect(rows().filter((row) => row)).toEqual(['d'.repeat(50), 'd'.repeat(50), `${'d'.repeat(10)}!`])
   })
 
   it.each([
@@ -516,8 +558,13 @@ describe('the terminal screen', () => {
     expect(data).toEqual([])
     await tell({ type: 'output', text: '\x1b[6n', reset: false, past: false })
     await waitFor(() => expect(data).toEqual([expect.stringMatching(/^answer \x1b\[\d+;\d+R$/)]))
-    // The computer is used now: it answers.
-    await tell({ type: 'used', here: false })
+    // The computer is used now: it answers, and what is printed is for its size.
+    const [used, output] = [vi.spyOn(PhoneTerminal.prototype, 'used'), vi.spyOn(PhoneTerminal.prototype, 'output')]
+    const size = { cols: 110, rows: 30 }
+    await tell({ type: 'used', here: false, size })
+    expect(used).toHaveBeenLastCalledWith(false, size)
+    await tell({ type: 'output', text: '$ ', reset: true, past: true, size })
+    expect(output).toHaveBeenLastCalledWith('$ ', true, true, size)
     await tell({ type: 'output', text: '\x1b[6n', reset: false, past: false })
     await act(() => new Promise((resolve) => { setTimeout(resolve, 30) }))
     expect(data).toHaveLength(1)

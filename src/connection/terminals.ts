@@ -38,12 +38,18 @@ export interface UnsentInput {
   shown: string
 }
 
+/** How many characters a terminal has room for. */
+export interface TerminalSize {
+  cols: number
+  rows: number
+}
+
 export type TerminalEvent =
   /**
-   * Output to show; `reset` clears what was shown first (the terminal's scrollback follows). `past`: it was printed
-   * before now, so what it asks the terminal is asked no more.
+   * Output to show; `reset` clears what was shown first (the terminal's scrollback follows, last printed for `size`).
+   * `past`: it was printed before now, so what it asks the terminal is asked no more.
    */
-  | { type: 'output'; text: string; reset: boolean; past: boolean }
+  | { type: 'output'; text: string; reset: boolean; past: boolean; size?: TerminalSize }
   /**
    * Attached and caught up: input and resizes for this generation go through. `had`: so many characters of the
    * `unsent` text had arrived after all.
@@ -51,9 +57,10 @@ export type TerminalEvent =
   | { type: 'ready'; generation: number; had?: number }
   /**
    * Whether this phone is the screen of the terminal in use, from the output so far on: it answers what programs ask
-   * there. Nothing when none is.
+   * there. Nothing when none is. `size`: what they draw for from there on; absent while this phone takes the terminal,
+   * so that it does not show at the other screen's size for that moment.
    */
-  | { type: 'used'; here?: boolean }
+  | { type: 'used'; here?: boolean; size?: TerminalSize }
   /** Attaching again at once, with nothing to say: input waits for the next `ready`. */
   | { type: 'connecting'; unsent?: UnsentInput }
   /** Not attached now. `final`: it will not try again (no access, or the computer's Mousse is too old). */
@@ -103,6 +110,8 @@ type Link = Pick<SessionLink, 'state' | 'rpc'>
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+const sizeOf = (value: unknown): TerminalSize | undefined =>
+  isObject(value) && typeof value.cols === 'number' && typeof value.rows === 'number' ? { cols: value.cols, rows: value.rows } : undefined
 const bad = (what: string) => new NetError('bad_request', `The computer sent an unexpected answer to ${what}.`)
 
 /** Whether a reply is a routed envelope (`{ ok: true, result }`, `{ ok: true, paged }`, `{ ok: false, error }`). */
@@ -263,6 +272,8 @@ class TerminalScreen implements LiveModel {
   error?: NetError
   /** Whether this phone is the screen of the terminal in use, as its computer says; nothing when none is. */
   here?: boolean
+  /** The size its programs draw for, that of the screen in use. */
+  size?: TerminalSize
   readonly listeners = new Set<{ output(text: string, reset: boolean, past: boolean): void; used(here?: boolean): void; state(): void }>()
 
   apply(batch: LiveBatch, live: boolean): void {
@@ -271,12 +282,13 @@ class TerminalScreen implements LiveModel {
       if (!isObject(full) || typeof full.scrollback !== 'string') throw bad('the terminal')
       this.alive = full.alive !== false
       this.text = full.scrollback
+      this.size = sizeOf(full.size)
       for (const listener of [...this.listeners]) listener.output(this.text, true, true)
-      this.used(full.here)
+      this.used(full)
     } else
       for (const { type, data } of batch.changes) {
         if (type === 'pty.exit') this.alive = false
-        if (type === 'pty.used' && isObject(data)) this.used(data.here)
+        if (type === 'pty.used' && isObject(data)) this.used(data)
         if (type !== 'pty.data' || !isObject(data) || typeof data.data !== 'string') continue
         this.text += data.data
         // Cut at a line's end, so no half of a control sequence starts it.
@@ -286,8 +298,9 @@ class TerminalScreen implements LiveModel {
     if (!this.alive) for (const listener of [...this.listeners]) listener.state()
   }
 
-  private used(here: unknown): void {
+  private used({ here, size }: Record<string, unknown>): void {
     this.here = typeof here === 'boolean' ? here : undefined
+    this.size = sizeOf(size)
     for (const listener of [...this.listeners]) listener.used(this.here)
   }
 
@@ -298,7 +311,7 @@ class TerminalScreen implements LiveModel {
   }
 }
 
-type Action = { kind: 'write'; data: string; typed: boolean; bytes: number; since: number; shown: string } | { kind: 'resize'; cols: number; rows: number }
+type Action = { kind: 'write'; data: string; typed: boolean; bytes: number; since: number; shown: string } | ({ kind: 'resize' } & TerminalSize)
 
 /** The computer had already applied an input number it was sent: what this phone typed may or may not have arrived. */
 const UNCERTAIN = 'Some of what you typed may not have reached the terminal. Check it before typing again.'
@@ -326,8 +339,8 @@ export class AttachedTerminal implements TerminalAttachment {
   /** Cancels the current generation's calls; its input is never sent again once aborted. */
   private abort?: AbortController
   /** The size this screen shows the terminal at, and the one the computer knows of. */
-  private size?: { cols: number; rows: number }
-  private told?: { cols: number; rows: number }
+  private size?: TerminalSize
+  private told?: TerminalSize
   /** The person used it here, as by opening it, and the computer was not told yet. */
   private claims = true
   private readonly screen: TerminalScreen
@@ -345,10 +358,10 @@ export class AttachedTerminal implements TerminalAttachment {
     const listener = {
       output: (text: string, reset: boolean, past: boolean) => {
         for (const input of this.unanswered()) input.shown += text
-        this.emit({ type: 'output', text, reset, past })
+        this.emit({ type: 'output', text, reset, past, ...(reset ? { size: model.size } : {}) })
       },
       used: (here?: boolean) => {
-        this.emit({ type: 'used', here })
+        this.tellUse()
         // The computer may have forgotten this screen, as after a long absence.
         if (!here) this.told = undefined
         this.tellSize()
@@ -360,9 +373,14 @@ export class AttachedTerminal implements TerminalAttachment {
       model.listeners.delete(listener)
       release()
     }
-    if (model.text) emit({ type: 'output', text: model.text, reset: true, past: true })
-    emit({ type: 'used', here: model.here })
+    if (model.text) emit({ type: 'output', text: model.text, reset: true, past: true, size: model.size })
+    this.tellUse()
     this.look()
+  }
+
+  private tellUse(): void {
+    const { here, size } = this.screen
+    this.emit({ type: 'used', here, ...(this.claims || this.inFlight?.use ? {} : { size }) })
   }
 
   /** The link input goes over now. */

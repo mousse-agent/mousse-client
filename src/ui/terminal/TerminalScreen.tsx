@@ -245,9 +245,9 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         // A shell that just started still waits for the answer to what it asked, and what is typed is for its prompt.
         const made = latest.current.made === row.id
         if (early.current && !made) early.current.shown += event.text
-        view.output(event.text, event.reset, event.past && !made)
+        view.output(event.text, event.reset, event.past && !made, event.size)
       } else if (event.type === 'used') {
-        view.used(event.here)
+        view.used(event.here, event.size)
       } else if (event.type === 'ready') {
         change({ kind: 'ready', generation: event.generation })
         latest.current.onOpened(row.id)
