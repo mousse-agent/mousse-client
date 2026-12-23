@@ -5,7 +5,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ChatAgentOrigin } from '../../connection/mousseNotices'
 import type { ChatItem } from '../../connection/types'
-import { parseMousseLink } from '../lib/mousseLinks'
+import { parseMousseLink, threadLink } from '../lib/mousseLinks'
 import { MousseLinkChip } from '../links/MousseLinks'
 import { Activity, Clock, MessagesSquare } from '../components/icons'
 import { Bell, Bot, ChevronDown, Info, MessageSquare, Terminal } from './icons'
@@ -34,8 +34,8 @@ const ICONS: Record<NoticeIcon, ReactNode> = {
 }
 
 /** A thread a notice or an agent's message is about, as a chip that opens it (or says why it cannot). */
-function ThreadChip({ threadId, label }: { threadId: string; label?: string }) {
-  const link = parseMousseLink(`mousse://thread/${threadId}`)
+function ThreadChip({ threadId, computer, label }: { threadId: string; computer?: string; label?: string }) {
+  const link = threadLink(threadId, computer)
   if (!link) return label ? <span>{label}</span> : null
   return <MousseLinkChip link={link} label={label} fallback={label ? <span>{label}</span> : null} />
 }
@@ -186,7 +186,7 @@ export function AgentMessageRow({ agent, preview, reveal, after, children }: { a
       >
         <div className="m-notice__body">
           {children}
-          {agent.threadId && <div className="m-notice__open"><ThreadChip threadId={agent.threadId} label={agent.title ?? agent.bot} /></div>}
+          {agent.threadId && <div className="m-notice__open"><ThreadChip threadId={agent.threadId} computer={agent.computer} label={agent.title ?? agent.bot} /></div>}
         </div>
       </OpenableRow>
       {after}

@@ -1,7 +1,7 @@
 // Where a thread or bot link leads on this phone, from the lists its computers last sent. Nothing here asks a
 // computer: a link to a thread or bot the lists don't hold says it can't open here instead of guessing.
 import { shownStatus } from '../../connection/lists'
-import type { ComputerLists, ThreadStatus } from '../../connection/types'
+import type { ComputerLists, ListThread, ThreadStatus } from '../../connection/types'
 import type { BotLaunchedThreadStatus, BotLook } from '../../connection/bots'
 import type { MousseLink } from './mousseLinks'
 
@@ -82,7 +82,9 @@ function candidates(link: MousseLink, from: string | undefined, sources: readonl
   if (link.computer) {
     // Two pairings proving one id (a copied profile) name neither: the link is not opened on a guess.
     const proven = sources.filter((entry) => entry.computer === link.computer)
-    return proven.length === 1 ? proven : 'elsewhere'
+    if (proven.length === 1) return proven
+    // An agent's thread is named by a node id too (`threadLink`), for a pairing that has not proved its id yet.
+    if (!link.node || proven.length) return 'elsewhere'
   }
   const node = link.node ?? from
   if (!node) return [...sources]
@@ -95,8 +97,12 @@ function candidates(link: MousseLink, from: string | undefined, sources: readonl
   return [holder]
 }
 
+/** A thread in a computer's lists, one kept out of the sidebar included: it opens all the same. */
+const listedThread = (lists: ComputerLists | undefined, id: string): ListThread | undefined =>
+  lists?.threads.find((thread) => thread.id === id) ?? lists?.unlisted?.find((thread) => thread.id === id)
+
 const holdsThread = (id: string) => (source: LinkSource): boolean =>
-  !!source.lists && (source.lists.threads.some((thread) => thread.id === id) || source.lists.bots.some((bot) => bot.threads?.some((thread) => thread.threadId === id)))
+  !!source.lists && (!!listedThread(source.lists, id) || source.lists.bots.some((bot) => bot.threads?.some((thread) => thread.threadId === id)))
 
 const holdsBot = (id: string) => (source: LinkSource): boolean => !!source.lists?.bots.some((bot) => bot.id === id)
 
@@ -135,7 +141,7 @@ function threadTarget(link: MousseLink, label: string | undefined, from: string 
   const where = candidates(link, from, sources, holdsThread(link.id))
   if (where === 'elsewhere') return { label: fallback, status: 'Other computer', tone: 'neutral', quiet: true, icon: 'computer', open: { notice: ELSEWHERE_THREAD } }
   for (const source of where) {
-    const listed = source.lists?.threads.find((thread) => thread.id === link.id)
+    const listed = listedThread(source.lists, link.id)
     // A thread a bot started may be missing from the sidebar's list; the bot's own list names it.
     const launched = listed ? undefined : source.lists?.bots.flatMap((bot) => bot.threads ?? []).find((thread) => thread.threadId === link.id)
     if (!listed && !launched) continue
