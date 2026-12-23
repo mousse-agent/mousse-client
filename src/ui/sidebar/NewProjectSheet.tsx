@@ -25,10 +25,16 @@ export interface NewProjectSheetProps {
   onCreated(project: Project): void
 }
 
+/** An empty field: the places to start from. */
+const START = { path: '', filled: true }
+
 export function NewProjectSheet({ open, computerName, openProject, browse, connectionNotice, projectPaths, onClose, onCreated }: NewProjectSheetProps) {
   // `filled`: the path was tapped, not typed.
-  const [typedPath, setPath] = useState({ path: '', filled: true })
+  const [typedPath, setPath] = useState(START)
   const { path, filled } = typedPath
+  // After an add the sheet starts over when it next opens, not while it slides away.
+  const [added, setAdded] = useState(false)
+  if (open && added) { setAdded(false); setPath(START) }
   const field = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -50,7 +56,7 @@ export function NewProjectSheet({ open, computerName, openProject, browse, conne
     setError(undefined)
     try {
       const project = await openProject(await fullPath(typed))
-      setPath({ path: '', filled: true })
+      setAdded(true)
       onCreated(project)
     } catch (failure) {
       setError(addProblem(failure, computerName))

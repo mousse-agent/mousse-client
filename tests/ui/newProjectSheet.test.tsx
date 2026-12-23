@@ -1,5 +1,6 @@
 // New project on the phone: the folders of the computer for the path in the field.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import type { FolderList } from '../../src/connection/folders'
 import { NetError } from '../../src/net/errors'
@@ -66,6 +67,32 @@ describe('New project', () => {
     await tap('Add app')
     expect(openProject).toHaveBeenCalledWith('/Users/me/code/app/')
     expect(onCreated).toHaveBeenCalledOnce()
+  })
+
+  it('keeps what it shows while it slides away after an add, and starts over when it next opens', async () => {
+    // It slides away for good here: the slide never ends.
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: () => ({ finished: new Promise(() => undefined), cancel: () => undefined }) })
+    try {
+      let reopen = () => undefined as void
+      const browse = answersOf(MAC)
+      const Host = () => {
+        const [isOpen, setOpen] = useState(true)
+        reopen = () => setOpen(true)
+        return <NewProjectSheet open={isOpen} computerName="mini" openProject={async (path) => ({ id: 'p1', name: 'me', path })} browse={browse} projectPaths={[]} onClose={vi.fn()} onCreated={() => setOpen(false)} />
+      }
+      render(<Host />)
+      await wait(0)
+      await tap('Home')
+      await tap('Add me')
+      expect(field()).toHaveValue('/Users/me/')
+      expect(rows()).toEqual(['..', 'code'])
+      act(reopen)
+      await wait(0)
+      expect(field()).toHaveValue('')
+      expect(rows()).toEqual(['Home', 'Work'])
+    } finally {
+      delete (HTMLElement.prototype as { animate?: unknown }).animate
+    }
   })
 
   it('lists the folders for a typed path and reads each folder once', async () => {
