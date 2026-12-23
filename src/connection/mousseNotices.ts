@@ -179,6 +179,13 @@ export function agentMessageWords(content: string, origin: unknown): string {
   return head <= end ? content.slice(head, end) : content
 }
 
+/** Who another thread's agent's message is from, and its words alone; undefined for a person's. */
+export function sentByAgent(content: string, origin: unknown): { origin: ChatAgentOrigin; words: string } | undefined {
+  if (!isObject(origin)) return parseAgentMessage(content)
+  const agent = agentOriginOf(origin)
+  return agent && { origin: agent, words: agentMessageWords(content, origin) }
+}
+
 /**
  * An agent's message stored without its origin (older computers): the header Mousse wrote names the sending thread;
  * the words run to the closing line. Undefined when the text is not one.

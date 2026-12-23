@@ -71,7 +71,7 @@ export const isOptimisticQueueItem = (item: QueuedMessage): boolean => item.id.s
 
 /** Whether the queue lets this item's text change: a pending message a person wrote. */
 export function canEditQueued(item: QueuedMessage): boolean {
-  return !isOptimisticQueueItem(item) && item.state === 'pending' && item.intent !== 'steer'
+  return !isOptimisticQueueItem(item) && !item.agent && item.state === 'pending' && item.intent !== 'steer'
 }
 
 /** Open edits by thread, so a visit to another thread and back keeps the editor and its draft. */
@@ -337,7 +337,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   // Up or down past the message shown next to it. The order sent to the computer has every message whose place can
   // change, also those the queue does not show, and no other: it refuses one with a message the reply has already.
   const move = (itemId: string, delta: -1 | 1) => {
-    const visible = items.filter((entry) => !isOptimisticQueueItem(entry) && canReorderQueued(entry)).map((entry) => entry.id)
+    // Agents' messages wait apart (QueuedMessages): one of yours moves past the next of yours.
+    const visible = items.filter((entry) => !isOptimisticQueueItem(entry) && !entry.agent && canReorderQueued(entry)).map((entry) => entry.id)
     const neighbor = visible[visible.indexOf(itemId) + delta]
     if (!visible.includes(itemId) || !neighbor) return
     const ids = listed.map((entry) => entry.id).filter((id) => id !== itemId)

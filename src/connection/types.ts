@@ -605,6 +605,9 @@ export interface QueuedMessage {
   mode?: ChatMode
   imageCount: number
   enqueuedAt: number
+  /** Another thread's agent (or a bot) queued it: who, and its words without the header Mousse wrote around them. */
+  agent?: import('./mousseNotices').ChatAgentOrigin
+  agentWords?: string
   /** "steer" items join the running turn instead of starting a new one. */
   intent: string
   state: string

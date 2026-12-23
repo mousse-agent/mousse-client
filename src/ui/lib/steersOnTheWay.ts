@@ -1,4 +1,4 @@
-import { parseAgentMessage, type ChatAgentOrigin } from '../../connection/mousseNotices'
+import type { ChatAgentOrigin } from '../../connection/mousseNotices'
 import type { ChatItem, QueuedMessage, TurnPhase } from '../../connection/types'
 import { parseUserContent } from '../../connection/timelineItems'
 
@@ -100,8 +100,8 @@ function unreadSteers(listed: readonly QueuedMessage[], rows: readonly ChatItem[
 
 /** A listed message's words, without the header Mousse wrote around an agent's, and that agent. */
 function listedWords(item: QueuedMessage): { text: string; agent?: ChatAgentOrigin } {
-  const sent = parseAgentMessage(item.content)
-  return sent ? { text: shownWords(sent.words), agent: sent.origin } : { text: shownWords(item.content) }
+  const agent = item.agent
+  return agent ? { text: shownWords(item.agentWords ?? item.content), agent } : { text: shownWords(item.content) }
 }
 
 /** A steer the computer lists as unread (`unreadSteers`), to draw in the reply. Undefined when it has no words to draw. */

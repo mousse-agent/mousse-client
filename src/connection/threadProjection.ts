@@ -2,6 +2,7 @@
 // has it, then the same events that window gets.
 import type { LiveChange } from '../net/live'
 import type { ChatItem, ChatMode, PendingQuestions, QueuedMessage, RunPause, ThreadDisplayState, TurnPhase, TurnSetupStep } from './types'
+import { sentByAgent } from './mousseNotices'
 import { foldItems, pendingQuestionsOf, toChatItem } from './timelineItems'
 
 const KNOWN_PHASES = new Set<TurnPhase>(['idle', 'queued', 'thinking', 'streaming', 'tool_running', 'awaiting_input', 'finalizing', 'completed', 'stopped', 'failed', 'paused'])
@@ -100,9 +101,11 @@ export function queuedMessage(value: unknown): QueuedMessage | undefined {
   if (!isObject(value) || typeof value.id !== 'string' || typeof value.content !== 'string') return undefined
   const mode = chatMode(value.mode)
   const at = typeof value.enqueuedAt === 'string' ? Date.parse(value.enqueuedAt) : NaN
+  const sent = sentByAgent(value.content, value.origin)
   return {
     id: value.id,
     content: value.content,
+    ...(sent ? { agent: sent.origin, agentWords: sent.words } : {}),
     ...(mode ? { mode } : {}),
     imageCount: Array.isArray(value.images) ? value.images.length : 0,
     enqueuedAt: Number.isFinite(at) ? at : 0,
