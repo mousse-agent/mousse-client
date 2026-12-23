@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The terminal is a real one now: full color, programs like vim, copy and paste, and swiping between terminals.
 - The terminal stays open when the connection drops for a moment, and goes on where it was.
 - A terminal open on both your phone and your computer fits the one you use last.
+- The Terminal page now notices by itself when you open or close a terminal on your computer.
 - After Wi-Fi comes back or the network changes, the phone looks for your computers again at once.
 - New project lists your computer's folders to tap through, and no longer says it failed after adding one.
 - Tag a bot by its name in a Group from your phone and it now answers.

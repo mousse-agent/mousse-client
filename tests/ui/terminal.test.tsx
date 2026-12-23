@@ -7,6 +7,7 @@ import { loadCommands, rememberCommand } from '../../src/ui/terminal/commandHist
 import { keyBytes, typedBytes } from '../../src/ui/terminal/keys'
 import { PhoneTerminal } from '../../src/ui/terminal/phoneTerminal'
 import { closeTopLayer } from '../../src/ui/state/backLayers'
+import { TERMINALS_POLL_MS } from '../../src/ui/screens/TerminalPanel'
 import type { Route } from '../../src/ui/state/router'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -719,5 +720,57 @@ describe('the terminal screen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
     await title('Terminal 2')
     expect(screen.getByText('The computer didn’t answer.')).toBeInTheDocument()
+  })
+
+  describe('with terminals the computer opens and closes itself', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }) })
+    afterEach(() => { vi.useRealTimers() })
+    const later = () => act(async () => { vi.advanceTimersByTime(TERMINALS_POLL_MS) })
+    const appIs = (state: DocumentVisibilityState) => act(async () => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+
+    it('shows the first one opened there, and each other one until it is closed there', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: PANEL })
+      await title('Terminal 1')
+      fireEvent.click(within(openList()).getByRole('button', { name: 'Close Terminal 1' }))
+      await screen.findByText('No terminals open')
+      const terminals = terminalsOf(connection)
+      await terminals.create('t-redesign')
+      await later()
+      await title('Terminal 1')
+      const other = await terminals.create('t-redesign')
+      await later()
+      const list = openList()
+      expect(await within(list).findByRole('button', { name: 'Terminal 2' })).toBeInTheDocument()
+      await terminals.kill('t-redesign', other)
+      await later()
+      await waitFor(() => expect(within(list).queryByRole('button', { name: 'Terminal 2' })).toBeNull())
+      expect(within(list).getByRole('button', { name: 'Terminal 1' })).toHaveAttribute('aria-current')
+    })
+
+    it('reads nothing while the app is in the background, and at once when it is back', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: PANEL })
+      await typing()
+      const list = vi.spyOn(terminalsOf(connection), 'list')
+      await appIs('hidden')
+      await later()
+      expect(list).not.toHaveBeenCalled()
+      await appIs('visible')
+      expect(list).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for a list that takes long', async () => {
+      const { connection } = renderApp({ signedIn: true, routes: PANEL })
+      await typing()
+      let answer!: () => void
+      const list = vi.spyOn(terminalsOf(connection), 'list').mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve([{ id: 'pty-1', label: 'Terminal 1' }, { id: 'pty-2', label: 'Terminal 2' }]) }))
+      await later()
+      await later()
+      expect(list).toHaveBeenCalledTimes(1)
+      await act(async () => answer())
+      expect(within(openList()).getByRole('button', { name: 'Terminal 2' })).toBeInTheDocument()
+    })
   })
 })
