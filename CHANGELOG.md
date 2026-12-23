@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The terminal stays open when the connection drops for a moment, and goes on where it was.
 - A terminal open on both your phone and your computer fits the one you use last.
 - New project lists your computer's folders to tap through, and no longer says it failed after adding one.
+- Tag a bot by its name in a Group from your phone and it now answers.
 - Your computers now list this phone by its model, like Pixel 8, instead of Phone.
 - A message you send while a reply runs shows once, not twice, and shows its pictures, which open on a tap.
 - No more box over your lists when a computer is offline. Its rows are marked, and Settings, Devices says why.
@@ -17,6 +18,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a computer goes offline, its threads stop counting and say they were working when it went offline.
 - Queued messages no longer say they wait for compacting when they do not, and it stops spinning when offline.
 - A message still waiting after you stop a reply says it was not sent, with a Send now button.
+- The phone leaves the relay for a direct connection again, once Mousse on the computer is updated too.
 - Tapping Edit twice on a waiting message no longer closes the editor again.
 - A subagent that runs on another of your computers opens its thread there when you tap it.
 - A message another agent sends to a thread is now one small line you can tap to read, not a big message in your chat.

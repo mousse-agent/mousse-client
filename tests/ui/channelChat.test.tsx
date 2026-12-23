@@ -89,3 +89,23 @@ it('treats a receipt without messageId or sequence as unconfirmed', async () => 
   expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
 })
+
+// `design` holds only Notes; Build is in the Group but not in this channel.
+it.each([
+  ['a bot of this channel', '@notes, sum this up', ['notes']],
+  ['a bot tagged twice, in any case', '(@NOTES) and @Notes', ['notes']],
+  ['a bot that is not in this channel', '@Build go', []],
+  ['part of a longer word', 'me@notes and @Notes2', []],
+  ['a longer name before a shorter one in it', '@Notes Two please', ['two']],
+  ['a bot that is inactive', '@Old hi', []],
+] as const)('names %s to the server, as bots answer only that', async (_name, text, mentions) => {
+  const request = vi.fn().mockResolvedValueOnce(page([])).mockRejectedValue({ code: 'timeout' })
+  const group = atlas()
+  const bot = { ownerMemberId: 'mina', online: true }
+  group.bots.push({ ...bot, botId: 'two', name: 'Notes Two' }, { ...bot, botId: 'old', name: 'Old', online: false, inactive: true })
+  render(<ChannelChat group={group} channel={{ ...design(group), botIds: ['notes', 'two', 'old'] }} request={request as unknown as Request} writable />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: text } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await screen.findByRole('button', { name: 'Try again' })
+  expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text, mentions })])
+})

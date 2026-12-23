@@ -421,10 +421,10 @@ mod disabled {
 }
 
 #[cfg(all(test, feature = "quic"))]
-mod loopback_tests {
+pub(crate) mod loopback_tests {
     use super::*;
     use mousse_net_core::{
-        grants::OwnerRef,
+        grants::{OwnerRef, Role},
         identity::{PublicKey, SoftwareKey},
         mux::PriorityClass,
         pairing::{Arrival, CpaceExchangeFactory, InvitationKind, Ticket},
@@ -439,6 +439,7 @@ mod loopback_tests {
         rng::os_rng,
         Caller, Connection, Host, HostConfig, HostEvent, Limits, ManualClock, SharedSigner,
     };
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::{
         net::{Ipv4Addr, SocketAddr},
         sync::Arc,
@@ -458,7 +459,7 @@ mod loopback_tests {
         Arc::new(SoftwareKey::generate(&mut os_rng()))
     }
 
-    fn loopback_view() -> ViewFn {
+    pub(crate) fn loopback_view() -> ViewFn {
         Arc::new(|ports: mousse_net_io::punch::Ports| {
             (
                 ports
@@ -481,7 +482,7 @@ mod loopback_tests {
         Arc::new(|_| (Vec::new(), LanScope::default()))
     }
 
-    async fn echo(conn: &Connection) {
+    pub(crate) async fn echo(conn: &Connection) {
         let mut stream = within(
             "open",
             conn.open_stream(PriorityClass::Interactive, "terminal"),
@@ -496,11 +497,12 @@ mod loopback_tests {
         assert_eq!(got, b"hello");
     }
 
-    fn serve(host: Host, puncher: Arc<Puncher>, conn: Connection) {
+    fn serve(host: Host, puncher: Arc<Puncher>, conn: Connection, offers: Arc<AtomicUsize>) {
         let conn = Arc::new(conn);
         tokio::spawn(async move {
             while let Some(stream) = conn.accept_stream().await {
                 if stream.label() == PUNCH_LABEL {
+                    offers.fetch_add(1, SeqCst);
                     let (host, puncher, conn) = (host.clone(), puncher.clone(), conn.clone());
                     tokio::spawn(async move { puncher.serve_punch(&host, &conn, stream).await });
                     continue;
@@ -518,22 +520,35 @@ mod loopback_tests {
         });
     }
 
-    struct Computer {
-        host: Host,
+    pub(crate) struct Computer {
+        pub(crate) host: Host,
+        /// Where it listens on the LAN.
+        pub(crate) lan: SocketAddr,
+        /// How many offers of direct QUIC reached it.
+        pub(crate) offers: Arc<AtomicUsize>,
         puncher: Arc<Puncher>,
         relay: SocketAddr,
-        caller: Arc<Caller>,
-        relayed: Connection,
+        pub(crate) caller: Arc<Caller>,
+        pub(crate) relayed: Connection,
     }
 
     impl Computer {
-        fn pin(&self) -> PublicKey {
+        pub(crate) fn pin(&self) -> PublicKey {
             self.host.identity()
         }
     }
 
     /// A paired computer with direct QUIC on, and a live relayed connection to it.
     async fn computer() -> Computer {
+        computer_with(
+            Role::owner(),
+            WaySet::of(&[Way::Lan, Way::Quic, Way::Relay]),
+        )
+        .await
+    }
+
+    /// [`computer`], with the role and the ways it gives this phone.
+    pub(crate) async fn computer_with(role: Role, ways: WaySet) -> Computer {
         let clock = Arc::new(ManualClock::new());
         let config = HostConfig {
             name: "studio".into(),
@@ -581,7 +596,7 @@ mod loopback_tests {
             loop {
                 match within("approval", events.recv()).await {
                     Some(HostEvent::ApprovalRequested(request)) => {
-                        host.approve(&request).unwrap();
+                        host.approve_as(&request, Some(role.clone())).unwrap();
                         return;
                     }
                     Some(_) => continue,
@@ -594,12 +609,7 @@ mod loopback_tests {
         // The pairing granted the LAN only: the phone comes in through the
         // relay and over punched QUIC as well.
         let grant = host.grants().remove(0);
-        host.set_ways(
-            grant.id,
-            grant.revision,
-            WaySet::of(&[Way::Lan, Way::Quic, Way::Relay]),
-        )
-        .unwrap();
+        host.set_ways(grant.id, grant.revision, ways).unwrap();
 
         let (socket, inbound) = Socket::new(SocketConfig {
             v4: (Ipv4Addr::LOCALHOST, 0).into(),
@@ -627,12 +637,13 @@ mod loopback_tests {
         // The "relay": any live connection the host accepts as a relay leg.
         let relay_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let relay = relay_listener.local_addr().unwrap();
+        let offers = Arc::new(AtomicUsize::new(0));
         {
-            let (host, puncher) = (host.clone(), puncher.clone());
+            let (host, puncher, offers) = (host.clone(), puncher.clone(), offers.clone());
             tokio::spawn(async move {
                 while let Ok((tcp, _)) = relay_listener.accept().await {
                     if let Ok(conn) = host.accept_relay(tcp).await {
-                        serve(host.clone(), puncher.clone(), conn);
+                        serve(host.clone(), puncher.clone(), conn, offers.clone());
                     }
                 }
             });
@@ -644,6 +655,8 @@ mod loopback_tests {
         relayed.hello_minor().await;
         Computer {
             host,
+            lan: addr,
+            offers,
             puncher,
             relay,
             caller,
