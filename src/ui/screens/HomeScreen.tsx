@@ -640,7 +640,8 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   const filesOffered = useOffered(session?.files, session, threadId)
   const terminalsOffered = useOffered(session?.terminals, session, threadId)
   const screen = useRef<HTMLElement>(null)
-  const pageReady = Boolean(session) && link !== 'removed'
+  // A terminal goes on over the next connection, so it stays through a drop as the thread does.
+  const pageReady = Boolean(panel === 'terminal' ? threadSession : session) && link !== 'removed'
   const open = useMemo(() => (panel ? { view: panel, path, file, pullRequest } : undefined), [panel, path, file, pullRequest])
   const swipePage = useSwipePage(screen, open, pageReady, () => showPanel('choose'))
   // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the

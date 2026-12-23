@@ -39,6 +39,8 @@ const DOM_TESTS = [
 
 export default defineConfig({
   plugins: [react()],
+  // The web views the app runs in. For the older browsers of the default, the minifier rewrites `||=`, and breaks xterm.
+  build: { target: ['chrome87', 'safari14'] },
   define: { __APP_VERSION__: JSON.stringify(version), __MOUSSE_CHANGELOG__: JSON.stringify(changelog ?? null) },
   test: {
     environment: 'node',

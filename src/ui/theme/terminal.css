@@ -1,0 +1,96 @@
+/* A thread's terminals on its computer (screens/TerminalPanel.tsx, terminal/TerminalScreen.tsx). The terminal fills the
+   screen from edge to edge, with one slim bar over it and one row of keys under it. */
+.m-terminal__bar { flex: none; display: flex; align-items: center; height: calc(44px + var(--safe-top)); padding: var(--safe-top) 4px 0; }
+.m-terminal__bar > .m-icon-button { flex: none; width: 42px; height: 42px; }
+.m-terminal__bar > h1 { flex: 1; min-width: 0; margin: 0; font: inherit; }
+.m-terminal__title { display: flex; align-items: baseline; gap: 7px; width: 100%; height: 42px; padding: 0 2px; line-height: 42px; border: 0; background: none; color: var(--text-primary); text-align: left; }
+.m-terminal__title > b { flex: none; max-width: 60%; font: 600 15px/42px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-terminal__title > small { min-width: 0; font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-terminal__title > .m-terminal__place { flex: none; color: var(--ui-faint); }
+.m-terminal__title > svg { flex: none; align-self: center; margin-left: -2px; color: var(--text-secondary); }
+.m-terminal > .m-notice { flex: none; margin: 0 8px 6px; }
+
+.m-terminal__stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.m-terminal__body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.m-terminal__area { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+/* xterm's layers stay under what lies over the terminal: its topmost one is unseen, and would take the taps. */
+.m-terminal__lift { position: absolute; inset: 0; isolation: isolate; }
+/* Fingers are the terminal's own here (terminal/touch.ts). The font's ligatures would draw two characters as one and
+   shift the rest of the line. */
+.m-terminal__host { position: absolute; inset: 2px 4px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
+.m-terminal__host .xterm .xterm-viewport { background: none; }
+.m-terminal__host .xterm-scrollable-element > .scrollbar { display: none; }
+/* The unseen field the keyboard types into stays at the top. At the cursor, where xterm keeps it, it is out of view for a
+   moment as the keyboard takes the terminal's lower half: the web view then scrolls the terminal to it, and leaves it so. */
+.m-terminal__host .xterm-helper-textarea { top: 0 !important; left: 0 !important; }
+/* What the screen shows, for a screen reader: the terminal itself is a picture. */
+.m-terminal__read { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: pre; pointer-events: none; }
+
+/* Its connection, over the first lines: the terminal keeps its size under it. */
+.m-terminal__note { position: absolute; z-index: 2; top: 4px; left: 8px; right: 8px; display: flex; justify-content: center; pointer-events: none; }
+.m-terminal__note > .m-notice { background-color: var(--surface-elevated); box-shadow: var(--ui-menu-drop); }
+.m-terminal__status { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--surface-elevated); box-shadow: var(--ui-menu-drop); color: var(--text-secondary); font-size: 13px; }
+/* A connection that is there in a moment says nothing. */
+.m-terminal__status[data-late] { animation: m-terminal-late 160ms ease-out 500ms backwards; }
+@keyframes m-terminal-late { from { opacity: 0; } }
+
+.m-terminal__keys { flex: none; display: grid; grid-template-columns: repeat(9, 1fr); gap: 5px; padding: 5px 6px calc(6px + var(--safe-bottom)); }
+html[data-keyboard='open'] .m-terminal__keys, .m-terminal__keys:has(+ .m-terminal__panel) { padding-bottom: 6px; }
+.m-terminal__keys > button, .m-terminal__grid > button { display: flex; align-items: center; justify-content: center; height: 36px; padding: 0; border: 0; border-radius: 8px; background: var(--ui-fill); color: var(--text-primary); font-size: 13px; font-weight: 500; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.m-terminal__keys > button:active, .m-terminal__grid > button:active { background: var(--ui-fill-strong); }
+.m-terminal__keys > button[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
+/* Another terminal is reached in a moment: the keys don't blink for it. */
+.m-terminal__keys > button:disabled, .m-terminal__grid > button:disabled { opacity: 0.45; transition: opacity 120ms linear 300ms; }
+
+/* What the held Ctrl or Alt does, over the terminal's last lines. */
+.m-terminal__combos { position: absolute; z-index: 1; left: 0; right: 0; bottom: 0; display: flex; gap: 5px; padding: 5px 6px 0; overflow-x: auto; scrollbar-width: none; background: var(--app-window-bg); }
+.m-terminal__combos::-webkit-scrollbar { display: none; }
+.m-terminal__combos > button { flex: none; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--accent-tint); color: var(--accent-text); font-size: 13px; }
+.m-terminal__combos b { font: 600 13px var(--font-mono); }
+
+/* What ••• opens takes the keyboard's place: its height less what of the keyboard is still up, as the emoji panel. */
+.m-terminal__panel { flex: none; display: flex; flex-direction: column; box-sizing: border-box; height: max(0px, calc(var(--keyboard-height) - var(--keyboard-inset))); overflow: hidden; }
+.m-terminal__panel-tabs { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 2px 6px 6px; }
+.m-terminal__panel-tabs > button { height: 34px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--text-secondary); font-size: 13px; }
+.m-terminal__panel-tabs > button[aria-selected='true'] { background: var(--accent-tint); color: var(--accent-text); }
+.m-terminal__panel-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 6px calc(6px + var(--safe-bottom)); }
+.m-terminal__grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.m-terminal__grid > button { height: 40px; }
+.m-terminal__panel-empty { display: flex; justify-content: center; margin: 24px 16px; color: var(--text-secondary); font-size: 13.5px; text-align: center; }
+.m-terminal__commands { list-style: none; margin: 0; padding: 0; }
+.m-terminal__commands > li { display: flex; align-items: center; min-height: 40px; }
+.m-terminal__command { flex: 1; min-width: 0; min-height: 40px; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 3px 8px; border: 0; border-radius: 8px; background: none; color: var(--text-primary); font-size: 13.5px; text-align: left; }
+.m-terminal__command > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-terminal__command > code { font: 13px var(--font-mono); }
+.m-terminal__command > span + code { color: var(--text-secondary); font-size: 12px; }
+.m-terminal__run { flex: none; display: flex; align-items: center; justify-content: center; width: 42px; height: 40px; border: 0; border-radius: 8px; background: none; color: var(--accent-text); }
+.m-terminal__command:active, .m-terminal__run:active { background: var(--ui-pressed); }
+
+/* The bar beside a selection. */
+.m-terminal__pick { position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); display: flex; border-radius: 10px; background: var(--surface-elevated); box-shadow: var(--ui-menu-drop); overflow: hidden; }
+.m-terminal__pick > button { display: flex; align-items: center; gap: 6px; height: 38px; padding: 0 13px; border: 0; background: none; color: var(--text-primary); font-size: 13.5px; white-space: nowrap; }
+.m-terminal__pick > button + button { box-shadow: -1px 0 0 var(--ui-line-strong); }
+.m-terminal__pick > button:active { background: var(--ui-pressed); }
+
+/* Before lines are pasted that would each run at once. */
+.m-terminal__ask { position: absolute; z-index: 3; top: 6px; left: 8px; right: 8px; display: flex; align-items: center; padding: 4px 4px 4px 13px; border-radius: 10px; background: var(--surface-elevated); box-shadow: var(--ui-menu-drop); }
+.m-terminal__ask > p { flex: 1; margin: 0; color: var(--text-primary); font-size: 13.5px; line-height: 1.35; }
+.m-terminal__ask > button { flex: none; height: 38px; padding: 0 11px; border: 0; border-radius: 8px; background: none; color: var(--text-secondary); font-size: 13.5px; }
+.m-terminal__ask > button:last-child { color: var(--accent-text); font-weight: 600; }
+.m-terminal__ask > button:active { background: var(--ui-pressed); }
+
+/* The open terminals, from the title. */
+.m-terminal__scrim { position: absolute; z-index: 4; inset: 0; background: rgba(0, 0, 0, 0.45); }
+.m-terminal__list { list-style: none; box-sizing: border-box; max-height: calc(100% - 8px); margin: 0 6px; padding: 4px; overflow-y: auto; overscroll-behavior: contain; border-radius: 12px; background: var(--surface-soft); box-shadow: var(--ui-menu-drop); animation: m-terminal-list 140ms ease-out; }
+@keyframes m-terminal-list { from { opacity: 0; transform: translateY(-6px); } }
+.m-terminal__list > li { display: flex; align-items: center; border-radius: 9px; }
+.m-terminal__list > li[data-active] { background: var(--accent-tint); }
+.m-terminal__row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; height: 42px; padding: 0 0 0 10px; border: 0; background: none; color: var(--text-primary); font-size: 14px; text-align: left; }
+.m-terminal__row > i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-line-strong); }
+.m-terminal__row > i[data-busy] { background: var(--status-running); }
+.m-terminal__row > b { flex: none; max-width: 60%; font: 600 14px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-terminal__row > small { min-width: 0; font-size: 13px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-terminal__close { flex: none; display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; border: 0; background: none; color: var(--text-secondary); }
+.m-terminal__empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 48px 16px; color: var(--text-secondary); text-align: center; }
+.m-terminal__empty-actions { display: flex; gap: 8px; }
+@media (prefers-reduced-motion: reduce) { .m-terminal__list, .m-terminal__status[data-late] { animation: none; } }

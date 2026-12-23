@@ -92,13 +92,24 @@ describe('a thread’s terminals', () => {
   it('lists, opens and closes terminals with the desktop’s routed rows', async () => {
     const { link, calls } = fakeLink({
       'net.info': () => ({ routed: ROWS }),
-      'routed.pty.list': () => ok({ ptys: [{ ptyId: 'a', agentId: PROJECT_SHELL_AGENT_ID }, { ptyId: 'b', label: ' dev server ' }, { nope: true }] }),
+      'routed.pty.list': () => ok({ ptys: [
+        { ptyId: 'a', agentId: PROJECT_SHELL_AGENT_ID },
+        { ptyId: 'b', label: ' dev server ', program: 'npm run dev', busy: true, title: 'sam@studio: ~/work/website', cwd: '/home/sam/work/website' },
+        { ptyId: 'c', program: 'zsh', busy: false, title: 'sam@studio: ~/work/api', cwd: '/home/sam/work' },
+        { ptyId: 'd', program: 'bash', cwd: '/home/sam/work' },
+        { nope: true },
+      ] }),
       'routed.pty.create': () => ok({ ptyId: 'c' }),
       'routed.pty.kill': () => ok({}),
     })
     const terminals = new SessionTerminals(link, new LiveViews())
     expect(await terminals.supported('t1')).toBe(true)
-    expect(await terminals.list('t1')).toEqual([{ id: 'a', label: 'Terminal 1' }, { id: 'b', label: 'dev server' }])
+    expect(await terminals.list('t1')).toEqual([
+      { id: 'a', label: 'Terminal 1' },
+      { id: 'b', label: 'dev server', program: 'npm run dev', busy: true, detail: 'dev server' },
+      { id: 'c', label: 'Terminal 3', program: 'zsh', busy: false, detail: 'api' },
+      { id: 'd', label: 'Terminal 4', program: 'bash', busy: false, detail: 'work' },
+    ])
     expect(await terminals.create('t1')).toBe('c')
     await terminals.kill('t1', 'c')
     expect(calls.map((call) => call.method)).toEqual(['net.info', 'routed.pty.list', 'routed.pty.list', 'routed.pty.create', 'routed.pty.kill'])
@@ -142,9 +153,9 @@ describe('an attached terminal', () => {
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('ready'))
     live.batch(output(9, 'ls', '\r\n'))
     expect(events.filter((event) => event.type === 'output')).toEqual([
-      { type: 'output', text: '$ ', reset: true },
-      { type: 'output', text: 'ls', reset: false },
-      { type: 'output', text: '\r\n', reset: false },
+      { type: 'output', text: '$ ', reset: true, past: true },
+      { type: 'output', text: 'ls', reset: false, past: false },
+      { type: 'output', text: '\r\n', reset: false, past: false },
     ])
 
     const { generation } = events.find((event) => event.type === 'ready') as { generation: number }
@@ -178,6 +189,9 @@ describe('an attached terminal', () => {
     expect(again).not.toBe(generation)
     expect(terminal.write(again, 'ls\r')).toBe(true)
     await vi.waitFor(() => expect(next.writes()).toHaveLength(1))
+    // What was printed meanwhile is told from what is printed now.
+    next.opened[0].batch(output(3, '!'))
+    expect(events.flatMap((event) => (event.type === 'output' ? [[event.text, event.past]] : []))).toEqual([['$ ', true], ['make', true], [' done', true], ['!', false]])
     terminal.stop()
   })
 
@@ -188,11 +202,50 @@ describe('an attached terminal', () => {
     terminal.stop()
   })
 
-  it('says what was typed may not have arrived when the link drops with it on its way', async () => {
-    const { lose, terminal, events, generation } = await ready({ 'routed.pty.write': pending })
-    expect(terminal.write(generation, 'ls\r')).toBe(true)
+  it.each([
+    ['nothing of it', 5, undefined],
+    ['its first part, which was on its way', 6, 2],
+  ])('hands back what got no answer when the link goes, and says once ready that the computer had %s', async (_what, lastSeq, had) => {
+    let cancelled!: (error: Error) => void
+    let answer!: (reply: unknown) => void
+    const { views, view, lose, terminal, events, generation, writes } = await ready({ 'routed.pty.write': () => new Promise((resolve, reject) => { [answer, cancelled] = [resolve, reject] }) })
+    terminal.write(generation, 'ls\r')
+    terminal.write(generation, 'ec')
+    view.batch(output(1, 'ls\r\n'))
+    terminal.write(generation, 'ho ok')
+    answer(ok({}))
+    await vi.waitFor(() => expect(writes()).toHaveLength(2))
+    view.batch(output(2, 'README\r\n$ ', 'ec'))
+    terminal.write(generation, '\r')
     lose()
-    expect(events.at(-1)).toEqual({ type: 'paused', message: expect.stringMatching(/may not have reached the terminal/), final: false })
+    cancelled(new NetError('peer_offline'))
+    // With what came out since the first of it was typed.
+    expect(events.at(-1)).toEqual({ type: 'connecting', unsent: { text: 'echo ok\r', shown: 'ls\r\nREADME\r\n$ ec', since: expect.any(Number) } })
+    const next = fakeLink(attachHandlers({ 'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq }) }))
+    views.attach(next.link)
+    await vi.waitFor(() => expect(next.opened).toHaveLength(1))
+    next.opened[0].batch(output(3))
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number), ...(had ? { had } : {}) }))
+    // It is not sent again by itself, and its number is free for what is.
+    expect(writes()).toHaveLength(2)
+    expect(next.writes()).toHaveLength(0)
+    terminal.write((events.at(-1) as { generation: number }).generation, 'x')
+    await vi.waitFor(() => expect(next.writes()[0]?.params.seq).toBe(lastSeq + 1))
+    terminal.stop()
+  })
+
+  it('does not hand back the answer to what a program asked, nor count it as typed', async () => {
+    const { views, lose, terminal, events, generation, writes } = await ready({ 'routed.pty.write': pending })
+    terminal.write(generation, '\x1b[1;1R', false)
+    terminal.write(generation, 'ls')
+    await vi.waitFor(() => expect(writes()).toHaveLength(1))
+    lose()
+    expect(events.at(-1)).toMatchObject({ type: 'connecting', unsent: { text: 'ls' } })
+    const next = fakeLink(attachHandlers({ 'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq: 5 }) }))
+    views.attach(next.link)
+    await vi.waitFor(() => expect(next.opened).toHaveLength(1))
+    next.opened[0].batch(output(2))
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number), had: 0 }))
     terminal.stop()
   })
 
@@ -221,7 +274,7 @@ describe('an attached terminal', () => {
 
     const ended = attach()
     ;(await ended.view()).batch(full(3, 'bye', false))
-    expect(ended.events.slice(-2)).toEqual([{ type: 'output', text: 'bye', reset: true }, { type: 'exited' }])
+    expect(ended.events.slice(-2)).toEqual([{ type: 'output', text: 'bye', reset: true, past: true }, { type: 'exited' }])
     const gone = attach()
     ;(await gone.view()).ended(new NetError('stream_unknown'))
     expect(gone.events.at(-1)).toEqual({ type: 'exited' })
@@ -234,7 +287,7 @@ describe('an attached terminal', () => {
     await vi.waitFor(() => expect(view.closed).toBe(true))
     const again: TerminalEvent[] = []
     const second = terminals.attach('t1', PTY, (event) => again.push(event))
-    expect(again[0]).toEqual({ type: 'output', text: '$ ls', reset: true })
+    expect(again[0]).toEqual({ type: 'output', text: '$ ls', reset: true, past: true })
     await vi.waitFor(() => expect(opened).toHaveLength(2))
     expect(opened[1].after).toEqual({ run: 'r1', seq: 1 })
     expect(shown(events)).toBe('$ ls')
@@ -274,10 +327,12 @@ describe('an attached terminal', () => {
     vi.useFakeTimers()
     terminal.write(generation, 'a')
     terminal.write(generation, 'b')
-    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, message: expect.stringContaining('may not have reached') }))
+    // Nobody knows whether `a` arrived, so it never counts as something to send again.
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, message: expect.stringContaining('may not have reached'), unsent: { text: 'ab', since: -Infinity } }))
     // `b` was dropped with the generation, not sent after the uncertain one.
     expect(writes()).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1_000)
+    expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number) })
     expect(terminal.write((events.at(-1) as { generation: number }).generation, 'c')).toBe(true)
     await vi.advanceTimersByTimeAsync(0)
     expect(writes()[1].params).toMatchObject({ seq: 10, data: 'c' })
@@ -292,13 +347,26 @@ describe('an attached terminal', () => {
     expect(writes()[0].options?.signal?.aborted).toBe(true)
   })
 
-  it('takes no input while the connection is not open', async () => {
-    const { terminal, link, writes, generation } = await ready({ 'routed.pty.write': pending })
-    expect(terminal.write(generation, 'a')).toBe(true)
-    ;(link as unknown as { state: string }).state = 'connecting'
-    expect(terminal.write(generation, 'b')).toBe(false)
+  it('hands back what the computer refused as too much, though it took its number', async () => {
+    let lastSeq = 4
+    const { events, terminal, generation } = await ready({
+      'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq }),
+      'routed.pty.write': () => { lastSeq = 5; throw new NetError('rate_limited') },
+    })
+    vi.useFakeTimers()
+    terminal.write(generation, 'a')
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, unsent: { text: 'a', since: expect.any(Number) } }))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number) })
+    terminal.stop()
+  })
+
+  it('hands back what is typed on a connection that just closed', async () => {
+    const { terminal, link, events, generation } = await ready({ 'routed.pty.write': () => { throw new NetError('peer_offline') } })
+    ;(link as unknown as { state: string }).state = 'closed'
+    expect(terminal.write(generation, 'b')).toBe(true)
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false, unsent: { text: 'b' } }))
     expect(terminal.resize(generation, 80, 24)).toBe(false)
-    expect(writes()).toHaveLength(1)
     terminal.stop()
   })
 

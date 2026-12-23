@@ -112,8 +112,7 @@ describe('the Actions panel', () => {
     await waitFor(() => expect(row('Git status')).not.toHaveAttribute('aria-disabled'))
     fireEvent.click(row('Git status'))
     // The thread already had one terminal: the action's is the second, and it is the one shown.
-    expect(await screen.findByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
-    expect(heading()).toBe('Terminal')
+    expect(await screen.findByRole('button', { name: 'Open terminals: Terminal 2' })).toBeInTheDocument()
     const output = await screen.findByRole('log', { name: 'Terminal 2 output' })
     await waitFor(() => expect(output).toHaveTextContent('git status On branch main'))
     expect(studio(connection).terminals.typed).toEqual([{ id: 'pty-2', text: 'git status\r' }])
@@ -166,7 +165,7 @@ describe('the Actions panel', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Check the new terminal before running this again.')
     expect(heading()).toBe('Actions')
     fireEvent.click(screen.getByRole('button', { name: 'Open the terminal' }))
-    expect(await screen.findByRole('tab', { name: 'Terminal 2', selected: true })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Open terminals: Terminal 2' })).toBeInTheDocument()
     expect(create).toHaveBeenCalledTimes(1)
   })
 
