@@ -168,9 +168,9 @@ describe('EngineClient', () => {
     expect(view.ended).not.toHaveBeenCalled()
   })
 
-  it('names the reset reason when a stream ends without an answer', async () => {
+  it('keeps the reset reason when a stream ends without an answer, beside the words', async () => {
     const { client } = make((stream) => stream.reset('internal'))
-    await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'peer_offline', message: 'peer_offline (stream ended: internal)' })
+    await expect(client.rpc('threads.list', {})).rejects.toMatchObject({ code: 'peer_offline', reason: 'internal', message: 'The other device is offline.' })
   })
 
   it('keeps a removal final instead of reading it as the computer being offline', async () => {

@@ -64,7 +64,7 @@ function listProblem(error: unknown, computer: string): string {
 
 /** Why the computer did not add a folder: in its own words when it gave any, and never as a bare code. */
 export function addProblem(error: unknown, computer: string): string {
-  const said = error instanceof Error && !/^[a-z_]*$/.test(error.message) ? error.message : 'The folder was not added.'
+  const said = error instanceof Error && error.message && !(error instanceof NetError && error.unsaid) ? error.message : 'The folder was not added.'
   return stopped(error, computer) ?? said
 }
 

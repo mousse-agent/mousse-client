@@ -397,7 +397,8 @@ export class RealComputerSession implements ComputerSession {
     })
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
-      this.endedWith ??= shortMessage(error)
+      // A drop with no words of its own says no more than that the connection was lost.
+      if (!(error instanceof NetError && error.unsaid)) this.endedWith ??= shortMessage(error)
       if (this.endedCode === undefined && error instanceof NetError) this.endedCode = error.code
     }
     // State listeners run before close listeners, so the reason is set on the closing state change.

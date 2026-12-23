@@ -2118,8 +2118,9 @@ function folderBrowseText(error: unknown): string {
     if (error.code === 'forbidden') return 'This computer doesn’t let this phone see its folders. Pick the folder on the computer.'
     if (['not_found', 'unknown_method', 'upgrade_required', 'unsupported_version'].includes(error.code)) return 'Update Mousse on the computer to pick a folder there from your phone.'
     if (['deadline_exceeded', 'peer_offline', 'route_unreachable'].includes(error.code)) return 'The computer didn’t answer.'
+    if (error.unsaid) return 'The folders couldn’t be read.'
   }
-  return error instanceof Error && error.message && !/^[a-z_]+$/.test(error.message) ? error.message : 'The folders couldn’t be read.'
+  return error instanceof Error && error.message ? error.message : 'The folders couldn’t be read.'
 }
 
 /** The sandbox setting's revision in `bots.sandbox.get`'s view, which a change is sent under. */
