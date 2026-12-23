@@ -1,4 +1,3 @@
-import { threadPageNeeds, type NeedsYou } from '../components/needsYou'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatItem, ComputerSession } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
@@ -404,8 +403,6 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     backArmed.current = Date.now() + BACK_ARM_MS
     setBack(spot)
   }, [setFollowing, following])
-  // A page that waits on the person leads the rail above the composer; questions and the rest show as cards.
-  const needs = useMemo<NeedsYou[]>(() => threadPageNeeds(threadId, thread.items, onOpenBrowser), [threadId, thread.items, onOpenBrowser])
   const goBack = useCallback(async () => {
     const spot = back
     setBack(undefined)
@@ -500,6 +497,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
               onAddToDraft={addToDraft}
               onAnswer={thread.answer}
               onDismiss={thread.dismiss}
+              {...(onOpenBrowser ? { onOpenBrowser } : {})}
               answerStatus={thread.answerStatus}
               computerName={computerName}
               selectionKey={threadId}
@@ -545,7 +543,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         <SelectionActions source={scroller} />
         {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
-        <BackgroundRail needs={needs} jobs={jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
+        <BackgroundRail jobs={jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
         <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} keepPasted={!!secretRequests.support?.keepPasted} />
       </div>}
     </div>

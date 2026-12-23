@@ -993,6 +993,8 @@ export interface TimelineProps {
   onAddToDraft?: (text: string) => void
   onAnswer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
   onDismiss?: (requestId: string) => Promise<void>
+  /** Opens the thread's browser full screen, for a step its agent asks for there. */
+  onOpenBrowser?: () => void
   /** Answers on their way, or that did not go through, by request id (`useThread`). */
   answerStatus?: Readonly<Record<string, AnswerStatus>>
   /** The computer's name, for what a card says of an answer that has not gone yet. */
@@ -1114,7 +1116,7 @@ function useStableTurns(items: ChatItem[]): Turn[] {
 export const TURN_WINDOW = 20
 export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false }: TimelineProps) {
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false }: TimelineProps) {
   const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1277,7 +1279,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
         )}
         {/* An approval stands in the message box's place (ThreadComposer.tsx). */}
         {display.questions.filter((pending) => !isApprovalRequest(pending)).map((pending) => (
-          <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} status={answerStatus?.[pending.requestId]} computerName={computerName} />
+          <QuestionPrompt key={pending.requestId} pending={pending} onAnswer={onAnswer} onDismiss={onDismiss} onOpenBrowser={onOpenBrowser} status={answerStatus?.[pending.requestId]} computerName={computerName} />
         ))}
         {secretCards}
       </div>

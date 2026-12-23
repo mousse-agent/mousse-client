@@ -370,6 +370,8 @@ export interface PendingQuestion {
   prompt: string
   options: PendingQuestionOption[]
   allowMultiple?: boolean
+  /** Not a question but a step the agent asks the person to do in its browser, on this tab: its one option says it is done. */
+  browser?: { tabId: string }
 }
 
 /** What the computer says about an approval it saved (the desktop's PendingApprovalInfo). */

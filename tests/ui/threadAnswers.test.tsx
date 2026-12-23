@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@t
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AnswerSender, ANSWER_QUIET_MS } from '../../src/connection/answerSender'
 import { LinkDownError, type ChatItem, type ComputerSession, type PendingQuestions, type QuestionAnswerOutcome, type ThreadDisplayState } from '../../src/connection/types'
+import { pendingQuestionsOf } from '../../src/connection/timelineItems'
 import { NetError } from '../../src/net/errors'
 import { useThread } from '../../src/ui/hooks/useThread'
 import { APPROVAL_SETTLE_MS, ApprovalDock } from '../../src/ui/timeline/ApprovalDock'
@@ -151,6 +152,27 @@ describe('the approval card', () => {
 
     await act(async () => { reject(new NetError('bad_request', 'That option is gone. Pick another.')) })
     expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t send your answer: That option is gone. Try again.')
+  })
+
+  it('a step in the browser is a card that opens the page and says it is done', () => {
+    const [step] = pendingQuestionsOf([{ requestId: 'b1', threadId: 't1', wait: false, questions: [{ id: 'step', prompt: 'Sign in to the example portal', options: [{ id: 'done', label: 'Done' }], browser: { tabId: 'tab-1' } }] }], 't1')!
+    const onAnswer = vi.fn(async () => undefined)
+    const onDismiss = vi.fn(async () => undefined)
+    const open = vi.fn()
+    render(<QuestionPrompt pending={step!} onAnswer={onAnswer} onDismiss={onDismiss} onOpenBrowser={open} computerName="animatrix-k" />)
+    expect(screen.getByText('Your turn in the browser')).toBeVisible()
+    expect(screen.getByText('Sign in to the example portal')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Open page' }))
+    expect(open).toHaveBeenCalledOnce()
+    expect(onAnswer).not.toHaveBeenCalled()
+    // No choices to pick first, and a second tap sends nothing.
+    expect(screen.queryByRole('radio')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    fireEvent.click(screen.getByRole('button', { name: /Done|Sending/ }))
+    expect(onAnswer).toHaveBeenCalledOnce()
+    expect(onAnswer).toHaveBeenCalledWith('b1', { step: 'done' })
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(onDismiss).toHaveBeenCalledWith('b1')
   })
 
   it('says "Sending…" on Send for questions', () => {

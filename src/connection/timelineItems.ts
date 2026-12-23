@@ -661,7 +661,8 @@ function questionOf(value: unknown): PendingQuestion | undefined {
       ...(option.decision === 'allow' || option.decision === 'reject' ? { decision: option.decision as 'allow' | 'reject' } : {}),
     }))
     .filter((option) => option.id)
-  return { id: str(value.id), prompt: str(value.prompt), options, ...(value.allowMultiple === true ? { allowMultiple: true } : {}) }
+  const tabId = isObject(value.browser) ? str(value.browser.tabId) : ''
+  return { id: str(value.id), prompt: str(value.prompt), options, ...(value.allowMultiple === true ? { allowMultiple: true } : {}), ...(tabId ? { browser: { tabId } } : {}) }
 }
 
 /** Reads the desktop's `AnsweredQuestion[]`: what the person chose or typed for each question. */
