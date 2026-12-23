@@ -431,6 +431,81 @@ pub(crate) mod tests {
         add_quic(&peer).unwrap();
     }
 
+    /// A computer paired by invitation goes direct over any relay the person
+    /// uses, with nothing added, and stays on the relay once they turn direct
+    /// QUIC off or no relay is left.
+    #[test]
+    fn a_relay_in_use_brings_direct_quic_until_the_person_turns_it_off() {
+        use crate::session_routes::{add, configured, edit, route_id, AddRouteKind, RouteEdit};
+        use mousse_net_core::{
+            manifest::ManifestRoute,
+            relay_endpoint::RelayEndpoint,
+            route_select::{Way, QUIC_ROUTE},
+        };
+        use mousse_net_io::pipe::AddrPolicy;
+
+        let sandbox = Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let phone = sandbox.open(key.public_key(), key);
+        let pin = SoftwareKey::generate(&mut os_rng()).public_key();
+        let relay = ManifestRoute {
+            relay_key: SoftwareKey::generate(&mut os_rng()).public_key(),
+            endpoints: vec![RelayEndpoint::parse("relay.example:443").unwrap()],
+            handle: [3; 32],
+            region: String::new(),
+        }
+        .routes()[0]
+            .to_hint();
+        let peer = PeerRecord {
+            name: "Studio".into(),
+            identity: hex(pin.as_bytes()),
+            role: "work".into(),
+            routes: vec![relay.clone()],
+            last_route: None,
+            addresses: Vec::new(),
+            offered: Vec::new(),
+            paired_at: 1,
+        };
+        phone.peers().upsert(peer.clone()).unwrap();
+        let ways = |plus| {
+            let mut record = phone.peers().load().unwrap().remove(0);
+            let routes = configured(&phone, &mut record).unwrap();
+            crate::session::ways_for(plus, &record, &routes.blocked, &AddrPolicy::release())
+        };
+        let quic_row = || {
+            let routes = configured(&phone, &mut peer.clone()).unwrap();
+            let row = routes.listed.into_iter().find(|route| route.kind == "quic");
+            row.map(|route| route.enabled)
+        };
+        let change = |id: &str, to| edit(&phone, &peer.identity, id.into(), to).unwrap();
+        let (relay_id, quic_id) = (route_id(&relay), route_id(QUIC_ROUTE));
+
+        // The ticket's relay waits for the person, and direct QUIC with it.
+        assert_eq!((ways(false), quic_row()), (vec![Way::Lan], None));
+
+        change(&relay_id, RouteEdit::Enable);
+        let direct = [Way::Lan, Way::Quic, Way::Relay];
+        assert_eq!((ways(false), quic_row()), (direct.to_vec(), Some(true)));
+
+        // Off stays off, on an account computer too, until it is on again.
+        change(&quic_id, RouteEdit::Disable);
+        let relayed = vec![Way::Lan, Way::Relay];
+        assert_eq!((ways(false), quic_row()), (relayed.clone(), Some(false)));
+        assert_eq!(ways(true), relayed);
+        change(&quic_id, RouteEdit::Enable);
+        assert_eq!(ways(false), direct);
+
+        // So does removed, until it is added again.
+        change(&quic_id, RouteEdit::Remove);
+        assert_eq!((ways(false), quic_row()), (relayed.clone(), None));
+        assert_eq!(ways(true), relayed);
+        for plus in [false, true] {
+            add(&phone, &peer, plus, AddRouteKind::Quic, "").unwrap();
+            assert_eq!((ways(plus), quic_row()), (direct.to_vec(), Some(true)));
+            change(&quic_id, RouteEdit::Remove);
+        }
+    }
+
     #[test]
     fn removed_relay_stays_out_of_reconnect_after_a_new_host_manifest() {
         use crate::{
