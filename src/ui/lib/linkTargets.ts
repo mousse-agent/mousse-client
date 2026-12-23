@@ -107,7 +107,7 @@ const ELSEWHERE_THREAD: LinkNotice = {
 
 /**
  * Where a thread on a computer the caller names opens, when its lists can't say: a subagent's thread on another
- * computer, which computers keep out of the lists they send phones. It opens on that computer, and the thread screen
+ * computer, which the lists keep apart (`ComputerLists.unlisted`). It opens on that computer, and the thread screen
  * reads it by its id, only when this phone can tell which of its computers that is: the one that proved the computer id
  * it names (`computer`), else the one it knows by that node id (or has learned the id stands for, from a link), else the
  * one whose lists hold the thread. A name is not enough, as two computers may share one. Otherwise, or when that
