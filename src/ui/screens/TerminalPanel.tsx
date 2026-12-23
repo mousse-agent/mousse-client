@@ -14,6 +14,9 @@ const terminalKey = (nodeId: string, threadId: string) => `${nodeId}/${threadId}
 /** Shows `ptyId` the next time the thread's Terminal panel opens, in place of its first terminal. */
 export const showTerminalNext = (nodeId: string, threadId: string, ptyId: string) => { nextTerminals.set(terminalKey(nodeId, threadId), ptyId) }
 
+/** How often the list is read again while it is on screen: nothing says that the computer opened or closed a terminal. */
+export const TERMINALS_POLL_MS = 5_000
+
 /** The program a terminal runs, or its label from a computer that doesn't say. */
 const rowName = (row: TerminalRow) => row.program ?? row.label
 
@@ -112,8 +115,23 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
   }
   const closeList = useCallback(() => setListOpen(false), [])
   useBackLayer(listOpen, closeList)
+  // With no terminal left there is no list: it does not come back with the next one, nor take a Back press.
+  const empty = rows?.length === 0
+  useEffect(() => { if (empty) setListOpen(false) }, [empty])
   const opened = useCallback((id: string) => setMade((now) => (now === id ? undefined : now)), [])
   const refresh = useCallback(() => void load({ keepError: true }), [load])
+  const known = rows !== undefined
+  useEffect(() => {
+    if (!known) return undefined
+    // A list still on its way is waited for: on a slow link, none would ever arrive otherwise.
+    const read = () => { if (document.visibilityState !== 'hidden' && !closedDuringList.current) refresh() }
+    const timer = window.setInterval(read, TERMINALS_POLL_MS)
+    document.addEventListener('visibilitychange', read)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', read)
+    }
+  }, [known, refresh])
   const setTitle = useCallback((id: string, title: string) => setTitles((now) => ({ ...now, [id]: terminalTitle(title) })), [])
 
   let body
