@@ -18,6 +18,8 @@ export const INPUT_LIMIT = 512 * 1024
 /** A terminal's text kept to draw it again when it is opened again: cut to this once it holds twice as much. */
 const KEPT_CHARS = 512 * 1024
 const RETRY_MS = 1_000
+/** The output says that this phone has the terminal now at most so long after the answer to its asking. */
+const TAKES_MS = 500
 
 export interface TerminalRow {
   id: string
@@ -343,6 +345,9 @@ export class AttachedTerminal implements TerminalAttachment {
   private told?: TerminalSize
   /** The person used it here, as by opening it, and the computer was not told yet. */
   private claims = true
+  /** The same, until the output says so: the terminal does not turn small for that moment. */
+  private taking = true
+  private taken?: ReturnType<typeof setTimeout>
   private readonly screen: TerminalScreen
   private readonly release: () => void
 
@@ -361,9 +366,10 @@ export class AttachedTerminal implements TerminalAttachment {
         this.emit({ type: 'output', text, reset, past, ...(reset ? { size: model.size } : {}) })
       },
       used: (here?: boolean) => {
+        if (here) this.taking = false
         this.tellUse()
         // The computer may have forgotten this screen, as after a long absence.
-        if (!here) this.told = undefined
+        if (here === undefined) this.told = undefined
         this.tellSize()
       },
       state: () => this.look(),
@@ -380,7 +386,16 @@ export class AttachedTerminal implements TerminalAttachment {
 
   private tellUse(): void {
     const { here, size } = this.screen
-    this.emit({ type: 'used', here, ...(this.claims || this.inFlight?.use ? {} : { size }) })
+    this.emit({ type: 'used', here, ...(this.taking ? {} : { size }) })
+  }
+
+  /** The computer answered that it has this phone's asking: by now it has the terminal, or another screen took it since. */
+  private answered(): void {
+    clearTimeout(this.taken)
+    this.taken = setTimeout(() => {
+      this.taking = false
+      this.tellUse()
+    }, TAKES_MS)
   }
 
   /** The link input goes over now. */
@@ -409,7 +424,8 @@ export class AttachedTerminal implements TerminalAttachment {
 
   use(back = false): void {
     if (!back && this.screen.here !== false) return
-    this.claims = true
+    this.claims = this.taking = true
+    clearTimeout(this.taken)
     this.tellSize()
   }
 
@@ -428,6 +444,7 @@ export class AttachedTerminal implements TerminalAttachment {
   stop(): void {
     if (this.stopped) return
     this.stopped = true
+    clearTimeout(this.taken)
     this.endGeneration()
     this.release()
   }
@@ -492,7 +509,10 @@ export class AttachedTerminal implements TerminalAttachment {
       const { onItsWay } = this
       this.onItsWay = undefined
       const arrived = onItsWay && onItsWay.seq <= this.seq
-      if (onItsWay?.use && !arrived) this.claims = true
+      if (onItsWay?.use) {
+        if (arrived) this.answered()
+        else this.claims = true
+      }
       this.emit({ type: 'ready', generation, ...(arrived ? { had: onItsWay.length } : {}) })
     } catch (error) {
       if (generation === this.generation) this.fail(error)
@@ -518,6 +538,7 @@ export class AttachedTerminal implements TerminalAttachment {
         // The computer had this number already (another attach used it): stop, and number again from where it is.
         if (reply.duplicate === true) throw new NetError('outcome_uncertain', UNCERTAIN)
         this.inFlight = undefined
+        if (use && !this.claims) this.answered()
         // Counted until the computer answers, so input in flight counts against the limit too.
         if (action.kind === 'write') this.queuedBytes -= action.bytes
       }

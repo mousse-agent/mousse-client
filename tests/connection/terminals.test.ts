@@ -332,10 +332,16 @@ describe('an attached terminal', () => {
       view.batch({ at: { run: 'r1', seq: 2 }, changes: [sized(false, 100)] })
       expect(uses.splice(0)).toEqual([['all', 110], false, false])
       answers[0](ok({}))
-      view.batch({ at: { run: 'r1', seq: 3 }, changes: [sized(true, 55)] })
-      await settled()
+      // The computer never says that this phone has it: another screen took it since, and has another size.
+      await vi.waitFor(() => expect(uses.splice(0)).toEqual([[false, 100]]))
+      terminal.use()
+      view.batch({ at: { run: 'r1', seq: 3 }, changes: [sized(false, 100), sized(true, 55)] })
+      expect(uses.splice(0)).toEqual([false, [true, 55]])
       view.batch({ at: { run: 'r1', seq: 4 }, changes: [sized(false, 110), sized(false, 90)] })
-      expect(uses.at(-1)).toEqual([false, 90])
+      expect(uses).toEqual([[false, 110], [false, 90]])
+      // The computer knows what fits here: it is not told again with each size there.
+      await settled()
+      expect(sent(calls)).toEqual(['55!', '55!'])
       // Opened a second time, what is kept of it is for the size it has now.
       const again: TerminalEvent[] = []
       terminal.stop()

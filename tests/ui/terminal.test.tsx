@@ -213,9 +213,9 @@ describe('what goes to the shell', () => {
     const font = (element: HTMLElement) => parseFloat(element.style.fontSize)
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.textContent!.length * font(this) * 0.6 })
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return font(this) * 1.2 })
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360)
+    const room = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360)
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600)
-    const { terminal, drawn, host } = await open()
+    const { terminal, host } = await open()
     const { size } = terminal
     const rows = () => [...host.querySelector('.xterm-rows')!.children].map((row) => row.textContent!.trimEnd())
     const pixels = () => { const { width, height } = host.querySelector<HTMLElement>('.xterm-screen')!.style; return [parseFloat(width), parseFloat(height)] as const }
@@ -226,9 +226,8 @@ describe('what goes to the shell', () => {
     const long = 'd'.repeat(110)
     terminal.used(false, { cols: 110, rows: 60 })
     terminal.output(`\r${long}\r\n`, false, false)
-    await drawn()
+    await vi.waitFor(() => expect(rows()[0]).toBe(long))
     expect(rows()).toHaveLength(60)
-    expect(rows()[0]).toBe(long)
     expect(pixels()[0]).toBeLessThanOrEqual(360)
     expect(pixels()[1]).toBeLessThanOrEqual(600)
     // Not much smaller than it must be.
@@ -237,17 +236,22 @@ describe('what goes to the shell', () => {
     expect(terminal.size).toEqual(size)
     terminal.used(true, size)
     terminal.output('e'.repeat(60), false, false)
-    await drawn()
+    await vi.waitFor(() => expect(rows().filter((row) => row)).toEqual(['d'.repeat(50), 'd'.repeat(50), 'd'.repeat(10), 'e'.repeat(50), 'e'.repeat(10)]))
     expect(pixels()).toEqual(usual)
-    expect(rows().filter((row) => row)).toEqual(['d'.repeat(50), 'd'.repeat(50), 'd'.repeat(10), 'e'.repeat(50), 'e'.repeat(10)])
+    // Its own size is not news: measured again after each answer, it could go back and forth between two.
+    room.mockReturnValue(352)
+    terminal.used(true, size)
+    terminal.output('f', false, false)
+    await vi.waitFor(() => expect(rows()).toContain(`${'e'.repeat(10)}f`))
+    expect(pixels()).toEqual(usual)
+    room.mockReturnValue(360)
 
     // Opened here, it turns to its own size once what was printed for the other one is drawn: a shell goes to the next
     // line with a space at the end of a full one.
     terminal.output(`${long} \r!\r\n`, true, true, { cols: 110, rows: 60 })
     terminal.used(false)
-    await drawn()
+    await vi.waitFor(() => expect(rows().filter((row) => row)).toEqual(['d'.repeat(50), 'd'.repeat(50), `${'d'.repeat(10)}!`]))
     expect(pixels()).toEqual(usual)
-    expect(rows().filter((row) => row)).toEqual(['d'.repeat(50), 'd'.repeat(50), `${'d'.repeat(10)}!`])
   })
 
   it.each([

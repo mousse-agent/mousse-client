@@ -201,9 +201,11 @@ export class PhoneTerminal {
    */
   used(here?: boolean, size?: TerminalSize): void {
     this.terminal.write('', () => {
+      const was = this.other
       this.answers = here !== false
-      this.other = this.answers ? undefined : size ?? this.other
-      this.fit()
+      this.other = this.answers ? undefined : size ?? was
+      // One that has its size keeps it: measured again after each answer, it could go back and forth by a column.
+      if (this.other || was || this.terminal.cols !== this.room.cols || this.terminal.rows !== this.room.rows) this.fit()
     })
   }
 
@@ -329,23 +331,23 @@ export class PhoneTerminal {
     if (!fits) return
     const { cols, rows } = other ?? fits
     if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
-    if (other) this.shrink(other)
+    if (other) this.shrink(other, fits)
     this.placeSelection()
     if (fits.cols === room.cols && fits.rows === room.rows) return
     this.room = fits
     this.later('resized', RESIZE_MS, () => this.options.resized(this.room.cols, this.room.rows))
   }
 
-  /** Makes the text small enough for all of the other screen's size to show. */
-  private shrink(to: TerminalSize): void {
-    let font = this.fontSize
-    for (let room = this.fits(); room && font > 1; room = this.fits()) {
-      const share = Math.min(room.cols / to.cols, room.rows / to.rows)
-      if (share >= 1) return
-      // At least half a pixel less each time: a character's size is rounded, so the first guess may not do.
-      font = Math.max(1, Math.floor(font * share * 2) / 2)
+  /** Makes the text small enough for all of another screen's size to show where `room` fits at the usual one. */
+  private shrink(to: TerminalSize, room: TerminalSize): void {
+    let font = Math.max(1, Math.floor(this.fontSize * Math.min(1, room.cols / to.cols, room.rows / to.rows) * 2) / 2)
+    let fits: TerminalSize | undefined
+    // A character's size is rounded, so the first guess may be too large.
+    do {
       this.terminal.options.fontSize = font
-    }
+      fits = this.fits()
+      font -= 0.5
+    } while (font >= 1 && fits && (fits.cols < to.cols || fits.rows < to.rows))
   }
 
   private pinch(scale: number): void {
