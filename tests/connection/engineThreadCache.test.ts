@@ -25,13 +25,11 @@ function plugin(computers: EngineComputerStatus[]) {
 
 const link = () => ({
   path: 'direct', state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
-  rpc: async () => ({}), snapshot: async () => ({ records: [] }), subscribe: () => () => undefined,
+  rpc: async () => ({}), view: () => ({ close: () => undefined }),
 }) as unknown as SessionLink
 
 const saved = (texts: string[]): CachedThread => ({
-  stream: 'str_t1',
-  head: { epoch: 1, seq: 3 },
-  state: { messages: texts.map((text, i) => message(`m${i}`, i % 2 ? 'assistant' : 'user', text, 1_000 + i)), active: false },
+  state: { messages: texts.map((text, i) => message(`m${i}`, i % 2 ? 'assistant' : 'user', text, 1_000 + i)) },
   savedAt: 1,
 })
 
@@ -52,12 +50,12 @@ describe('engine connection saved threads', () => {
     const { plugin: p, emit } = plugin([studio, attic])
     let onAccess!: (mine: unknown) => void
     const openSessionLink = async (): Promise<SessionLink> => {
-      let closed: (() => void) | undefined
+      const closed = new Set<() => void>()
       return {
         ...link(),
-        onClose(fn) { closed = fn; return () => { closed = undefined } },
+        onClose(fn) { closed.add(fn as () => void); return () => { closed.delete(fn as () => void) } },
         onAccessChange(fn) { onAccess = fn; return () => undefined },
-        close: () => closed?.(),
+        close: () => { for (const fn of [...closed]) fn() },
       }
     }
     const conn = new EngineMousseConnection({ plugin: p, openSessionLink, botChatCache: chats })
@@ -153,9 +151,9 @@ describe('thread open timings', () => {
     markThreadOpen('t1', 'route')
     markThreadOpen('t1', 'saved', 'saved')
     markThreadOpen('t1', 'saved', 'computer')
-    markThreadOpen('t1', 'caughtUp')
+    markThreadOpen('t1', 'answered')
     const [trace] = threadOpenTraces()
-    expect(Object.keys(trace!.steps)).toEqual(['route', 'saved', 'caughtUp'])
+    expect(Object.keys(trace!.steps)).toEqual(['route', 'saved', 'answered'])
     expect(trace!.source).toBe('saved')
     expect(threadOpenReport()[0]).toMatch(/^js thread\.open t1 saved route=\d+ms/)
   })

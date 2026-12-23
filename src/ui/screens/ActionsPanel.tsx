@@ -60,10 +60,9 @@ function firstMessageTaken(session: ComputerSession, threadId: string, ms: numbe
     const stopLists = session.watchLists({ lists: (lists) => { if (lists.status[threadId]) finish(true) } })
     if (settled) stopLists()
     else stops.push(stopLists)
-    const opening = session.openThread(threadId, (items) => { if (items.some((item) => item.role === 'user')) finish(true) })
-    opening.catch(() => undefined)
-    if (settled) opening.release()
-    else stops.push(opening.release)
+    const release = session.openThread(threadId, (items) => { if (items.some((item) => item.role === 'user')) finish(true) })
+    if (settled) release()
+    else stops.push(release)
   })
 }
 

@@ -206,7 +206,7 @@ export function speechComputerIn(picked: string | null, computers: Computer[] | 
 /**
  * The speech for a thread on `nodeId`: the computer picked in Settings › Voice first, with the
  * thread's computer (`speech`) when the picked one cannot help. Reuses the picked computer's shared
- * session; it opens no thread streams.
+ * session; it follows no thread.
  */
 export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | undefined): ComputerSpeech | undefined {
   // Outside a ConnectionProvider (some tests and previews) there is no other computer to pick.

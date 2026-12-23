@@ -1,4 +1,3 @@
-import { withRelease } from '../../src/connection/threadOpening'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -107,7 +106,7 @@ describe('a quote tapped on an old reply', () => {
     session.openThread = (_threadId, onItems) => {
       notify = onItems
       publish()
-      return withRelease(Promise.resolve(() => undefined), () => undefined)
+      return () => undefined
     }
     // Frames drawn while reading: none may come between two reads.
     let frames = 0

@@ -3,6 +3,7 @@ import { act, render, screen } from '@testing-library/react'
 import { App } from '../../src/ui/App'
 import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import type { ComputerSession } from '../../src/connection/types'
+import { NetError } from '../../src/net/errors'
 import { installMatchMedia } from './helpers'
 
 beforeEach(() => installMatchMedia())
@@ -57,20 +58,23 @@ describe('lost connection', () => {
 })
 
 describe('lists that cannot be read', () => {
-  it('shows the error instead of an endless Connecting…', async () => {
+  it.each([
+    { from: 'an older computer', state: 'refused' as const, code: 'not_supported', said: /^Could not load threads from .+: update Mousse on it\.$/ },
+    { from: 'one that fails each time', state: 'loading' as const, code: 'internal', said: /^Could not load threads from .+: it could not read them\.$/ },
+  ])('shows why instead of an endless Connecting…: $from', async ({ state, code, said }) => {
     const connection = createFakeConnection({ signedIn: true, latencyMs: 0, stageDelayMs: 15, tickMs: 5 })
     const open = connection.openComputer.bind(connection)
     connection.openComputer = async (nodeId) => {
       const session = await open(nodeId)
       session.watchLists = (handlers) => {
         handlers.state?.('loading')
-        setTimeout(() => handlers.state?.('error', new Error('bad_request')), 0)
+        setTimeout(() => handlers.state?.(state, new NetError(code)), 0)
         return () => undefined
       }
       return session
     }
     render(<App connection={connection} initialRoutes={[{ name: 'home' }]} />)
-    expect(await screen.findByText(/^Could not load threads from .+: bad_request$/, undefined, { timeout: 4_000 })).toBeInTheDocument()
+    expect(await screen.findByText(said, undefined, { timeout: 4_000 })).toBeInTheDocument()
     expect(screen.queryByText('Connecting…')).not.toBeInTheDocument()
   })
 })

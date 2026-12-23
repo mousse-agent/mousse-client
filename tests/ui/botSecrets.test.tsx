@@ -24,6 +24,8 @@ import {
   type SecretShareView,
 } from '../../src/connection/botSecrets'
 import { NetError } from '../../src/net/errors'
+import { LiveViews } from '../../src/connection/liveViews'
+import { fakeFollow, refreshChats } from '../../src/ui/dev/fakeFollow'
 import { BotSecretsSection } from '../../src/ui/bots/BotSecretsSection'
 import { privateScreenForTests } from '../../src/ui/lib/privateScreen'
 import { botChatCache } from '../../src/connection/botChatCache'
@@ -59,6 +61,7 @@ const detail = (): BotDetail => ({ summary: stubBot(), permissions: [], runs: []
 
 function stubBots(overrides: Partial<ComputerBots> = {}): ComputerBots {
   return {
+    ...fakeFollow,
     chat: vi.fn(async () => ({ messages: [stubMessage()] })),
     send: vi.fn(async (_botId, text) => stubMessage({ seq: 99, id: 'sent-1', author: 'owner', text })),
     stop: vi.fn(async () => undefined),
@@ -302,7 +305,8 @@ describe('/secform in a bot chat', () => {
       expiry: '7d',
       singleUse: true,
     }, expect.any(String))
-    // The chat reads the line the computer posted and shows it as the chip: names only, with Revoke.
+    // The chat brings the line the computer posted and shows it as the chip: names only, with Revoke.
+    await act(refreshChats)
     const chip = await screen.findByTestId('secret-share-chip')
     expect(chip).toHaveTextContent('Shared 2 secrets: EMAIL, PASSWORD')
     expect(chip).toHaveTextContent('expires in 7 days')
@@ -855,10 +859,9 @@ describe('key hint save route in a bot chat', () => {
     const chatWith = (versions: Record<string, number>) => {
       const rpc = vi.fn(async (method: string) => {
         if (method === 'net.info') return { bots: versions }
-        if (method === 'bots.chat.read' || method.startsWith('bots.chat')) return { messages: [] }
         return {}
       })
-      return new SessionBots(rpc as never)
+      return new SessionBots(rpc as never, undefined, new LiveViews())
     }
     const without = render(<BotChat bot={stubBot()} bots={chatWith({ 'bots.chat.send': 2 })} nodeId="node-studio" />)
     fireEvent.change(screen.getByPlaceholderText('Message Pip'), { target: { value: KEY } })

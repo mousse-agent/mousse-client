@@ -1,26 +1,32 @@
-// Last-known thread contents, so a thread opens at once and then follows the computer's stream
-// from where the phone left off. Recent threads stay in memory; the rest live in the webview's
-// IndexedDB, per account, computer and thread, bounded by count and size. Only state the signed
-// records gave is saved: live reply text and pending questions never are.
-import type { StreamHead } from '../net/session'
-import type { SettledThreadState } from './threadProjection'
+// Last-known thread contents, so a thread shows at once, also with its computer offline, until the computer sends it.
+// Recent threads stay in memory; the rest live in the webview's IndexedDB, per account, computer and thread, bounded
+// by count and size. What a thread does now (its turn, its questions, its queue) is never saved.
+import type { SavedThreadState } from './threadProjection'
 import { utf8 } from '../net/bytes'
 
 /** Bump when the saved shape changes: entries of another format are dropped, never read. */
-export const THREAD_CACHE_FORMAT = 1
+export const THREAD_CACHE_FORMAT = 2
 export const THREAD_CACHE_MAX_THREADS = 50
 export const THREAD_CACHE_MAX_BYTES = 25 * 1024 * 1024
 /** A thread larger than this stays in memory only. */
 export const THREAD_CACHE_MAX_THREAD_BYTES = 8 * 1024 * 1024
 export const THREAD_CACHE_MEMORY_THREADS = 16
 
-/** One thread as the phone last saw it: the stream and position its state is current through. */
+/** One thread as the phone last saw it: its newest page. */
 export interface CachedThread {
-  stream: string
-  head: StreamHead
-  state: SettledThreadState
+  state: SavedThreadState
   /** When the phone saved it, ms. */
   savedAt: number
+}
+
+/**
+ * Whether a thread, as its computer describes it, may be saved on this phone: never a private, expiring or archived one,
+ * nor one no longer shared. The same rule as on a computer (`mayKeep` in the desktop's attachedThreads.ts).
+ */
+export function mayKeepThread(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  const thread = value as Record<string, unknown>
+  return thread.localOnly !== true && thread.incognito !== true && thread.notShared !== true && !thread.archivedAt && thread.archived !== true && !thread.expiresAt
 }
 
 /** What the persistent store keeps about each entry, readable without loading the entry. */
@@ -101,16 +107,11 @@ const scopeOf = (accountId: string, nodeId: string) => JSON.stringify([accountId
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
-function isHead(value: unknown): value is StreamHead {
-  return isObject(value) && Number.isSafeInteger(value.epoch) && Number.isSafeInteger(value.seq)
-}
-
 const THREAD_KIND: CacheEntryKind<CachedThread> = {
   format: THREAD_CACHE_FORMAT,
   parse(value) {
-    if (typeof value.stream !== 'string' || !value.stream || !isHead(value.head) || !isObject(value.state)) return undefined
-    if (!Array.isArray(value.state.messages) || typeof value.savedAt !== 'number') return undefined
-    return { stream: value.stream, head: { epoch: value.head.epoch, seq: value.head.seq }, state: value.state as unknown as SettledThreadState, savedAt: value.savedAt }
+    if (!isObject(value.state) || !Array.isArray(value.state.messages) || typeof value.savedAt !== 'number') return undefined
+    return { state: value.state as unknown as SavedThreadState, savedAt: value.savedAt }
   },
 }
 

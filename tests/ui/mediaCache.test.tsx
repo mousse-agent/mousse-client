@@ -4,6 +4,7 @@ import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
 import type { ComputerBots } from '../../src/connection/bots'
 import { formatAttachedFilesMarker } from '../../src/connection/attachedFilesMarker'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import { ThreadPicturesContext, type ThreadPictureSource } from '../../src/ui/timeline/replyImageSources'
 import { keepSentAttachments, resetSentAttachments } from '../../src/ui/lib/sentAttachments'
@@ -318,7 +319,7 @@ describe('a message to a bot that is deleted after it was not sent', () => {
     await outbox.enqueue('bot.send', 'k1', { botId: 'bot-1', text: 'The clip', files, attachments: [{ name: 'clip.mp4', mime: 'video/mp4' }] }, async () => undefined).catch(() => undefined)
     const bot: ListBot = { id: 'bot-1', name: 'Pip', description: '', look: { colour: 'amber', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
     const none = vi.fn(async () => { throw new Error('unused') })
-    const bots = { chat: vi.fn(async () => ({ messages: [] })), send: none, stop: none, markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
+    const bots = { ...fakeFollow, chat: vi.fn(async () => ({ messages: [] })), send: none, stop: none, markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} nodeId="node-1" />)
     const line = await waitFor(() => document.querySelector<HTMLElement>('.bot-failed-send')!)
     fireEvent.click(within(line).getByRole('button', { name: 'Delete' }))

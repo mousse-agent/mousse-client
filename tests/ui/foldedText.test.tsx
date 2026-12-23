@@ -4,6 +4,7 @@
 import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { FOLD_OPEN_EVENT, FoldedText, PERSON_FOLD, REPLY_FOLD, foldTail } from '../../src/ui/components/FoldedText'
 import { DEMO_LONG_REPLY, DEMO_LOG, DEMO_LOG_QUESTION, DEMO_PASTED_LOG, DEMO_UNBROKEN } from '../../src/ui/dev/longMessages'
@@ -204,7 +205,7 @@ describe('long messages in a bot’s chat', () => {
 
   it('folds your pasted log with its question in view, and the long reply, and leaves short ones whole', async () => {
     heights(byText)
-    const bots = { chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
+    const bots = { ...fakeFollow, chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
     render(<BotChat bot={bot} bots={bots} />)
     await screen.findByText('Yes, please.')
     expect(row('log').querySelector('.m-fold')).toHaveClass('m-fold--folded')
@@ -222,7 +223,7 @@ describe('long messages in a bot’s chat', () => {
 
   it('stops keeping you at the end when you open a long message there', async () => {
     heights(byText)
-    const bots = { chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
+    const bots = { ...fakeFollow, chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
     render(<BotChat bot={bot} bots={bots} />)
     await screen.findByText('Yes, please.')
     expect(screen.queryByRole('button', { name: 'Go to latest' })).toBeNull()
@@ -233,7 +234,7 @@ describe('long messages in a bot’s chat', () => {
 
   it('opens a folded message that holds the current Find match', async () => {
     heights(byText)
-    const bots = { chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
+    const bots = { ...fakeFollow, chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
     const { rerender } = render(<BotChat bot={bot} bots={bots} findSignal={0} />)
     await screen.findByText('Yes, please.')
     rerender(<BotChat bot={bot} bots={bots} findSignal={1} />)

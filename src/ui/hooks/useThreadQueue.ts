@@ -7,8 +7,6 @@ import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
 import { landedSteerCopies, placeMessages, steerOnTheWay, steersAfterRead, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { showToast } from '../toast/toastStore'
 
-const QUEUE_POLL_MS = 4_000
-
 /** An open edit of a queued message: the text it started from (a save expects the message still has it) and the draft. */
 export interface QueueEditDraft {
   itemId: string
@@ -79,20 +77,22 @@ export function canEditQueued(item: QueuedMessage): boolean {
 /** Open edits by thread, so a visit to another thread and back keeps the editor and its draft. */
 const openEdits = new Map<string, QueueEditDraft>()
 
-/** What the queue needs of the thread to draw steers in its reply. */
+/** What the queue needs of the thread: what waits, and to draw steers in its reply. */
 export interface QueueThread {
   /** The thread's rows: a steer drawn in the reply goes once its copy is among them. */
   items: readonly ChatItem[]
   /** The running reply takes a steer now (`replyTakesSteer`): only then is one drawn in it. */
   takesSteer: boolean
+  /** The queue as the thread's live view has it (`ThreadDisplayState.queue`). */
+  queue?: QueuedMessage[]
 }
 
 const NO_THREAD: QueueThread = { items: [], takesSteer: false }
 const NO_STEERS: SteerOnTheWay[] = []
 
 /**
- * The thread's message queue on the computer, as the desktop's useThreadQueue: read on open, when a
- * turn starts or ends, and every few seconds while a turn runs or messages wait.
+ * The thread's message queue on the computer, as the desktop's useThreadQueue: as the thread's live view has it, and
+ * read once more after each change made here.
  */
 export function useThreadQueue(session: ComputerSession, threadId: string, active: boolean, hold: QueueHold | null = null, thread: QueueThread = NO_THREAD, signal?: AbortSignal): ThreadQueue {
   const editKey = `${session.nodeId}.${threadId}`
@@ -138,13 +138,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     }
   }, [owner, editKey])
 
-  const read = useCallback(async (): Promise<void> => {
-    const asked = generation.current
-    const started = ++reads.current
-    const items = await session.listQueue(threadId)
-    if (signal?.aborted || !alive.current || asked !== generation.current || started < lastRead.current) return
+  // What the queue holds after the `started`th read of it.
+  const take = useCallback((items: QueuedMessage[], started: number) => {
     lastRead.current = started
-    // A poll that finds the queue as it was changes nothing, so the thread does not render again every few seconds.
     setListed((current) => sameQueue(current, items) ? current : items)
     // What the computer took or removed before this read is where the read says it is.
     setOnTheWay((current) => steersAfterRead(current, items, started))
@@ -152,19 +148,24 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       const next = [...current].filter(([id, done]) => (done === undefined || done >= started) && items.some((item) => item.id === id))
       return next.length === current.size ? current : new Map(next)
     })
-  }, [session, threadId, signal])
+  }, [])
+  // What the thread's view says is a read that answers at once: one asked for before it and still on its way is older.
+  const viewed = thread.queue
+  useLayoutEffect(() => {
+    if (viewed) take(viewed, ++reads.current)
+  }, [viewed, take, owner])
+
+  const read = useCallback(async (): Promise<void> => {
+    const asked = generation.current
+    const started = ++reads.current
+    const items = await session.listQueue(threadId)
+    if (signal?.aborted || !alive.current || asked !== generation.current || started < lastRead.current) return
+    take(items, started)
+  }, [session, threadId, signal, take])
   const refresh = useCallback(() => {
     if (signal?.aborted || !alive.current || currentOwner.current !== owner) return
     read().catch(() => undefined)
   }, [owner, read, signal])
-
-  const waiting = listed.length > 0 || optimistic.length > 0
-  useEffect(() => {
-    refresh()
-    if (!active && !waiting) return undefined
-    const timer = setInterval(refresh, QUEUE_POLL_MS)
-    return () => clearInterval(timer)
-  }, [active, waiting, refresh])
 
   const setEdit = useCallback((next: QueueEditDraft | undefined) => {
     if (next) openEdits.set(editKey, next)
@@ -370,9 +371,6 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       refresh()
     })
   }
-
-  // A message that was moved into the reply (or left the queue) leaves the list as soon as the phone knows.
-  useEffect(() => { refresh() }, [steersWaiting, refresh])
 
   return {
     items,

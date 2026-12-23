@@ -1,4 +1,6 @@
 // The secret answer sender's timing and the list parser.
+import { VIEW_LIVE } from '../../src/connection/liveViews'
+import type { LiveChange } from '../../src/net/live'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { SecretAnswerSender, SessionSecretRequests, parseSecretRequest, type SecretAnswer } from '../../src/connection/secretRequests'
@@ -77,20 +79,20 @@ describe('the secret demo thread, answered', () => {
 })
 
 describe('SessionSecretRequests.watch', () => {
-  it('follows only the secrets.requests.changed note of its thread', async () => {
+  it('follows only the secrets.requests.changed notice of its thread', async () => {
     const { SessionSecretRequests } = await import('../../src/connection/secretRequests')
-    let note: ((n: { type: string }) => void) | undefined
+    let note: ((change: LiveChange) => void) | undefined
     const watched: string[] = []
     const api = new SessionSecretRequests(async () => ({}), undefined, (threadId, listener) => { watched.push(threadId); note = listener; return () => { note = undefined } })
     const seen = vi.fn()
     const stop = api.watch('t1', seen)
-    note!({ type: 'questions.updated' })
-    note!({ type: 'something.new' })
-    note!({ type: 'secrets.requests.changed' })
+    note!({ type: 'questions.updated', data: {} })
+    note!({ type: 'something.new', data: {} })
+    note!({ type: 'secrets.requests.changed', data: {} })
     expect(watched).toEqual(['t1'])
     expect(seen).toHaveBeenCalledTimes(1)
-    // The stream followed again after a lost path: a change that came only as a live delta meanwhile is read again.
-    note!({ type: 'stream.opened' })
+    // The view caught up after a gap: a change told of meanwhile was missed, so they are read again.
+    note!({ type: VIEW_LIVE, data: undefined })
     expect(seen).toHaveBeenCalledTimes(2)
     stop()
     expect(note).toBeUndefined()

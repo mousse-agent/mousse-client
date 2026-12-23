@@ -119,7 +119,7 @@ describe('triage filters', () => {
   it('Waiting keeps a thread blocked on something that is not the person, and it folds into Working too', async () => {
     const at = Date.now() - 60_000
     // A computer that reports Waiting (its lists as this phone saved them while it is offline).
-    localStorage.setItem('mousse.lists.v1::node-laptop', JSON.stringify({
+    localStorage.setItem('mousse.lists.v2::node-laptop', JSON.stringify({
       projects: [], chats: [], bots: [], receivedAt: at,
       threads: [{ id: 't-watch', title: 'Watch the deploy', createdAt: at, updatedAt: at, order: 0, pinned: false, settled: false, started: true }],
       status: { 't-watch': { state: 'waiting' } },
@@ -461,7 +461,7 @@ describe('new thread, project first', () => {
   it('lists every computer’s projects and moves to the computer that has the one picked', async () => {
     const at = Date.now() - 60_000
     // What this phone saved from Travel laptop (offline): a project Studio Mac does not have, and one it does.
-    localStorage.setItem('mousse.lists.v1::node-laptop', JSON.stringify({
+    localStorage.setItem('mousse.lists.v2::node-laptop', JSON.stringify({
       projects: [{ id: 'p-notes', name: 'notes', order: 0, pinned: false }, { id: 'p-m', name: 'Mousse', order: 1, pinned: false }],
       threads: [], chats: [], bots: [], status: {}, receivedAt: at,
     }))

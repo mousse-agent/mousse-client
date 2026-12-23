@@ -31,7 +31,7 @@ export interface SidebarModel {
   /** Started, unsettled, non-user-hidden threads that are not chats, in sidebar order. */
   threads: ListThread[]
   settled: ListThread[]
-  /** Started, unsettled threads hidden by the user or by a bot/agent (`isThreadUserHidden` or `thread.hidden`). */
+  /** Started, unsettled threads the user hid (`isThreadUserHidden`). */
   hidden: ListThread[]
   byProject: Map<string, ListThread[]>
   /** Started threads with no project (the Projects tab's "Recent chats"). */
@@ -42,7 +42,7 @@ export interface SidebarModel {
 }
 
 /** Human-readable label for a hidden thread (`Hidden for 3h` / `Hidden for 3 hours`, `Hidden until reply`, `Hidden`). */
-export function hiddenLabel(thread: Pick<ListThread, 'hide' | 'hidden'>, style: 'short' | 'long' = 'short', now = Date.now()): string | undefined {
+export function hiddenLabel(thread: Pick<ListThread, 'hide'>, style: 'short' | 'long' = 'short', now = Date.now()): string | undefined {
   const hide = thread.hide
   if (hide && isThreadUserHidden(thread, now)) {
     if (hide.mode === 'until_reply') return 'Hidden until reply'
@@ -58,7 +58,7 @@ export function hiddenLabel(thread: Pick<ListThread, 'hide' | 'hidden'>, style: 
     if (hours < 48) return `Hidden for ${unit(hours, 'h', 'hour')}`
     return `Hidden for ${unit(Math.round(left / 86_400_000), 'd', 'day')}`
   }
-  return thread.hidden ? 'Hidden' : undefined
+  return undefined
 }
 
 /** `recent` orders the Threads tab by activity, for lists merged from several computers. Projects keep the desktop order. */
@@ -73,7 +73,7 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
   const listed = (thread: ListThread) => !thread.sideChat && !thread.automationManager && !(thread.parentId && known.has(thread.parentId))
   const visible = lists.threads.filter((thread) => thread.started && !hidden.has(thread.id) && listed(thread) && matches(thread)).sort(compareThreads)
   const unsettled = visible.filter((thread) => !thread.settled && !isThreadUserHidden(thread, now))
-  const hiddenThreads = visible.filter((thread) => !thread.settled && (isThreadUserHidden(thread, now) || thread.hidden))
+  const hiddenThreads = visible.filter((thread) => !thread.settled && isThreadUserHidden(thread, now))
   const byProject = new Map<string, ListThread[]>()
   const standalone: ListThread[] = []
   for (const thread of unsettled) {
@@ -101,20 +101,17 @@ export function sidebarModel(lists: ComputerLists, query = '', order: 'desktop' 
 
 // ---------- Show (desktop threadFilter.ts) ----------
 
-export const THREAD_SHOWS = ['mine', 'bots', 'all'] as const
+export const THREAD_SHOWS = ['mine', 'bots'] as const
 export type ThreadShow = (typeof THREAD_SHOWS)[number]
-export const SHOW_LABELS: Record<ThreadShow, string> = { mine: 'My threads', bots: 'Bot threads', all: 'All' }
+export const SHOW_LABELS: Record<ThreadShow, string> = { mine: 'My threads', bots: 'Bot threads' }
 
 /**
  * Whether a thread belongs under the Show filter, as the desktop's `threadInFilter`: a picked bot shows the threads it
- * started or answers, hidden or not; My threads leaves out hidden threads that are not archived; Bot threads shows the
- * bot-started ones; All shows everything.
+ * started or answers; Bot threads shows the bot-started ones; My threads shows everything the lists hold.
  */
 export function matchesThreadShow(thread: ListThread, show: ThreadShow = 'mine', botId?: string): boolean {
   if (botId) return thread.startedByBot?.botId === botId || thread.answeredAs?.botId === botId
-  if (show === 'mine') return !(thread.hidden && !thread.settled)
-  if (show === 'bots') return Boolean(thread.startedByBot)
-  return true
+  return show === 'mine' || Boolean(thread.startedByBot)
 }
 
 // ---------- Triage ----------
@@ -127,7 +124,7 @@ export function matchesThreadShow(thread: ListThread, show: ThreadShow = 'mine',
  * - Working: a turn runs;
  * - Waiting: blocked only on something that is not the person (a wait, a monitor, a wake-up, a subagent's work that
  *   reports back).
- * Each reads the thread's state with its subagents counted (`rolledUpStates`).
+ * Each reads the thread's state with its subagents counted, as `ComputerLists.status` has it.
  */
 export const TRIAGE_FILTERS = ['all', 'idle', 'unread', 'input', 'working', 'waiting'] as const
 export type TriageFilter = (typeof TRIAGE_FILTERS)[number]
@@ -153,58 +150,14 @@ export function triageMatches(state: RunState | undefined, filter: TriageFilter,
   }
 }
 
-/** How many of these threads each filter keeps, by their state (`stateOf`, with subagents counted). */
-export function triageCounts(threads: readonly ListThread[], stateOf: (thread: ListThread) => RunState | undefined): Record<TriageFilter, number> {
+/** How many of these threads each filter keeps, by their state in `status`. */
+export function triageCounts(threads: readonly ListThread[], status: ComputerLists['status']): Record<TriageFilter, number> {
   const counts = Object.fromEntries(TRIAGE_FILTERS.map((filter) => [filter, 0])) as Record<TriageFilter, number>
   for (const thread of threads) {
-    const state = stateOf(thread)
+    const state = status[thread.id]?.state
     for (const filter of TRIAGE_FILTERS) if (triageMatches(state, filter, !!thread.openSecretRequests)) counts[filter] += 1
   }
   return counts
-}
-
-/**
- * A thread's state with its subagents counted, as the desktop rolls them up (threadLineage.ts `rolledUp`): its own
- * Needs you first; then a subagent's; then Working, its own or below; then Paused; and a subagent still Waiting turns a
- * finished or quiet thread Waiting. A computer already rolls up the states it sends a phone; this adds what the phone
- * itself lists below a thread. Only threads with subagents listed are in the map.
- */
-export function rolledUpStates(lists: ComputerLists): Map<string, RunState | undefined> {
-  const childrenOf = new Map<string, string[]>()
-  for (const thread of lists.threads) {
-    if (!thread.parentId) continue
-    const children = childrenOf.get(thread.parentId) ?? []
-    children.push(thread.id)
-    childrenOf.set(thread.parentId, children)
-  }
-  const stateOf = (id: string) => lists.status[id]?.state
-  const rolled = new Map<string, RunState | undefined>()
-  for (const id of childrenOf.keys()) {
-    const below: (RunState | undefined)[] = []
-    // Every subagent below, once each, even in a malformed loop.
-    const seen = new Set([id])
-    const queue = [...(childrenOf.get(id) ?? [])]
-    while (queue.length) {
-      const next = queue.pop()!
-      if (seen.has(next)) continue
-      seen.add(next)
-      below.push(stateOf(next))
-      queue.push(...(childrenOf.get(next) ?? []))
-    }
-    const own = stateOf(id)
-    rolled.set(id,
-      own === 'awaiting_input' || below.includes('awaiting_input') ? 'awaiting_input'
-      : own === 'processing' || below.includes('processing') ? 'processing'
-      : own === 'paused' || below.includes('paused') ? 'paused'
-      : (own === 'completed' || own === undefined) && below.includes('waiting') ? 'waiting'
-      : own)
-  }
-  return rolled
-}
-
-/** The status a row shows; a run in the chat counts for its backing thread. */
-export function runState(lists: ComputerLists, threadId: string): RunState | undefined {
-  return lists.status[threadId]?.state
 }
 
 /** "now", "5m", "3h" (under 36 hours), then days: the desktop's threadAge. */
@@ -366,13 +319,7 @@ export function saveListView(view: 'projects' | 'threads'): void {
  * them (`threadAttention` 'working'). Needs you is not work: it is the person's turn.
  */
 export function threadsAtWork(lists: ComputerLists): Set<string> {
-  const rolled = rolledUpStates(lists)
-  const atWork = new Set<string>()
-  for (const thread of lists.threads) {
-    const state = rolled.has(thread.id) ? rolled.get(thread.id) : lists.status[thread.id]?.state
-    if (state === 'processing' || state === 'waiting') atWork.add(thread.id)
-  }
-  return atWork
+  return new Set(lists.threads.map((thread) => thread.id).filter((id) => ['processing', 'waiting'].includes(lists.status[id]?.state ?? '')))
 }
 
 /** A boolean home preference kept in storage. */

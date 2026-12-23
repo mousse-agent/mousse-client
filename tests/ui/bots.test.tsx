@@ -4,8 +4,10 @@ import { isBotsUnsupported, parseAttachmentPart, plainBotError, parseBot, parseB
 import { parseLists } from '../../src/connection/lists'
 import { uploadProgress, type UploadProgress } from '../../src/connection/uploadProgress'
 import { fromWireError } from '../../src/net/errors'
+import { upsertMessages } from '../../src/connection/botChatCache'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { mergeLists } from '../../src/ui/sidebar/model'
-import { botMessageTime, pinnedOf, quoteOf, upsertMessages, workElapsed, BotChat } from '../../src/ui/bots/BotChat'
+import { botMessageTime, pinnedOf, quoteOf, workElapsed, BotChat } from '../../src/ui/bots/BotChat'
 import { botMessageLabel, placeMessages } from '../../src/ui/bots/messageGroups'
 import { botImageSource } from '../../src/ui/bots/BotImages'
 import { installMatchMedia, renderApp } from './helpers'
@@ -409,7 +411,7 @@ describe('bots', () => {
       const bot: ListBot = { id: 'b1', name: 'Pip', description: '', look: { kind: 'blob', colour: 'amber', eyes: 'round', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
       // An older computer first (25 MB), then the same computer updated while the chat stayed open (2 GB).
       const fileLimit = vi.fn(async () => 25 * 1024 * 1024)
-      const bots = { chat: vi.fn(async () => ({ messages: [] })), markRead: vi.fn(async () => undefined), fileLimit } as unknown as ComputerBots
+      const bots = { ...fakeFollow, chat: vi.fn(async () => ({ messages: [] })), markRead: vi.fn(async () => undefined), fileLimit } as unknown as ComputerBots
       const { rerender } = render(<BotChat bot={bot} bots={bots} live />)
       await waitFor(() => expect(fileLimit).toHaveBeenCalledTimes(1))
       rerender(<BotChat bot={bot} bots={bots} live={false} />)
@@ -530,7 +532,7 @@ describe('botChatFind', () => {
         message({ seq: 2, id: 'm2', author: 'owner', text: 'Pay the invoice' }),
         message({ seq: 3, id: 'm3', text: 'Paid the invoice' }),
       ]
-      const bots = { chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
+      const bots = { ...fakeFollow, chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
       const { container, rerender } = render(<BotChat bot={bot} bots={bots} findSignal={0} />)
       await screen.findByText('Paid the invoice')
       rerender(<BotChat bot={bot} bots={bots} findSignal={1} />)

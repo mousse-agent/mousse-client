@@ -7,9 +7,7 @@ export type ThreadOpenStep =
   | 'route'
   | 'session'
   | 'saved'
-  | 'open'
-  | 'firstRecord'
-  | 'caughtUp'
+  | 'answered'
   | 'paint'
   | 'settled'
 
