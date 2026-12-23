@@ -98,6 +98,8 @@ export interface FakeConnectionOptions {
   speakMsPerChar?: number
   /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
+  /** Each computer has 14 projects, for a long Project sheet. */
+  manyProjects?: boolean
   /** The Plus account's computers (`fakeAccounts.ts`). */
   accounts?: AccountComputersApi
 }
@@ -124,6 +126,9 @@ const PROJECTS: Project[] = [
   { id: 'p-client', name: 'mousse-client', path: '~/code/mousse-client' },
   { id: 'p-site', name: 'website', path: '~/code/website' }
 ]
+
+const MORE_PROJECTS: Project[] = ['Billing export', 'design-tokens', 'Garden planner', 'invoice-reader', 'Kitchen timer', 'map-tiles', 'photo-sorter', 'Reading list', 'status-page', 'Travel diary', 'weather-widget']
+  .map((name) => ({ id: `p-${name.toLowerCase().replace(' ', '-')}`, name, path: `~/code/${name.toLowerCase().replace(' ', '-')}` }))
 
 /** Demo threads with a secret request still open after the agent stopped waiting for it. */
 const SECRET_WAITING = new Set(['t-voices'])
@@ -302,7 +307,7 @@ export class FakeSession implements ComputerSession {
   private endedAs: SessionEndReason = 'ended'
   private listWatchers = new Set<ListsHandlers>()
   private chats = initialChats()
-  private projects = PROJECTS.map((project) => ({ ...project }))
+  private projects: Project[]
   /** Threads whose last turn finished and that show "Done" until their next turn. */
   private done = new Set<string>(['t-relay'])
   private waiting = new Set<string>(['t-voices'])
@@ -349,6 +354,7 @@ export class FakeSession implements ComputerSession {
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
   constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
+    this.projects = [...PROJECTS, ...(opts.manyProjects ? MORE_PROJECTS : [])].map((project) => ({ ...project }))
     this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
@@ -945,6 +951,7 @@ export class FakeMousseConnection implements MousseConnection {
       startMs: options.startMs ?? 0,
       speakMsPerChar: options.speakMsPerChar ?? 0,
       usageDemo: options.usageDemo ?? false,
+      manyProjects: options.manyProjects ?? false,
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,
       botSendDownMs: options.botSendDownMs ?? 0,

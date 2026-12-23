@@ -391,6 +391,45 @@ describe('New thread project picker', () => {
     expect(within(sheet).getByText('mousse').closest('button')!.querySelector('.m-sb-avatar')).toHaveTextContent(/^\w{1,2}$/)
   })
 
+  it('searches a long list by project or computer name, from a field that waits for a tap', async () => {
+    // Travel laptop is offline; its last list has one more project.
+    localStorage.setItem(`mousse.lists.v2:${ACCOUNT}:node-laptop`, JSON.stringify({ projects: [{ id: 'p-notes', name: 'notes', order: 0, pinned: false }], threads: [], chats: [], bots: [], status: {}, receivedAt: Date.now() } satisfies ComputerLists))
+    renderApp({ signedIn: true, manyProjects: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Project, mousse' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Project' })
+    const names = () => [...sheet.querySelectorAll('.m-row__title')].map((title) => title.textContent)
+    const field = within(sheet).getByRole('searchbox', { name: 'Search projects' })
+    const all = names()
+    expect(all).toHaveLength(16)
+    expect(all[0]).toBe('No project')
+    // The keyboard only comes up for a tap on the field, which is under the list.
+    expect(field).not.toHaveFocus()
+    expect(within(sheet).getByText('website').compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.change(field, { target: { value: ' MOUSSE ' } })
+    expect(names()).toEqual(['mousse', 'mousse-client'])
+    expect(within(sheet).getByText('mousse').closest('button')!.querySelector('.m-row__trailing')).toBeInTheDocument()
+    fireEvent.change(field, { target: { value: 'laptop' } })
+    expect(names()).toEqual(['notes'])
+    fireEvent.change(field, { target: { value: 'zebra' } })
+    expect(names()).toEqual([])
+    expect(within(sheet).getByRole('status')).toHaveTextContent('No project matches “zebra”.')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Clear search' }))
+    expect(names()).toEqual(all)
+
+    fireEvent.change(field, { target: { value: 'garden' } })
+    fireEvent.click(within(sheet).getByText('Garden planner'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Project, Garden planner' }))
+    // The next time, the whole list is there again.
+    expect(await screen.findByRole('searchbox', { name: 'Search projects' })).toHaveValue('')
+  })
+
+  it('has no search for a few projects', async () => {
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Project, mousse' }))
+    expect(within(await screen.findByRole('dialog', { name: 'Project' })).queryByRole('searchbox')).not.toBeInTheDocument()
+  })
+
   it('sets No project in one tap from its chip, on the same computer, and goes back to the project shown before', async () => {
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
     fireEvent.click(await screen.findByRole('button', { name: 'Project, mousse' }))

@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - When a workflow step waits for your permission or an answer, a card shows it in the thread. Tap Allow or Refuse, or answer it there.
+- A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
 - When a thread's agent needs you to sign in or solve a captcha, a card shows it. Tap Done and it goes on by itself.

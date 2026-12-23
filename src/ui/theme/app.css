@@ -378,6 +378,8 @@ h1, h2, h3, p { margin: 0; }
 .m-row__leading > svg:not(.m-provider-icon),
 .m-set-row__leading > .m-row__icon > svg,
 .m-set-row__leading > svg { width: 20px; height: 20px; }
+/* A project's picture is its own round tile. */
+.m-row__leading:has(> .m-sb-avatar) { background: none; }
 .m-row__icon { position: relative; display: inline-flex; }
 .m-row__icon .m-dot { position: absolute; right: -5px; bottom: -4px; box-shadow: 0 0 0 2px var(--app-window-bg); }
 .m-row__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -397,6 +399,16 @@ h1, h2, h3, p { margin: 0; }
 }
 .m-row__trailing { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
 .m-row__time { font-size: 12.5px; color: var(--ui-faint); font-variant-numeric: tabular-nums; }
+
+/* The Project sheet (ProjectSheet.tsx): 48 tall rows, so a long list shows more of itself, scrolling over the search at
+   the bottom. */
+.m-sheet__body:has(> .m-project-list) { overflow: hidden; }
+.m-project-list { min-height: 0; overflow-y: auto; gap: 0; }
+.m-project-list > .m-row { flex: none; min-height: 48px; padding-block: 4px; }
+.m-project-list .m-row__body { gap: 0; }
+.m-project-list .m-row__title { line-height: 20px; }
+.m-project-list .m-row__detail { line-height: 17px; }
+.m-project-list .m-sb-avatar { width: 34px; height: 34px; font-size: 13px; }
 
 .m-pill {
   padding: 4px 10px;
