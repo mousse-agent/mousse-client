@@ -5,6 +5,8 @@ import { createFakeConnection } from '../../src/ui/dev/fakeConnection'
 import { createFakeAccounts } from '../../src/ui/dev/fakeAccounts'
 import { createFakePlus } from '../../src/ui/dev/fakePlus'
 import { nativeGroups } from '../../src/ui/groups/native'
+import { mergeLists } from '../../src/ui/sidebar/model'
+import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -45,6 +47,8 @@ it.each(['threads', 'groups'])('opens a verified Group from %s on a linked phone
     expect(screen.getByText('No computers yet')).toBeVisible()
     fireEvent.click(groups)
   }
+  // Nothing else to list: the whole tab says what a Group is.
+  expect(await screen.findByRole('heading', { name: 'Start a Group' })).toBeVisible()
   await createGroup()
   await screen.findByText('Everyone in this Group')
   expect(screen.queryByText('No computers yet')).toBeNull()
@@ -121,14 +125,18 @@ it('keeps a single pending Group while computer lists arrive and disappear', asy
 
 const groupsTab = () => { localStorage.setItem('mousse.sidebar.tab', 'groups') }
 const add = () => screen.getByRole('button', { name: 'Add a Group' })
+const computerGroups = () => screen.getByRole('region', { name: 'On your computers' })
+const comesAfter = (first: Element, then: Element) => expect(first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
 it('makes a Group from the round button, with no New Group row above the list', async () => {
   groupsTab()
   const { create } = phone()
   renderApp({ signedIn: true, plus: createFakePlus({ linked: true }) })
-  // With none yet, the tab says what a Group is.
-  expect(await screen.findByRole('heading', { name: 'Start a Group' })).toBeVisible()
-  expect(screen.getByText(/^A Group is a shared chat/)).toBeVisible()
+  // None of its own yet: the computers' Groups come first, then one line and the button.
+  const line = await screen.findByText('A Group is a shared chat for people and their bots.')
+  comesAfter(computerGroups(), line)
+  comesAfter(line, screen.getByRole('button', { name: 'New Group' }))
+  expect(screen.queryByRole('heading', { name: 'Start a Group' })).toBeNull()
   await waitFor(() => expect(add()).toBeEnabled())
   // This account can only make one, so there is nothing to choose.
   fireEvent.click(add())
@@ -138,8 +146,9 @@ it('makes a Group from the round button, with no New Group row above the list', 
   await screen.findByText('Everyone in this Group')
   expect(create).toHaveBeenCalledOnce()
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
-  expect(screen.getByRole('region', { name: 'Studio' })).toBeVisible()
-  expect(screen.queryByRole('heading', { name: 'Start a Group' })).toBeNull()
+  // The new Group goes above the computers' own, and the line is gone.
+  comesAfter(screen.getByRole('region', { name: 'Studio' }), computerGroups())
+  expect(screen.queryByText(/^A Group is a shared chat/)).toBeNull()
   expect(screen.queryByRole('button', { name: 'New Group' })).toBeNull()
   fireEvent.click(add())
   expect(screen.getByLabelText('Group name')).toBeVisible()
@@ -176,18 +185,30 @@ it('keeps the retry in the tab when Groups cannot be read', async () => {
   expect(add()).toBeDisabled()
 })
 
-it.each([false, true])('says what Groups are and what to do where this phone has none (signed in: %s)', async linked => {
+it.each([false, true])('adds one line under the computers’ Groups where this phone has none of its own (signed in: %s)', async linked => {
   groupsTab()
   renderApp({ signedIn: true, plus: createFakePlus({ linked }) })
   await screen.findByText('Release crew')
+  comesAfter(computerGroups(), screen.getByRole('status'))
   expect(screen.getByRole('status')).toHaveTextContent('Loading Groups…')
-  expect(await screen.findByText(/^A Group is a shared chat/, undefined, { timeout: 3_000 })).toBeVisible()
+  const line = await screen.findByText(linked ? 'You can make Groups in Mousse on your computer.' : 'Sign in to see your own Groups or make one.', undefined, { timeout: 3_000 })
+  comesAfter(computerGroups(), line)
+  expect(document.querySelector('.m-empty')).toBeNull()
   expect(add()).toBeDisabled()
-  if (linked) {
-    expect(screen.getByRole('heading', { name: 'No Groups on this phone yet' })).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Sign in with Mousse ID' })).toBeNull()
-  } else {
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Mousse ID' }))
-    expect(screen.queryByRole('tab', { name: 'Groups' })).toBeNull()
-  }
+  const signIn = screen.queryByRole('button', { name: 'Sign in with Mousse ID' })
+  if (linked) return expect(signIn).toBeNull()
+  fireEvent.click(signIn!)
+  expect(screen.queryByRole('tab', { name: 'Groups' })).toBeNull()
+})
+
+it.each([false, true])('says what Groups are and what to do where there is nothing to list (can sign in: %s)', async canSignIn => {
+  const onSignIn = vi.fn()
+  render(<Sidebar lists={mergeLists([])} tab="groups" onOpenThread={() => {}} onOpenChat={() => {}} {...(canSignIn ? { onSignIn } : {})} />)
+  expect(await screen.findByRole('heading', { name: canSignIn ? 'Chat in Groups' : 'No Groups on this phone yet' }, { timeout: 3_000 })).toBeVisible()
+  expect(screen.getByText(/^A Group is a shared chat/)).toBeVisible()
+  expect(screen.queryByRole('region', { name: 'On your computers' })).toBeNull()
+  const signIn = screen.queryByRole('button', { name: 'Sign in with Mousse ID' })
+  if (!canSignIn) return expect(signIn).toBeNull()
+  fireEvent.click(signIn!)
+  expect(onSignIn).toHaveBeenCalledOnce()
 })

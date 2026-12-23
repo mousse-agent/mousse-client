@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
 import { EmptyState } from '../components/EmptyState'
 import { Sheet } from '../components/Sheet'
@@ -52,12 +52,23 @@ export function matchingGroups(directory: Directory, needle: string) {
 
 const GROUPS_ARE = 'A Group is a shared chat for people and their bots, with channels for different topics.'
 
-/** Groups are still loading, or this phone has none to open: what they are, and how to get them. */
-export function NoGroupsHere({ onSignIn }: { onSignIn?(): void }) {
-  if (!useHeldFor(true, 1_500)) return <p className="m-sb-empty" role="status">Loading Groups…</p>
+/** No Groups of this phone's own: what they are and how to get them, or `line` of it under the `others` there are. */
+function NoGroups({ title, body, line, actions, others }: { title: string; body: string; line: string; actions?: ReactNode; others?: ReactNode }) {
+  if (!others) return <EmptyState title={title} body={`${GROUPS_ARE} ${body}`.trim()} actions={actions} />
+  return <>{others}<p className="m-sb-empty">{line}</p>{actions && <div className="mg-actions">{actions}</div>}</>
+}
+
+const ON_COMPUTER = 'You can make Groups in Mousse on your computer.'
+
+/** Groups are still loading, or this phone has none to open. `children`: the Groups listed here all the same. */
+export function NoGroupsHere({ searching, onSignIn, children }: { searching?: boolean; onSignIn?(): void; children?: ReactNode }) {
+  const loaded = useHeldFor(true, 1_500)
+  if (searching) return <>{children}</>
+  if (!loaded) return <>{children}<p className="m-sb-empty" role="status">Loading Groups…</p></>
   return onSignIn
-    ? <EmptyState title="Chat in Groups" body={`${GROUPS_ARE} Sign in to see yours or make one.`} actions={<Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>} />
-    : <EmptyState title="No Groups on this phone yet" body={`${GROUPS_ARE} You can use them in Mousse on your computer.`} />
+    ? <NoGroups others={children} title="Chat in Groups" body="Sign in to see yours or make one." line="Sign in to see your own Groups or make one."
+        actions={<Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>} />
+    : <NoGroups others={children} title="No Groups on this phone yet" body={ON_COMPUTER} line={ON_COMPUTER} />
 }
 
 type Way = 'create' | 'join'
@@ -65,8 +76,11 @@ type Way = 'create' | 'join'
 export const waysIn = ({ creation, manage }: Session): Way[] =>
   [...(creation ? ['create' as const] : []), ...(manage && creation?.port.kind !== 'hosted' ? ['join' as const] : [])]
 
-/** `add`: a button elsewhere adds Groups (the dock's), so the tree lists no buttons for it; a new number is a tap on it. */
-type TreeProps = { directory: Directory; needle?: string; add?: number }
+/**
+ * `add`: a button elsewhere adds Groups (the dock's), so the tree lists no buttons for it; a new number is a tap on it.
+ * `children`: other Groups, listed after these.
+ */
+type TreeProps = { directory: Directory; needle?: string; add?: number; children?: ReactNode }
 
 export function GroupsTree(props: TreeProps) {
   const { session, sessionVersion } = props.directory
@@ -91,7 +105,7 @@ type Creation = {
   failed?: boolean
 }
 
-function SessionTree({ directory, needle = '', add }: TreeProps) {
+function SessionTree({ directory, needle = '', add, children }: TreeProps) {
   const [adding, setAdding] = useState<Way | 'pick'>()
   const added = useRef(add)
   useEffect(() => {
@@ -250,18 +264,18 @@ function SessionTree({ directory, needle = '', add }: TreeProps) {
       )}
     </>
   )
-  if (status === 'loading') return <>{adder}<p className="m-sb-empty" role="status">Loading Groups…</p></>
-  if (status === 'failed') return <>{adder}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
+  if (status === 'loading') return <>{adder}<p className="m-sb-empty" role="status">Loading Groups…</p>{children}</>
+  if (status === 'failed') return <>{adder}<Button onClick={directory.refresh}>Try loading Groups again</Button>{children}</>
 
   return (
     <>
       {adder}
-      {empty && (
-        <EmptyState title="Start a Group" body={ways.length ? GROUPS_ARE : `${GROUPS_ARE} The ones you are in show here.`}
-          actions={ways.map((way, index) => <Button key={way} variant={index ? 'secondary' : 'primary'} onClick={() => setAdding(way)}>{names[way]}</Button>)} />
-      )}
       {session.manage && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
       {message && <Notice>{message}</Notice>}
+      {empty && (
+        <NoGroups others={children} title="Start a Group" body={ways.length ? '' : ON_COMPUTER} line={ways.length ? 'A Group is a shared chat for people and their bots.' : ON_COMPUTER}
+          actions={ways.length > 0 && ways.map((way, index) => <Button key={way} variant={index ? 'secondary' : 'primary'} onClick={() => setAdding(way)}>{names[way]}</Button>)} />
+      )}
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
           const { groupId, name, discovered } = group
@@ -309,6 +323,7 @@ function SessionTree({ directory, needle = '', add }: TreeProps) {
           )
         })}
       </div>
+      {!empty && children}
       {creation && !creation.retry && (creation.version !== directory.version || creation.saved) ? (
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>

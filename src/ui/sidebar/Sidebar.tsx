@@ -840,6 +840,12 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
   const emptyLine = searching
     ? `No threads match “${query.trim()}”.`
     : filter === 'all' ? 'No threads yet.' : `No ${TRIAGE_LABELS[filter].toLowerCase()} threads.`
+  const computerGroups = tab === 'groups' && model.groups.length > 0 && (
+    <section aria-labelledby="computer-groups">
+      <div className="m-section-heading bot-section-heading"><h2 id="computer-groups">On your computers</h2></div>
+      <div className="m-chat-list">{model.groups.map((chat) => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} />)}</div>
+    </section>
+  )
 
   return (
     <div className="m-sidebar">
@@ -1033,14 +1039,8 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
         {tab === 'groups' && (
           <>
             {directory
-              ? <GroupsTree key={JSON.stringify([directory.session.profileId, directory.session.sessionId])} directory={directory} needle={needle} add={addGroup} />
-              : <NoGroupsHere onSignIn={onSignIn} />}
-            {model.groups.length > 0 && (
-              <section aria-labelledby="computer-groups">
-                <div className="m-section-heading bot-section-heading"><h2 id="computer-groups">On your computers</h2></div>
-                <div className="m-chat-list">{model.groups.map((chat) => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} />)}</div>
-              </section>
-            )}
+              ? <GroupsTree key={JSON.stringify([directory.session.profileId, directory.session.sessionId])} directory={directory} needle={needle} add={addGroup}>{computerGroups}</GroupsTree>
+              : <NoGroupsHere searching={searching} onSignIn={onSignIn}>{computerGroups}</NoGroupsHere>}
             {searching && !model.groups.length && (!directory || (directory.status === 'ready' && !matchingGroups(directory, needle).length)) && (
               <p className="m-sb-empty">{`No Groups match “${query.trim()}”.`}</p>
             )}
