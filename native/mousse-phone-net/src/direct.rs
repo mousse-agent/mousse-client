@@ -567,9 +567,10 @@ mod tests {
         let finder = Arc::new(LanFinder::default());
         let browser = Arc::new(SecondTime(Default::default()));
         finder.set_browser(Some(browser.clone()));
-        assert!(finder.find().await.unwrap().addresses.is_empty());
+        // Several computers that ask at once share one browse, and then its answer.
+        let (one, other) = tokio::join!(finder.find(), finder.find());
+        assert!(one.unwrap().addresses.is_empty() && other.unwrap().addresses.is_empty());
         tokio::time::sleep(Duration::from_millis(1)).await;
-        // Several computers that ask at once share the answer.
         finder.find().await.unwrap();
         assert_eq!(browser.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         tokio::time::sleep(Duration::from_secs(8)).await;

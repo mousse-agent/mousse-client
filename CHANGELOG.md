@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- On the same Wi-Fi, the phone finds your computer sooner and goes straight back to it after a dropped link.
+- On the same Wi-Fi, the phone finds your computer sooner and gets back to it more easily after a dropped link.
 - A subagent that runs on another of your computers opens its thread there when you tap it.
 - A message another agent sends to a thread is now one small line you can tap to read, not a big message in your chat.
 - You can dictate a reply again: the microphone stays until you type, then slides away.

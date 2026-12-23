@@ -11,7 +11,8 @@ use crate::{
 use mousse_net_core::mux::PriorityClass;
 use mousse_net_core::route_select::{self, Backoff, Link as RouteLink, Selector, Step, Way};
 use mousse_net_core::{
-    identity::PublicKey, relay::msg::Class, relay_endpoint::RelayEndpoint, ErrorCode,
+    identity::PublicKey, pairing::RouteHost, relay::msg::Class, relay_endpoint::RelayEndpoint,
+    ErrorCode,
 };
 use mousse_net_io::{
     caller::Caller,
@@ -24,6 +25,7 @@ use mousse_plus_client::account_client::{ComputerAccess, DialError};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -1513,23 +1515,52 @@ pub(crate) fn same_record(a: &PeerRecord, b: &PeerRecord) -> bool {
 /// The direct route that worked last in this session, and the network it worked on.
 struct Learned {
     route: LocalRoute,
+    /// [`LanFinder::network`] from before the search that found it.
     network: u64,
+    /// The phone's own address towards it.
+    source: Option<IpAddr>,
 }
 
 impl Learned {
-    fn now(peer: &Peer, route: &LocalRoute) -> Self {
+    /// `route` just worked, in a search begun on `network`.
+    fn new(route: &LocalRoute, network: u64) -> Self {
         Self {
             route: route.clone(),
-            network: peer.finder.network(),
+            network,
+            source: source_to(route),
         }
     }
+
+    /// Whether the phone is still on the network it worked on. The app is not told of
+    /// every change (one Wi-Fi to another, or a change in the background), so the
+    /// phone's own address has to be the same too.
+    fn is_here(&self, network: u64) -> bool {
+        self.network == network && self.source.is_some() && self.source == source_to(&self.route)
+    }
+}
+
+/// The phone's own address towards `route`, an IP address. Connecting a UDP socket
+/// only asks the system which way it would send: nothing goes out.
+fn source_to(route: &LocalRoute) -> Option<IpAddr> {
+    let (ip, any): (IpAddr, IpAddr) = match route {
+        LocalRoute::Tcp { host, .. } => match host {
+            RouteHost::Ipv4(ip) => ((*ip).into(), Ipv4Addr::UNSPECIFIED.into()),
+            RouteHost::Ipv6(ip) => ((*ip).into(), Ipv6Addr::UNSPECIFIED.into()),
+            RouteHost::Dns(_) => return None,
+        },
+        _ => return None,
+    };
+    let socket = std::net::UdpSocket::bind((any, 0)).ok()?;
+    // The port plays no part: nothing is sent.
+    socket.connect((ip, 9)).ok()?;
+    Some(socket.local_addr().ok()?.ip())
 }
 
 /// The computer's saved direct candidates, in order: the direct route that worked
 /// last in this session, the last route saved, the owner's addresses, the ticket's.
 /// The first two count only while they are still saved. A LAN address needs no adding,
 /// and a computer of the Mousse ID has none saved, so the one that worked also counts
-/// on the `network` it worked on, unless the person removed it.
+/// while the phone is on the network it worked on, unless the person removed it.
 fn candidates(
     record: &PeerRecord,
     learned: Option<&Learned>,
@@ -1549,8 +1580,8 @@ fn candidates(
         .and_then(|hint| LocalRoute::from_route(Route::parse(hint).ok()?));
     let learned = learned.filter(|learned| {
         saved.contains(&learned.route)
-            || (learned.network == network
-                && policy.automatic(&learned.route)
+            || (policy.automatic(&learned.route)
+                && learned.is_here(network)
                 && !session_routes::blocked(&learned.route.uri(), blocked))
     });
     let mut routes = Vec::new();
@@ -1745,8 +1776,8 @@ type Found = (Connection, Hello, Via);
 
 /// How a direct path that took over was reached.
 enum Via {
-    /// A TCP route the session searched.
-    Route(Reached),
+    /// A TCP route the session searched, and [`LanFinder::network`] from before.
+    Route(Reached, u64),
     /// A punched QUIC path. Its address is never noted as a route.
     Quic,
 }
@@ -1905,6 +1936,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             &peer.record.identity,
         );
         let started = time::Instant::now();
+        let network = peer.finder.network();
         let opened = tokio::select! {
             biased;
             wake = signal.changed() => {
@@ -1927,7 +1959,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 timer.mark("online");
                 drop(timer);
                 if let Some(reached) = &opened.direct {
-                    learned = Some(Learned::now(&peer, &reached.route));
+                    learned = Some(Learned::new(&reached.route, network));
                     peer.note(&pin, &reached.route);
                 }
                 let relayed = opened.way == Way::Relay;
@@ -2175,7 +2207,7 @@ async fn online(
         };
         let (candidate, hello, via) = moved;
         let way = match &via {
-            Via::Route(reached) => reached.class.way(),
+            Via::Route(reached, _) => reached.class.way(),
             Via::Quic => Way::Quic,
         };
         let candidate_since = time::Instant::now();
@@ -2255,8 +2287,8 @@ async fn online(
         live.way = way;
         live.since = time::Instant::now();
         let direct_kind = match &via {
-            Via::Route(reached) => {
-                *learned = Some(Learned::now(peer, &reached.route));
+            Via::Route(reached, network) => {
+                *learned = Some(Learned::new(&reached.route, *network));
                 peer.note(&pin, &reached.route);
                 MobileDirectKind::of(reached.class)
             }
@@ -2270,7 +2302,7 @@ async fn online(
             link.path = Some(MobileConnectionPath::Direct);
             link.direct_kind = Some(direct_kind);
             link.active_route = Some(match &via {
-                Via::Route(reached) => session_routes::route_id(&reached.route.uri()),
+                Via::Route(reached, _) => session_routes::route_id(&reached.route.uri()),
                 Via::Quic if peer.access.is_some() => AlternateRoute::automatic(Way::Quic).id,
                 Via::Quic => session_routes::route_id(route_select::QUIC_ROUTE),
             });
@@ -2530,10 +2562,11 @@ async fn climb(
                 &crate::perf::short(&peer.record.identity),
                 &peer.record.identity,
             );
+            let network = peer.finder.network();
             match probe(peer, pin, learned, &direct, &timer).await {
                 Ok((connection, hello, reached)) => {
                     timer.mark("moving");
-                    return (connection, hello, Via::Route(reached));
+                    return (connection, hello, Via::Route(reached, network));
                 }
                 Err(Miss::Busy) => {
                     timer.note("busy");
@@ -3221,10 +3254,7 @@ mod same_record_tests {
         network: u64,
         removed: &[&LocalRoute],
     ) -> Vec<LocalRoute> {
-        let learned = Learned {
-            route: route.clone(),
-            network,
-        };
+        let learned = Learned::new(route, network);
         let removed = removed
             .iter()
             .map(|route| session_routes::route_id(&route.uri()))
@@ -3260,6 +3290,20 @@ mod same_record_tests {
         assert!(tried(&computer, &lan, 0, &[]).is_empty());
     }
 
+    /// The app is not always told that the phone moved to other Wi-Fi or to mobile
+    /// data. The phone's own address says so.
+    #[test]
+    fn a_move_the_app_was_not_told_of_drops_the_address() {
+        let lan = LocalRoute::parse("tcp://127.0.0.1:47100").unwrap();
+        let mut learned = Learned::new(&lan, 1);
+        assert_eq!(learned.source, Some(Ipv4Addr::LOCALHOST.into()));
+        assert!(learned.is_here(1));
+        learned.source = Some(Ipv4Addr::new(10, 90, 0, 7).into());
+        assert!(!learned.is_here(1), "on another network now");
+        learned.source = None;
+        assert!(!learned.is_here(1), "no way to tell");
+    }
+
     /// An address the person saved is theirs on every network.
     #[test]
     fn a_saved_address_that_worked_stays_after_a_network_change() {
@@ -3275,6 +3319,134 @@ mod same_record_tests {
     fn a_new_pairing_of_the_same_computer_restarts_its_worker() {
         assert!(same_record(&record(1), &record(1)));
         assert!(!same_record(&record(1), &record(2)));
+    }
+}
+
+#[cfg(all(test, feature = "quic"))]
+mod learned_tests {
+    use super::*;
+    use crate::{
+        identity::tests::Sandbox,
+        quic::loopback_tests::{computer_with, echo, Computer},
+    };
+    use mousse_net_core::{grants::Role, identity::SoftwareKey, route_select::WaySet};
+    use mousse_net_io::rng::os_rng;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use tokio::net::TcpListener;
+
+    /// A phone's worker for `computer`, which has no saved address, as the Mousse ID
+    /// gives it.
+    fn worker(computer: &Computer) -> (Peer, Sandbox) {
+        let (sandbox, key) = (Sandbox::new(), SoftwareKey::generate(&mut os_rng()));
+        let sessions = MobileSessions::new(
+            sandbox.open(key.public_key(), key),
+            "phone".into(),
+            Arc::new(DirectQuic::default()),
+        )
+        .unwrap();
+        let peer = Peer {
+            caller: computer.caller.clone(),
+            identity: sessions.identity.clone(),
+            finder: sessions.finder.clone(),
+            quic: sessions.quic.clone(),
+            name: "phone".into(),
+            record: PeerRecord {
+                name: "studio".into(),
+                identity: mousse_net_io::store::hex(computer.pin().as_bytes()),
+                role: "account".into(),
+                routes: Vec::new(),
+                last_route: None,
+                addresses: Vec::new(),
+                offered: Vec::new(),
+                paired_at: 0,
+            },
+            blocked_routes: Arc::default(),
+            access: None,
+            paired: false,
+            link: watch::channel(Link::down(ComputerStatusKind::Connecting)).0,
+            book: sessions.book.clone(),
+        };
+        (peer, sandbox)
+    }
+
+    /// Another device that has the computer's old address on another network: counts
+    /// who knocks and says nothing the phone trusts.
+    async fn stranger() -> (LocalRoute, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let route = LocalRoute::tcp(listener.local_addr().unwrap());
+        let knocks = Arc::new(AtomicUsize::new(0));
+        let count = knocks.clone();
+        tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                count.fetch_add(1, SeqCst);
+            }
+        });
+        (route, knocks)
+    }
+
+    async fn search(
+        peer: &Peer,
+        pin: PublicKey,
+        learned: &Learned,
+    ) -> Result<Connection, NetError> {
+        let give_up = GiveUp::after(OPEN_WITHIN);
+        search_direct(peer, pin, Some(learned), &[Way::Lan], &give_up)
+            .await
+            .map(|(connection, reached)| {
+                assert_eq!(reached.class.way(), Way::Lan);
+                connection
+            })
+    }
+
+    /// After a drop the phone goes back to the address that worked, with no search of
+    /// the network. After a move, told or not, it does not knock there at all, and is
+    /// free to use the relay, which stays up.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dropped_lan_link_comes_back_only_on_the_same_network() {
+        let role = Role::new("work").unwrap();
+        let computer = computer_with(role, WaySet::of(&[Way::Lan, Way::Relay])).await;
+        let (peer, _sandbox) = worker(&computer);
+        let pin = computer.pin();
+        let network = peer.finder.network();
+
+        let home = Learned::new(&LocalRoute::tcp(computer.lan), network);
+        let back = search(&peer, pin, &home).await.expect("back on the LAN");
+        assert!(!back.is_closing());
+        back.close(ErrorCode::Cancelled);
+
+        let (route, knocks) = stranger().await;
+        let mut away = Learned::new(&route, network);
+        away.source = Some(Ipv4Addr::new(10, 90, 0, 7).into());
+        let missed = search(&peer, pin, &away).await.expect_err("nothing");
+        assert!(!routes::peer_refused(&missed), "the relay is tried next");
+        assert_eq!(knocks.load(SeqCst), 0, "a move the app was not told of");
+
+        let before = Learned::new(&route, network);
+        peer.finder.forget();
+        search(&peer, pin, &before).await.expect_err("nothing");
+        assert_eq!(knocks.load(SeqCst), 0, "a move the app was told of");
+
+        echo(&computer.relayed).await;
+        computer.host.close_all(ErrorCode::NoError);
+    }
+
+    /// Another computer at the address, even on what looks like the same network, never
+    /// passes for the one the phone knows.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_computer_at_the_address_is_not_let_in() {
+        let ways = WaySet::of(&[Way::Lan, Way::Relay]);
+        let role = Role::new("work").unwrap();
+        let (known, other) = (
+            computer_with(role.clone(), ways).await,
+            computer_with(role, ways).await,
+        );
+        let (peer, _sandbox) = worker(&known);
+        let there = Learned::new(&LocalRoute::tcp(other.lan), peer.finder.network());
+        let missed = search(&peer, known.pin(), &there).await.err();
+        assert!(!routes::peer_refused(&missed.expect("not the computer")));
+        echo(&known.relayed).await;
+        known.host.close_all(ErrorCode::NoError);
+        other.host.close_all(ErrorCode::NoError);
     }
 }
 
