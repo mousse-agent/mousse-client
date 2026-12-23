@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ComputerLists, ListProject, ListThread, RunState } from '../../src/connection/types'
 import { rolledUp } from '../../src/connection/lists'
 import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unarchiveTargets, unreadTargets } from '../../src/ui/sidebar/batch'
-import { mergeLists, threadsAtWork, triageCounts, triageMatches, TRIAGE_FILTERS, type TriageFilter } from '../../src/ui/sidebar/model'
+import { mergeLists, threadsAtWork, triageCounts, triageMatches, TRIAGE_FILTERS, withoutUnknownWork, type TriageFilter } from '../../src/ui/sidebar/model'
 import { placeFor, projectGroups } from '../../src/ui/lib/newThread'
 
 const thread = (id: string, extra: Partial<ListThread> = {}): ListThread => ({ id, title: id, createdAt: 1, updatedAt: 1, order: 0, pinned: false, settled: false, started: true, ...extra })
@@ -22,6 +22,21 @@ describe('triage filters', () => {
     expect(triageMatches(undefined, 'all')).toBe(true)
     const all = [thread('a'), thread('b'), thread('c')]
     expect(triageCounts(all, { a: { state: 'completed' }, b: { state: 'processing' } })).toEqual({ all: 3, idle: 2, unread: 1, input: 0, working: 1, waiting: 0 })
+  })
+})
+
+describe('threads of an offline computer', () => {
+  it('are not at work any more, as far as the phone knows; what waits on the person and what ended stays', () => {
+    const all = [thread('away'), thread('near'), thread('asks'), thread('done')]
+    const given: ComputerLists = {
+      ...lists(all, { away: { state: 'processing', since: 5 }, near: { state: 'processing' }, asks: { state: 'awaiting_input' }, done: { state: 'completed' } }),
+      chats: [{ id: 'c', kind: 'direct', name: 'Reviewer', network: false, agents: [], updatedAt: 1, run: { id: 'r', state: 'running', startedAt: 1 } }],
+    }
+    const shown = withoutUnknownWork(given, (id) => id !== 'near')
+    expect(shown.status).toEqual({ near: { state: 'processing' }, asks: { state: 'awaiting_input' }, done: { state: 'completed' } })
+    expect([...threadsAtWork(shown)]).toEqual(['near'])
+    expect(shown.chats[0]!.run).toBeUndefined()
+    expect(withoutUnknownWork(given, () => false)).toBe(given)
   })
 })
 

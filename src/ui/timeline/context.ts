@@ -15,6 +15,14 @@ export const TimelineActionsContext = createContext<TimelineActions>({ busy: fal
 
 export const useTimelineActions = (): TimelineActions => useContext(TimelineActionsContext)
 
+/**
+ * The name of the thread's computer while it cannot be reached (`connectionProblem`). What the thread was last known to
+ * do may be over by then, so nothing shows it as still going on: no time counts up and no spinner turns.
+ */
+export const OfflineComputerContext = createContext<string | undefined>(undefined)
+
+export const useOfflineComputer = (): string | undefined => useContext(OfflineComputerContext)
+
 /** The desktop plan card's approval message. */
 export function planApprovalText(markdown: string): string {
   const trimmed = markdown.trim()
