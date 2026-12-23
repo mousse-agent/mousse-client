@@ -3353,3 +3353,94 @@ mod route_fix_tests {
         assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
     }
 }
+
+#[cfg(all(test, feature = "quic"))]
+mod punch_tests {
+    use super::*;
+    use crate::{
+        identity::tests::Sandbox,
+        quic::loopback_tests::{computer_with, echo, loopback_view},
+    };
+    use mousse_net_core::{grants::Role, identity::SoftwareKey, route_select::WaySet};
+    use mousse_net_io::rng::os_rng;
+
+    /// One punch as a session on the relay makes it, to a computer that gives this phone
+    /// `role` and `ways`.
+    async fn punched(role: &str, ways: &[Way]) -> Result<Way, String> {
+        let computer = computer_with(Role::new(role).unwrap(), WaySet::of(ways)).await;
+        let pin = computer.pin();
+        let (sandbox, key) = (Sandbox::new(), SoftwareKey::generate(&mut os_rng()));
+        let quic = Arc::new(DirectQuic::with_view(loopback_view()));
+        quic.set_foreground(true);
+        quic.start();
+        let sessions =
+            MobileSessions::new(sandbox.open(key.public_key(), key), "phone".into(), quic).unwrap();
+        let peer = Peer {
+            caller: computer.caller.clone(),
+            identity: sessions.identity.clone(),
+            finder: sessions.finder.clone(),
+            quic: sessions.quic.clone(),
+            name: "phone".into(),
+            record: PeerRecord {
+                name: "studio".into(),
+                identity: mousse_net_io::store::hex(pin.as_bytes()),
+                role: "account".into(),
+                routes: Vec::new(),
+                last_route: None,
+                addresses: Vec::new(),
+                offered: Vec::new(),
+                paired_at: 0,
+            },
+            blocked_routes: Arc::default(),
+            access: None,
+            paired: false,
+            link: watch::channel(Link::down(ComputerStatusKind::Connecting)).0,
+            book: sessions.book.clone(),
+        };
+        let mut selector = Selector::new(
+            ways_for(true, [].iter(), &AddrPolicy::release()),
+            Backoff::DEFAULT,
+        );
+        selector.proven(Way::Relay);
+        let live = live_on(computer.relayed, Way::Relay);
+        let tried = punch_once(&peer, pin, &live, &selector).await;
+        // The relay carries the session on, whatever became of the punch.
+        echo(&live.app.transport).await;
+        let result = match tried {
+            Ok((connection, _, Via::Quic)) => {
+                peer.caller.reopened(&connection).unwrap();
+                echo(&connection).await;
+                Ok(Way::Quic)
+            }
+            Ok((_, _, Via::Route(reached))) => Ok(reached.class.way()),
+            Err(miss) => Err(format!("{miss:?}")),
+        };
+        computer.host.close_all(ErrorCode::NoError);
+        result
+    }
+
+    fn live_on(connection: Connection, way: Way) -> Live {
+        Live {
+            may_punch: connection.can_punch().unwrap_or(false),
+            app: Arc::new(AppConnection::new(connection, 0)),
+            path: MobileConnectionPath::Relay,
+            way,
+            since: time::Instant::now(),
+        }
+    }
+
+    /// Computers let phones in with the role `work`, also with full access: that role
+    /// must not keep the phone on the relay beside them on the same Wi-Fi.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_that_is_not_the_owner_leaves_the_relay() {
+        let ways = [Way::Lan, Way::Quic, Way::Relay];
+        assert_eq!(punched("work", &ways).await, Ok(Way::Quic));
+    }
+
+    /// A computer that does not let this phone in by direct QUIC keeps it on the relay.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_computer_that_turned_direct_quic_off_keeps_the_relay() {
+        let refused = punched("work", &[Way::Lan, Way::Relay]).await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+}
