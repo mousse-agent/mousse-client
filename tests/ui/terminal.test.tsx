@@ -6,6 +6,7 @@ import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { loadCommands, rememberCommand } from '../../src/ui/terminal/commandHistory'
 import { keyBytes, typedBytes } from '../../src/ui/terminal/keys'
 import { PhoneTerminal } from '../../src/ui/terminal/phoneTerminal'
+import { closeTopLayer } from '../../src/ui/state/backLayers'
 import type { Route } from '../../src/ui/state/router'
 import { installMatchMedia, renderApp } from './helpers'
 
@@ -77,10 +78,11 @@ describe('what goes to the shell', () => {
     const host = document.body.appendChild(document.createElement('div'))
     const sent: string[] = []
     const asked: string[] = []
+    const ran: string[] = []
     const none = () => undefined
     const terminal = new PhoneTerminal(host, {
       fontSize: 12, send: (data) => sent.push(data), asksToPaste: (text) => asked.push(text),
-      resized: none, title: none, selected: none, modifierUsed: none, ran: none, settled: none, shows: none, openLink: none, slide: none, slid: none, fontSizeChosen: none,
+      resized: none, title: none, selected: none, modifierUsed: none, ran: (command) => ran.push(command), settled: none, shows: none, openLink: none, slide: none, slid: none, fontSizeChosen: none,
     })
     opened.push(terminal)
     const field = host.querySelector('textarea')!
@@ -90,9 +92,9 @@ describe('what goes to the shell', () => {
       await Promise.resolve()
     }
     const drawn = () => new Promise((resolve) => { setTimeout(resolve, 20) })
-    terminal.output(plain ? '$ ' : '\x1b[?2004h$ ', true)
+    terminal.output(plain ? '$ ' : '\x1b[?2004h$ ', true, true)
     await drawn()
-    return { terminal, sent, asked, field, type, drawn }
+    return { terminal, sent, asked, ran, field, type, drawn }
   }
   const paste = (text: string) => `\x1b[200~${text}\x1b[201~`
 
@@ -125,20 +127,42 @@ describe('what goes to the shell', () => {
     await type('pwd\n')
     await drawn()
     await type('cd src\nls\n')
-    expect(sent).toEqual(['pwd', '\r', paste('cd src\rls\r')])
+    expect(sent.splice(0)).toEqual(['pwd', '\r', paste('cd src\rls\r')])
+    // Also when they take the place of what was typed.
+    await type('gti')
+    await type('git\nls\n')
+    expect(sent).toEqual(['gti', '\x7f', '\x7f', paste('it\rls\r')])
+  })
+
+  it('ends a word the keyboard is composing before another terminal shows', async () => {
+    const { terminal, sent, field, type } = await open()
+    terminal.focus()
+    fireEvent.compositionStart(field)
+    await type('に')
+    // The phone's keyboard then starts anew: it would go on with the word in the next terminal.
+    const left = vi.fn()
+    field.addEventListener('blur', left)
+    terminal.clear()
+    expect(left).toHaveBeenCalledOnce()
+    expect(terminal.focused).toBe(true)
+    await type('日')
+    expect(sent).toEqual(['に', '日'])
+    terminal.clear()
+    expect(left).toHaveBeenCalledOnce()
   })
 
   it('pastes as one text only what was copied, whatever is in it', async () => {
     const { terminal, sent } = await open()
-    terminal.paste('ls\x1b[201~\r\nrm -r src\n')
-    expect(sent).toEqual([paste('ls[201~\rrm -r src\r')])
+    terminal.paste('ls\x1b[201~\r\n\trm -r src\n')
+    expect(sent).toEqual([paste('ls[201~\r\trm -r src\r')])
   })
 
   it('runs nothing by pasting into a program that takes each line at once, before the person says so', async () => {
     const { terminal, sent, asked } = await open({ plain: true })
-    terminal.paste('npm test\n')
+    // Ctrl O runs a line as Enter does.
+    terminal.paste('npm\x0f\x9b test\n')
     expect(sent.splice(0)).toEqual(['npm test'])
-    terminal.paste('cd src\nls\n')
+    terminal.paste('cd src\rls\r\n')
     expect(sent).toEqual([])
     expect(asked).toEqual(['cd src\nls\n'])
     terminal.paste(asked[0]!, true)
@@ -147,11 +171,30 @@ describe('what goes to the shell', () => {
 
   it('has what is typed while old output is drawn, and the answer to what a program asked just before', async () => {
     const { terminal, sent, type, drawn } = await open()
-    terminal.output('\x1b[6n', false)
-    terminal.output('old\x1b[6n', true)
+    terminal.output('\x1b[6n', false, false)
+    terminal.output('old\x1b[6n', true, true)
+    terminal.output('missed\x1b[6n', false, true)
     await type('x')
     await drawn()
     expect(sent).toEqual(['x', '\x1b[1;3R'])
+  })
+
+  it.each([
+    ['at a shell’s prompt', '\x1b[?2004h~/site ', ['ls']],
+    ['at the prompt of a shell that takes no paste as one text', 'PS C:\\site> ', ['ls']],
+    ['as the answer to a question', 'Token: ', []],
+    ['ahead of the prompt', '', []],
+  ])('keeps as a command only what is typed at a prompt: %s', async (_where, prompt, commands) => {
+    const { terminal, ran, type, drawn } = await open({ plain: true })
+    terminal.output(prompt, true, true)
+    await drawn()
+    await type('l')
+    terminal.output(prompt ? 'l' : 'l\r\n$ l', false, false)
+    await drawn()
+    await type('ls\n')
+    terminal.output('s\r\nsrc\r\n$ ', false, false)
+    await drawn()
+    expect(ran).toEqual(commands)
   })
 })
 
@@ -185,6 +228,16 @@ function sent() {
     return { ...attachment, write: (generation, text) => attachment.write(generation, text) && data.push(text) > 0 }
   })
   return data
+}
+/** Tells the terminal shown last what its computer would. */
+function teller() {
+  const events: Array<(event: TerminalEvent) => void> = []
+  const attach = FakeTerminals.prototype.attach
+  vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, threadId, id, onEvent) {
+    events.push(onEvent)
+    return attach.call(this, threadId, id, onEvent)
+  })
+  return (event: TerminalEvent) => act(async () => events.at(-1)!(event))
 }
 
 describe('the terminal screen', () => {
@@ -226,12 +279,21 @@ describe('the terminal screen', () => {
 
   it('asks before it pastes lines that would each run at once', async () => {
     const data = sent()
+    const tell = teller()
     renderApp({ signedIn: true, routes: PANEL })
     const { type } = await typing()
     await type('pwd\nls\n')
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(data).toEqual([])
+    // Another program may run once the terminal is reached again.
+    await type('pwd\nls\n')
+    await tell({ type: 'connecting' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await tell({ type: 'ready', generation: 1 })
+    await type('pwd\nls\n')
+    act(() => void closeTopLayer())
+    expect(screen.queryByRole('alertdialog')).toBeNull()
     await type('pwd\nls\n')
     expect(screen.getByRole('alertdialog')).toHaveTextContent('Paste 2 lines?')
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Paste' }))
@@ -271,6 +333,8 @@ describe('the terminal screen', () => {
     const answer = await tapPaste()
     fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 2' }))
     await typing('Terminal 2')
+    fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 1' }))
+    await typing()
     await answer('rm -r build')
     expect(data).toEqual([])
   })
@@ -314,15 +378,9 @@ describe('the terminal screen', () => {
 
   it('sends what was typed while the terminal is being reached once it is there, unless that took long', async () => {
     const data = sent()
-    const events: Array<(event: TerminalEvent) => void> = []
-    const { attach } = FakeTerminals.prototype
-    vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, threadId, id, onEvent) {
-      events.push(onEvent)
-      return attach.call(this, threadId, id, onEvent)
-    })
+    const tell = teller()
     renderApp({ signedIn: true, routes: PANEL })
     const { field, type } = await typing()
-    const tell = (event: TerminalEvent) => act(async () => events.at(-1)!(event))
     await type('l')
     await tell({ type: 'connecting' })
     await type('lz')
@@ -356,18 +414,39 @@ describe('the terminal screen', () => {
 
   it('answers what a program asks the terminal now, and not what one asked before it was opened', async () => {
     const data = sent()
-    const events: Array<(event: TerminalEvent) => void> = []
-    const attach = FakeTerminals.prototype.attach
+    const { attach } = FakeTerminals.prototype
     vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, threadId, id, onEvent) {
-      events.push(onEvent)
       return attach.call(this, threadId, id, (event) => onEvent(event.type === 'output' && event.reset ? { ...event, text: `${event.text}\x1b[6n` } : event))
     })
+    const tell = teller()
     renderApp({ signedIn: true, routes: PANEL })
     await typing()
     await waitFor(() => expect(screen.getByRole('log').textContent).toContain('551 passed'))
     expect(data).toEqual([])
-    act(() => events.at(-1)!({ type: 'output', text: '\x1b[6n', reset: false }))
+    await tell({ type: 'output', text: '\x1b[6n', reset: false, past: false })
     await waitFor(() => expect(data).toEqual([expect.stringMatching(/^\x1b\[\d+;\d+R$/)]))
+  })
+
+  it('answers what the shell of a new terminal asked as it started, once', async () => {
+    const data = sent()
+    vi.spyOn(FakeTerminals.prototype, 'create').mockImplementation(async function (this: FakeTerminals) { return 'pty-1' })
+    const { attach } = FakeTerminals.prototype
+    vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, threadId, id, onEvent) {
+      return attach.call(this, threadId, id, (event) => onEvent(event.type === 'output' && event.reset ? { ...event, text: '\x1b[6n$ ' } : event))
+    })
+    const list = vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([])
+    const tell = teller()
+    renderApp({ signedIn: true, routes: PANEL })
+    await screen.findByText('No terminals open')
+    list.mockResolvedValue([{ id: 'pty-1', label: 'Terminal 1' }])
+    fireEvent.click(screen.getAllByRole('button', { name: 'New terminal' }).at(-1)!)
+    await typing()
+    await waitFor(() => expect(data).toEqual(['\x1b[1;1R']))
+    await tell({ type: 'connecting' })
+    await tell({ type: 'output', text: '\x1b[6n', reset: true, past: true })
+    await tell({ type: 'ready', generation: 1 })
+    await act(() => new Promise((resolve) => { setTimeout(resolve, 30) }))
+    expect(data).toEqual(['\x1b[1;1R'])
   })
 
   it('shows each terminal by its program and folder, and goes to one picked from the list', async () => {

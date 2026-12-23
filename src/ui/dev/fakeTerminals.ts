@@ -96,7 +96,7 @@ export class FakeTerminals implements ThreadTerminals {
       }
     }
     terminal.scrollback += output
-    for (const listener of terminal.listeners) listener({ type: 'output', text: output, reset: false })
+    for (const listener of terminal.listeners) listener({ type: 'output', text: output, reset: false, past: false })
   }
 
   attach(_threadId: string, ptyId: string, onEvent: (event: TerminalEvent) => void): TerminalAttachment {
@@ -106,7 +106,7 @@ export class FakeTerminals implements ThreadTerminals {
       if (stopped) return
       if (!terminal || !this.terminals.has(ptyId)) return onEvent({ type: 'exited' })
       terminal.listeners.add(onEvent)
-      onEvent({ type: 'output', text: terminal.scrollback, reset: true })
+      onEvent({ type: 'output', text: terminal.scrollback, reset: true, past: true })
       onEvent({ type: 'ready', generation: 1 })
     }, this.latencyMs)
     const live = (generation: number) => !stopped && generation === 1 && !!terminal && this.terminals.has(ptyId)

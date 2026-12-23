@@ -124,8 +124,9 @@ export interface TerminalScreenProps {
   /** Its name for a screen reader. */
   name: string
   closing: boolean
-  /** Opens the keyboard on this terminal once it shows: it was just made. */
-  typeInto?: string
+  /** The terminal just made, until it is open: the keyboard opens on it. */
+  made?: string
+  onOpened(): void
   /** The title a program gave the terminal shown. */
   onTitle(id: string, title: string): void
   /** Another program may run in it now, or it ended. */
@@ -136,7 +137,7 @@ export interface TerminalScreenProps {
   onShowThread(): void
 }
 
-export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing, typeInto, onTitle, onChanged, onStep, onShowThread }: TerminalScreenProps) {
+export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing, made, onOpened, onTitle, onChanged, onStep, onShowThread }: TerminalScreenProps) {
   const area = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
   const [view, setView] = useState<PhoneTerminal>()
@@ -154,24 +155,29 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   const ready = !closing && state.kind === 'ready'
   // The state as it is now, which shows a moment later.
   const now = useRef(state)
-  const change = (next: AttachState) => { now.current = next; setState(next) }
+  const change = (next: AttachState) => {
+    now.current = next
+    setState(next)
+    // Asked of what ran then.
+    setAsked(undefined)
+  }
   const generation = () => (now.current.kind === 'ready' ? now.current.generation : 0)
   /** What was typed while the terminal is being reached, and since when. */
   const early = useRef<{ text: string; since: number }>()
 
   // What the terminal calls back with is as it is then, not as when the terminal was made.
-  const latest = useRef({ terminals, row, onTitle, onChanged, onStep, still })
-  latest.current = { terminals, row, onTitle, onChanged, onStep, still }
+  const latest = useRef({ terminals, row, made, onOpened, onTitle, onChanged, onStep, still })
+  latest.current = { terminals, row, made, onOpened, onTitle, onChanged, onStep, still }
 
   useEffect(() => {
     let gone = false
-    let made: PhoneTerminal | undefined
+    let shown: PhoneTerminal | undefined
     void Promise.all([import('./phoneTerminal'), fontReady()]).then(([module]) => {
       if (gone || !host.current) return
-      made = new module.PhoneTerminal(host.current, {
+      shown = new module.PhoneTerminal(host.current, {
         fontSize: savedFontSize(),
         send: (data, typed) => {
-          if (typed && now.current.kind === 'connecting') {
+          if (now.current.kind === 'connecting' && (typed || !now.current.again)) {
             early.current = { text: (early.current?.text ?? '') + data, since: early.current?.since ?? performance.now() }
             return
           }
@@ -182,7 +188,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         title: (title) => latest.current.onTitle(latest.current.row.id, title),
         selected: setSpot,
         modifierUsed: () => setModifier(undefined),
-        // What a program asks for, a token say, is no command.
+        // Nor is what a program with a prompt of its own is told.
         ran: (command) => { if (!latest.current.row.busy) rememberCommand(nodeId, command) },
         asksToPaste: setAsked,
         settled: () => latest.current.onChanged(),
@@ -192,7 +198,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         slid: (step) => slid(step),
         fontSizeChosen: saveFontSize,
       })
-      setView(made)
+      setView(shown)
     }, () => { if (!gone) change({ kind: 'paused', message: 'The terminal couldn’t be shown. Open it again.', final: true }) })
     const slid = (step: -1 | 0 | 1) => {
       const element = host.current
@@ -206,7 +212,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     }
     return () => {
       gone = true
-      made?.dispose()
+      shown?.dispose()
       setView(undefined)
     }
   }, [nodeId])
@@ -217,13 +223,15 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     view.clear()
     setText('')
     setSpot(undefined)
-    setAsked(undefined)
     early.current = undefined
     change({ kind: 'connecting', again: false })
     const attached = latest.current.terminals.attach(threadId, row.id, (event) => {
-      if (event.type === 'output') view.output(event.text, event.reset)
-      else if (event.type === 'ready') {
+      if (event.type === 'output') {
+        // A shell that just started still waits for the answer to what it asked.
+        view.output(event.text, event.reset, event.past && latest.current.made !== row.id)
+      } else if (event.type === 'ready') {
         change({ kind: 'ready', generation: event.generation })
+        latest.current.onOpened()
         const typed = early.current
         early.current = undefined
         if (typed && performance.now() - typed.since < EARLY_MS) return void attachment.current?.write(event.generation, typed.text)
@@ -250,7 +258,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   useEffect(() => {
     if (view && state.kind === 'ready') attachment.current?.resize(state.generation, view.size.cols, view.size.rows)
   }, [view, state])
-  useEffect(() => { if (view && typeInto === row.id) view.focus() }, [view, typeInto, row.id])
+  useEffect(() => { if (view && made === row.id) view.focus() }, [view, made, row.id])
 
   // The strip lies over the last lines, and the terminal moves up only as far as its cursor needs: a new size would
   // make the shell draw its line again each time Ctrl is tapped.
@@ -260,6 +268,8 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
 
   const closePanel = useCallback(() => setPanel(false), [])
   useBackLayer(panel, closePanel)
+  const dontPaste = () => setAsked(undefined)
+  useBackLayer(asked !== undefined, dontPaste)
   // The keyboard and the panel share one place.
   useEffect(() => { if (keyboardOpen) setPanel(false) }, [keyboardOpen])
   const togglePanel = () => {
@@ -280,11 +290,11 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   }
   const paste = async () => {
     view?.clearSelection()
-    const into = latest.current.row.id
+    const into = attachment.current
     const from = generation()
     const pasted = await readClipboard()
     // Reading may take a while, as when Android asks first.
-    if (latest.current.row.id !== into || generation() !== from) showToast({ message: 'Not pasted: the terminal changed', key: 'terminal-paste' })
+    if (attachment.current !== into || generation() !== from) showToast({ message: 'Not pasted: the terminal changed', key: 'terminal-paste' })
     else if (pasted) view?.paste(pasted)
     else showToast({ message: 'Nothing to paste', key: 'terminal-paste' })
   }
@@ -320,7 +330,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         {asked !== undefined && (
           <div className="m-terminal__ask" role="alertdialog" aria-label="Paste these lines?">
             <p>Paste {asked.trimEnd().split('\n').length} lines? Each one runs as soon as it is pasted.</p>
-            <button type="button" {...keepFocus} onClick={() => setAsked(undefined)}>Cancel</button>
+            <button type="button" {...keepFocus} onClick={dontPaste}>Cancel</button>
             <button type="button" disabled={!ready} {...keepFocus} onClick={() => { view?.paste(asked, true); setAsked(undefined) }}>Paste</button>
           </div>
         )}

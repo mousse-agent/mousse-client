@@ -61,6 +61,10 @@ const EDGE_SCROLL_MS = 70
 
 const FONT = '"Geist Mono", ui-monospace, monospace'
 const WORD_END = /[\s"'`(){}[\]<>|,;]/
+/** What may not be pasted: keys that act at once, as Ctrl O runs a line, and the escape that ends a paste early. */
+const CONTROLS = /[^\P{Cc}\t\n]/gu
+/** How a shell's prompt ends. */
+const PROMPT_END = /[$#%>❯]\s*$/
 const URL_START = /https?:\/\/[^\s"'<>]+/g
 
 interface Cell { col: number; row: number }
@@ -83,8 +87,8 @@ export class PhoneTerminal {
   private finger?: { x: number; y: number }
   /** What the soft keyboard did in one edit, sent once it is known whole. */
   private edit: string[] = []
-  /** Where the command being typed starts, and the one Enter just ran. */
-  private line?: { marker: IMarker; col: number }
+  /** Where the command being typed starts (null: not known, or it is no command), and the one Enter just ran. */
+  private line?: { marker: IMarker; col: number } | null
   private entered?: { marker: IMarker; col: number; at: number }
 
   constructor(private readonly host: HTMLElement, private readonly options: PhoneTerminalOptions) {
@@ -162,12 +166,11 @@ export class PhoneTerminal {
     return { cols: this.terminal.cols, rows: this.terminal.rows }
   }
 
-  /** Shows output; `reset` clears what was shown first (what the terminal printed so far follows). */
-  output(text: string, reset: boolean): void {
-    if (!reset) return this.terminal.write(text)
+  /** Shows output; `reset` clears what was shown first, and `past` says it was printed before now. */
+  output(text: string, reset: boolean, past: boolean): void {
     // xterm draws later, in order: only this text is old, not what came just before it.
-    this.terminal.write('', () => { this.replaying += 1 })
-    this.terminal.write(`\x1bc${text}`, () => { this.replaying -= 1 })
+    if (past) this.terminal.write('', () => { this.replaying += 1 })
+    this.terminal.write(reset ? `\x1bc${text}` : text, () => { if (past) this.replaying -= 1 })
   }
 
   /** Clears the screen for another terminal's. */
@@ -205,12 +208,12 @@ export class PhoneTerminal {
    */
   paste(text: string, sure = false): void {
     this.forgetTyped()
-    // An escape in the text could end the paste early and run the rest.
-    let data = text.replaceAll('\x1b', '').replace(/\r?\n/g, '\r')
+    const lines = text.replace(/\r\n?/g, '\n').replace(CONTROLS, '')
+    let data = lines.replaceAll('\n', '\r')
     if (this.terminal.modes.bracketedPasteMode) data = `\x1b[200~${data}\x1b[201~`
     else {
       data = data.replace(/\r+$/, '')
-      if (!sure && data.includes('\r')) return this.options.asksToPaste(text)
+      if (!sure && data.includes('\r')) return this.options.asksToPaste(lines)
     }
     this.startLine()
     this.emit(data)
@@ -221,7 +224,10 @@ export class PhoneTerminal {
    * line, where something else is now, or another terminal's line.
    */
   forgetTyped(): void {
-    if (this.terminal.textarea!.value !== SENTINEL) this.keyboard.reset()
+    if (this.terminal.textarea!.value === SENTINEL) return
+    // A keyboard may go on with a word it is composing. One that comes to a text box anew does not.
+    if (this.keyboard.composing && this.focused) this.focus()
+    else this.keyboard.reset()
   }
 
   /** Opens the keyboard; a terminal whose keyboard was put away is focused anew, which is what brings it back. */
@@ -380,8 +386,12 @@ export class PhoneTerminal {
     queueMicrotask(() => {
       const parts = this.edit.splice(0)
       const end = parts.indexOf('\r')
-      const lines = end >= 0 && parts.slice(end).some((part) => part !== '\r')
-      if (lines && !parts.includes('\x7f')) return this.paste(parts.map((part) => (part === '\r' ? '\n' : part)).join(''))
+      if (end >= 0 && parts.slice(end).some((part) => part !== '\r')) {
+        // What the lines replace goes first.
+        const gone = parts.filter((part) => part === '\x7f')
+        for (const part of gone) this.input(part)
+        return this.paste(parts.slice(gone.length).map((part) => (part === '\r' ? '\n' : part)).join(''))
+      }
       const held = this.modifier
       for (const part of parts) {
         const key = part === '\r' || part === '\x7f' || part.startsWith('\x1b')
@@ -398,16 +408,19 @@ export class PhoneTerminal {
   /** The first key of a command: it starts where the cursor is, after the prompt. */
   private startLine(): void {
     const buffer = this.terminal.buffer.active
-    // Typed ahead, before the shell's prompt came: where the command will show is not known.
-    if (this.line || this.entered || buffer.type !== 'normal' || buffer.cursorX === 0) return
-    const marker = this.terminal.registerMarker(0)
-    if (marker) this.line = { marker, col: buffer.cursorX }
+    if (this.line !== undefined || buffer.type !== 'normal') return
+    // Without a prompt it is typed ahead, or answers what `read` asks. Most shells take a paste as one text only at
+    // their prompt; another's is known by how it ends.
+    const before = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false, 0, buffer.cursorX) ?? ''
+    const prompt = !this.entered && before && (this.terminal.modes.bracketedPasteMode || PROMPT_END.test(before))
+    const marker = prompt ? this.terminal.registerMarker(0) : undefined
+    this.line = marker ? { marker, col: buffer.cursorX } : null
   }
 
   private enter(): void {
     const { line } = this
     this.line = undefined
-    this.entered = line && { ...line, at: performance.now() }
+    this.entered = line ? { ...line, at: performance.now() } : undefined
   }
 
   private forgetLine(): void {

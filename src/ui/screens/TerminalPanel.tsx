@@ -111,6 +111,7 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
   }
   const closeList = useCallback(() => setListOpen(false), [])
   useBackLayer(listOpen, closeList)
+  const opened = useCallback(() => setMade(undefined), [])
   const refresh = useCallback(() => void load({ keepError: true }), [load])
   const setTitle = useCallback((id: string, title: string) => setTitles((now) => ({ ...now, [id]: terminalTitle(title) })), [])
 
@@ -171,7 +172,8 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
                 row={active}
                 name={rowName(active)}
                 closing={closing.includes(active.id)}
-                typeInto={made}
+                made={made}
+                onOpened={opened}
                 onTitle={setTitle}
                 onChanged={refresh}
                 {...(rows!.length > 1 ? { onStep: (step: -1 | 1) => pick(rows![(place + step + rows!.length) % rows!.length]!.id) } : {})}

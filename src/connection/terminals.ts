@@ -31,8 +31,11 @@ export interface TerminalRow {
 }
 
 export type TerminalEvent =
-  /** Output to show; `reset` clears what was shown first (the terminal's scrollback follows). */
-  | { type: 'output'; text: string; reset: boolean }
+  /**
+   * Output to show; `reset` clears what was shown first (the terminal's scrollback follows). `past`: it was printed
+   * before now, so what it asks the terminal is asked no more.
+   */
+  | { type: 'output'; text: string; reset: boolean; past: boolean }
   /** Attached and caught up: input and resizes for this generation go through. */
   | { type: 'ready'; generation: number }
   /** Attaching again at once, with nothing to say: input waits for the next `ready`. */
@@ -225,15 +228,15 @@ class TerminalScreen implements LiveModel {
   alive = true
   live: LiveState = 'loading'
   error?: NetError
-  readonly listeners = new Set<{ output(text: string, reset: boolean): void; state(): void }>()
+  readonly listeners = new Set<{ output(text: string, reset: boolean, past: boolean): void; state(): void }>()
 
-  apply(batch: LiveBatch): void {
+  apply(batch: LiveBatch, live: boolean): void {
     if ('full' in batch) {
       const { full } = batch
       if (!isObject(full) || typeof full.scrollback !== 'string') throw bad('the terminal')
       this.alive = full.alive !== false
       this.text = full.scrollback
-      for (const listener of [...this.listeners]) listener.output(this.text, true)
+      for (const listener of [...this.listeners]) listener.output(this.text, true, true)
     } else
       for (const { type, data } of batch.changes) {
         if (type === 'pty.exit') this.alive = false
@@ -241,7 +244,7 @@ class TerminalScreen implements LiveModel {
         this.text += data.data
         // Cut at a line's end, so no half of a control sequence starts it.
         if (this.text.length > 2 * KEPT_CHARS) this.text = this.text.slice(this.text.indexOf('\n', this.text.length - KEPT_CHARS) + 1)
-        for (const listener of [...this.listeners]) listener.output(data.data, false)
+        for (const listener of [...this.listeners]) listener.output(data.data, false, !live)
       }
     if (!this.alive) for (const listener of [...this.listeners]) listener.state()
   }
@@ -290,13 +293,13 @@ export class AttachedTerminal implements TerminalAttachment {
   ) {
     const { model, release } = views.follow({ kind: 'terminal', threadId, ptyId }, () => new TerminalScreen())
     this.screen = model
-    const listener = { output: (text: string, reset: boolean) => this.emit({ type: 'output', text, reset }), state: () => this.look() }
+    const listener = { output: (text: string, reset: boolean, past: boolean) => this.emit({ type: 'output', text, reset, past }), state: () => this.look() }
     model.listeners.add(listener)
     this.release = () => {
       model.listeners.delete(listener)
       release()
     }
-    if (model.text) emit({ type: 'output', text: model.text, reset: true })
+    if (model.text) emit({ type: 'output', text: model.text, reset: true, past: true })
     this.look()
   }
 

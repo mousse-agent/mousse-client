@@ -153,9 +153,9 @@ describe('an attached terminal', () => {
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('ready'))
     live.batch(output(9, 'ls', '\r\n'))
     expect(events.filter((event) => event.type === 'output')).toEqual([
-      { type: 'output', text: '$ ', reset: true },
-      { type: 'output', text: 'ls', reset: false },
-      { type: 'output', text: '\r\n', reset: false },
+      { type: 'output', text: '$ ', reset: true, past: true },
+      { type: 'output', text: 'ls', reset: false, past: false },
+      { type: 'output', text: '\r\n', reset: false, past: false },
     ])
 
     const { generation } = events.find((event) => event.type === 'ready') as { generation: number }
@@ -189,6 +189,9 @@ describe('an attached terminal', () => {
     expect(again).not.toBe(generation)
     expect(terminal.write(again, 'ls\r')).toBe(true)
     await vi.waitFor(() => expect(next.writes()).toHaveLength(1))
+    // What was printed meanwhile is told from what is printed now.
+    next.opened[0].batch(output(3, '!'))
+    expect(events.flatMap((event) => (event.type === 'output' ? [[event.text, event.past]] : []))).toEqual([['$ ', true], ['make', true], [' done', true], ['!', false]])
     terminal.stop()
   })
 
@@ -232,7 +235,7 @@ describe('an attached terminal', () => {
 
     const ended = attach()
     ;(await ended.view()).batch(full(3, 'bye', false))
-    expect(ended.events.slice(-2)).toEqual([{ type: 'output', text: 'bye', reset: true }, { type: 'exited' }])
+    expect(ended.events.slice(-2)).toEqual([{ type: 'output', text: 'bye', reset: true, past: true }, { type: 'exited' }])
     const gone = attach()
     ;(await gone.view()).ended(new NetError('stream_unknown'))
     expect(gone.events.at(-1)).toEqual({ type: 'exited' })
@@ -245,7 +248,7 @@ describe('an attached terminal', () => {
     await vi.waitFor(() => expect(view.closed).toBe(true))
     const again: TerminalEvent[] = []
     const second = terminals.attach('t1', PTY, (event) => again.push(event))
-    expect(again[0]).toEqual({ type: 'output', text: '$ ls', reset: true })
+    expect(again[0]).toEqual({ type: 'output', text: '$ ls', reset: true, past: true })
     await vi.waitFor(() => expect(opened).toHaveLength(2))
     expect(opened[1].after).toEqual({ run: 'r1', seq: 1 })
     expect(shown(events)).toBe('$ ls')
