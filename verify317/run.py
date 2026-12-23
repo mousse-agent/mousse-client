@@ -100,8 +100,10 @@ def bench():
     link = re.search(r'mousse-relay://\S+', sh('bin/mousse-relay', 'init', '--public', f'{ETH}:7443', env=RELAY_ENV)).group(0)
     RUNNING['relay'] = subprocess.Popen(['bin/mousse-relay', 'run', '--listen', '0.0.0.0:7443'], env=RELAY_ENV, stdout=open('evidence/relay.txt', 'w'), stderr=subprocess.STDOUT)
     service(True); peer('netEngine.enable'); until('networking on', lambda: peer('netEngine.status').get('on'), 60)
-    peer('netEngine.routes.config', lan=True, tailnet=False); peer('netEngine.relay.enroll', link=link)
-    s = until('the relay is ready', lambda: (lambda s: s if s.get('relays') or s.get('ownRelays') else None)(peer('netEngine.status')), 60)
+    s = peer('netEngine.status'); log({k: s.get(k) for k in ('on', 'enabled', 'helper', 'paused', 'routes')})
+    until('the routes are set', lambda: peer('netEngine.routes.config', lan=True, tailnet=False), 45); until('the relay is added', lambda: peer('netEngine.relay.enroll', link=link), 45)
+    s = until('a LAN route', lambda: (lambda s: s if any(LAN in r for r in s.get('routes') or []) else None)(peer('netEngine.status')), 60)
+    log('ways:', json.dumps(peer('netEngine.routes.available'))[:300]); time.sleep(3)
     log('computer reachable at', s.get('routes')); log('status keys', sorted(s))
     port = int(re.search(r':(\d+)', next(r for r in s['routes'] if LAN in r)).group(1))
     # Off Wi-Fi the emulator's mobile data ends on this machine: keep it from reaching the computer without the relay.
