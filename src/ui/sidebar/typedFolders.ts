@@ -84,13 +84,13 @@ export interface TypedFolders {
  * The computer's folders for the path typed. Each folder is read once while the sheet is open, and what is typed after
  * it is matched here. A name that is not in the list once typing pauses is asked about itself: links and the folders a
  * computer keeps to itself are left out of the list, so it alone never says that a folder is not there. `filled` marks
- * a path that was tapped rather than typed, which is asked about at once. Without `browse` (the sheet is closed, or the
+ * a path that was tapped rather than typed, which is asked about at once, and again when it is tapped after it failed. Without `browse` (the sheet is closed, or the
  * computer is out of reach) nothing is asked; a new one asks again.
  */
-export function useTypedFolders(browse: ((path?: string) => Promise<FolderList>) | undefined, computer: string, text: string, filled: boolean): TypedFolders {
+export function useTypedFolders(browse: ((path?: string) => Promise<FolderList>) | undefined, computer: string, field: { path: string; filled: boolean }): TypedFolders {
   const asked = useRef(new Map<string, Promise<FolderList>>())
   const [answers, setAnswers] = useState<Record<string, { list?: FolderList; error?: unknown }>>({})
-  const typed = useMemo(() => typedFolder(text), [text])
+  const typed = useMemo(() => typedFolder(field.path), [field.path])
 
   const ask = (path: string): Promise<FolderList> => {
     const key = withoutSeparator(path)
@@ -128,26 +128,26 @@ export function useTypedFolders(browse: ((path?: string) => Promise<FolderList>)
         if (live && typed.name && !list.folders.some((folder) => folder.name === typed.name)) return ask(typed.folder + typed.name)
         return list
       }).catch(() => undefined) // Kept in `answers`.
-    }, filled ? 0 : TYPING_PAUSE_MS)
+    }, field.filled ? 0 : TYPING_PAUSE_MS)
     return () => {
       live = false
       clearTimeout(timer)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `ask` follows `browse`; `filled` only times `text`.
-  }, [typed, browse])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `ask` follows `browse`, and `typed` follows `field`.
+  }, [field, browse])
 
   const folder = answers[withoutSeparator(typed.folder)]
   const list = folder?.list
   const current = useMemo(() => (list ? { ...typed, list } : undefined), [typed, list])
   const [last, setLast] = useState(current)
-  // The last list stays while the next one loads, and goes when the answer is a refusal.
-  if (current ? current !== last : last && folder?.error) setLast(current)
+  // The last list stays while the next one loads and while the computer is out of reach; it goes when it refuses.
+  if (current ? current !== last : last && folder?.error && !isUnreachable(folder.error)) setLast(current)
 
   const isListed = Boolean(typed.name && list?.folders.some((entry) => entry.name === typed.name))
   const error = folder?.error ?? (typed.name && !isListed ? answers[withoutSeparator(typed.folder + typed.name)]?.error : undefined)
   const missing = error instanceof NetError && error.code === 'not_found'
   const listed = current ?? last
-  const note = missing ? `No folder ${text.trim()}`
+  const note = missing ? `No folder ${field.path.trim()}`
     : error ? listProblem(error, computer)
     : list?.truncated ? `Only the first ${list.folders.length} folders are listed.`
     : list && list.folders.length === 0 && !typed.name ? 'No folders here.'

@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- New project lists the folders on your computer: tap to go into one, then add it. It no longer says that adding failed when it worked.
+- New project lists your computer's folders to tap through, and no longer says it failed after adding one.
 - Your computers now list this phone by its model, like Pixel 8, instead of Phone.
 - A message you send while a reply runs shows once, not twice, and shows its pictures, which open on a tap.
 - No more box over your lists when a computer is offline. Its rows are marked, and Settings, Devices says why.

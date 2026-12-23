@@ -27,14 +27,15 @@ export interface NewProjectSheetProps {
 
 export function NewProjectSheet({ open, computerName, openProject, browse, connectionNotice, projectPaths, onClose, onCreated }: NewProjectSheetProps) {
   // `filled`: the path was tapped, not typed.
-  const [{ path, filled }, setPath] = useState({ path: '', filled: true })
+  const [typedPath, setPath] = useState({ path: '', filled: true })
+  const { path, filled } = typedPath
   const field = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   useEffect(() => {
     if (open) setError(undefined)
   }, [open])
-  const { listed, loading, missing, note, fullPath } = useTypedFolders(open ? browse : undefined, computerName, path, filled)
+  const { listed, loading, missing, note, fullPath } = useTypedFolders(open ? browse : undefined, computerName, typedPath)
   const typed = path.trim()
   const starts = typed ? [] : parentFolders(projectPaths)
   const ready = !!openProject && isFolderPath(typed) && !missing && !busy

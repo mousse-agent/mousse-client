@@ -125,7 +125,6 @@ describe('New project', () => {
   it.each([
     ['a phone that may only view', new NetError('forbidden', 'work_off', { reason: 'work_off' }), 'mini lets this phone view threads only.'],
     ['a folder the computer keeps to itself', MAC['/Users/me/.ssh'] as NetError, 'That folder can’t be browsed from this phone.'],
-    ['a computer that does not answer', new NetError('deadline_exceeded'), 'mini didn’t answer.'],
     ['a path of another system', new NetError('invalid_params', 'path must be a full local folder path'), 'Not a full folder path on mini.'],
     ['a folder that cannot be read', new NetError('internal'), 'That folder can’t be listed.'],
   ])('says why nothing is listed for %s, and still takes the path', async (_what, refusal, words) => {
@@ -173,6 +172,25 @@ describe('New project', () => {
     answerCode(MAC['/Users/me/code'] as FolderList)
     await wait()
     expect(rows()).toEqual(['..', 'src'])
+  })
+
+  it('keeps the last list when the computer does not answer, and asks again on the next tap', async () => {
+    let code: FolderList | NetError = new NetError('deadline_exceeded')
+    const { again } = await open((path) => answersOf({ ...MAC, '/Users/me/code': code })(path))
+    await tap('Home')
+    await tap('code')
+    expect(said()).toBe('mini didn’t answer.')
+    expect(rows()).toEqual(['..', 'code'])
+    expect(add()).toBeEnabled()
+    // The link was gone, as it turns out: its notice says so.
+    await again({ browse: undefined, openProject: undefined })
+    expect(said()).toBe('Open a folder, or type its full path.')
+    expect(rows()).toEqual(['..', 'code'])
+    await again({})
+    expect(said()).toBe('mini didn’t answer.')
+    code = listOf('/Users/me/code', '/Users/me', ['app'])
+    await tap('code')
+    expect(rows()).toEqual(['..', 'app'])
   })
 
   it('keeps the list while the computer is out of reach, and asks again once it is back', async () => {
