@@ -14,7 +14,7 @@ const STREAM_ENDS = [
   'NoError', 'ProtocolError', 'FrameTooLarge', 'FlowControl', 'StreamClosed', 'IdleTimeout', 'NotAuthorized', 'GrantRevoked',
   'CertExpired', 'UnsupportedVersion', 'PairingFailed', 'InvitationInvalid', 'AttemptsExhausted', 'PairingDeclined',
   'PathReplaced', 'RefusedStream', 'Cancelled', 'InternalError', 'AwaitingApproval',
-  'stopped', 'refused', 'reset', 'unresponsive', 'removed', 'connection error: reset by peer (os error 104)',
+  'stopped', 'refused', 'reset', 'unresponsive', 'removed', 'connection closed: the peer stopped answering',
 ]
 
 /** What a call into the native engine fails with: its code, and the message beside it. */
