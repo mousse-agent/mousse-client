@@ -43,7 +43,8 @@ mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-s
 # avatar_defaults, check_username). mousse-net main at dc06069, as the desktop.
 # #155's shared relay dialer, and a manifest that still lists a wss:// front
 # (desktops on dc06069 and older sign those) keeps its other relay addresses.
-# Now main at e7b772d, as the desktop: #154's per-grant ways, and #158 reads Plus's older relay list.
+# Now mousse-net #194 (stacked on #183-#188), as the desktop: one store of what a
+# device knows of another (peer_state), and an end that reaches both sides.
 # Move the phone and the desktop to a new engine together.
 mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "f94920638989fcd36cbb75c0e360ee92bdd72acd" }
 mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "f94920638989fcd36cbb75c0e360ee92bdd72acd" }

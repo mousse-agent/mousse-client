@@ -393,9 +393,10 @@ fn a_way_the_computer_turned_off_leaves_the_others() {
 }
 
 /// The computer turned off the only way there is, and on again: the phone says
-/// so meanwhile, and the relay is not held back for it.
+/// so meanwhile, and uses it again at once. (`dial_tests.rs` has the relay's own
+/// health, which only shows with a second relay.)
 #[test]
-fn a_relay_the_computer_refuses_is_not_taken_for_a_bad_relay() {
+fn a_relay_turned_off_on_the_computer_is_used_again_once_it_is_on() {
     let relay = relay();
     let mut desk = on_relay("studio", &relay);
     let mut phone = Phone::new();

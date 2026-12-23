@@ -6,7 +6,12 @@
 mod relay_fixture;
 
 use super::*;
-use mousse_net_core::{identity::SoftwareKey, relay::RelayId, relay_endpoint::RelayEndpoint};
+use mousse_net_core::{
+    identity::SoftwareKey,
+    relay::RelayId,
+    relay_endpoint::RelayEndpoint,
+    route_select::{Way, WaySet},
+};
 use mousse_net_io::{
     pool::{TargetHealth, COOL_OFF, STAGGER},
     rng::os_rng,
@@ -206,4 +211,45 @@ async fn a_refusal_arrives_through_a_slow_relay() {
     let error = said.unwrap_err();
     assert!(peer_refused(&error), "{error:?}");
     assert!(*give_up.0.borrow() > Instant::now(), "given up before it");
+}
+
+/// A computer that turned the relay off for this phone says so through it: the
+/// relay did its part and is not put aside, neither at a call nor when the
+/// computer ends the connection that is up.
+#[tokio::test(flavor = "current_thread")]
+async fn a_relay_the_computer_turned_off_is_not_put_aside() {
+    let caller = Caller::new(signer(), Arc::new(ManualClock::new()), Limits::DEFAULT);
+    let host = paired_host(signer(), &caller).await;
+    let pin = host.identity();
+    let phone = host.grants()[0].identity;
+    let relay = TestRelay::start().await;
+    let key = relay_key();
+    let on_relay = relay.register(&host, &key).await;
+    let address = relay.running().local_addr;
+    let dials = [dial(address, relay.id(), on_relay.handle, &key)];
+    let dialer = RelayDialer::new(AddrPolicy::debug());
+    let healthy = |when: &str| {
+        let health = dialer.pool().health(&(relay.id(), address));
+        assert!(
+            matches!(health, TargetHealth::Healthy { .. }),
+            "{when}: {health:?}"
+        );
+    };
+    let call = || async {
+        let give_up = GiveUp::after(ADMIT_WITHIN);
+        connect(&dialer, &dials, &caller, pin, Class::Interactive, &give_up).await
+    };
+
+    host.set_peer_ways(&phone, Some(WaySet::of(&[Way::Lan, Way::Relay])));
+    let (up, _, path) = call().await.unwrap();
+    up.hello_minor().await;
+    host.set_peer_ways(&phone, Some(WaySet::of(&[Way::Lan])));
+    let reason = tokio::time::timeout(WITHIN, up.closed()).await.unwrap();
+    assert_eq!(reason, CloseReason::Peer(ErrorCode::RouteNotAllowed));
+    path.leg.closed(&reason);
+    healthy("ended");
+
+    let refused = call().await.map(|_| ()).unwrap_err();
+    assert!(way_refused(&refused), "{refused:?}");
+    healthy("refused");
 }
