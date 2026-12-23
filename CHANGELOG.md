@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a computer goes offline, its threads stop counting and say they were working when it went offline.
 - A message still waiting after you stop a reply says it was not sent, with a Send now button.
 - The phone leaves the relay for a direct connection again, once Mousse on the computer is updated too.
+- On the same Wi-Fi, the phone finds your computer sooner and gets back to it more easily after a dropped link.
 - Tapping Edit twice on a waiting message no longer closes the editor again.
 - A subagent that runs on another of your computers opens its thread there when you tap it.
 - A message another agent sends to a thread is now one small line you can tap to read, not a big message in your chat.
