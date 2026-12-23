@@ -18,6 +18,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a computer goes offline, its threads stop counting and say they were working when it went offline.
 - Queued messages no longer say they wait for compacting when they do not, and it stops spinning when offline.
 - A message still waiting after you stop a reply says it was not sent, with a Send now button.
+- On the same Wi-Fi, the phone finds your computer sooner and gets back to it more easily after a dropped link.
 - The phone leaves the relay for a direct connection again, once Mousse on the computer is updated too.
 - A computer paired by invitation now connects directly by itself over your own relay. Direct QUIC can be turned off.
 - Tapping Edit twice on a waiting message no longer closes the editor again.

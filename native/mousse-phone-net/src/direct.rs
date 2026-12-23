@@ -17,7 +17,7 @@
 //!   is on a dearer way, its cheaper ways are tried as their backoff ends, and the
 //!   first proven takes over. Nothing probes while the app is in the background.
 //! - **Battery and data.** A browse listens for [`BROWSE_WAIT`] at most and its
-//!   answer is reused for [`BROWSE_KEEP`]. Off Wi-Fi nothing is browsed and saved LAN
+//!   answer is reused for [`BROWSE_KEEP`], one that found nothing for a few seconds. Off Wi-Fi nothing is browsed and saved LAN
 //!   addresses are not dialled.
 
 use mousse_net_io::{
@@ -38,6 +38,9 @@ pub(crate) const PROBE_WITHIN: Duration = Duration::from_secs(10);
 pub(crate) const BROWSE_WAIT: Duration = Duration::from_secs(3);
 /// How long a browse's answer is reused.
 pub(crate) const BROWSE_KEEP: Duration = Duration::from_secs(60);
+/// How long an answer that found no computer is reused: one browse can miss a computer
+/// that is there. The probes' own backoff bounds how often this browses again.
+const BROWSE_KEEP_EMPTY: Duration = Duration::from_secs(5);
 /// Once a browse found something, how long it waits for more before answering.
 const BROWSE_SETTLE: Duration = Duration::from_millis(250);
 /// Most addresses one browse keeps.
@@ -130,6 +133,19 @@ struct Kept {
     found: Found,
 }
 
+impl Kept {
+    fn fresh(&self) -> bool {
+        use LocalNetworkOutcome::{Done, Failed};
+        let missed = self.found.addresses.is_empty() && matches!(self.found.outcome, Done | Failed);
+        let keep = if missed {
+            BROWSE_KEEP_EMPTY
+        } else {
+            BROWSE_KEEP
+        };
+        self.at.elapsed() < keep
+    }
+}
+
 #[derive(Default)]
 struct FinderState {
     browser: Option<Arc<dyn LocalNetworkBrowser>>,
@@ -163,13 +179,18 @@ impl LanFinder {
         state.running = None;
     }
 
+    /// Which network the phone is on: another number after every network change.
+    pub fn network(&self) -> u64 {
+        self.state.lock().unwrap().generation
+    }
+
     /// The last answer on this network, while it is fresh.
     pub fn cached(&self) -> Option<Found> {
         let state = self.state.lock().unwrap();
         state
             .last
             .as_ref()
-            .filter(|kept| kept.generation == state.generation && kept.at.elapsed() < BROWSE_KEEP)
+            .filter(|kept| kept.generation == state.generation && kept.fresh())
             .map(|kept| kept.found.clone())
     }
 
@@ -519,10 +540,41 @@ mod tests {
         assert_eq!(finder.cached().unwrap().addresses.len(), 1);
         finder.find().await.unwrap();
         assert_eq!(browser.2.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let network = finder.network();
         finder.forget();
+        assert_ne!(finder.network(), network);
         assert_eq!(finder.cached(), None);
         finder.find().await.unwrap();
         assert_eq!(browser.2.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// Finds nothing at first, then the computer.
+    struct SecondTime(std::sync::atomic::AtomicUsize);
+
+    impl LocalNetworkBrowser for SecondTime {
+        fn browse(&self, _wait_ms: u32, results: Arc<LocalNetworkBrowse>) {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                results.found(vec!["192.168.1.20:47100".into()]);
+            }
+            results.finish(LocalNetworkOutcome::Done);
+        }
+    }
+
+    /// One browse can miss a computer that is there. The next probes look again soon,
+    /// not a minute later.
+    #[tokio::test(start_paused = true)]
+    async fn a_browse_that_found_nothing_is_soon_repeated() {
+        let finder = Arc::new(LanFinder::default());
+        let browser = Arc::new(SecondTime(Default::default()));
+        finder.set_browser(Some(browser.clone()));
+        // Several computers that ask at once share one browse, and then its answer.
+        let (one, other) = tokio::join!(finder.find(), finder.find());
+        assert!(one.unwrap().addresses.is_empty() && other.unwrap().addresses.is_empty());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        finder.find().await.unwrap();
+        assert_eq!(browser.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        assert_eq!(finder.find().await.unwrap().addresses.len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
