@@ -2459,6 +2459,7 @@ async fn climb(
     kick: &mut watch::Receiver<u64>,
     learned: Option<&LocalRoute>,
 ) -> Found {
+    let mut asks = *kick.borrow();
     loop {
         // Off a direct path, nothing cheaper is tried while a bulk transfer
         // runs, unless the path is slow for it: checked before every try, as
@@ -2487,9 +2488,13 @@ async fn climb(
                         if changed.is_err() {
                             std::future::pending::<()>().await;
                         }
-                        kick.borrow_and_update();
-                        // Asked to look now: also on a way the computer refused before.
-                        selector.set_allowed(ways_of(peer));
+                        let now = *kick.borrow_and_update();
+                        // The person asked: also on a way the computer refused before.
+                        // A return to the app alone does not ask again.
+                        if now != asks {
+                            asks = now;
+                            selector.set_allowed(ways_of(peer));
+                        }
                         selector.retry_now();
                     }
                 }
@@ -2553,7 +2558,8 @@ async fn climb(
                     crate::perf::log(&format!("quic: {why}"));
                     failed(peer, selector, &[Way::Quic]);
                     // The computer refused, and each offer carries this phone's
-                    // addresses: none again until the next connection, or a kick.
+                    // addresses: none again until the next connection, or until the
+                    // person asks.
                     let mut ways = selector.allowed().to_vec();
                     ways.retain(|way| *way != Way::Quic);
                     selector.set_allowed(ways);
@@ -3573,7 +3579,17 @@ mod punch_tests {
         assert!(session.selector.health(Way::Lan).fails > 1, "the LAN too");
         echo(&session.live.app.transport).await;
 
+        // Back on screen: looks again, but not there.
         let ask = session.ask.clone();
+        let back = session.ask.clone();
+        session
+            .until(async move {
+                time::sleep(Duration::from_millis(200)).await;
+                back.send_modify(|_| ());
+                time::sleep(Duration::from_secs(1)).await;
+            })
+            .await;
+        assert_eq!(session.selector.health(Way::Quic).fails, 1, "on return");
         session
             .until(async move {
                 time::sleep(Duration::from_millis(200)).await;
