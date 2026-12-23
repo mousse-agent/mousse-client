@@ -37,6 +37,8 @@ export interface SpeechSource {
 export interface PillAccess {
   supported: boolean
   allowed: boolean
+  /** Android keeps that switch locked for an app not installed from a store (Android 15+). */
+  restricted: boolean
 }
 
 export interface BackgroundSink {
@@ -48,6 +50,8 @@ export interface BackgroundSink {
   pillAccess(): Promise<PillAccess>
   /** Opens the phone's page to allow the pill; answers once the person comes back. */
   allowPill(): Promise<PillAccess>
+  /** Opens Mousse's App info page, where a locked switch is unlocked; answers once the person comes back. */
+  openAppInfo(): Promise<PillAccess>
   onAction(listener: (action: BackgroundAction | 'refused') => void): void
 }
 
@@ -57,10 +61,11 @@ interface VoicePlugin {
   hide(): Promise<void>
   pillAccess(): Promise<PillAccess>
   allowPill(): Promise<PillAccess>
+  openAppInfo(): Promise<PillAccess>
   addListener(event: 'action', listener: (event: { action: BackgroundAction | 'refused' }) => void): Promise<PluginListenerHandle>
 }
 
-const NO_PILL: PillAccess = { supported: false, allowed: false }
+const NO_PILL: PillAccess = { supported: false, allowed: false, restricted: false }
 
 function nativeSink(): BackgroundSink | undefined {
   if (Capacitor.getPlatform() !== 'android' || !Capacitor.isPluginAvailable('MousseVoice')) return undefined
@@ -71,6 +76,7 @@ function nativeSink(): BackgroundSink | undefined {
     hide: () => void plugin.hide().catch(() => undefined),
     pillAccess: () => plugin.pillAccess().catch(() => NO_PILL),
     allowPill: () => plugin.allowPill().catch(() => NO_PILL),
+    openAppInfo: () => plugin.openAppInfo().catch(() => NO_PILL),
     onAction: (listener) => void plugin.addListener('action', (event) => listener(event.action)).catch(() => undefined),
   }
 }
@@ -171,16 +177,38 @@ export function offerSpeech(source: SpeechSource): () => void {
   }
 }
 
-/** The question before the first voice chat, while VoicePillSheet asks it: takes whether to show the pill. */
-let question: ((pill: boolean) => void) | null = null
+/**
+ * What VoicePillSheet asks now: `offer`, before the first voice chat, whether to show the pill; `blocked`, back from
+ * Android's page with the pill still not allowed, whether to open App info.
+ */
+export interface PillQuestion {
+  step: 'offer' | 'blocked'
+  /** Android keeps the switch locked, so the way there has a step more. */
+  restricted: boolean
+  answer(yes: boolean): void
+}
+
+let question: PillQuestion | null = null
 const askers = new Set<() => void>()
 
-function ask(next: typeof question): void {
+function setQuestion(next: PillQuestion | null): void {
   question = next
   for (const listener of [...askers]) listener()
 }
 
-export function usePillQuestion(): typeof question {
+function ask(step: PillQuestion['step'], restricted: boolean): Promise<boolean> {
+  return new Promise((resolve) => setQuestion({ step, restricted, answer: resolve }))
+}
+
+/** Asks Android for the pill. While it is still not allowed, says what to do and opens App info, until "Not now". */
+async function allowPill(service: BackgroundSink): Promise<PillAccess> {
+  let access = await service.allowPill()
+  while (access.supported && !access.allowed && await ask('blocked', access.restricted)) access = await service.openAppInfo()
+  setQuestion(null)
+  return access
+}
+
+export function usePillQuestion(): PillQuestion | null {
   return useSyncExternalStore((listener) => { askers.add(listener); return () => askers.delete(listener) }, () => question)
 }
 
@@ -214,10 +242,10 @@ export function beforeVoiceChat(): Promise<void> | undefined {
     if (askPill) {
       const access = await service.pillAccess()
       if (access.supported && !access.allowed) {
-        const pill = await new Promise<boolean>((resolve) => ask(resolve))
-        ask(null)
+        const pill = await ask('offer', access.restricted)
+        setQuestion(null)
         setVoicePill(pill)
-        if (pill) await service.allowPill()
+        if (pill) await allowPill(service)
       }
     }
     if (prepare) await service.prepare()
@@ -252,7 +280,8 @@ export function useVoicePill(): { supported: boolean; on: boolean; set(on: boole
     on: wanted && access.allowed,
     set: (on) => {
       setVoicePill(on)
-      if (on && !access.allowed) void theSink()?.allowPill().then(setAccess)
+      const service = theSink()
+      if (on && !access.allowed && service) void allowPill(service).then(setAccess)
     },
   }
 }

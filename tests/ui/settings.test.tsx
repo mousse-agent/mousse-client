@@ -203,9 +203,10 @@ describe('settings', () => {
   })
 
   it('turns voice chat\'s floating pill on and off under Voice, asking Android when it is not allowed yet', async () => {
-    let access: PillAccess = { supported: true, allowed: false }
+    let access: PillAccess = { supported: true, allowed: false, restricted: true }
     const allowPill = vi.fn(async () => access)
-    resetBackgroundVoice({ prepare: async () => undefined, show: async () => true, hide: () => undefined, pillAccess: async () => access, allowPill, onAction: () => undefined })
+    const openAppInfo = vi.fn(async () => access)
+    resetBackgroundVoice({ prepare: async () => undefined, show: async () => true, hide: () => undefined, pillAccess: async () => access, allowPill, openAppInfo, onAction: () => undefined })
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'settings' }] })
 
     const pill = await screen.findByRole('tablist', { name: 'Floating pill' })
@@ -214,10 +215,15 @@ describe('settings', () => {
     expect(on()).toBe('false')
     fireEvent.click(within(pill).getByRole('tab', { name: 'On' }))
     await waitFor(() => expect(allowPill).toHaveBeenCalledTimes(1))
+    // It says how to unlock the switch, in the same sheet as before the first voice chat.
+    const help = await screen.findByRole('dialog', { name: 'Android has not allowed the pill' })
+    expect(within(help).getByText(/Allow restricted settings/)).toBeInTheDocument()
     expect(on()).toBe('false')
-    access = { supported: true, allowed: true }
-    fireEvent.click(within(pill).getByRole('tab', { name: 'On' }))
+    access = { supported: true, allowed: true, restricted: true }
+    fireEvent.click(within(help).getByRole('button', { name: 'Open App info' }))
     await waitFor(() => expect(on()).toBe('true'))
+    expect(openAppInfo).toHaveBeenCalledTimes(1)
+    expect(allowPill).toHaveBeenCalledTimes(1)
 
     fireEvent.click(within(pill).getByRole('tab', { name: 'Off' }))
     expect(on()).toBe('false')
