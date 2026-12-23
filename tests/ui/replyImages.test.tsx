@@ -70,14 +70,18 @@ describe('readReplyImage', () => {
       expect(method).toBe('thread.messageImage')
       expect(params).toEqual({ threadId: 't', messageId: 'u1', index: 1 })
       return { name: 'shot.png', mimeType: 'image/png', data: b64(PNG) }
-    }, 't', 'u1', 1)
+    }, 't', { messageId: 'u1' }, 1)
     expect([...picture.bytes]).toEqual([...PNG])
+    // A queued message's is named by its place in the queue.
+    const call = vi.fn(async () => ({ name: 'shot.png', mimeType: 'image/png', data: b64(PNG) }))
+    await readMessageImage(call, 't', { queueItemId: 'q1' }, 0)
+    expect(call).toHaveBeenCalledWith('thread.messageImage', { threadId: 't', queueItemId: 'q1', index: 0 })
   })
 })
 
 describe('images sent from a phone', () => {
   it('reads an image kept as its data URL', async () => {
-    const picture = await readMessageImage(async () => ({ name: 'a.jpg', mimeType: 'image/jpeg', data: `data:image/jpeg;base64,${b64(PNG)}` }), 't', 'u1', 0)
+    const picture = await readMessageImage(async () => ({ name: 'a.jpg', mimeType: 'image/jpeg', data: `data:image/jpeg;base64,${b64(PNG)}` }), 't', { messageId: 'u1' }, 0)
     expect([...picture.bytes]).toEqual([...PNG])
   })
 

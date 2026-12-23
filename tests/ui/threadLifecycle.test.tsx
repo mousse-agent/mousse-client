@@ -161,7 +161,7 @@ describe('threadOpenFailed', () => {
 })
 
 describe('the queue of an open thread', () => {
-  const message = (id: string, content = 'Next'): QueuedMessage => ({ id, content, imageCount: 0, enqueuedAt: 1, intent: 'queue', state: 'pending' })
+  const message = (id: string, content = 'Next'): QueuedMessage => ({ id, content, enqueuedAt: 1, intent: 'queue', state: 'pending' })
   const viewing = (...queue: QueuedMessage[]) => ({ items: [], takesSteer: false, queue })
 
   it('discards an enqueue completion after switching the session or thread', async () => {

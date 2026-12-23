@@ -201,7 +201,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     [thread.items, queue.steersOnTheWay, steerWait, steersTaken, thread.sendsOnTheWay, outgoing.rows],
   )
   const unshown = textSends.filter((item) => !thread.sendsOnTheWay.some((send) => send.key === item.key)
-    && !queue.items.some((queued) => queued.id === `optimistic:${item.key}`))
+    && !queue.has(item.key))
   const waitingHere = textSends.some((item) => item.state === 'waiting' && !unshown.includes(item))
   // A new thread's first message is all the thread has until the computer has set it up (made its worktree) and saved
   // its copy: the thread shows it at once, before its first read, as a running turn whose live line says "Starting…" or
@@ -518,7 +518,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           {!accessLost && !thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}
-          {!accessLost && !thread.loading && <QueuedMessages queue={queue} />}
+          {!accessLost && !thread.loading && (
+            <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName} queued>
+              <QueuedMessages queue={queue} />
+            </ThreadPicturesProvider>
+          )}
           {!accessLost && unshown.map((item) => (
             <Outgoing key={item.key} scope={sendScope} waiting={item.state === 'waiting'}
               onDelete={() => outbox?.forget(THREAD_SEND, item.key)}

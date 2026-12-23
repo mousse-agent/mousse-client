@@ -57,7 +57,7 @@ describe('a thread that works when its computer goes offline', () => {
       items.push({ id: 'cc', role: 'system', kind: 'compaction', text: 'Compacting context…', createdAt: Date.now(), status: 'streaming', ...extra })
       desk.emit(threadId)
     })
-    act(() => desk.setQueue(threadId, [{ id: 'q1', content: 'Then the docs', imageCount: 0, enqueuedAt: Date.now(), intent: 'queue', state: 'pending' }]))
+    act(() => desk.setQueue(threadId, [{ id: 'q1', content: 'Then the docs', enqueuedAt: Date.now(), intent: 'queue', state: 'pending' }]))
     compacting()
     const queue = within(await screen.findByRole('region', { name: 'Queued messages' }))
     expect(queue.getByRole('img', { name: 'Queued' })).toBeInTheDocument()

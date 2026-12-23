@@ -12,7 +12,7 @@ const thread: ChatItem[] = [
   { id: 'u1', role: 'user', kind: 'message', text: 'Is there a temporary free mail service', createdAt: at, status: 'done' },
   { id: 'a1', role: 'assistant', kind: 'message', text: 'Looking.', createdAt: at + 5000, status: 'streaming' },
 ]
-const queued = (id: string, content: string, state = 'pending'): QueuedMessage => ({ id, content, imageCount: 0, enqueuedAt: at, intent: 'normal', state })
+const queued = (id: string, content: string, state = 'pending'): QueuedMessage => ({ id, content, enqueuedAt: at, intent: 'normal', state })
 
 describe('steers on their way', () => {
   it('draws a steer last in the thread, as a steered message marked steering, until its copy lands', () => {
@@ -267,7 +267,7 @@ describe('a steer the reply has and has not read yet, which the computer still l
   })
 
   it('shows in the queue while no reply takes it, and when the reply cannot draw it', async () => {
-    const { hook, waiting, inReply } = open([steer('q1', 'Bruh', 'claimed'), steer('q2', '', 'claimed', { imageCount: 1 })])
+    const { hook, waiting, inReply } = open([steer('q1', 'Bruh', 'claimed'), steer('q2', '', 'claimed', { images: [{ name: 'shot.png', mimeType: 'image/png' }] })])
     await waitFor(() => expect(waiting()).toEqual(['']))
     expect(inReply()).toEqual(['Bruh'])
     hook.rerender({ items: thread, takesSteer: false, active: false })

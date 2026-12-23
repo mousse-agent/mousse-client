@@ -66,7 +66,7 @@ describe('retrySteer', () => {
 
 describe('steering a queued message that waits for the reply', () => {
   it('sends no second promote, from the list or its menu, while the phone already moves it in', async () => {
-    const item = { id: 'q3', content: 'Later', imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending' }
+    const item = { id: 'q3', content: 'Later', enqueuedAt: 1, intent: 'normal', state: 'pending' }
     const steerQueued = vi.fn(async () => { throw new SteerNotReadyError() })
     const session = { nodeId: 'node', state: () => 'open', listQueue: vi.fn(async () => [item]), steerQueued } as unknown as ComputerSession
     const viewed = { items: [], takesSteer: false, queue: [item] }
@@ -84,7 +84,7 @@ describe('steering a queued message that waits for the reply', () => {
 describe('removing a queued message the phone is moving into the reply', () => {
   it('lets a promote already on its way decide first, and removes nothing it took into the reply', async () => {
     resetToasts()
-    const item = { id: 'q6', content: 'Later', imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending' }
+    const item = { id: 'q6', content: 'Later', enqueuedAt: 1, intent: 'normal', state: 'pending' }
     let wentIn: () => void = () => undefined
     const steerQueued = vi.fn()
       .mockRejectedValueOnce(new SteerNotReadyError())
@@ -109,8 +109,8 @@ describe('removing a queued message the phone is moving into the reply', () => {
 
 describe('removing a waiting message, then opening another thread', () => {
   function setup() {
-    const itemA = { id: 'qa', content: 'From A', imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending' }
-    const itemB = { id: 'qb', content: 'From B', imageCount: 0, enqueuedAt: 2, intent: 'normal', state: 'pending' }
+    const itemA = { id: 'qa', content: 'From A', enqueuedAt: 1, intent: 'normal', state: 'pending' }
+    const itemB = { id: 'qb', content: 'From B', enqueuedAt: 2, intent: 'normal', state: 'pending' }
     let settle: { resolve: () => void, reject: (cause: unknown) => void } = { resolve: () => undefined, reject: () => undefined }
     const steerQueued = vi.fn()
       .mockRejectedValueOnce(new SteerNotReadyError())

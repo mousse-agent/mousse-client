@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
-import type { ChatItem, ComputerSession, QueuedMessage } from '../../connection/types'
+import type { ChatImage, ChatItem, ComputerSession, QueuedMessage } from '../../connection/types'
 import { canReorderQueued, isSteerNotReady, isUncertain } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
@@ -20,6 +20,26 @@ export interface QueueHold {
   historyTokens?: number
 }
 
+export interface EnqueueOptions {
+  /** Answers true for a failure the caller shows itself; it is then not the queue's error. */
+  handled?(cause: unknown): boolean
+  /** The send's key (`SendOptions.clientRequestId`): the computer's item carries it and takes the shown message's place. */
+  key?: string
+  /** The message's pictures, shown from this phone, also once the computer lists it. */
+  images?: ChatImage[]
+}
+
+/** A message sent from here to the queue. */
+interface QueuedSend {
+  key: string
+  /** The message as the phone shows it until the computer lists it. */
+  item: QueuedMessage
+  /** The computer has listed it: its item shows in place of this one, whatever the send still waits for. */
+  listed?: boolean
+  /** The send was answered, and the queue read after it. */
+  settled?: boolean
+}
+
 export interface ThreadQueue {
   /**
    * The messages waiting, in order; one still on its way to the computer shows last, busy. A message moved into the
@@ -34,9 +54,10 @@ export interface ThreadQueue {
   hold: QueueHold | null
   editDraft?: QueueEditDraft
   refresh(): void
-  /** Queues through `work`, with the text shown last in the queue until the computer lists it. */
-  /** `handled` answers true for a failure the caller shows itself; it is then not the queue's error. */
-  enqueue(text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean, key?: string): Promise<boolean>
+  /** Queues through `work`, with the message shown last in the queue until the computer lists it. */
+  enqueue(text: string, work: () => Promise<unknown>, options?: EnqueueOptions): Promise<boolean>
+  /** Whether the queue shows, or has shown, the message sent with this key: the thread then draws no row of its own for it. */
+  has(key: string): boolean
   /**
    * Sends the message into the running reply now (or starts it when nothing runs); it leaves the list at once. One whose
    * delivery is uncertain is sent again instead, as a turn of its own.
@@ -65,6 +86,21 @@ export interface ThreadQueue {
 
 function sameQueue(a: readonly QueuedMessage[], b: readonly QueuedMessage[]): boolean {
   return a.length === b.length && JSON.stringify(a) === JSON.stringify(b)
+}
+
+/**
+ * The sends once the queue is read: one the computer lists shows as the computer's item, matched by the send's key and
+ * never by its words (two messages may say the same). It is kept, for its pictures, until it has left the queue.
+ */
+function sendsAfterRead(sends: QueuedSend[], items: readonly QueuedMessage[]): QueuedSend[] {
+  let changed = false
+  const next = sends.flatMap((send) => {
+    const here = items.some((item) => item.clientRequestId === send.key)
+    if (here ? send.listed : !send.settled) return [send]
+    changed = true
+    return here ? [{ ...send, listed: true }] : []
+  })
+  return changed ? next : sends
 }
 
 export const isOptimisticQueueItem = (item: QueuedMessage): boolean => item.id.startsWith('optimistic:')
@@ -97,7 +133,8 @@ const NO_STEERS: SteerOnTheWay[] = []
 export function useThreadQueue(session: ComputerSession, threadId: string, active: boolean, hold: QueueHold | null = null, thread: QueueThread = NO_THREAD, signal?: AbortSignal): ThreadQueue {
   const editKey = `${session.nodeId}.${threadId}`
   const [listed, setListed] = useState<QueuedMessage[]>([])
-  const [optimistic, setOptimistic] = useState<QueuedMessage[]>([])
+  const [sends, setSends] = useState<QueuedSend[]>([])
+  const latestListed = useRef<QueuedMessage[]>([])
   // The messages an action here is taking out of the queue, each with the reads of the queue started when the computer
   // had done it (none while it is asked): the first read after that says where the message is.
   const [hidden, setHidden] = useState<ReadonlyMap<string, number | undefined>>(new Map())
@@ -123,7 +160,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     currentOwner.current = owner
     alive.current = true
     setListed([])
-    setOptimistic([])
+    latestListed.current = []
+    setSends([])
     setHidden(new Map())
     setBusyIds(new Set())
     setError(undefined)
@@ -141,6 +179,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   // What the queue holds after the `started`th read of it.
   const take = useCallback((items: QueuedMessage[], started: number) => {
     lastRead.current = started
+    latestListed.current = items
+    setSends((current) => sendsAfterRead(current, items))
     setListed((current) => sameQueue(current, items) ? current : items)
     // What the computer took or removed before this read is where the read says it is.
     setOnTheWay((current) => steersAfterRead(current, items, started))
@@ -203,16 +243,18 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     }
   }
 
-  const enqueue = async (text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean, key = crypto.randomUUID()) => {
+  const enqueue = async (text: string, work: () => Promise<unknown>, { handled, key = crypto.randomUUID(), images }: EnqueueOptions = {}) => {
     const asked = generation.current
-    const item: QueuedMessage = { id: `optimistic:${key}`, content: text, imageCount: 0, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
-    setOptimistic((current) => [...current, item])
+    const item: QueuedMessage = { id: `optimistic:${key}`, content: text, ...(images?.length ? { images } : {}), clientRequestId: key, enqueuedAt: Date.now(), intent: 'normal', state: 'pending' }
+    setSends((current) => [...current, { key, item }])
     try {
       return await run(work, handled, asked)
     } finally {
       // Dropped once the list that has the message is read (a moment later), never before.
-      const drop = () => { if (shown(asked)) setOptimistic((current) => current.filter((entry) => entry.id !== item.id)) }
-      if (shown(asked)) void read().then(drop, drop)
+      const settle = () => {
+        if (shown(asked)) setSends((current) => sendsAfterRead(current.map((send) => (send.key === key ? { ...send, settled: true } : send)), latestListed.current))
+      }
+      if (shown(asked)) void read().then(settle, settle)
     }
   }
 
@@ -278,7 +320,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     // once its copy, which has them, arrives. A reply that has not started its turn yet takes the message once it
     // runs: it stays in the list, saying so, and is moved in quietly then, never shown as an error.
     const key = `item:${itemId}`
-    const wordsOnly = !!item && item.imageCount === 0 && !splitAppendedFiles(item.content).line
+    const wordsOnly = !!item && !item.images?.length && !splitAppendedFiles(item.content).line
     const drawn = wordsOnly && drawSteer(key, item.agentWords ?? item.content, item)
     let notReady = false
     void run(async () => {
@@ -331,8 +373,14 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const { items, steersOnTheWay } = useMemo(() => {
     // Once the reply has ended, nothing is drawn in it.
     const { queue, reply } = placeMessages({ listed, sent: active ? onTheWay : NO_STEERS, hidden, rows, takesSteer })
-    return { items: [...queue, ...optimistic], steersOnTheWay: reply.length ? reply : NO_STEERS }
-  }, [listed, rows, takesSteer, active, hidden, onTheWay, optimistic])
+    // A picture sent from here shows from here: the computer lists it without its bytes.
+    const pictures = new Map(sends.flatMap((send) => (send.item.images ? [[send.key, send.item.images] as const] : [])))
+    const waiting = pictures.size ? queue.map((item) => {
+      const images = item.clientRequestId ? pictures.get(item.clientRequestId) : undefined
+      return images ? { ...item, images } : item
+    }) : queue
+    return { items: [...waiting, ...sends.flatMap((send) => (send.listed ? [] : [send.item]))], steersOnTheWay: reply.length ? reply : NO_STEERS }
+  }, [listed, rows, takesSteer, active, hidden, onTheWay, sends])
 
   // Up or down past the message shown next to it. The order sent to the computer has every message whose place can
   // change, also those the queue does not show, and no other: it refuses one with a message the reply has already.
@@ -383,6 +431,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     editDraft,
     refresh,
     enqueue,
+    has: (key) => sends.some((send) => send.key === key) || listed.some((item) => item.clientRequestId === key),
     steer,
     steersOnTheWay,
     beginSteer,

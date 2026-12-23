@@ -6,12 +6,12 @@ import { useState } from 'react'
 import { DOUBLE_TAP_MS, QueuedMessages } from '../../src/ui/components/QueuedMessages'
 import type { QueueEditDraft, ThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 
-const message = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, imageCount: 0, enqueuedAt: 1, intent: 'normal', state: 'pending', ...extra })
+const message = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, enqueuedAt: 1, intent: 'normal', state: 'pending', ...extra })
 
 function show(items: QueuedMessage[]) {
   const noop = () => undefined
   const queue: ThreadQueue = {
-    items, busyIds: new Set(), clearError: noop, hold: null, refresh: noop, enqueue: async () => true, steer: vi.fn(), steersOnTheWay: [],
+    items, busyIds: new Set(), clearError: noop, hold: null, refresh: noop, enqueue: async () => true, has: () => false, steer: vi.fn(), steersOnTheWay: [],
     beginSteer: noop, endSteer: noop, remove: vi.fn(), move: vi.fn(), startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
   }
   const { container } = render(<QueuedMessages queue={queue} />)
@@ -21,7 +21,7 @@ function show(items: QueuedMessage[]) {
 
 describe('the actions of a queued message', () => {
   it('moves only messages the computer moves, past one another', () => {
-    const { rows, queue } = show([message('a', 'First'), message('s', '', { imageCount: 1, intent: 'steer', state: 'claimed' }), message('b', 'Second')])
+    const { rows, queue } = show([message('a', 'First'), message('s', '', { images: [{ name: 'shot.png', mimeType: 'image/png' }], intent: 'steer', state: 'claimed' }), message('b', 'Second')])
     expect(rows[1].queryByLabelText('Move up')).toBeNull()
     expect(rows[1].queryByLabelText('Move down')).toBeNull()
     expect(rows[0].getByLabelText('Move up')).toBeDisabled()
@@ -31,7 +31,7 @@ describe('the actions of a queued message', () => {
   })
 
   it('has no arrows when there is nothing to move past', () => {
-    const { rows } = show([message('s', '', { imageCount: 1, intent: 'steer', state: 'claimed' }), message('a', 'Only')])
+    const { rows } = show([message('s', '', { images: [{ name: 'shot.png', mimeType: 'image/png' }], intent: 'steer', state: 'claimed' }), message('a', 'Only')])
     expect(rows[1].queryByLabelText('Move up')).toBeNull()
     expect(rows[1].queryByLabelText('Move down')).toBeNull()
   })
@@ -87,7 +87,7 @@ describe('a double tap on Edit', () => {
     const [editDraft, setEditDraft] = useState<QueueEditDraft>()
     const noop = () => undefined
     const queue: ThreadQueue = {
-      items: [message('a', 'First'), message('b', 'Second')], busyIds: new Set(), clearError: noop, hold: null, refresh: noop, enqueue: async () => true, steer: noop, steersOnTheWay: [],
+      items: [message('a', 'First'), message('b', 'Second')], busyIds: new Set(), clearError: noop, hold: null, refresh: noop, enqueue: async () => true, has: () => false, steer: noop, steersOnTheWay: [],
       beginSteer: noop, endSteer: noop, remove: noop, move: noop, saveEdit: noop, editDraft,
       startEdit: (item) => setEditDraft({ itemId: item.id, base: item.content, draft: item.content }),
       updateEdit: (patch) => setEditDraft((draft) => (draft ? { ...draft, ...patch } : draft)),

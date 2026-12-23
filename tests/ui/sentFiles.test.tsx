@@ -250,11 +250,11 @@ describe('a sent message with files', () => {
 })
 
 describe('queued messages with files', () => {
-  it('show their words without the files line, and how many files they carry', () => {
+  it('show their words without the files line, their pictures, and how many files they carry', () => {
     const item: QueuedMessage = {
       id: 'q1',
       content: `Check these too\n\n[Attached files: a.mp4 (${FOLDER}/1-a.mp4), b.pdf (${FOLDER}/2-b.pdf)]`,
-      imageCount: 1,
+      images: [{ name: 'shot.png', mimeType: 'image/png' }],
       enqueuedAt: 1,
       intent: 'normal',
       state: 'pending',
@@ -266,7 +266,7 @@ describe('queued messages with files', () => {
       clearError: noop,
       hold: null,
       refresh: noop,
-      enqueue: async () => true,
+      enqueue: async () => true, has: () => false,
       steer: noop,
       steersOnTheWay: [],
       beginSteer: noop,
@@ -282,7 +282,8 @@ describe('queued messages with files', () => {
     const bubble = container.querySelector('.m-queued__bubble')!
     expect(bubble).toHaveTextContent('Check these too')
     expect(bubble.textContent).not.toContain('Attached files')
-    expect(within(bubble as HTMLElement).getByLabelText('1 image')).toBeInTheDocument()
+    expect(within(bubble as HTMLElement).getByRole('region', { name: 'Attachment' })).toBeInTheDocument()
+    expect(within(bubble as HTMLElement).getByRole('img', { name: /^shot\.png/ })).toBeInTheDocument()
     expect(within(bubble as HTMLElement).getByLabelText('2 files')).toHaveTextContent('2')
   })
 })

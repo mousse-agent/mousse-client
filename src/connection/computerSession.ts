@@ -841,7 +841,7 @@ export class RealComputerSession implements ComputerSession {
    * the old one's place.
    */
   private async replaceQueued(threadId: string, current: QueuedMessage, text: string, order: string[]): Promise<QueueEditResult> {
-    if (current.imageCount > 0) throw new Error('This computer cannot edit a queued message with images. Remove it and send it again.')
+    if (current.images?.length) throw new Error('This computer cannot edit a queued message with images. Remove it and send it again.')
     const copy = await this.enqueueItem(threadId, text, current.mode !== undefined ? { mode: current.mode } : {})
     if (!copy) return badAnswer('queue.enqueue')
     try {
@@ -905,7 +905,11 @@ export class RealComputerSession implements ComputerSession {
   }
 
   messageImage(threadId: string, messageId: string, index: number): Promise<ThreadPicture> {
-    return readMessageImage((method, params) => this.pictureCall(method, params), threadId, messageId, index)
+    return readMessageImage((method, params) => this.pictureCall(method, params), threadId, { messageId }, index)
+  }
+
+  queuedImage(threadId: string, itemId: string, index: number): Promise<ThreadPicture> {
+    return readMessageImage((method, params) => this.pictureCall(method, params), threadId, { queueItemId: itemId }, index)
   }
 
   handedFile(
@@ -962,6 +966,8 @@ export class RealComputerSession implements ComputerSession {
     const { signal } = options
     const idem = options.clientRequestId ?? crypto.randomUUID()
     const extras = await this.chatExtras(options, 'queue.enqueue', idem)
+    // The computer keeps it on the queue's item (`QueuedMessage.clientRequestId`); the older link does not take it.
+    if (this.leaf.routedVersion) extras.requestId = idem
     checkCancelled(signal)
     let value: unknown
     try {

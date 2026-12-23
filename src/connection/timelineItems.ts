@@ -347,7 +347,7 @@ export function parseUserContent(content: string): { text: string; files: Attach
   return { text: text.replace(/\n{3,}/g, '\n\n').trim(), files, references }
 }
 
-function imagesOf(value: unknown): ChatImage[] {
+export function imagesOf(value: unknown): ChatImage[] {
   if (!Array.isArray(value)) return []
   const out: ChatImage[] = []
   for (const entry of value.slice(0, 32)) {

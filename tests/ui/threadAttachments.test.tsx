@@ -245,6 +245,25 @@ describe('a thread’s attachments', () => {
     expect(optionsOf(queued)?.files?.map((file) => file.name)).toEqual(['clip.mp4'])
   })
 
+  it('shows a picture queued under a running reply once, with the picture, while the computer still answers', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    // The computer lists the message at once, and its answer to the send is slow.
+    const enqueue = session().enqueue.bind(session())
+    vi.spyOn(session(), 'enqueue').mockImplementation(async (...args) => { await enqueue(...args); return new Promise<string>(() => undefined) })
+    pick(png())
+    await screen.findByRole('button', { name: 'Remove shot.png' })
+    type('Unable to enable')
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    const queue = await screen.findByRole('region', { name: 'Queued messages' })
+    await within(queue).findByRole('button', { name: 'Edit queued message' })
+    expect(within(queue).getAllByText('Unable to enable')).toHaveLength(1)
+    fireEvent.click(within(queue).getByRole('button', { name: 'Open shot.png' }))
+    expect(within(screen.getByRole('dialog')).getByRole('img', { name: 'shot.png' })).toHaveAttribute('src', 'data:image/png;base64,iVBORwECAw==')
+  })
+
   it('edits a queued message’s words and keeps its files', async () => {
     const { session } = await open('t-voices', { tickMs: 200 })
     type('Long job')
