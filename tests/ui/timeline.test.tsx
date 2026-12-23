@@ -762,6 +762,25 @@ describe('timeline', () => {
     expect(screen.getByTestId('work-status')).toHaveTextContent(/^Studio Mac is offline$/)
   })
 
+  it('stops saying Thinking above a steer that waits once the computer goes offline, and keeps the steer', () => {
+    const waiting: ChatItem = { id: 'pending:steer:a', role: 'user', kind: 'message', text: 'Use the cache', createdAt: at + 5000, status: 'done', steered: true, steering: true, steerWait: 'Waiting for turn to end' }
+    const reply: ChatItem = { id: 'n1', role: 'assistant', kind: 'message', text: 'Looking at it.', createdAt: at + 3000, status: 'done' }
+    const draw = (computer: string | undefined) => (
+      <OfflineComputerContext.Provider value={computer}>
+        <Timeline items={[items[0], reply, waiting]} display={{ ...idle, phase: 'thinking', turnStartedAt: Date.now() - 70_000 }} active />
+      </OfflineComputerContext.Provider>
+    )
+    const { container, rerender } = render(draw(undefined))
+    expect(screen.getByTestId('work-status')).toHaveTextContent(/^Working · /)
+    expect(screen.getByTestId('turn-live')).toHaveTextContent('Thinking…')
+    expect(screen.getByTestId('turn-live').nextElementSibling).toHaveTextContent('Use the cache')
+
+    rerender(draw('Studio Mac'))
+    expect(screen.getByTestId('work-status')).toHaveTextContent(/^Was working when Studio Mac went offline$/)
+    expect(container).not.toHaveTextContent('Thinking')
+    expect(container.querySelector('.m-tl-answer')!.lastElementChild).toHaveTextContent('Use the cacheWaiting for turn to end')
+  })
+
   it('shows a subagent as one compact row that opens on its whole report', () => {
     const task: ChatItem = {
       id: 'k1',
@@ -1086,6 +1105,40 @@ describe('timeline', () => {
     expect(screen.queryByRole('group', { name: 'Steered messages' })).not.toBeInTheDocument()
     expect(screen.getAllByRole('group', { name: 'Steered message' })).toHaveLength(2)
     expect(screen.getByRole('note', { name: 'Message from an agent' })).toHaveTextContent('Agent “Release” From the release thread')
+  })
+
+  it('stands what the agent does now below a steer it has, and above one that still waits', () => {
+    const steer = (id: string, text: string, offset: number, extra: Partial<ChatItem> = {}): ChatItem =>
+      ({ id, role: 'user', kind: 'message', text, createdAt: at + offset, status: 'done', steered: true, ...extra })
+    const reply: ChatItem = { id: 'n1', role: 'assistant', kind: 'message', text: 'Looking at it.', createdAt: at + 3000, status: 'done' }
+    const rows = (container: HTMLElement) => [...container.querySelector('.m-tl-answer')!.children].map((row) => row.textContent)
+    const waiting = steer('pending:steer:b', 'And the docs', 12_000, { steering: true, steerWait: 'Waiting for Bash' })
+    const { container, rerender } = render(<Timeline items={[items[0], reply, steer('pending:steer:a', 'Use the cache', 10_000), waiting]} display={{ ...idle, phase: 'thinking' }} active />)
+    const taken = screen.getByText('Use the cache').closest('.m-tl-steers')!
+    expect(taken).not.toHaveAttribute('data-steering')
+    expect(taken.querySelector('time')).not.toBeNull()
+    expect(taken.nextElementSibling).toHaveTextContent('Thinking…')
+    expect(taken.nextElementSibling!.nextElementSibling).toHaveTextContent('And the docsWaiting for Bash')
+    expect(rows(container)).toHaveLength(4)
+
+    // The command it waits for stays the live row, not a closed group, while the steer waits under it.
+    const command: ChatItem = { ...items[2], status: 'streaming', tool: { ...items[2].tool!, output: undefined } }
+    rerender(<Timeline items={[items[0], reply, command, waiting]} display={{ ...idle, phase: 'tool_running' }} active />)
+    expect(screen.queryByTestId('tool-group')).not.toBeInTheDocument()
+    expect(screen.getByTestId('turn-live').nextElementSibling).toHaveTextContent('And the docs')
+  })
+
+  it('says a compaction once: no Thinking beside it when a steer waits for it, and how it ended', () => {
+    const compaction = (text: string, status: ChatItem['status']): ChatItem => ({ id: 'cc', role: 'system', kind: 'compaction', text, createdAt: at + 3000, status })
+    const waiting: ChatItem = { id: 'pending:steer:a', role: 'user', kind: 'message', text: 'Use the cache', createdAt: at + 5000, status: 'done', steered: true, steering: true, steerWait: 'Waiting for compaction' }
+    const { container, rerender } = render(<Timeline items={[items[0], compaction('Compacting context…', 'streaming'), waiting]} display={{ ...idle, phase: 'thinking' }} active />)
+    const answer = () => container.querySelector('.m-tl-answer')!
+    expect(answer()).toHaveTextContent(/^Compacting context….*Use the cacheWaiting for compaction$/)
+    expect(answer()).not.toHaveTextContent('Thinking')
+    for (const end of ['Context compacted', 'Compaction failed · full history kept']) {
+      rerender(<Timeline items={[items[0], compaction(end, 'done')]} display={idle} active={false} />)
+      expect(container.querySelector('[data-role="system"]')!.textContent).toBe(end)
+    }
   })
 
   it("shows another agent's message as one closed line, not a bubble, that opens on the whole message", async () => {

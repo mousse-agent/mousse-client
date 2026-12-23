@@ -1,5 +1,5 @@
 import type { ChatAgentOrigin } from '../../connection/mousseNotices'
-import type { ChatItem, QueuedMessage, TurnPhase } from '../../connection/types'
+import type { ChatItem, QueuedMessage, SteerWait, TurnPhase } from '../../connection/types'
 import { parseUserContent } from '../../connection/timelineItems'
 
 /**
@@ -56,7 +56,7 @@ export function replyTakesSteer(active: boolean, phase: TurnPhase | undefined): 
 }
 
 /** A message of the person's the computer wrote (not one drawn here). */
-const isCopy = (item: ChatItem): boolean => item.role === 'user' && !item.steering
+const isCopy = (item: ChatItem): boolean => item.role === 'user' && !item.id.startsWith(STEER_ROW_PREFIX)
 
 /** A message's words as the thread shows its copy: without the markers it may carry, trimmed. */
 function shownWords(content: string): string {
@@ -114,7 +114,7 @@ function listedSteer(item: QueuedMessage, rows: readonly ChatItem[]): SteerOnThe
 /** `itemId`: the queued message it is (Send now), and the agent that sent it. `queued`: the queue as it is when it is sent. */
 export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], extra: { itemId?: string; agent?: ChatAgentOrigin; queued?: readonly QueuedMessage[] } = {}): SteerOnTheWay {
   const text = shownWords(content)
-  const rows = items.filter((item) => !item.steering)
+  const rows = items.filter((item) => !item.id.startsWith(STEER_ROW_PREFIX))
   const last = rows.at(-1)
   return {
     key,
@@ -166,20 +166,44 @@ export function landedSteerCopies(steers: readonly SteerOnTheWay[], items: reado
   return landed
 }
 
+/** What a steer waits for, in the desktop's words (`steerWaitWords`). */
+export function steerWaitWords({ kind, tools }: SteerWait): string {
+  switch (kind) {
+    case 'approval':
+      return 'Waiting for your answer'
+    case 'compaction':
+      return 'Waiting for compaction'
+    case 'turn_end':
+      return 'Waiting for turn to end'
+    case 'tool':
+      return tools.length > 1 ? `Waiting for ${tools.length} tools` : `Waiting for ${tools[0] || 'a tool'}`
+  }
+}
+
+/** What the computer says of the running turn's steers (`ThreadDisplayState`). */
+export interface TurnSteers {
+  steerWait?: SteerWait
+  steersTaken?: readonly string[]
+}
+
 /**
  * The thread with the steers on their way drawn last, as the steered messages they will be: they join the running
- * reply, after everything in it, as the computer writes them. The same array when there is nothing to draw.
+ * reply, after everything in it, as the computer writes them. One the agent has already is that message now, not
+ * `steering`, and comes before those that still wait, which say what for. The same array when there is nothing to draw.
  */
-export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTheWay[]): ChatItem[] {
+export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTheWay[], { steerWait, steersTaken }: TurnSteers = {}): ChatItem[] {
   const landed = landedSteers(steers, items)
-  const shown = steers.filter((steer) => steer.text && !landed.has(steer.key))
-  if (!shown.length) return items
+  const drawn = steers.filter((steer) => steer.text && !landed.has(steer.key))
+  if (!drawn.length) return items
+  const hasIt = (steer: SteerOnTheWay): boolean => !!steer.itemId && !!steersTaken?.includes(steer.itemId)
+  const shown = [...drawn.filter(hasIt), ...drawn.filter((steer) => !hasIt(steer))]
+  const waitOf = (steer: SteerOnTheWay) => (steerWait && steer.itemId && steerWait.messageIds.includes(steer.itemId) ? { steerWait: steerWaitWords(steerWait) } : {})
   let last = items.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   return [
     ...items,
     ...shown.map((steer): ChatItem => {
       last = Math.max(last + 1, steer.at)
-      return { id: `${STEER_ROW_PREFIX}${steer.key}`, role: 'user', kind: 'message', text: steer.text, createdAt: last, status: 'done', steered: true, steering: true, ...(steer.agent ? { agent: steer.agent } : {}) }
+      return { id: `${STEER_ROW_PREFIX}${steer.key}`, role: 'user', kind: 'message', text: steer.text, createdAt: last, status: 'done', steered: true, ...(hasIt(steer) ? {} : { steering: true, ...waitOf(steer) }), ...(steer.agent ? { agent: steer.agent } : {}) }
     }),
   ]
 }
