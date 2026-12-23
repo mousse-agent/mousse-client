@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
 import { SpeechError, type ComputerSpeech } from '../../src/connection/speech'
@@ -20,7 +21,7 @@ const message = (overrides: Partial<BotChatMessage> = {}): BotChatMessage => ({
 function stubBots(messages: BotChatMessage[]): ComputerBots {
   const none = vi.fn(async () => { throw new Error('unused') })
   return {
-    chat: vi.fn(async () => ({ messages })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
+    ...fakeFollow, chat: vi.fn(async () => ({ messages })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
     get: vi.fn(async () => { throw new Error('offline') }), pause: none, resume: none, create: none, cancelReminder: none, memory: none,
     forgetMemory: none, attachment: none, removeSchedule: none, revokePermission: none,
   } as ComputerBots

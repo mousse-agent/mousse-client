@@ -9,8 +9,6 @@ import { noteSentTo } from '../share/shareShortcuts'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import {
   botFileRefusal,
-  BotGoneError,
-  BotsNotSharedError,
   BotReactionUncertainError,
   isBotsUnsupported,
   MAX_BOT_FILES,
@@ -18,7 +16,6 @@ import {
   type BotActionRefusal,
   type BotAskAnswer,
   type BotChatMessage,
-  type BotChatPage,
   type BotChatQuote,
   type BotChip,
   type BotChipIcon,
@@ -29,16 +26,18 @@ import {
   type BotWatcherItem,
   type BotWorkItem,
   type ComputerBots,
+  type FollowedBotChat,
   type ListBot,
 } from '../../connection/bots'
-import { savedChat, upsertMessages, type CachedBotChat } from '../../connection/botChatCache'
+import type { BotChatShown } from '../../connection/followedBot'
 import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
 import { withoutSecret, type SecretAnswerSender } from '../../connection/secretRequests'
 import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
 import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
-import { isLinkDown, isUnreachable } from '../../connection/types'
+import { isLinkDown } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
+import { RECONNECTING_HINT_MS } from '../../connection/computerStore'
 import { failedOnItsWay, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
@@ -66,6 +65,7 @@ import {
   type IconComponent,
 } from '../components/icons'
 import { Button } from '../components/primitives'
+import { useHeldFor } from '../hooks/useHeldFor'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
@@ -138,8 +138,6 @@ import { useToastFloor } from '../toast/ToastHost'
  * A bot chat's passing failure (a reaction, an answer, a Stop that didn't go through) is a toast. A message that did not
  * send stays above the composer: it needs the person to send it again.
  */
-/** Waits before each quiet re-read of a bot chat the computer could not answer; after the last, the failure shows. */
-const QUIET_READ_RETRIES_MS = [2_000, 5_000, 10_000]
 const botFailure = (message: string) => { showToast({ key: 'bot-chat-error', tone: 'error', message }) }
 
 export { nextRunText, reminderWhenText, reminderWhenLine } from './BotAboutSections'
@@ -224,8 +222,6 @@ export function pinnedOf(messages: readonly BotChatMessage[], bot: Pick<ListBot,
   }
   return pinned
 }
-
-export { upsertMessages }
 
 export function BotChipView({ chip }: { chip: BotChip }) {
   const Icon = chip.live ? Loader2 : CHIP_ICONS[chip.icon] ?? Sparkles
@@ -349,30 +345,12 @@ function TypingBubble({ bot, offline, status, starts }: { bot: ListBot; offline:
  * What the bot said its turn is doing, held calm: within one turn a moment with nothing to say keeps its last words,
  * so the bubble never drops back to "Working…" between two steps. A new turn starts afresh.
  */
-function useTurnStatus(turn: string | undefined, listed: string | undefined, paged: string | undefined): string | undefined {
-  const held = useRef<{ turn?: string; text?: string; listed?: string; paged?: string }>({})
+function useTurnStatus(turn: string | undefined, said: string | undefined): string | undefined {
+  const held = useRef<{ turn?: string; text?: string }>({})
   if (held.current.turn !== turn) held.current = { turn }
-  // Each source's words count when they change: a page read before newer words from the lists never brings back its own.
-  if (listed && listed !== held.current.listed) held.current.text = listed
-  if (paged && paged !== held.current.paged) held.current.text = paged
-  held.current.listed = listed
-  held.current.paged = paged
+  if (said) held.current.text = said
   return turn ? held.current.text : undefined
 }
-
-/** Whether the app is on screen: false while it is in the background (the page hidden). */
-function usePageVisible(): boolean {
-  const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState !== 'hidden')
-  useEffect(() => {
-    const changed = () => setVisible(document.visibilityState !== 'hidden')
-    document.addEventListener('visibilitychange', changed)
-    return () => document.removeEventListener('visibilitychange', changed)
-  }, [])
-  return visible
-}
-
-/** While the lists are not current, how often a running turn's chat is read again, so its end and reply show. */
-export const TURN_RECHECK_MS = 3_000
 
 function senderOf(message: BotChatMessage): string {
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
@@ -445,8 +423,6 @@ interface MessageProps {
   onAnswer(askId: string, answer: BotAskAnswer): Promise<string | undefined>
   /** A memory export ask's Allow: saves the memory in `dir` on the bot's computer, then allows the ask. */
   onExportMemory?(askId: string, dir: string): Promise<string | undefined>
-  /** Reads the chat again: a folder or server ask answered on the bot's computer settles there. */
-  onRefresh?(): void
   /** A server opened for the browser: its address on the bot's computer, kept in the transcript past the card. */
   onServerAddress?(url: string): void
   /** The bot's computer, by name. */
@@ -477,9 +453,6 @@ function computerTag(bots: ComputerBots): number {
   return tag
 }
 
-/** A pick still waiting for the computer dims the badge; a confirmed one shows as the computer's. */
-const waitingPhase = (phase: PendingPhase | undefined) => (phase === 'confirmed' ? undefined : phase)
-
 const personTail = (text: string) => <PersonMarkdown text={text} />
 const botTail = (text: string) => <Markdown text={text} className="bot-msg__fold-tail" />
 
@@ -490,7 +463,7 @@ const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.onReply === b.onReply && a.onShow === b.onShow && a.onAnswer === b.onAnswer &&
   a.onAnswerAction === b.onAnswerAction && a.onAnswerQuestion === b.onAnswerQuestion &&
   a.onSnoozeReminder === b.onSnoozeReminder && a.onExportMemory === b.onExportMemory &&
-  a.onRefresh === b.onRefresh && a.onServerAddress === b.onServerAddress && a.computerName === b.computerName &&
+  a.onServerAddress === b.onServerAddress && a.computerName === b.computerName &&
   a.onResume === b.onResume && a.onRetry === b.onRetry && a.onOpenMemory === b.onOpenMemory &&
   a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread && a.onOpenPage === b.onOpenPage &&
   a.reaction === b.reaction && a.reactionPhase === b.reactionPhase && a.onReact === b.onReact &&
@@ -522,7 +495,6 @@ const Message = memo(function Message({
   onShowQuote,
   onAnswer,
   onExportMemory,
-  onRefresh,
   onServerAddress,
   computerName,
   onAnswerAction,
@@ -785,11 +757,7 @@ const Message = memo(function Message({
         {openAsk?.files ? (
           <BotFileAskReplies
             ask={{ ...openAsk, files: openAsk.files }}
-            onAllow={bots.answerFileAsk ? async (scope, access) => {
-              const refused = await bots.answerFileAsk!(bot.id, openAsk.askId, openAsk.files!.folder, scope, access)
-              if (!refused) onRefresh?.()
-              return refused
-            } : undefined}
+            onAllow={bots.answerFileAsk ? (scope, access) => bots.answerFileAsk!(bot.id, openAsk.askId, openAsk.files!.folder, scope, access) : undefined}
             onDecline={() => onAnswer(openAsk.askId, 'not_now')}
           />
         ) : openAsk?.server ? (
@@ -797,11 +765,8 @@ const Message = memo(function Message({
             ask={{ ...openAsk, server: openAsk.server }}
             onOpen={bots.answerServerAsk ? async (to) => {
               const result = await bots.answerServerAsk!(bot.id, openAsk.askId, openAsk.server!.port, to)
-              if (!result.refused) {
-                // The computer may settle the card before it answers: the address goes to the transcript, which outlives it.
-                if (result.opened && to === 'browser') onServerAddress?.(openedServerUrl(result.opened))
-                onRefresh?.()
-              }
+              // The computer may settle the card before it answers: the address goes to the transcript, which outlives it.
+              if (!result.refused && result.opened && to === 'browser') onServerAddress?.(openedServerUrl(result.opened))
               return result
             } : undefined}
             onDecline={() => onAnswer(openAsk.askId, 'not_now')}
@@ -921,19 +886,12 @@ function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
   )
 }
 
-/**
- * The computer answered request `request` with an empty chat, or refused it for lost access (`bots_off`/`setting_off`
- * drops every saved chat of the computer, a gone bot or an empty chat its own). Copies saved from requests that started
- * later are kept; nothing else keeps one. Runs whether or not the chat is still open.
- */
-function purgeFor(bots: ComputerBots, botId: string, request: number | undefined, wholeComputer: boolean): void {
-  if (request === undefined) return
-  void bots.saved?.refused(request, wholeComputer ? undefined : botId)
-}
-
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'Something went wrong.')
 
 const NO_MESSAGES: BotChatMessage[] = []
+const LOADING: BotChatShown = { hasMore: false, state: 'loading' }
+/** How long a chat that is live has to bring a reaction whose answer was lost, before it says how that ended. */
+const LOST_REACTION_MS = 2_000
 const NO_BOTS: ListBot[] = []
 const NO_OUTBOX: readonly OutboxItem[] = []
 
@@ -955,27 +913,18 @@ function sendMetaOf(item: OutboxItem, botId: string): QueuedBotSend | undefined 
   }
 }
 
-interface ChatCache { messages: BotChatMessage[]; hasMore: boolean; loadingOlder: boolean }
-
-/** The chat shown from the copy saved on this phone, until the computer answers. */
-const fromSaved = (saved: CachedBotChat | undefined): ChatCache | undefined =>
-  saved?.messages.length ? { messages: saved.messages, hasMore: saved.hasMore, loadingOlder: false } : undefined
-
-/** How long after the last change a chat the computer answered is saved. */
-const CHAT_SAVE_DELAY_MS = 1_000
-
 export interface BotChatProps {
   bot: ListBot
   allBots?: readonly ListBot[]
   bots: ComputerBots
   /**
    * Whether the computer's link is up. While it is down the chat stays as it is and a message waits in the outbox;
-   * when it comes back, the newest page is read again and merged into what shows.
+   * when it comes back, the chat goes on from where it was.
    */
   live?: boolean
   /**
-   * Whether the lists are live: read since the link opened. Saved lists say nothing current about the bot's turn, so
-   * meanwhile the chat page read since says whether one runs and what it says it is doing.
+   * Whether the lists are live. Saved lists say nothing current about the bot's turn; the chat's own view says it
+   * whenever that one is live.
    */
   listsCurrent?: boolean
   /** The computer's outbox: a message sent from this chat that is still waiting shows, also after the chat reopens. */
@@ -1022,7 +971,7 @@ const sameFiles = (a: readonly File[], b: readonly File[]) => a.length === b.len
 const NEAR_END = 60
 const NO_OPEN_RUNS: ReadonlySet<string> = new Set()
 
-/** The chat of one bot on its computer. `bot` follows the computer's lists. */
+/** The chat of one bot on its computer (one per mount: its key is the bot). `bot` follows the computer's lists. */
 export function BotChat({
   bot,
   allBots = NO_BOTS,
@@ -1051,20 +1000,16 @@ export function BotChat({
     [],
   )
   const composerPrefill = addition && (!prefill || addition.key > prefill.key) ? addition : prefill
-  const [chat, setChat] = useState<ChatCache | undefined>(() => fromSaved(bots.saved?.peek(bot.id)))
-  /** Only the session that answered this page can save it or receive its read receipt. */
-  const [liveFor, setLiveFor] = useState<{
-    botId: string
-    valid?: () => boolean
-    request?: number
-    lastAt?: string
-  }>()
-  /** The chat turn the newest page read said runs, and what it said it is doing. */
-  const [pageLive, setPageLive] = useState<BotChatPage['live']>()
-  /** Whether that page was read since the link last dropped: one read before says nothing about the turn now. */
-  const [pageFresh, setPageFresh] = useState(true)
+  // The chat as its live view gives it, from the copy saved on this phone until the computer answers.
+  const [followedChat, setFollowedChat] = useState(LOADING)
+  const followed = useRef<FollowedBotChat>()
+  const chat = followedChat.messages ? { messages: followedChat.messages, hasMore: followedChat.hasMore } : undefined
+  const chatLive = followedChat.state === 'live'
+  // The messages shown are older than the computer's: said once it takes a while. A link that is down has its own notice.
+  const behind = useHeldFor(live && !!chat && !chatLive, RECONNECTING_HINT_MS)
+  const problem = live ? followedChat.problem : undefined
+  const [loadingOlder, setLoadingOlder] = useState(false)
   const [detail, setDetail] = useState<BotDetail>()
-  const [load, setLoad] = useState<'loading' | 'failed'>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
   // Messages to this bot still in the computer's outbox that this view did not send (it was closed and opened again).
   const subscribeOutbox = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
@@ -1092,7 +1037,7 @@ export function BotChat({
       })
     }
     return local.size ? [...ordered, ...local.values()] : ordered
-  }, [pending, queued, bot.id, chat])
+  }, [pending, queued, bot.id, followedChat])
   /**
    * Messages the outbox could not send, by row id: each stays in the chat, with why, until the person sends it again
    * (same key, files and reply) or deletes it. The composer and its draft are left alone.
@@ -1110,10 +1055,10 @@ export function BotChat({
       failed.set(`pending:${item.key}`, { key: item.key, ...(error ? { error } : {}) })
     }
     return failed
-  }, [queued, bot.id, chat])
+  }, [queued, bot.id, followedChat])
   /**
    * The files on this phone of each message still on its way, by its key: its pictures show from them until the
-   * computer's copy is back, and that copy's thumbnails start from them too (`keepSentBotImages` in `put`).
+   * computer's copy is back, and that copy's thumbnails start from them too (`keepSentBotImages`).
    */
   const sentFiles = useRef(new Map<string, readonly File[]>())
   const [ownFiles, setOwnFiles] = useState<ReadonlyMap<string, readonly File[]>>(new Map())
@@ -1143,6 +1088,22 @@ export function BotChat({
       return next
     })
   }, [])
+  // Before a message sent from here shows, its pictures get the files it was sent with: no empty box while the
+  // computer's are read.
+  useLayoutEffect(() => {
+    const chat = (followed.current = bots.follow(bot.id, (shown) => {
+      for (const { author, clientRequestId: key, attachments, id } of sentFiles.current.size ? shown.messages ?? [] : []) {
+        const files = author === 'owner' && key ? sentFiles.current.get(key) : undefined
+        if (!files?.length) continue
+        keepSentBotImages(bots, bot.id, attachments, id, files)
+        forgetFiles(key!)
+        // Once: its send may still wait for an answer, with its files.
+        sentFiles.current.set(key!, [])
+      }
+      setFollowedChat(shown)
+    }))
+    return () => chat.release()
+  }, [bots, bot.id, forgetFiles])
   /** Where each message on its way stands, by row id: going up now, waiting for the link or its turn, or not sent. */
   const uploadStates = useMemo(() => {
     const states = new Map<string, UploadState>()
@@ -1174,27 +1135,25 @@ export function BotChat({
       if (item.state === 'failed') outbox?.forget(item.kind, item.key)
       else outbox?.confirm(item.kind, item.key, chat?.messages.find((message) => message.author === 'owner' && message.clientRequestId === item.key))
     }
-  }, [queued, chat, bot.id, outbox])
-  // A message to this bot left the outbox without failing: read the chat for the message it became.
+  }, [queued, followedChat, bot.id, outbox])
+  // A message the chat shows is no longer on its way.
+  useLayoutEffect(() => {
+    if (!pending.length) return
+    const sent = confirmedKeysOf(followedChat.messages)
+    if (pending.some((message) => sent.has(message.id.slice('pending:'.length)))) setPending((current) => current.filter((message) => !sent.has(message.id.slice('pending:'.length))))
+  }, [followedChat.messages, pending])
+  // A message to this bot that left the outbox without failing shows at once as what it became, from its own answer.
   const waitingKeys = useRef(new Set<string>())
-  const putRef = useRef<(incoming: BotChatMessage[]) => void>(undefined)
   useEffect(() => {
     const now = new Set(queued.flatMap((item) => (sendMetaOf(item, bot.id) && item.state !== 'failed' ? [item.key] : [])))
     const failed = new Set(queued.flatMap((item) => (item.state === 'failed' ? [item.key] : [])))
     const delivered = [...waitingKeys.current].filter((key) => !now.has(key) && !failed.has(key))
-    // One that failed may still have reached the computer (its answer was what got lost): the chat read below shows it
-    // as sent then, instead of not sent.
-    const missed = [...waitingKeys.current].some((key) => failed.has(key))
     waitingKeys.current = now
-    if (missed && !delivered.length) void loadLatestRef.current?.()
-    if (!delivered.length) return
-    // What each one became, from its own answer, so the chat has it even if the read below fails.
     const sent = delivered.flatMap((key) => {
       const answer = outbox?.answer('bot.send', key) as BotChatMessage | undefined
       return answer && typeof answer.id === 'string' && typeof answer.seq === 'number' ? [answer] : []
     })
-    if (sent.length) putRef.current?.(sent)
-    void loadLatestRef.current?.()
+    if (sent.length) followed.current?.put(sent)
   }, [queued, bot.id, outbox])
   const [notes, setNotes] = useState<BotWindowLine[]>([])
   const [error, setError] = useState<string>()
@@ -1211,137 +1170,19 @@ export function BotChat({
   // The owner's other bots, for the composer's `@` list; a pick goes as the desktop's bot tag.
   const otherBots = useMemo(() => allBots.filter((entry) => entry.id !== bot.id).map(({ id, name }) => ({ id, name })), [allBots, bot.id])
   const scroller = useRef<HTMLDivElement>(null)
-  const reads = useRef(0)
-  // Quiet re-reads after a latest-chat read that failed only because the computer was out of reach.
-  const quietReads = useRef(0)
-  const quietReadTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
-  const loadLatestRef = useRef<() => Promise<void>>(undefined)
-  useEffect(() => () => clearTimeout(quietReadTimer.current), [])
   const chatRef = useRef(chat)
   chatRef.current = chat
-  /** The computer and bot this view shows now: an answer asked for another is dropped. */
-  const viewRef = useRef({ bots, botId: bot.id })
-  viewRef.current = { bots, botId: bot.id }
-  const isView = (of: ComputerBots, botId: string) => viewRef.current.bots === of && viewRef.current.botId === botId
-  const older = useRef<Promise<boolean>>()
-  const lastAtRef = useRef(bot.last?.at)
-  lastAtRef.current = bot.last?.at
-  /** Raised whenever the shown messages are replaced or dropped: an older page asked for before belongs to what was replaced. */
-  const generation = useRef(0)
   const failedSend = useRef<{ text: string; files: readonly File[]; clientRequestId: string }>()
 
   const addNote = useCallback((text: string, isError?: true, copy?: string) => {
     setNotes((current) => [...current, { id: `note:${crypto.randomUUID()}`, at: new Date().toISOString(), text, ...(isError ? { error: true as const } : {}), ...(copy ? { copy } : {}) }])
   }, [])
 
-  const put = useCallback((incoming: BotChatMessage[], page?: { hasMore?: boolean; replace?: boolean }) => {
-    setChat((current) => {
-      const held = page?.replace ? [] : current?.messages ?? []
-      return { messages: upsertMessages(held, incoming), hasMore: page?.hasMore ?? current?.hasMore ?? false, loadingOlder: current?.loadingOlder ?? false }
-    })
-    const owned = new Set(incoming.flatMap((message) => (message.author === 'owner' && message.clientRequestId ? [`pending:${message.clientRequestId}`] : [])))
-    if (owned.size) setPending((current) => current.filter((message) => !owned.has(message.id)))
-    // A message this phone sent: its pictures show from the files sent, with no empty box while the computer's are read.
-    for (const message of incoming) {
-      const files = message.author === 'owner' && message.clientRequestId ? sentFiles.current.get(message.clientRequestId) : undefined
-      if (!files) continue
-      keepSentBotImages(viewRef.current.bots, viewRef.current.botId, message.attachments, message.id, files)
-      sentFiles.current.delete(message.clientRequestId!)
-      setOwnFiles((current) => {
-        if (!current.has(message.clientRequestId!)) return current
-        const next = new Map(current)
-        next.delete(message.clientRequestId!)
-        return next
-      })
-    }
-  }, [])
-  putRef.current = put
+  const put = useCallback((incoming: BotChatMessage[]) => followed.current?.put(incoming), [])
 
   const changeKey = `${bot.last?.at ?? ''}|${bot.unread}|${bot.chat?.activationId ?? ''}|${bot.state}|${(bot.work ?? []).map((item) => `${item.id}:${item.status}`).join(',')}`
-  const loadLatest = useCallback(async () => {
-    const run = ++reads.current
-    if (!chatRef.current) setLoad('loading')
-    // Taken before asking: hiding the bot or losing access meanwhile means this answer is never saved.
-    const valid = bots.saved?.mark(bot.id)
-    // Numbered before asking: a refusal purges everything but copies saved from requests that started after it.
-    const request = bots.saved?.begin()
-    // The bot's last-message time when asking: the saved copy carries the time of the page that made it.
-    const askedAt = lastAtRef.current
-    const readAt = reactionJournal.stamp()
-    try {
-      const page = await bots.chat(bot.id, { limit: BOT_CHAT_PAGE })
-      quietReads.current = 0
-      // Asked before a refusal (or an empty answer) that came back since: it holds withdrawn messages.
-      if (request !== undefined && bots.saved?.outdated(request, bot.id)) return
-      // No messages: the chat was cleared on the computer, so the phone's copy goes too, at once and open or not.
-      if (page.messages.length === 0) purgeFor(bots, bot.id, request, false)
-      if (run !== reads.current || !isView(bots, bot.id)) return
-      setLoad(undefined)
-      const held = chatRef.current?.messages ?? []
-      const first = page.messages[0]?.seq
-      const gap = first !== undefined && held.length > 0 && held.at(-1)!.seq < first && !held.some((message) => message.seq === first)
-      // No messages: the chat was cleared on the computer, so the phone's copy goes too.
-      const replace = gap || !chatRef.current || page.messages.length === 0
-      // Older pages asked for before a replacement belong to what was replaced.
-      if (replace) generation.current += 1
-      put(reactionJournal.guard(bot.id, page.messages, readAt), { replace, hasMore: replace ? page.messages.length > 0 : undefined })
-      setPageLive(page.live)
-      setPageFresh(true)
-      // The chat says how each lost or confirmed reaction ended.
-      reactionJournal.settleFromChat(bot.id, page.messages, readAt)
-      if (page.messages.length === 0) setLiveFor(undefined)
-      else if (!valid || valid()) {
-        setLiveFor({ botId: bot.id, valid, request, lastAt: askedAt })
-      }
-    } catch (failure) {
-      const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
-      // The purge never depends on the chat still being open; only the screen does.
-      if (refused) purgeFor(bots, bot.id, request, failure instanceof BotsNotSharedError)
-      if (run !== reads.current || !isView(bots, bot.id)) return
-      if (refused) {
-        generation.current += 1
-        setLiveFor(undefined)
-        setChat(undefined)
-        setPageLive(undefined)
-        setLoad('failed')
-        return
-      }
-      // A read that failed only because the computer is out of reach (the link reconnecting after
-      // the app was away) keeps the saved chat without a toast; the next read after the link is back fills it.
-      // It is read again a few times; a computer still out of reach after that shows the failure.
-      if (chatRef.current) {
-        const quietTry = quietReads.current
-        // The link is down for real: the connection notice says so, and the chat reads again once it is back.
-        if (isLinkDown(failure)) quietReads.current = 0
-        else if (isUnreachable(failure) && quietTry < QUIET_READ_RETRIES_MS.length) {
-          quietReads.current = quietTry + 1
-          clearTimeout(quietReadTimer.current)
-          quietReadTimer.current = setTimeout(() => { if (run === reads.current) void loadLatestRef.current?.() }, QUIET_READ_RETRIES_MS[quietTry])
-        } else {
-          quietReads.current = 0
-          botFailure(errorText(failure))
-        }
-      }
-      else setLoad('failed')
-    }
-  }, [bot.id, bots, put])
-  loadLatestRef.current = loadLatest
-  // One refresh even when the link and the bot's last message change together.
-  const wasLive = useRef(live)
-  useEffect(() => {
-    if (live && !wasLive.current) quietReads.current = 0
-    wasLive.current = live
-    if (!live) {
-      setPageFresh(false)
-      if (chatRef.current) return
-    }
-    void loadLatest()
-  }, [live, loadLatest, changeKey])
-  // A closed view's latest-page answers no longer change the screen (purges still run).
-  useEffect(() => () => { reads.current += 1 }, [])
-
   // Reactions: only when the computer takes them; a pick shows at once and waits in the journal for its answer.
-  useSyncExternalStore(reactionJournal.subscribe, reactionJournal.snapshot)
+  const picks = useSyncExternalStore(reactionJournal.subscribe, reactionJournal.snapshot)
   const [canReact, setCanReact] = useState(false)
   // The live region's words. The same words twice differ by an invisible mark, so a reader says them again.
   const [announcement, setAnnouncement] = useState({ text: '', count: 0 })
@@ -1350,6 +1191,12 @@ export function BotChat({
     const timer = window.setInterval(() => reactionJournal.prune(), 60_000)
     return () => window.clearInterval(timer)
   }, [])
+  // The chat says how each pick whose answer was lost ended, once it is live again.
+  useEffect(() => {
+    if (!chatLive || !reactionJournal.lost(bot.id)) return
+    const timer = window.setTimeout(() => reactionJournal.settleLost(bot.id), LOST_REACTION_MS)
+    return () => window.clearTimeout(timer)
+  }, [chatLive, picks, bot.id])
   useEffect(() => {
     let live = true
     setCanReact(false)
@@ -1367,24 +1214,20 @@ export function BotChat({
     announce(emoji ? `Sending reaction ${emoji}` : 'Removing reaction')
     try {
       const message = await bots.react(botId, messageId, emoji)
-      // Held until a page read after now shows it, so an older page still on its way can't undo it.
-      reactionJournal.confirm(botId, messageId, message.reaction ?? null)
-      // The owner may have opened another bot meanwhile: its transcript doesn't take this row.
-      if (isView(bots, botId)) put([message])
+      put([message])
+      reactionJournal.settle(botId, messageId)
       announce(message.reaction ? `Reacted ${message.reaction}` : 'Reaction removed')
     } catch (failure) {
       if (failure instanceof BotReactionUncertainError) {
         reactionJournal.lose(botId, messageId)
         announce('Reaction not confirmed yet')
-        // The chat says how it ended, even when nothing else about the bot changed.
-        if (isView(bots, botId)) void loadLatest()
       } else {
         reactionJournal.settle(botId, messageId)
         announce('Reaction not saved')
       }
       botFailure(errorText(failure))
     }
-  }, [bot.id, bots, put, announce, loadLatest])
+  }, [bot.id, bots, put, announce])
 
   // Load detail when any automation card is visible so it shows live status.
   const hasAutomationCard = Boolean(chat?.messages.some((message) => message.cards?.some((card) => card.type === 'automation')))
@@ -1395,55 +1238,17 @@ export function BotChat({
     return () => { live = false }
   }, [hasAutomationCard, bot.id, bots, changeKey])
 
-  const loadOlder = useCallback((): Promise<boolean> => {
-    const cache = chatRef.current
-    if (older.current) return older.current
-    if (!cache?.hasMore || !cache.messages.length) return Promise.resolve(false)
-    const botId = bot.id
-    const oldestSeq = cache.messages[0]!.seq
-    setChat((current) => current && { ...current, loadingOlder: true })
-    // Taken before asking: a chat cleared or replaced meanwhile (on the computer or here) drops this older page.
-    const asked = generation.current
-    const valid = bots.saved?.mark(botId)
-    const current = () => isView(bots, botId) && generation.current === asked && (!valid || valid()) && !(request !== undefined && bots.saved?.outdated(request, botId))
-    const request = bots.saved?.begin()
-    const operation = (async () => {
-      try {
-        const readAt = reactionJournal.stamp()
-        const page = await bots.chat(botId, { beforeSeq: oldestSeq, limit: BOT_CHAT_PAGE })
-        if (!isView(bots, botId)) return false
-        if (!current()) {
-          setChat((held) => held && { ...held, loadingOlder: false })
-          return false
-        }
-        const fresh = reactionJournal.guard(botId, page.messages, readAt)
-        setChat((current) => current && { messages: upsertMessages(current.messages, fresh), hasMore: page.messages.length > 0, loadingOlder: false })
-        reactionJournal.settleFromChat(botId, page.messages, readAt)
-        return page.messages.length > 0 && page.messages[0]!.seq < oldestSeq
-      } catch (failure) {
-        // Losing access while paging ends the saved copy too, unless a newer one was saved meanwhile.
-        const refused = failure instanceof BotsNotSharedError || failure instanceof BotGoneError
-        if (refused) purgeFor(bots, botId, request, failure instanceof BotsNotSharedError)
-        if (!isView(bots, botId)) return false
-        if (refused && generation.current === asked) {
-          generation.current += 1
-          // A latest page still on its way belongs to the refused transcript.
-          reads.current += 1
-          setLiveFor(undefined)
-          setChat(undefined)
-          setPageLive(undefined)
-          setLoad('failed')
-          return false
-        }
-        botFailure(errorText(failure))
-        setChat((current) => current && { ...current, loadingOlder: false })
-        return false
-      } finally {
-        older.current = undefined
-      }
-    })()
-    older.current = operation
-    return operation
+  const loadOlder = useCallback(async (): Promise<boolean> => {
+    if (!followed.current || !chatRef.current?.hasMore) return false
+    setLoadingOlder(true)
+    try {
+      return await followed.current.loadOlder((beforeSeq) => bots.chat(bot.id, { beforeSeq, limit: BOT_CHAT_PAGE }))
+    } catch (failure) {
+      botFailure(errorText(failure))
+      return false
+    } finally {
+      setLoadingOlder(false)
+    }
   }, [bot.id, bots])
 
   /** Opens the folded run of other bots' messages that holds a message, when one does (set once the runs are known). */
@@ -1487,13 +1292,12 @@ export function BotChat({
   const showQuoted = useCallback(async (quote: QuoteRef) => {
     if (seekingQuote.current) return
     seekingQuote.current = true
-    const botId = bot.id
     let finding: number | undefined
     const timer = window.setTimeout(() => { finding = showToast({ key: 'quote-seek', message: 'Finding it…', durationMs: 20_000 }) }, QUOTE_FINDING_HINT_MS)
     let shown = false
     try {
       if (quote.id) shown = await showMessage(quote.id)
-      for (let pages = 0; !shown && pages < 40 && viewRef.current.botId === botId; pages += 1) {
+      for (let pages = 0; !shown && pages < 40; pages += 1) {
         const held = chatRef.current?.messages ?? []
         const at = quote.from ? held.findIndex((message) => message.id === quote.from) : -1
         const index = findQuoted(held, quotableWords, quote.text, at < 0 ? held.length : at)
@@ -1511,49 +1315,8 @@ export function BotChat({
       if (finding !== undefined) dismissToast(finding)
       seekingQuote.current = false
     }
-    if (!shown && viewRef.current.botId === botId) showToast({ key: 'quote-seek', message: 'Original not found' })
-  }, [bot.id, showMessage, loadOlder])
-
-  const flushSave = useRef<() => void>()
-  useEffect(() => {
-    setChat(fromSaved(bots.saved?.peek(bot.id))); setLiveFor(undefined); setDetail(undefined); setLoad(undefined); setPending([]); setNotes([]); setReplying(undefined); setError(undefined); setSecform(null)
-    failedSend.current = undefined
-    older.current = undefined
-    // After the app restarts the saved copy is on the phone's storage: show it while the computer answers.
-    const botId = bot.id
-    let live = true
-    if (!bots.saved?.peek(botId)) {
-      void bots.saved?.read(botId).then((saved) => {
-        const shown = fromSaved(saved)
-        if (live && shown) setChat((current) => current ?? shown)
-      })
-    }
-    return () => {
-      live = false
-      flushSave.current?.()
-      flushSave.current = undefined
-    }
-  }, [bot.id, bots])
-
-  const confirmed = liveFor?.botId === bot.id
-  // A reconnect can replace this session before the save timer runs. Keep the first page immediately,
-  // then group subsequent changes to avoid rewriting storage on every update.
-  useEffect(() => {
-    const saved = bots.saved
-    // Paging leaves the last complete page available to save if the view closes meanwhile.
-    if (chat?.loadingOlder) return
-    flushSave.current = undefined
-    if (!saved || !chat?.messages.length || !confirmed) return
-    const { botId, valid, request, lastAt } = liveFor
-    const save = () => saved.write(botId, savedChat(chat, lastAt), valid, request)
-    if (!saved.peek(botId)) return save()
-    flushSave.current = save
-    const timer = window.setTimeout(() => {
-      flushSave.current = undefined
-      save()
-    }, CHAT_SAVE_DELAY_MS)
-    return () => window.clearTimeout(timer)
-  }, [chat, liveFor, confirmed, bots])
+    if (!shown) showToast({ key: 'quote-seek', message: 'Original not found' })
+  }, [showMessage, loadOlder])
 
   const messages = chat?.messages ?? NO_MESSAGES
   // The bot waits on its owner (needs-owner, or a question still open) while its browser shows a page: its open
@@ -1564,39 +1327,18 @@ export function BotChat({
   const openPage = pageOpen && onOpenBrowser ? onOpenBrowser : undefined
   const lastSeq = messages.at(-1)?.seq
   const firstId = messages[0]?.id
-  // Read receipts follow only messages the computer confirmed in this view, never a saved copy.
+  // Read receipts follow only messages the computer gives now, never a saved copy.
   useEffect(() => {
-    if (confirmed && lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
-  }, [bot.id, bot.unread, bots, lastSeq, confirmed])
+    if (chatLive && lastSeq !== undefined && bot.unread > 0) void bots.markRead(bot.id, lastSeq).catch(() => undefined)
+  }, [bot.id, bot.unread, bots, lastSeq, chatLive])
 
-  const legacy = bot.chat === undefined && bot.work === undefined && bot.threads === undefined
-  // The chat's turn, as the desktop shows it: from the live lists; while they are saved ones (just reconnected, or the
-  // computer slow to send them) from the newest chat page; and none while the computer is out of reach.
-  const listed = Boolean(bot.chat) || (legacy && bot.state === 'working')
-  const shownPage = pageFresh ? pageLive : undefined
-  const working = live && (listsCurrent ? listed : Boolean(shownPage))
-  // Saved lists' flags describe a turn as it was: only live lists say the turn waits for the internet.
-  const offline = working && listsCurrent && (bot.chat ? Boolean(bot.chat.offline) : bot.waiting === 'internet')
-  const turn = !working ? undefined : listsCurrent && bot.chat ? bot.chat.activationId : shownPage?.activationId
-  const pageStatus = shownPage && shownPage.activationId === turn ? shownPage.status : undefined
-  const turnStatus = useTurnStatus(turn ?? (working ? 'legacy' : undefined), listsCurrent ? bot.status : undefined, pageStatus)
-  // Saved lists may never say the turn ended: its page is read again until it does, so the reply shows.
-  // Only while the chat is on screen: in the background, or once the chat closes, nothing is read.
-  const pageVisible = usePageVisible()
-  const recheck = pageVisible && live && !listsCurrent && Boolean(pageLive)
-  // Moves once each read settles, failed ones too, so the next read is always set up while the check runs.
-  const [rechecked, setRechecked] = useState(0)
-  useEffect(() => {
-    if (!recheck) return
-    let gone = false
-    const timer = setTimeout(() => {
-      void (loadLatestRef.current?.() ?? Promise.resolve()).finally(() => { if (!gone) setRechecked((count) => count + 1) })
-    }, TURN_RECHECK_MS)
-    return () => {
-      gone = true
-      clearTimeout(timer)
-    }
-  }, [recheck, rechecked])
+  // The chat's turn, as the desktop shows it: from the bot's row in its live chat, else in the live lists; saved lists
+  // describe a turn as it was, and none shows while the computer is out of reach.
+  const row = !live ? undefined : followedChat.bot ?? (listsCurrent ? bot : undefined)
+  const legacy = row?.chat === undefined && row?.work === undefined && row?.threads === undefined
+  const working = Boolean(row?.chat) || (legacy && row?.state === 'working')
+  const offline = working && (row!.chat ? Boolean(row!.chat.offline) : row!.waiting === 'internet')
+  const turnStatus = useTurnStatus(working ? row!.chat?.activationId ?? 'legacy' : undefined, row?.status)
   const work = bot.work ?? NO_WORK
   const watchers = bot.watchers ?? NO_WATCHERS
   const activity = bot.chat ? undefined : bot.activity
@@ -1829,19 +1571,18 @@ export function BotChat({
     if (outbox) {
       // Through the outbox the message stays in the chat while it waits, and if it fails it stays there too, with why,
       // Retry and Delete (`failedSends`), also after the chat closes. The composer is free for the next message.
-      const botId = bot.id
       const drop = () => setPending((current) => current.filter((message) => message.id !== local.id))
       void sending.then(
         (sent) => {
           drop()
-          if (isView(bots, botId)) put([sent])
+          put([sent])
         },
         (failure: unknown) => {
           drop()
           // Refused before it reached the outbox: nothing keeps it, so it comes back here.
           const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
           if (!kept) forgetFiles(admission.clientRequestId)
-          if (kept || !isView(bots, botId)) return
+          if (kept) return
           unsent(failure)
           // Its words go back to the end of the draft, after anything written since.
           if (content) setAddition((last) => ({ text: content, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true }))
@@ -1865,11 +1606,10 @@ export function BotChat({
   /** Sends a failed message again: the same key, files and reply, so a copy that landed after all is not doubled. */
   const retrySend = useCallback((key: string) => {
     anchor.current.atEnd = true
-    const botId = bot.id
-    const again = outbox?.retry('bot.send', key)
     // The sent message goes into the chat at once, as a first send's does; a failure marks it not sent again.
-    if (again) again.then((sent) => { if (isView(bots, botId)) put([sent as BotChatMessage]) }, () => undefined)
-  }, [outbox, bot.id, bots, put])
+    const again = outbox?.retry('bot.send', key)
+    if (again) again.then((sent) => put([sent as BotChatMessage]), () => undefined)
+  }, [outbox, put])
 
   /**
    * Gives a failed message up: it leaves the outbox, and its files leave this phone, the ones in memory and the copies in
@@ -1950,13 +1690,12 @@ export function BotChat({
     return sendDirect(content, replying, files, extras.spoken ? { spoken: true } : undefined)
   }, [replying, runCommand, sendDirect, nodeId, bot.id, bot.name])
 
-  // `/secform`: a share the computer kept shows as its chip at once, closes the form that sent it (not one opened since)
-  // and brings the chip's line, which the computer posts to the chat with the names.
+  // `/secform`: a share the computer kept shows as its chip once its line is in the chat (the computer posts it with the
+  // names), and closes the form that sent it, not one opened since.
   const shared = useCallback((share: SecretShareView, opened: number) => {
     secretShares.put(share)
     setSecform((open) => (open?.opened === opened ? null : open))
-    void loadLatest()
-  }, [secretShares, loadLatest])
+  }, [secretShares])
 
   /** A submission's answer by its request id, without its values: the share, its refusal, or still uncertain. */
   const answerOf = useCallback((requestId: string): Promise<SecretShareView> => {
@@ -2018,7 +1757,6 @@ export function BotChat({
       }
       pendingKeyShares.current.delete(pasted)
       secretShares.put(share)
-      void loadLatest()
       // Only a kept share is a save: one that already ended (a retry found it expired or revoked) is not.
       if (share.state !== 'saved') return { ok: false, message: 'That share has already ended. Press Save as secret to share it again.' }
       return { ok: true, name: share.names[0] ?? name }
@@ -2027,7 +1765,7 @@ export function BotChat({
       const plain = withoutValues(failure, [value, pasted])
       return { ok: false, message: withoutSecret(plain instanceof Error ? plain.message : undefined, value) }
     }
-  }, [bot.id, bots, answerOf, secretShares, loadLatest, pastedKeys, keyRoutes, probeKeyRoutes])
+  }, [bot.id, bots, answerOf, secretShares, pastedKeys, keyRoutes, probeKeyRoutes])
   const offersSave = !!(keyRoutes.keep && pastedKeys) || (!!keyRoutes.share && !!bots.shareSecrets)
   const keyHint = useMemo<ComposerKeyHint>(() => ({
     chat: botKeyChat(nodeId ?? '', bot.id),
@@ -2077,15 +1815,12 @@ export function BotChat({
   const exportMemory = useCallback(async (askId: string, dir: string): Promise<string | undefined> => {
     if (!bots.exportMemory) return 'Answer this on the computer: it needs a folder there.'
     try {
-      if (await bots.exportMemory(bot.id, dir, askId)) void loadLatest()
-      else put([await bots.answer(bot.id, askId, 'allow')])
+      if (!(await bots.exportMemory(bot.id, dir, askId))) put([await bots.answer(bot.id, askId, 'allow')])
       return undefined
     } catch (failure) {
       return errorText(failure)
     }
-  }, [bot.id, bots, put, loadLatest])
-
-  const refresh = useCallback(() => { void loadLatest() }, [loadLatest])
+  }, [bot.id, bots, put])
 
   // Its address is on the bot's computer: a browser there reaches it, not this phone's.
   const serverAddress = useCallback((url: string) => { addNote(`Open ${url} on its computer.`, undefined, url) }, [addNote])
@@ -2096,10 +1831,8 @@ export function BotChat({
 
   const answerAction = useCallback(async (actionId: string, digest: string, value: 'send' | 'not_now', serverName: string): Promise<BotActionRefusal | null> => {
     if (!bots.answerAction) return { reason: 'unsupported', text: 'Update Mousse on the computer to answer actions from your phone.' }
-    const refused = await bots.answerAction(bot.id, actionId, digest, value, { botName: bot.name, serverName })
-    void loadLatest()
-    return refused
-  }, [bot.id, bot.name, bots, loadLatest])
+    return bots.answerAction(bot.id, actionId, digest, value, { botName: bot.name, serverName })
+  }, [bot.id, bot.name, bots])
 
   const answerQuestion = useCallback(async (questionId: string, choice: string): Promise<boolean> => {
     if (!bots.answerQuestion) {
@@ -2231,14 +1964,14 @@ export function BotChat({
           >
             <p className="m-sr-only" role="status" aria-live="polite">{announcementText(announcement)}</p>
             <div className="bot-transcript" data-tasks-pill={tasksPill || undefined} role="log" aria-label={`${bot.name} messages`}>
-              {!chat && !shown.length && load !== 'failed' && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
-              {!chat && load === 'failed' && (
+              {!chat && !shown.length && !followedChat.failed && <div className="bot-load-state" role="status"><Loader2 size={14} className="m-sb-spin" aria-hidden />Loading messages…</div>}
+              {!chat && followedChat.failed && (
                 <div className="bot-load-state is-failed" role="status">
                   <span>Couldn’t load messages.</span>
-                  <button type="button" onClick={() => void loadLatest()}>Retry</button>
+                  <button type="button" onClick={() => followed.current?.retry()}>Retry</button>
                 </div>
               )}
-              {chat?.loadingOlder && <p className="bot-loading-older">Loading earlier messages…</p>}
+              {loadingOlder && <p className="bot-loading-older">Loading earlier messages…</p>}
               {chat && shown.length === 0 && (
                 <div className="bot-empty">
                   <BotFace look={bot.look} state={botFaceState(bot)} size={104} view="full" moving />
@@ -2272,7 +2005,6 @@ export function BotChat({
                               onShowQuote={showQuote}
                               onAnswer={answer}
                               onExportMemory={exportMemory}
-                              onRefresh={refresh}
                               onServerAddress={serverAddress}
                               computerName={computerName}
                               onAnswerAction={answerAction}
@@ -2336,7 +2068,6 @@ export function BotChat({
                       onShowQuote={showQuote}
                       onAnswer={answer}
                       onExportMemory={exportMemory}
-                      onRefresh={refresh}
                       onServerAddress={serverAddress}
                       computerName={computerName}
                       onAnswerAction={answerAction}
@@ -2349,7 +2080,7 @@ export function BotChat({
                       onOpenThread={onOpenThread}
                       {...(openPage ? { onOpenPage: openPage } : {})}
                       reaction={message.author === 'bot' ? reactionJournal.shown(bot.id, message) : undefined}
-                      reactionPhase={message.author === 'bot' ? waitingPhase(reactionJournal.get(bot.id, message.id)?.phase) : undefined}
+                      reactionPhase={message.author === 'bot' ? reactionJournal.get(bot.id, message.id)?.phase : undefined}
                       onReact={canReact && message.author === 'bot' && !sending ? react : undefined}
                     />
                     {failedSends.has(message.id)
@@ -2417,6 +2148,13 @@ export function BotChat({
                 onSave={(submission) => shareSecrets(submission, secform.opened)}
                 onCheck={(sent) => checkShared(sent, secform.opened)}
               />
+            )}
+            {(behind || problem) && (
+              <div className="m-conn-notice m-conn-notice--quiet" role="status">
+                {!problem && <Loader2 size={12} className="m-sb-spin" aria-hidden />}
+                <span>{problem ?? 'Catching up…'}</span>
+                <Button variant="ghost" onClick={() => followed.current?.retry()}>Retry</Button>
+              </div>
             )}
             <ReadAloudBar />
             <SelectionActions source={scroller} />

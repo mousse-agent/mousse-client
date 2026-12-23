@@ -110,14 +110,3 @@ export class FakeConnection implements EngineConnection {
 export const flush = async (): Promise<void> => {
   for (let i = 0; i < 10; i++) await Promise.resolve()
 }
-
-const enc = new TextEncoder()
-export function record(stream: string, seq: number, epoch = 1) {
-  return {
-    row: { epoch, seq, recvTs: 1000 + seq },
-    parts: [
-      enc.encode(JSON.stringify({ v: 1, minor: 0, id: `e${seq}`, stream, type: 't', crit: false, author: { user: 'u', node: 'n', keyEpoch: 1 }, ts: 1, body: { seq } })),
-      new Uint8Array([seq]),
-    ],
-  }
-}

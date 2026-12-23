@@ -8,6 +8,7 @@ import { installMatchMedia } from './helpers'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
 import { Outbox } from '../../src/connection/outbox'
 import { LinkDownError } from '../../src/connection/types'
+import { fakeFollow, refreshChats } from '../../src/ui/dev/fakeFollow'
 import { BotChat } from '../../src/ui/bots/BotChat'
 
 beforeEach(() => installMatchMedia())
@@ -18,7 +19,7 @@ function stubBots(): ComputerBots {
   const none = vi.fn(async () => { throw new Error('unused') })
   const messages: BotChatMessage[] = [{ seq: 1, id: 'm1', at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Hello there', chips: [] }]
   return {
-    chat: vi.fn(async () => ({ messages })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
+    ...fakeFollow, chat: vi.fn(async () => ({ messages })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
     get: none, pause: none, resume: none, create: none, cancelReminder: none, memory: none, forgetMemory: none, attachment: none, removeSchedule: none, revokePermission: none,
   } as ComputerBots
 }
@@ -268,14 +269,14 @@ describe('a send whose answer never comes back', () => {
       // The computer keeps the first message, but its answer is lost on the way back.
       return delivered.length === 1 ? new Promise<BotChatMessage>(() => undefined) : Promise.resolve(message)
     })
-    const view = render(<BotChat bot={bot} bots={bots} outbox={outbox} live />)
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live />)
     await screen.findByText('Hello there')
     await sendText('Book the table')
     await screen.findByRole('img', { name: 'Sending' })
     await sendText('And a taxi')
     await waitFor(() => expect(delivered).toEqual(['Book the table']))
-    // The bot's lists move on (the computer saved the message), so the chat is read again and shows it.
-    view.rerender(<BotChat bot={{ ...bot, last: { text: 'Book the table', at: '2026-11-12T10:05:00.000Z', author: 'owner' } }} bots={bots} outbox={outbox} live />)
+    // The computer saved the message, so the chat's live view brings it.
+    await act(refreshChats)
     await waitFor(() => expect(delivered).toEqual(['Book the table', 'And a taxi']))
     await waitFor(() => expect(screen.queryByRole('img', { name: 'Sending' })).not.toBeInTheDocument())
     expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table')
@@ -284,7 +285,7 @@ describe('a send whose answer never comes back', () => {
     expect(outbox.items()).toEqual([])
   })
 
-  it('reads the chat again when it fails, so one that reached the computer shows as sent', async () => {
+  it('shows as sent when it failed but reached the computer', async () => {
     const outbox = new Outbox({ whenOpen: () => Promise.resolve() }, { giveUpAfterMs: 100 })
     const saved: BotChatMessage[] = [{ seq: 1, id: 'm1', at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Hello there', chips: [] }]
     const bots = stubBots()
@@ -297,7 +298,9 @@ describe('a send whose answer never comes back', () => {
     render(<BotChat bot={bot} bots={bots} outbox={outbox} live />)
     await screen.findByText('Hello there')
     await sendText('Book the table')
-    await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
+    await screen.findByText(/Not sent/)
+    await act(refreshChats)
+    expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table')
     expect(screen.queryByText(/Not sent/)).not.toBeInTheDocument()
     expect(screen.queryByRole('img', { name: 'Sending' })).not.toBeInTheDocument()
     await waitFor(() => expect(outbox.items()).toEqual([]))

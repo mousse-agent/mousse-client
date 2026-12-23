@@ -19,6 +19,7 @@ import {
 import type { ComputerLists } from '../../src/connection/types'
 import { botChatCache } from '../../src/connection/botChatCache'
 import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
+import { fakeFollow, refreshChats } from '../../src/ui/dev/fakeFollow'
 import { BotPage } from '../../src/ui/bots/BotPage'
 import { BotActionCard } from '../../src/ui/bots/BotActionCard'
 import { BotAskReplies } from '../../src/ui/bots/BotAskReplies'
@@ -41,6 +42,7 @@ import { botMessageFrom } from '../../src/ui/bots/botMessages'
 import { botRetryOf } from '../../src/ui/bots/botRetry'
 import { shuffleLook } from '../../src/ui/bots/face/BotLookPicker'
 import { BOT_EYES, BOT_KINDS, botEyesOf, botKindOf, DEFAULT_BOT_LOOK } from '../../src/ui/bots/look'
+import { ToastHost } from '../../src/ui/toast/ToastHost'
 import { Sidebar } from '../../src/ui/sidebar/Sidebar'
 import { botWorkJobs } from '../../src/ui/bots/botWorkJobs'
 import { jobLabel } from '../../src/ui/components/BackgroundRail'
@@ -76,6 +78,7 @@ function stubMessage(overrides: Partial<BotChatMessage> = {}): BotChatMessage {
 
 function stubBots(overrides: Partial<ComputerBots> = {}): ComputerBots {
   return {
+    ...fakeFollow,
     chat: vi.fn(async () => ({ messages: [] })),
     send: vi.fn(async (_botId, text) => stubMessage({ seq: 99, id: 'sent-1', author: 'owner', text })),
     stop: vi.fn(async () => undefined),
@@ -339,23 +342,6 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(screen.queryByRole('button', { name: 'New bot' })).toBeNull()
   })
 
-  it('does not say no bots are shared while the lists are polled, which carry no bots', () => {
-    render(
-      <Sidebar
-        lists={EMPTY_LISTS}
-        tab="chats"
-        order="recent"
-        onOpenThread={vi.fn()}
-        onOpenChat={vi.fn()}
-        onOpenBot={vi.fn()}
-        botsUnknown
-      />,
-    )
-    expect(screen.getByText('Bots aren’t listed right now')).toBeInTheDocument()
-    expect(screen.getByText('Your bots show here once the computer sends its live lists again.')).toBeInTheDocument()
-    expect(screen.queryByText('No bots shared with this phone')).toBeNull()
-  })
-
   it('lists bots as rows with sleeping idle faces, active tint, unread dot, and foldable sections', () => {
     const activeBot = stubBot({ id: 'b-active', name: 'Pip', state: 'working', stateText: 'Checking mail', unread: 2 })
     const idleBot = stubBot({
@@ -439,16 +425,15 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
     expect(botHeaderStatus(stubBot({ state: 'idle' }), quiet, 'removed')).toBeUndefined()
   })
 
-  it('counts saved lists after a reconnect as connecting until live ones arrive', () => {
+  it('counts lists that are not live after a reconnect as connecting', () => {
     expect(botHeaderLink('open', 'live')).toBe('open')
-    expect(botHeaderLink('open', 'polling')).toBe('open')
-    expect(botHeaderLink('open', 'saved')).toBe('connecting')
+    expect(botHeaderLink('open', 'catching_up')).toBe('connecting')
     expect(botHeaderLink('open', 'loading')).toBe('connecting')
-    expect(botHeaderLink('idle', 'saved')).toBe('connecting')
-    expect(botHeaderLink('connecting', 'none')).toBe('connecting')
-    expect(botHeaderLink('closed', 'saved')).toBe('lost')
-    expect(botHeaderLink('error', 'none')).toBe('lost')
-    expect(botHeaderLink('removed', 'none')).toBe('removed')
+    expect(botHeaderLink('idle', 'loading')).toBe('connecting')
+    expect(botHeaderLink('connecting', 'live')).toBe('connecting')
+    expect(botHeaderLink('closed', 'catching_up')).toBe('lost')
+    expect(botHeaderLink('error', 'offline')).toBe('lost')
+    expect(botHeaderLink('removed', 'loading')).toBe('removed')
   })
 
   it('reads a bot waiting for internet from its flag, with or without a chat turn', () => {
@@ -1098,12 +1083,11 @@ describe('BotChat saved copy', () => {
     const saved = cache.scope('acct', 'studio')
     let answer!: (value: { messages: BotChatMessage[] }) => void
     const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
-    render(<BotChat bot={stubBot({ last: { text: 'Fresh', at: '2026-11-12T10:01:00.000Z', author: 'bot' } })} bots={{ ...stubBots({ chat }), saved }} />)
+    render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
     expect(await screen.findByText('Saved hello')).toBeInTheDocument()
     answer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Saved hello' }), stubMessage({ seq: 2, id: 'm2', text: 'Fresh' })] })
     expect(await screen.findByText('Fresh')).toBeInTheDocument()
     await waitFor(() => expect(saved.peek('bot-1')?.messages.map((message) => message.text)).toEqual(['Saved hello', 'Fresh']), { timeout: 3000 })
-    expect(saved.peek('bot-1')?.lastAt).toBe('2026-11-12T10:01:00.000Z')
   })
 
   it('forgets the saved chat when the computer no longer shares its bots', async () => {
@@ -1156,8 +1140,8 @@ describe('BotChat saved copy follows the shown bot and the computer', () => {
       ? new Promise<{ messages: BotChatMessage[] }>((resolve) => (lateA = resolve))
       : Promise.resolve({ messages: [stubMessage({ seq: 1, id: 'b1', text: 'From B' })] }))
     const bots = { ...stubBots({ chat }), saved }
-    const { rerender } = render(<BotChat bot={stubBot({ id: 'bot-a', name: 'A' })} bots={bots} />)
-    rerender(<BotChat bot={stubBot({ id: 'bot-b', name: 'B' })} bots={bots} />)
+    const { rerender } = render(<BotChat key="bot-a" bot={stubBot({ id: 'bot-a', name: 'A' })} bots={bots} />)
+    rerender(<BotChat key="bot-b" bot={stubBot({ id: 'bot-b', name: 'B' })} bots={bots} />)
     expect(await screen.findByText('From B')).toBeInTheDocument()
     lateA({ messages: [stubMessage({ seq: 9, id: 'a9', text: 'From A' })] })
     await passSaveDelay()
@@ -1191,7 +1175,7 @@ describe('BotChat saved copy follows the shown bot and the computer', () => {
 describe('BotChat saves only under the access it read with', () => {
   fakeSaveClock()
 
-  it('never saves an answer that arrives after the saved chats were cleared', async () => {
+  it('never saves an answer that arrives after the computer was forgotten', async () => {
     const backend = memoryThreadCacheBackend()
     const cache = botChatCache(backend)
     const saved = cache.scope('acct', 'studio')
@@ -1199,7 +1183,7 @@ describe('BotChat saves only under the access it read with', () => {
     const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
     render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
     await waitFor(() => expect(chat).toHaveBeenCalled())
-    await saved.clear()
+    await cache.clearComputer('acct', 'studio')
     answer({ messages: [stubMessage({ text: 'Late hello' })] })
     expect(await screen.findByText('Late hello')).toBeInTheDocument()
     await passSaveDelay()
@@ -1251,38 +1235,23 @@ describe('BotChat drops answers asked for before the chat changed', () => {
       ? new Promise<{ messages: BotChatMessage[] }>((resolve) => (olderAnswer = resolve))
       : Promise.resolve({ messages: latest }))
     const bots = { ...stubBots({ chat }), saved }
-    const { container, rerender } = render(<BotChat bot={stubBot({ last: { text: 'a', at: '2026-11-12T10:00:00.000Z', author: 'bot' } })} bots={bots} />)
+    const { container } = render(<BotChat bot={stubBot()} bots={bots} />)
     expect(await screen.findByText('Before clear')).toBeInTheDocument()
     fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
     await waitFor(() => expect(olderAnswer).toBeDefined())
-    // Cleared on the computer: the latest page comes back empty.
+    // Cleared on the computer: its chat is empty.
     latest = []
-    rerender(<BotChat bot={stubBot({ last: { text: 'b', at: '2026-11-12T10:01:00.000Z', author: 'bot' } })} bots={bots} />)
-    await waitFor(() => expect(screen.queryByText('Before clear')).not.toBeInTheDocument())
+    await act(refreshChats)
+    expect(screen.queryByText('Before clear')).not.toBeInTheDocument()
     // Then a new message.
     latest = [stubMessage({ seq: 6, id: 'm6', text: 'After clear' })]
-    rerender(<BotChat bot={stubBot({ last: { text: 'c', at: '2026-11-12T10:02:00.000Z', author: 'bot' } })} bots={bots} />)
-    expect(await screen.findByText('After clear')).toBeInTheDocument()
+    await act(refreshChats)
+    expect(screen.getByText('After clear')).toBeInTheDocument()
     olderAnswer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Deleted long ago' })] })
     await passSaveDelay()
     await cache.settle()
     expect(screen.queryByText('Deleted long ago')).not.toBeInTheDocument()
     expect(saved.peek('bot-1')?.messages.map((message) => message.text) ?? []).not.toContain('Deleted long ago')
-  })
-
-  it('a late refusal does not wipe a copy saved after access came back', async () => {
-    const backend = memoryThreadCacheBackend()
-    const cache = botChatCache(backend)
-    const saved = cache.scope('acct', 'studio')
-    let refuse!: (error: Error) => void
-    const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((_resolve, reject) => (refuse = reject)))
-    render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
-    await waitFor(() => expect(chat).toHaveBeenCalled())
-    saved.write('bot-2', { messages: [stubMessage({ text: 'Fresh' })], hasMore: false, savedAt: 2 }, undefined, saved.begin())
-    refuse(new BotsNotSharedError())
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    await cache.settle()
-    expect(saved.peek('bot-2')?.messages[0]?.text).toBe('Fresh')
   })
 })
 
@@ -1291,17 +1260,22 @@ describe('BotChat access refusals and closed views', () => {
     const cache = botChatCache(memoryThreadCacheBackend())
     const saved = cache.scope('acct', 'studio')
     let refuse!: (error: Error) => void
+    let shared = true
     const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => page?.beforeSeq !== undefined
       ? new Promise<{ messages: BotChatMessage[] }>((_resolve, reject) => (refuse = reject))
-      : Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] }))
-    const { container } = render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
+      : shared ? Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] }) : Promise.reject(new BotsNotSharedError()))
+    const { container } = render(<><BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} /><ToastHost /></>)
     expect(await screen.findByText('Shown')).toBeInTheDocument()
     await waitFor(() => expect(saved.peek('bot-1')).toBeDefined(), { timeout: 3000 })
     fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
     await waitFor(() => expect(refuse).toBeDefined())
+    // The computer ends the chat's view as it refuses the page: the chat goes, with no toast about the page.
+    shared = false
     refuse(new BotsNotSharedError())
+    await act(refreshChats)
     await waitFor(() => expect(saved.peek('bot-1')).toBeUndefined())
-    await waitFor(() => expect(screen.queryByText('Shown')).not.toBeInTheDocument())
+    expect(screen.queryByText('Shown')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('an empty answer for a closed view does not erase the reopened chat’s copy', async () => {
@@ -1325,69 +1299,25 @@ describe('BotChat access refusals and closed views', () => {
   })
 })
 
-describe('BotChat purges on access loss even after the chat closed', () => {
-  it('a bots_off answer to a closed chat still purges', async () => {
-    const cache = botChatCache(memoryThreadCacheBackend())
-    const saved = cache.scope('acct', 'studio')
-    saved.write('bot-1', { messages: [stubMessage({ text: 'Saved hello' })], hasMore: false, savedAt: 1 })
-    saved.write('bot-2', { messages: [stubMessage({ text: 'Other' })], hasMore: false, savedAt: 1 })
-    let refuse!: (error: Error) => void
-    const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((_resolve, reject) => (refuse = reject)))
-    const { unmount } = render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
-    await waitFor(() => expect(refuse).toBeDefined())
-    unmount()
-    refuse(new BotsNotSharedError())
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    await cache.settle()
-    expect(saved.peek('bot-1')).toBeUndefined()
-    expect(saved.peek('bot-2')).toBeUndefined()
-    expect((await cache.usage()).threads).toBe(0)
-  })
-})
-
 describe('BotChat withdraws answers to requests older than a refusal', () => {
-  fakeSaveClock()
-
-  for (const wide of [false, true])
-    for (const order of ['save then refusal', 'refusal then save'] as const) {
-      it(`latest page: ${wide ? 'computer-wide' : 'bot'} refusal, ${order}`, async () => {
-        const cache = botChatCache(memoryThreadCacheBackend())
-        const saved = cache.scope('acct', 'studio')
-        let answer!: (value: { messages: BotChatMessage[] }) => void
-        const chat = vi.fn(() => new Promise<{ messages: BotChatMessage[] }>((resolve) => (answer = resolve)))
-        render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
-        await waitFor(() => expect(answer).toBeDefined())
-        const second = saved.begin()
-        const third = saved.begin()
-        const save = () => saved.write('bot-1', { messages: [stubMessage({ seq: 7, id: 'm7', text: 'Fresh' })], hasMore: false, savedAt: 3 }, undefined, third)
-        if (order === 'save then refusal') save()
-        await saved.refused(second, wide ? undefined : 'bot-1')
-        if (order === 'refusal then save') save()
-        answer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Withdrawn' })] })
-        await passSaveDelay()
-        await cache.settle()
-        expect(screen.queryByText('Withdrawn')).not.toBeInTheDocument()
-        expect(saved.peek('bot-1')?.messages.map((message) => message.text)).toEqual(['Fresh'])
-      })
-    }
-
   it('older page: a refusal after it was asked drops it', async () => {
     const cache = botChatCache(memoryThreadCacheBackend())
     const saved = cache.scope('acct', 'studio')
     let olderAnswer!: (value: { messages: BotChatMessage[] }) => void
+    let gone = false
     const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => page?.beforeSeq !== undefined
       ? new Promise<{ messages: BotChatMessage[] }>((resolve) => (olderAnswer = resolve))
-      : Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] }))
+      : gone ? Promise.reject(new BotGoneError()) : Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] }))
     const { container } = render(<BotChat bot={stubBot()} bots={{ ...stubBots({ chat }), saved }} />)
     expect(await screen.findByText('Shown')).toBeInTheDocument()
     fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
     await waitFor(() => expect(olderAnswer).toBeDefined())
-    const second = saved.begin()
-    saved.write('bot-1', { messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })], hasMore: false, savedAt: 3 }, undefined, saved.begin())
-    await saved.refused(second, 'bot-1')
-    olderAnswer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Withdrawn older' })] })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    gone = true
+    await act(refreshChats)
+    expect(screen.queryByText('Shown')).not.toBeInTheDocument()
+    await act(async () => olderAnswer({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'Withdrawn older' })] }))
     expect(screen.queryByText('Withdrawn older')).not.toBeInTheDocument()
+    expect(saved.peek('bot-1')).toBeUndefined()
   })
 })
 
@@ -1404,48 +1334,6 @@ describe('BotChat CodeRabbit follow-ups', () => {
     expect(markRead).not.toHaveBeenCalled()
     answer({ messages: [stubMessage({ seq: 13, id: 'm13', text: 'Live' })] })
     await waitFor(() => expect(markRead).toHaveBeenCalledWith('bot-1', 13))
-  })
-
-  it('a refusal while loading older messages drops a latest page still on its way', async () => {
-    const saved = botChatCache(memoryThreadCacheBackend()).scope('acct', 'studio')
-    let refuse!: (error: Error) => void
-    let lateLatest!: (value: { messages: BotChatMessage[] }) => void
-    let latestCalls = 0
-    const chat = vi.fn((_botId: string, page?: { beforeSeq?: number }) => {
-      if (page?.beforeSeq !== undefined) return new Promise<{ messages: BotChatMessage[] }>((_resolve, reject) => (refuse = reject))
-      return ++latestCalls === 1
-        ? Promise.resolve({ messages: [stubMessage({ seq: 5, id: 'm5', text: 'Shown' })] })
-        : new Promise<{ messages: BotChatMessage[] }>((resolve) => (lateLatest = resolve))
-    })
-    const bots = { ...stubBots({ chat }), saved }
-    const { container, rerender } = render(<BotChat bot={stubBot()} bots={bots} />)
-    expect(await screen.findByText('Shown')).toBeInTheDocument()
-    fireEvent.scroll(container.querySelector('.m-thread__scroll')!, { target: { scrollTop: 0 } })
-    await waitFor(() => expect(refuse).toBeDefined())
-    rerender(<BotChat bot={stubBot({ unread: 1 })} bots={bots} />)
-    await waitFor(() => expect(lateLatest).toBeDefined())
-    refuse(new BotsNotSharedError())
-    await waitFor(() => expect(screen.queryByText('Shown')).not.toBeInTheDocument())
-    lateLatest({ messages: [stubMessage({ seq: 6, id: 'm6', text: 'Refused transcript' })] })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(screen.queryByText('Refused transcript')).not.toBeInTheDocument()
-  })
-
-  it('saves the last-message time of the page that made the copy', async () => {
-    const cache = botChatCache(memoryThreadCacheBackend())
-    const saved = cache.scope('acct', 'studio')
-    let calls = 0
-    const chat = vi.fn(() => (++calls === 1
-      ? Promise.resolve({ messages: [stubMessage({ seq: 1, id: 'm1', text: 'First' })] })
-      : new Promise<{ messages: BotChatMessage[] }>(() => undefined)))
-    const bots = { ...stubBots({ chat }), saved }
-    const first = '2026-11-12T10:00:00.000Z'
-    const { rerender } = render(<BotChat bot={stubBot({ last: { text: 'a', at: first, author: 'bot' } })} bots={bots} />)
-    expect(await screen.findByText('First')).toBeInTheDocument()
-    // A newer message is listed; its page has not come back yet.
-    rerender(<BotChat bot={stubBot({ last: { text: 'b', at: '2026-11-12T10:05:00.000Z', author: 'bot' } })} bots={bots} />)
-    await waitFor(() => expect(saved.peek('bot-1')).toBeDefined(), { timeout: 3000 })
-    expect(saved.peek('bot-1')?.lastAt).toBe(first)
   })
 })
 
@@ -1514,7 +1402,7 @@ describe('BotChat shows a new reply from its top', () => {
 
   /**
    * A chat whose view is 500 tall over 3000 of messages, scrolled by the test; a new reply `tall` px tall comes at the
-   * end once the bot's last message changes. jsdom draws nothing, so the reply's box is set here.
+   * end as the chat's live view brings it. jsdom draws nothing, so the reply's box is set here.
    */
   async function chatWithReply(tall: number, options: { backgroundFirst?: boolean } = {}) {
     const view = { top: 0, reply: false }
@@ -1527,7 +1415,7 @@ describe('BotChat shows a new reply from its top', () => {
     let latest = [stubMessage({ seq: 1, id: 'm1', text: 'Earlier' })]
     const chat = vi.fn(async () => ({ messages: latest }))
     const bots = stubBots({ chat })
-    const { container, rerender } = render(<BotChat bot={stubBot({ last: { text: 'a', at: '2026-11-12T10:00:00.000Z', author: 'bot' } })} bots={bots} />)
+    const { container } = render(<BotChat bot={stubBot()} bots={bots} />)
     expect(await screen.findByText('Earlier')).toBeInTheDocument()
     const scroller = container.querySelector<HTMLElement>('.m-thread__scroll')!
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: height })
@@ -1542,8 +1430,8 @@ describe('BotChat shows a new reply from its top', () => {
       const background = stubMessage({ seq: 2, id: 'bg', text: '', cards: [{ type: 'watcher', watcherId: 'w1', title: 'Wait for deploy', command: 'gh run watch' }] })
       latest = [...latest, ...(options.backgroundFirst ? [background] : []), stubMessage({ seq: 3, id: 'm2', text: 'A long answer' })]
       view.reply = true
-      rerender(<BotChat bot={stubBot({ last: { text: 'b', at: '2026-11-12T10:01:00.000Z', author: 'bot' } })} bots={bots} />)
-      expect(await screen.findByText('A long answer')).toBeInTheDocument()
+      await act(refreshChats)
+      expect(screen.getByText('A long answer')).toBeInTheDocument()
       fireEvent.scroll(scroller)
     }
     return { scroller, reply, end: () => height() - 500 }
@@ -1666,15 +1554,15 @@ describe('BotChat folds messages from the owner’s other bots, as on the comput
     let messages: BotChatMessage[] = [owner(1, 'o1', 'Morning, Pip'), fromJuno(2, '000000000002', LONG)]
     const chat = vi.fn(async () => ({ messages }))
     const bots = stubBots({ chat })
-    const { container, rerender } = render(<BotChat bot={{ ...pip, last: { text: 'a', at: '2026-11-12T10:00:00.000Z', author: 'bot' } }} allBots={[pip, juno]} bots={bots} />)
+    const { container } = render(<BotChat bot={pip} allBots={[pip, juno]} bots={bots} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Juno sent a message' }))
     expect(article(container, messages[1]!.id)).not.toBeNull()
 
     // Juno writes again right after, then Pip replies, then Juno once more: the first run grows and stays open, the
     // new run folds.
     messages = [...messages, fromJuno(3, '000000000003', 'And one more thing.', '2026-11-12T10:03:00.000Z'), stubMessage({ seq: 4, id: 'r4', text: 'Thanks, Juno.', at: '2026-11-12T10:04:00.000Z' }), fromJuno(5, '000000000005', 'Later news.', '2026-11-12T10:05:00.000Z')]
-    rerender(<BotChat bot={{ ...pip, last: { text: 'b', at: '2026-11-12T10:05:00.000Z', author: 'bot' } }} allBots={[pip, juno]} bots={bots} />)
-    expect(await screen.findByText('Thanks, Juno.')).toBeInTheDocument()
+    await act(refreshChats)
+    expect(screen.getByText('Thanks, Juno.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Juno sent 2 messages' })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('And one more thing.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Juno sent a message' })).toHaveAttribute('aria-expanded', 'false')

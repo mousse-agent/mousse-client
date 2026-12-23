@@ -1,10 +1,7 @@
 import { appletSourceHash, validateAppletSubmission } from '../../src/connection/applets'
-import { b64url, utf8 } from '../../src/net/bytes'
-import { canonicalJson, newId } from '../../src/net/canonical'
-import { sha256 } from '../../src/net/crypto'
-import { EngineClient, type EngineSubscribeOptions } from '../../src/net/engine/client'
-import { HeldThreads } from '../../src/net/engine/heldThreads'
+import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
+import { liveParts, type LiveChange, type LiveKind, type LivePosition, type LiveSubject } from '../../src/net/live'
 import { FakeConnection, type ServerStream } from '../net/engine/harness'
 
 export const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -14,37 +11,61 @@ export async function until(check: () => boolean, rounds = 50): Promise<void> {
   if (!check()) throw new Error('Condition not reached.')
 }
 
-interface Record {
-  seq: number
-  envelope: Uint8Array
+type Request = { id: string; method: string; params: unknown; idem?: string; deadlineMs?: number }
+type Reply = { t: 'rpc.result'; id: string; result?: unknown; error?: unknown }
+
+/** One view the phone opened, from the computer's side. */
+export interface OpenView {
+  subject: LiveSubject
+  /** Where the phone goes on from; undefined when it has nothing yet. */
+  after?: LivePosition
+  /** Sends the whole state, as the first batch of a run. */
+  full(state: unknown, run?: string): void
+  /** Sends one batch of changes. */
+  send(...changes: LiveChange[]): void
+  notice(type: string, data: unknown): void
+  /** Ends it with an error, or as a stream lost on the way. */
+  end(error: { code: string; message?: string }): void
+  lose(): void
+  /** The phone closed it. */
+  closed(): boolean
 }
 
-type Request =
-  | { t: 'rpc.request'; id: string; method: string; params: unknown; idem?: string; deadlineMs?: number }
-  | { t: 'subscribe'; stream: string; after: { epoch: number; seq: number } }
-  | { t: 'snapshot.get'; stream: string }
-  | { t: 'unsubscribe'; stream: string }
-
-type Reply =
-  | { t: 'rpc.result'; id: string; result?: unknown; error?: unknown }
-  | { t: 'snapshotRequired' | 'caughtUp'; stream: string; reason?: string; head?: { epoch: number; seq: number } }
-  | { t: 'error'; re: string; error: unknown }
-
-/** Scripted desktop for computer-session tests, using the engine's real frames. */
-export function fakeComputer(node: string) {
+/** Scripted desktop for session tests, using the engine's real frames. */
+export function fakeComputer() {
   const inbox: Request[] = []
+  const opened: OpenView[] = []
   const waiters: Array<() => void> = []
   const calls = new Map<string, { stream: ServerStream; routed: boolean }>()
-  const subscriptions = new Map<string, ServerStream>()
-  const snapshots = new Map<string, ServerStream>()
-  const requests = new Map<ServerStream, string>()
-  const snapshotRequests = new Set<string>()
-  let seq = 0
-  let epoch = 1
 
-  function received(request: Request) {
-    inbox.push(request)
-    waiters.splice(0).forEach((wake) => wake())
+  const wake = () => waiters.splice(0).forEach((resolve) => resolve())
+  const woken = () => new Promise<void>((resolve) => waiters.push(resolve))
+
+  function openView(stream: ServerStream, { t: _, after, ...subject }: Record<string, unknown>): OpenView {
+    let at: LivePosition = (after as LivePosition | undefined) ?? { run: 'run-1', seq: 0 }
+    const parts = (header: Record<string, unknown>, value: unknown) => {
+      const pieces = liveParts(JSON.stringify(value))
+      pieces.forEach((piece, index) => stream.send({ ...header, ...(index < pieces.length - 1 ? { more: true } : {}) } as { t: string }, [piece]))
+    }
+    return {
+      subject: subject as unknown as LiveSubject,
+      after: after as LivePosition | undefined,
+      full(state, run = at.run) {
+        at = { run, seq: run === at.run ? at.seq : 0 }
+        parts({ t: 'batch', ...at, full: true }, state)
+      },
+      send(...changes) {
+        at = { run: at.run, seq: at.seq + changes.length }
+        parts({ t: 'batch', ...at }, changes)
+      },
+      notice: (type, data) => parts({ t: 'notice', type }, data),
+      end(error) {
+        stream.send({ t: 'end', error })
+        stream.fin()
+      },
+      lose: () => stream.reset('internal'),
+      closed: () => stream.ended || stream.resetReason !== undefined,
+    }
   }
 
   const connection = new FakeConnection((stream, { header }) => {
@@ -53,158 +74,59 @@ export function fakeComputer(node: string) {
       const routedMethod = String(header.method)
       const routed = routedMethod.startsWith('routed.')
       let method = routedMethod.replace(/^routed\./, '')
-      let params = header.params
-      if (method === 'stream.close') {
-        stream.send({ t: 'result', result: { ok: true, result: {} } })
-        return
-      }
-      if (method === 'stream.open') {
-        const open = params as { kind: string; threadId?: string }
-        method = open.kind === 'lists' ? 'bridge.lists.open' : 'bridge.thread.open'
-        params = open.kind === 'lists' ? {} : { threadId: open.threadId }
-      } else if (method === 'page') {
-        method = 'reply.page'
-      } else if (method === 'subagents.list' || method === 'threads.backgroundWork') {
-        method = routedMethod
-      }
+      if (method === 'page') method = 'reply.page'
+      else if (method === 'subagents.list' || method === 'threads.backgroundWork') method = routedMethod
       calls.set(id, { stream, routed })
-      received({ t: 'rpc.request', id, method, params, idem: header.idem as string | undefined, deadlineMs: header.deadline as number })
-    } else if (header.t === 'subscribe') {
-      const id = String(header.stream)
-      requests.set(stream, id)
-      if (snapshotRequests.delete(id)) {
-        snapshots.set(id, stream)
-        stream.send({ t: 'snapshotRequired', head: { epoch, seq } })
-      } else {
-        subscriptions.set(id, stream)
-        received({ t: 'subscribe', stream: id, after: header.after as { epoch: number; seq: number } })
-      }
-    } else if (header.t === 'snapshot.get') {
-      received({ t: 'snapshot.get', stream: String(header.stream) })
-    } else if (header.t === 'unsubscribe') {
-      const id = requests.get(stream)!
-      if (subscriptions.get(id) === stream) {
-        subscriptions.delete(id)
-        received({ t: 'unsubscribe', stream: id })
-      }
+      inbox.push({ id, method, params: header.params, idem: header.idem as string | undefined, deadlineMs: header.deadline as number })
+      wake()
+    } else if (header.t === 'view') {
+      opened.push(openView(stream, header))
+      wake()
     }
   })
 
-  class TestClient extends EngineClient {
-    override snapshot(stream: string, options?: EngineSubscribeOptions) {
-      snapshotRequests.add(stream)
-      return super.snapshot(stream, options)
-    }
-  }
+  const link = new RoutedSessionLink(new EngineClient(connection))
 
-  const link = new RoutedSessionLink(new TestClient(connection), { held: new HeldThreads() })
-
-  async function next<T extends Request['t']>(t: T): Promise<Extract<Request, { t: T }>> {
-    for (;;) {
-      const index = inbox.findIndex((message) => message.t === t)
-      if (index >= 0) return inbox.splice(index, 1)[0] as Extract<Request, { t: T }>
-      await new Promise<void>((resolve) => waiters.push(resolve))
-    }
+  async function next(): Promise<Request> {
+    while (!inbox.length) await woken()
+    return inbox.shift()!
   }
 
   async function send(reply: Reply) {
-    if (reply.t === 'rpc.result') {
-      const call = calls.get(reply.id)
-      if (!call) throw new Error(`No pending call ${reply.id}`)
-      calls.delete(reply.id)
-      if (call.routed) {
-        call.stream.send({ t: 'result', result: reply.error
-          ? { ok: false, error: reply.error }
-          : { ok: true, result: reply.result } })
-      } else if (reply.error) {
-        call.stream.send({ t: 'error', error: reply.error })
-      } else {
-        call.stream.send({ t: 'result', result: reply.result })
-      }
-    } else if (reply.t === 'error') {
-      const target = snapshots.get(reply.re) ?? subscriptions.get(reply.re)
-      snapshots.delete(reply.re)
-      target?.send({ t: 'error', error: reply.error })
-    } else {
-      subscriptions.get(reply.stream)?.send({ t: reply.t, reason: reply.reason, head: reply.head })
-    }
-  }
-
-  function batch(records: Record[]) {
-    return {
-      rows: records.map((entry) => ({ seq: entry.seq, epoch, recvTs: entry.seq })),
-      parts: records.flatMap((entry) => [entry.envelope, new Uint8Array(64)]),
-    }
+    const call = calls.get(reply.id)
+    if (!call) throw new Error(`No pending call ${reply.id}`)
+    calls.delete(reply.id)
+    if (call.routed) call.stream.send({ t: 'result', result: reply.error ? { ok: false, error: reply.error } : { ok: true, result: reply.result } })
+    else if (reply.error) call.stream.send({ t: 'error', error: reply.error })
+    else call.stream.send({ t: 'result', result: reply.result })
   }
 
   return {
     link,
     send,
+    /** The next call the phone makes. */
     next,
-    record(stream: string, type: string, body: unknown): Record {
-      seq++
-      const envelope = canonicalJson({
-        v: 1,
-        minor: 0,
-        id: newId('event'),
-        stream,
-        type,
-        crit: false,
-        author: { user: 'test-user', node, keyEpoch: 1 },
-        ts: Date.now(),
-        body,
-      })
-      return { seq, envelope }
+    /** The next view of `kind` the phone opens. */
+    async view(kind: LiveKind): Promise<OpenView> {
+      for (;;) {
+        const index = opened.findIndex((view) => view.subject.kind === kind)
+        if (index >= 0) return opened.splice(index, 1)[0]!
+        await woken()
+      }
     },
-    get seq() { return seq },
-    get epoch() { return epoch },
-    position(nextEpoch: number, nextSeq: number) { epoch = nextEpoch; seq = nextSeq },
+    /** Whether the phone made a call, or opened a view, nothing took yet. */
+    asked: () => inbox.length > 0,
+    viewed: () => opened.length > 0,
     cancelled(id: string) { return Boolean(calls.get(id)?.stream.resetReason || calls.get(id)?.stream.ended) },
-    has(t: Request['t']) { return inbox.some((message) => message.t === t) },
+    /** The connection to it goes away. */
+    drop: () => connection.drop('offline'),
     async answer(method: string, result: unknown) {
-      const request = await next('rpc.request')
+      const request = await next()
       if (request.method !== method) throw new Error(`Expected ${method}, got ${request.method}`)
       await send({ t: 'rpc.result', id: request.id, result })
       return request
     },
-    async snapshotChunk(stream: string, records: Record[], done = true) {
-      const channel = snapshots.get(stream)!
-      const target = { epoch, seq }
-      if (!records.length) channel.send({ t: 'snapshot', target, records: [], done })
-      records.forEach((record, index) => {
-        const { rows, parts } = batch([record])
-        channel.send({ t: 'snapshot', target, records: rows, done: done && index === records.length - 1 }, parts)
-      })
-      if (done) snapshots.delete(stream)
-    },
-    async delta(stream: string, data: unknown) {
-      subscriptions.get(stream)?.send({ t: 'delta', data })
-    },
-    async events(stream: string, records: Record[], replay = false) {
-      const { rows, parts } = batch(records)
-      subscriptions.get(stream)?.send({ t: 'records', records: rows, replay }, parts)
-    },
-    async snapshotRequired(stream: string, reason: string) {
-      await send({ t: 'snapshotRequired', stream, reason, head: { epoch, seq } })
-    },
   }
-}
-
-/** The desktop's snapshot records for one thread's JSON snapshot, in 32 KiB chunks like the desktop's. */
-export function snapshotBodies(threadId: string, snapshot: unknown): Array<{ type: string; body: unknown }> {
-  const bytes = utf8(JSON.stringify(snapshot))
-  const id = crypto.randomUUID()
-  const hash = b64url(sha256(bytes))
-  const size = 32 * 1024
-  const chunks = Math.ceil(bytes.length / size)
-  return [
-    { type: 'thread.snapshot.begin', body: { threadId, snapshot: id, totalBytes: bytes.length, chunks, sha256: hash } },
-    ...Array.from({ length: chunks }, (_, index) => ({
-      type: 'thread.snapshot.chunk',
-      body: { threadId, snapshot: id, index, data: b64url(bytes.subarray(index * size, (index + 1) * size)) },
-    })),
-    { type: 'thread.snapshot.end', body: { threadId, snapshot: id, sha256: hash } },
-  ]
 }
 
 /** A reply carrying an in-response applet the way the desktop stores it: the fence in the text, plus its presentation parts. */

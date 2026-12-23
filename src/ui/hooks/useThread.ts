@@ -60,17 +60,8 @@ export interface ThreadState {
   retry(): void
 }
 
-const NO_DISPLAY: ThreadDisplayState = { questions: [] }
+const NO_DISPLAY: ThreadDisplayState = { questions: [], live: 'loading' }
 
-/**
- * Why an open failed, in words for the reader. An older computer answered a failed read of a thread
- * with "may have partly happened", which is never true of a read.
- */
-function openErrorMessage(cause: unknown): string {
-  if ((cause as { code?: unknown } | undefined)?.code === 'outcome_uncertain')
-    return 'The computer could not read it. Updating Mousse on the computer may fix this.'
-  return errorMessage(cause)
-}
 const WORKING_PHASES = new Set(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
 
 /** An older computer refuses the answer methods; say where to answer instead. */
@@ -174,63 +165,41 @@ export function useThread(session: ComputerSession | undefined, threadId: string
   }, [session?.nodeId, threadId])
 
   useLayoutEffect(() => {
-    if (!session || !connected) return
+    if (!session) return
     markThreadOpen(threadId, 'session')
-    let cancelled = false
-    if (!held.current.items.length) setLoading(true)
-    setOpenError(undefined)
-    // The release comes at once: leaving while the thread opens, or while it catches up, stops that too.
-    const opening = session.openThread(threadId, (next, state) => {
-      if (cancelled) return
-      if (state?.accessError) {
+    // Followed through a dropped link too: what shows stays, and goes on over the next one.
+    const release = session.openThread(threadId, (next, state = NO_DISPLAY) => {
+      setOpenError(state.accessError ?? (next.length ? undefined : state.problem))
+      if (state.accessError) {
         store?.withdrawThread(threadId)
-        setOpenError(state.accessError)
         setRemoteActive(false)
         setPending(false)
         setOnTheWay((current) => current.filter((entry) => entry.threadId !== threadId))
         baseline.current = null
       } else {
-        if ((state?.fromCache || (!next.length && state?.catchingUp)) && held.current.items.length) {
-          if (state.catchingUp) setDisplay({ ...held.current.display, catchingUp: true, retry: state.retry })
-          return
-        }
-        if (!state?.fromCache && !state?.catchingUp) store?.allowThread(threadId)
+        if (!state.live) store?.allowThread(threadId)
       }
       if (next.length) requestAnimationFrame(() => markThreadOpen(threadId, 'paint'))
       setItems(next)
-      held.current = { items: next, display: state ?? held.current.display }
-      if (state) { waiting.current = state.questions; setDisplay(state) }
-      // A thread with nothing to show yet stays loading while it catches up.
-      if (next.length || !state?.catchingUp) setLoading(false)
+      setDisplay(state)
+      held.current = { items: next, display: state }
+      waiting.current = state.questions
+      // Until the computer has said what a thread with nothing to show holds, it is loading.
+      setLoading(!next.length && !!state.live && !state.accessError && !state.problem)
       // The optimistic flag ends once the computer answers with anything.
       if (baseline.current !== null && next.slice(baseline.current).some((item) => item.role !== 'user')) {
         baseline.current = null
         setPending(false)
       }
-      if (!state?.accessError) askActive(300)
+      if (!state.accessError) askActive(300)
       else clearTimeout(recheck.current)
-    })
-    opening.then(() => {
-      if (!cancelled) setLoading(false)
-    }, (cause) => {
-      if (cancelled) return
-      const reconnecting = store && store.view().link !== 'open' && (isUnreachable(cause) || isLinkDown(cause))
-      if (!reconnecting) {
-        setOpenError(openErrorMessage(cause))
-        setItems([])
-        held.current = { items: [], display: NO_DISPLAY }
-        waiting.current = []
-        setDisplay(NO_DISPLAY)
-      }
-      setLoading(false)
     })
     askActive(0)
     return () => {
-      cancelled = true
       clearTimeout(recheck.current)
-      opening.release()
+      release()
     }
-  }, [session, threadId, connected, askActive, attempt, store])
+  }, [session, threadId, askActive, attempt, store])
   const retry = useCallback(() => setAttempt((value) => value + 1), [])
 
   const itemCount = useRef(0)

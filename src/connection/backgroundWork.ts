@@ -1,13 +1,15 @@
 // What a thread runs in the background, as the desktop's strip above a thread's composer lists it
 // (mousse/src/renderer/components/BackgroundWorkRow.tsx `backgroundLines`): its running subagents (`subagents.list`), its
 // agent's background commands, monitors, holds and wake-ups and its provider's own background tasks
-// (`threads.backgroundWork`), and the scheduled jobs its agent made. The desktop pushes each change on the thread's
-// private stream (`thread.backgroundWork`, and `subagents.updated` as a note to read the list again), which an engine
-// link follows; elsewhere the list is read again every few seconds. Stop and Cancel go through `threads.stopBackground`
+// (`threads.backgroundWork`), and the scheduled jobs its agent made. The thread's live view says each change
+// (`thread.backgroundWork`, and `subagents.updated` as a note to read the list again), and all of it is read again when
+// the view catches up. Stop and Cancel go through `threads.stopBackground`
 // (a command, a monitor, a hold, a wake-up, the provider's work) and `orchestrator.abort` (a subagent's run).
 import { NetError } from '../net/errors'
 import { isComputerId, type ComputerId } from '../net/ref'
+import type { LiveChange } from '../net/live'
 import type { SessionLink } from '../net/session'
+import { VIEW_LIVE } from './liveViews'
 import { needsComputerGrant, routedCall } from './terminals'
 import { routedRead } from './workspaceFiles'
 
@@ -105,14 +107,8 @@ export interface ThreadBackgroundApi {
   stop(threadId: string, job: BackgroundJob): Promise<void>
 }
 
-/** A note the thread's stream carried for it (`{ threadId, type, data }`), or that the stream (re)opened. */
-export type ThreadNote = { type: string; data?: unknown }
-export type ThreadNotes = (threadId: string, listener: (note: ThreadNote) => void) => () => void
-/** The note a thread's stream gives when it opened or opened again: anything pushed meanwhile was missed. */
-export const STREAM_OPENED = 'stream.opened'
-
-/** How often the list is read again where the computer pushes no changes. */
-export const BACKGROUND_POLL_MS = 5000
+/** Hears the notices of a thread's live view, and `VIEW_LIVE`, while the thread is open. */
+export type ThreadNotes = (threadId: string, listener: (note: LiveChange) => void) => () => void
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -315,19 +311,11 @@ export function backgroundMessage(error: unknown, fallback: string): string {
   return fallback
 }
 
-export interface SessionBackgroundOptions {
-  /** Notes the thread's stream carries; without them (or with `live` off) the list is read again every few seconds. */
-  notes?: ThreadNotes
-  /** The thread's stream carries `thread.backgroundWork` and `subagents.updated` (an engine link's private stream). */
-  live?: boolean
-  pollMs?: number
-}
-
 export class SessionBackground implements ThreadBackgroundApi {
   private routes?: Promise<Record<string, unknown> | undefined>
   private granted?: Promise<BackgroundAccess | undefined>
 
-  constructor(private readonly link: Link, private readonly options: SessionBackgroundOptions = {}) {}
+  constructor(private readonly link: Link, private readonly notes: ThreadNotes) {}
 
   /** The routed rows this computer accepts (`net.info`'s `routed`). */
   private routed(): Promise<Record<string, unknown> | undefined> {
@@ -402,12 +390,11 @@ export class SessionBackground implements ThreadBackgroundApi {
       )
     }
     const readAll = () => {
-      if (stopped || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
       readWork()
       readSubagents()
     }
-    const unnote = this.options.notes?.(threadId, (note) => {
-      if (note.type === STREAM_OPENED) return readAll()
+    const unnote = this.notes(threadId, (note) => {
+      if (note.type === VIEW_LIVE) return readAll()
       if (note.type === 'thread.backgroundWork') {
         workPushes += 1
         // One too large to send whole says only that it changed: read it.
@@ -421,11 +408,9 @@ export class SessionBackground implements ThreadBackgroundApi {
       }
     })
     readAll()
-    const poll = this.options.live && this.options.notes ? undefined : setInterval(readAll, this.options.pollMs ?? BACKGROUND_POLL_MS)
     return () => {
       stopped = true
-      unnote?.()
-      if (poll) clearInterval(poll)
+      unnote()
     }
   }
 

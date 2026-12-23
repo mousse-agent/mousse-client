@@ -2,12 +2,13 @@ import { threadPageNeeds, type NeedsYou } from '../components/needsYou'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatItem, ComputerSession } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
-import { THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
+import { RECONNECTING_HINT_MS, THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
 import type { OutboxItem } from '../../connection/outbox'
 import type { BackgroundJob } from '../../connection/backgroundWork'
 import { useThread } from '../hooks/useThread'
 import type { SeekResult } from '../lib/seekEarlier'
 import { useSpeech } from '../hooks/connection'
+import { useHeldFor } from '../hooks/useHeldFor'
 import { useThreadQueue } from '../hooks/useThreadQueue'
 import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
 import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
@@ -170,7 +171,8 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const hold = useMemo(() => (compacting ? {} : null), [compacting])
   // A steer sent from here shows at the end of the running reply at once, until the computer's copy replaces it.
   const takesSteer = replyTakesSteer(thread.active, thread.display.phase)
-  const queueThread = useMemo(() => ({ items: thread.items, takesSteer }), [thread.items, takesSteer])
+  const waitingMessages = thread.display.queue
+  const queueThread = useMemo(() => ({ items: thread.items, takesSteer, queue: waitingMessages }), [thread.items, takesSteer, waitingMessages])
   const queue = useThreadQueue(session, threadId, thread.active, hold, queueThread, store?.threadSendSignal(threadId))
   const outbox = store?.outbox
   const subscribe = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
@@ -181,6 +183,9 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const queueView = useRef({ store, threadId, queue })
   queueView.current = { store, threadId, queue }
   const accessLost = Boolean(thread.display.accessError)
+  // What shows is older than the computer's: said once it takes a while, unless the connection notice says why.
+  const behind = useHeldFor(connected && !accessLost && !thread.loading && !!thread.display.live, RECONNECTING_HINT_MS)
+  const problem = connected && thread.items.length > 0 ? thread.display.problem : undefined
   // The person's messages on their way show at once where their copies will be (words alone, and those with pictures or
   // files as they go up), so the reply's Thinking comes under them, never above them.
   const sendScope = `${session.nodeId}.${threadId}`
@@ -527,7 +532,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         {back && <BackToSpot onClick={onGoBack} />}
         <ReadAloudBar />
         <SelectionActions source={scroller} />
-        {connected && thread.display.catchingUp && <div className="m-loading" role="status"><Spinner label="Catching up" /><span>Catching up…</span>{thread.display.retry && <button type="button" className="btn btn-sm btn-ghost" onClick={thread.display.retry}>Retry</button>}</div>}
+        {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
         <BackgroundRail needs={needs} jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
         <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} keepPasted={!!secretRequests.support?.keepPasted} />

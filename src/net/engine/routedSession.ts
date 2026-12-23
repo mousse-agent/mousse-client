@@ -4,28 +4,14 @@ import { fromB64url, fromUtf8, equalBytes, utf8 } from '../bytes'
 import { newId } from '../canonical'
 import { sha256 } from '../crypto'
 import { checkCancelled, NetError } from '../errors'
-import type {
-  SessionState,
-  RpcOptions,
-  SessionLink,
-  StreamHead,
-  StreamRecord,
-  StagedValue,
-  StreamSnapshot,
-  SubscriptionHandlers,
-} from '../session'
-import type { BotFileReadOptions, EngineClient } from './client'
-import type { HeldThreads } from './heldThreads'
+import type { LiveSubject } from '../live'
+import type { LiveOpened } from '../liveReader'
+import type { RpcOptions, SessionLink, SessionState, StagedValue } from '../session'
+import type { BotFileReadOptions, EngineClient, LiveViewHandlers } from './client'
 import { ThreadViewStream, type ThreadViewHandlers } from './threadView'
 import { Gate } from '../gate'
 import type { ComputerId } from '../ref'
 
-/** How long a subscription (lists, terminals, bots) is kept warm after the screen leaves it. Thread streams have none. */
-export const WARM_LEASE_MS = 4 * 60_000
-/** A warm lease that buffers more than this is dropped (the next visit reads normally). */
-export const WARM_LEASE_MAX_RECORDS = 2048
-/** How long letting go of a thread stream (`routed.stream.close`) may take; an open of that thread waits for it. */
-export const THREAD_CLOSE_DEADLINE_MS = 2_000
 /**
  * Pages of a paged routed reply fetched at once. A page is 45 KiB: eight cover a relay's round trip at its usual
  * speed, so a large reply (a picture's piece, a long history page) comes about as fast as the link allows.
@@ -103,7 +89,7 @@ function bytesLost(error: unknown): boolean {
 }
 
 /** Methods the engine owner serves as themselves (no routed twin). */
-const PASSTHROUGH_EXACT = new Set(['bridge.bots.open', 'bridge.bot.open', 'net.info', 'bridge.access.mine', 'bridge.dispatch'])
+const PASSTHROUGH_EXACT = new Set(['net.info', 'bridge.access.mine', 'bridge.dispatch'])
 const PASSTHROUGH_PREFIXES = ['bots.', 'speech.']
 
 export function isPassthroughMethod(method: string): boolean {
@@ -124,10 +110,6 @@ const obj = (value: unknown): Record<string, unknown> =>
 export function routedCall(method: string, params: unknown, options: RpcOptions = {}): RoutedCall {
   if (isPassthroughMethod(method)) return { method, params, routed: false }
   switch (method) {
-    case 'bridge.lists.open':
-      return { method: 'routed.stream.open', params: { kind: 'lists' }, routed: true }
-    case 'bridge.thread.open':
-      return { method: 'routed.stream.open', params: { kind: 'thread', threadId: obj(params).threadId }, routed: true }
     case 'reply.page':
       return { method: 'routed.page', params, routed: true }
     case 'usage.history': {
@@ -252,32 +234,8 @@ function fromBase64(data: string): Uint8Array {
   return fromB64url(data.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''))
 }
 
-interface Lease {
-  stream: string
-  unsubscribe: () => void
-  /** Who gets what arrives; undefined while the lease is warm (nobody on screen). */
-  handlers?: SubscriptionHandlers
-  /** Where the warm period started: records after it are buffered. */
-  from: StreamHead
-  buffered: StreamRecord[]
-  caughtUp: boolean
-  ended?: Error
-  timer?: ReturnType<typeof setTimeout>
-  /** A thread's private stream: no warm period. */
-  thread?: boolean
-}
-
-const after = (record: { epoch: number; seq: number }, head: StreamHead): boolean =>
-  record.epoch > head.epoch || (record.epoch === head.epoch && record.seq > head.seq)
-
 export interface RoutedSessionOptions {
-  warmLeaseMs?: number
   accessChanges?: boolean
-  /**
-   * The computer's held thread streams, kept by the connection across sessions. Given, thread streams have no warm
-   * period: leaving unsubscribes at once and the list decides when the stream is closed.
-   */
-  held?: HeldThreads
   /** The computer id the computer proved in this session's hello; absent for a computer that proves none yet. */
   computer?: ComputerId
 }
@@ -287,20 +245,12 @@ export class RoutedSessionLink implements SessionLink {
   private closeError?: Error
   private readonly stateListeners = new Set<(state: SessionState) => void>()
   private readonly closeListeners = new Set<(error?: Error) => void>()
-  private readonly leases = new Map<string, Lease>()
-  /** Streams a bot open named: they ride the bot lane. */
-  private readonly botStreams = new Set<string>()
-  /** Each opened stream's epoch, from its open reply: a snapshot read starts there. */
-  private readonly epochs = new Map<string, number>()
-  private readonly warmLeaseMs: number
   /** The computer's `net.info`, read once for the routed versions a call's keys need. */
   private info?: Promise<Record<string, unknown>>
   /** `info` once it has answered. */
   private infoKnown?: Record<string, unknown>
   private readonly accessChanges: boolean
   private access?: Promise<unknown>
-  private readonly held?: HeldThreads
-  private detachHeld?: () => void
   /** Pages of paged replies being fetched, over every reply. */
   private readonly pages = new Gate(PAGES_IN_FLIGHT)
   /** Paged replies being read whole; a third, rather than wait behind them or be refused for room, is read in pages. */
@@ -316,10 +266,7 @@ export class RoutedSessionLink implements SessionLink {
   ) {
     if (options.computer) this.computer = options.computer
     this.accessChanges = options.accessChanges === true
-    this.warmLeaseMs = options.warmLeaseMs ?? WARM_LEASE_MS
     this.stateValue = client.state() === 'open' ? 'open' : 'closed'
-    this.held = options.held
-    if (this.held && this.stateValue === 'open') this.detachHeld = this.held.attach((threadId) => this.closeThread(threadId))
     client.onClosed((error) => this.fail(error ?? new NetError('peer_offline')))
   }
 
@@ -346,11 +293,16 @@ export class RoutedSessionLink implements SessionLink {
     if (!this.accessChanges || this.stateValue !== 'open') return () => undefined
     try {
       const stop = this.client.watchAccessChanges(() => {
-        const read = this.call('bridge.access.mine', {}, {})
+        const read = this.client.rpc('bridge.access.mine', {})
         this.access = read
         void read.then(
           (mine) => { if (this.access === read && this.stateValue === 'open') listener(mine) },
-          () => { if (this.access === read) this.access = undefined },
+          () => {
+            if (this.access !== read) return
+            this.access = undefined
+            // It changed all the same: only what to is not known.
+            if (this.stateValue === 'open') listener(undefined)
+          },
         )
       }, () => { this.access = undefined })
       return () => {
@@ -369,52 +321,9 @@ export class RoutedSessionLink implements SessionLink {
   async rpc(method: string, params: unknown, options: RpcOptions = {}): Promise<unknown> {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
     if (method === 'bridge.access.mine' && this.access) return this.access
-    const threadId = obj(params).threadId
-    const held = this.held
-    if (method === 'bridge.thread.open' && held && typeof threadId === 'string' && threadId)
-      return held.open(threadId, async () => {
-        const result = await this.call(method, params, options)
-        const stream = obj(obj(result).descriptor).id
-        if (typeof stream === 'string' && stream) held.noteStream(stream, threadId)
-        return result
-      })
-    return this.call(method, params, options)
-  }
-
-  /** The screen left `threadId` (its last watcher went): its stream may be closed from now on. */
-  threadLeft(threadId: string): void {
-    this.held?.threadLeft(threadId)
-  }
-
-  /** Closes every held thread stream not on screen, to make room on the computer. */
-  async releaseHeldThreads(): Promise<void> {
-    await this.held?.release()
-  }
-
-  /** Lets go of a thread's stream on the computer. A stream the computer no longer knows is let go of already. */
-  private async closeThread(threadId: string): Promise<void> {
-    if (this.stateValue !== 'open') throw new NetError('peer_offline')
-    try {
-      await this.unwrap(await this.client.rpc('routed.stream.close', { kind: 'thread', threadId }, { deadlineMs: THREAD_CLOSE_DEADLINE_MS }))
-    } catch (error) {
-      if (error instanceof NetError && ['not_found', 'stream_unknown', 'thread_not_found'].includes(error.code)) return
-      throw error
-    }
-  }
-
-  private async call(method: string, params: unknown, options: RpcOptions): Promise<unknown> {
     const call = routedCall(method, params, options)
     const value = await this.client.rpc(call.method, call.params, options)
-    if (!call.routed) {
-      if (method === 'bridge.bots.open' || method === 'bridge.bot.open') {
-        this.noteBotStream(value)
-        this.noteEpoch(value)
-      }
-      return value
-    }
-    const result = await this.unwrap(value, options.signal)
-    if (call.method === 'routed.stream.open') this.noteEpoch(result)
-    return result
+    return call.routed ? this.unwrap(value, options.signal) : value
   }
 
   /**
@@ -644,75 +553,9 @@ export class RoutedSessionLink implements SessionLink {
     throw new NetError('bad_request', 'Not a routed reply.')
   }
 
-  subscribe(stream: string, from: StreamHead, handlers: SubscriptionHandlers): () => void {
+  view(subject: LiveSubject, handlers: LiveViewHandlers): LiveOpened {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
-    const warm = this.leases.get(stream)
-    if (warm && !warm.handlers && !warm.ended && warm.from.epoch === from.epoch && warm.from.seq <= from.seq) {
-      clearTimeout(warm.timer)
-      warm.timer = undefined
-      warm.handlers = handlers
-      const missed = warm.buffered.filter((record) => after(record, from))
-      warm.buffered = []
-      if (missed.length) handlers.records(missed, true)
-      if (warm.caughtUp) handlers.caughtUp?.()
-      return this.release(warm, handlers)
-    }
-    if (warm) this.drop(warm)
-    const lease: Lease = { stream, unsubscribe: () => {}, handlers, from, buffered: [], caughtUp: false }
-    if (this.held?.threadOf(stream) !== undefined) lease.thread = true
-    this.leases.set(stream, lease)
-    try {
-      lease.unsubscribe = this.client.subscribe(
-        stream,
-        from,
-        {
-          subscribed: (head) => lease.handlers?.subscribed?.(head),
-          records: (records, replay) => {
-            const last = records.at(-1)
-            if (!lease.handlers) {
-              lease.buffered.push(...records)
-              if (lease.buffered.length > WARM_LEASE_MAX_RECORDS) this.drop(lease)
-              return
-            }
-            if (last) lease.from = { epoch: last.epoch, seq: last.seq }
-            lease.handlers.records(records, replay)
-          },
-          caughtUp: () => {
-            lease.caughtUp = true
-            lease.handlers?.caughtUp?.()
-          },
-          snapshotRequired: (reason, head) => {
-            const target = lease.handlers
-            this.forget(lease)
-            target?.snapshotRequired?.(reason, head)
-          },
-          ended: (error) => {
-            lease.ended = error
-            const target = lease.handlers
-            this.forget(lease)
-            target?.ended?.(error)
-          },
-          delta: (data) => lease.handlers?.delta?.(data),
-        },
-        this.botStreams.has(stream) ? { lane: 'bot' } : {},
-      )
-    } catch (error) {
-      this.forget(lease)
-      throw error
-    }
-    return this.release(lease, handlers)
-  }
-
-  snapshot(stream: string): Promise<StreamSnapshot> {
-    if (this.stateValue !== 'open') return Promise.reject(this.closeError ?? new NetError('peer_offline'))
-    const epoch = this.epochs.get(stream)
-    return this.client.snapshot(stream, { ...(this.botStreams.has(stream) ? { lane: 'bot' as const } : {}), ...(epoch === undefined ? {} : { epoch }) })
-  }
-
-  /** Whether `stream` is held warm (nobody on screen, still following). */
-  isWarm(stream: string): boolean {
-    const lease = this.leases.get(stream)
-    return Boolean(lease && !lease.handlers && !lease.ended)
+    return this.client.view(subject, handlers)
   }
 
   close(error?: Error): void {
@@ -720,52 +563,10 @@ export class RoutedSessionLink implements SessionLink {
     this.client.close('closed')
   }
 
-  /** The unsubscribe handed out: the subscription goes warm instead of closing. */
-  private release(lease: Lease, handlers: SubscriptionHandlers): () => void {
-    return () => {
-      if (lease.handlers !== handlers || this.leases.get(lease.stream) !== lease) return
-      lease.handlers = undefined
-      lease.buffered = []
-      if (this.stateValue !== 'open' || lease.ended || lease.thread) return this.drop(lease)
-      lease.timer = setTimeout(() => this.drop(lease), this.warmLeaseMs)
-    }
-  }
-
-  private forget(lease: Lease): void {
-    clearTimeout(lease.timer)
-    if (this.leases.get(lease.stream) === lease) this.leases.delete(lease.stream)
-  }
-
-  private drop(lease: Lease): void {
-    this.forget(lease)
-    lease.handlers = undefined
-    lease.unsubscribe()
-  }
-
-  private noteEpoch(value: unknown): void {
-    const reply = obj(value)
-    const id = obj(reply.descriptor).id ?? reply.stream
-    const epoch = obj(reply.head).epoch
-    if (typeof id === 'string' && id && Number.isSafeInteger(epoch) && (epoch as number) >= 1) this.epochs.set(id, epoch as number)
-  }
-
-  private noteBotStream(value: unknown): void {
-    const reply = obj(value)
-    const descriptor = obj(reply.descriptor)
-    for (const id of [descriptor.id, reply.stream])
-      if (typeof id === 'string' && id) this.botStreams.add(id)
-  }
-
   private fail(error: Error): void {
     if (this.stateValue === 'closed') return
     this.stateValue = 'closed'
     this.closeError = error
-    this.detachHeld?.()
-    for (const lease of [...this.leases.values()]) {
-      const target = lease.handlers
-      this.drop(lease)
-      target?.ended?.(error)
-    }
     for (const listener of [...this.stateListeners]) listener('closed')
     for (const listener of [...this.closeListeners]) listener(error)
   }

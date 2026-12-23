@@ -60,7 +60,7 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
     if (view?.link === 'removed') return []
     const offline = !computer.online || view?.link === 'error' || view?.link === 'closed'
     const proven = pins.computerOf(computer.nodeId)
-    return [{ nodeId: computer.nodeId, name: computer.name, offline, current: view?.listsState === 'live' || view?.listsState === 'polling', ...(view?.lists ? { lists: view.lists } : {}), ...(proven ? { computer: proven } : {}) }]
+    return [{ nodeId: computer.nodeId, name: computer.name, offline, current: view?.listsState === 'live', ...(view?.lists ? { lists: view.lists } : {}), ...(proven ? { computer: proven } : {}) }]
   }), [enrolled, views, pins, pinsVersion])
   const [notice, setNotice] = useState<LinkNotice & { href: string }>()
   const [copied, setCopied] = useState(false)

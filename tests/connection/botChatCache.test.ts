@@ -10,7 +10,8 @@ import {
 } from '../../src/connection/botChatCache'
 import type { BotChatMessage, ListBot } from '../../src/connection/bots'
 import { BotGoneError, BotsNotSharedError, plainBotError, type ComputerBots } from '../../src/connection/bots'
-import type { ComputerLists, ListsState } from '../../src/connection/types'
+import type { ComputerLists } from '../../src/connection/types'
+import type { LiveState } from '../../src/net/liveReader'
 import { BotReadAhead, PREFETCH_BOT_AGAIN_MS } from '../../src/connection/botReadAhead'
 import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
 import { utf8 } from '../../src/net/bytes'
@@ -178,11 +179,11 @@ describe('reading recent bot chats ahead', () => {
     expect(scope.peek('new')?.lastAt).toBe('2026-01-05T00:00:00.000Z')
   })
 
-  it('forgets chats of bots the live lists no longer show, but not from polled lists', async () => {
+  it('forgets chats of bots the live lists no longer show, but not from lists that may be out of date', async () => {
     const { cache, scope, ahead } = setup()
     scope.write('kept', entry([1], { lastAt: 'a' }))
     scope.write('gone', entry([1], { lastAt: 'a' }))
-    let state: ListsState = 'polling'
+    let state: LiveState = 'catching_up'
     const listener = ahead.listener(() => state, () => listsOf([bot('kept', 'a')]))
     listener.lists(listsOf([]))
     await cache.settle()

@@ -2,23 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { chatItem, ThreadProjection } from '../../src/connection/threadProjection'
 import { parseUserContent } from '../../src/connection/timelineItems'
-import { b64url, utf8 } from '../../src/net/bytes'
-import type { StreamRecord } from '../../src/net/session'
-import { message, snapshotBodies } from './helpers'
-
-let seq = 0
-function rec(type: string, body: unknown): StreamRecord {
-  seq++
-  return {
-    seq,
-    epoch: 1,
-    recvTs: seq,
-    bytes: new Uint8Array(),
-    envelope: { v: 1, minor: 0, id: `e${seq}`, stream: 's', type, crit: false, author: { user: 'u', node: 'n', keyEpoch: 1 }, ts: 0, body },
-  }
-}
-const event = (threadId: string, type: string, data: unknown) => rec('thread.event', { threadId, type, data })
-const snapshot = (threadId: string, value: unknown) => snapshotBodies(threadId, value).map((entry) => rec(entry.type, entry.body))
+import { message } from './helpers'
 
 describe('chatItem', () => {
   it('maps text, tools, errors and hidden messages', () => {
@@ -36,75 +20,68 @@ describe('chatItem', () => {
 })
 
 describe('ThreadProjection', () => {
-  it('builds items from a snapshot and applies message events', () => {
+  it('builds items from the whole thread and applies its changes', () => {
     const projection = new ThreadProjection('t1')
-    expect(projection.apply(snapshot('t1', { messages: [message('m1', 'user', 'Hi')], activeTurn: { active: true, running: true } }))).toBe(true)
+    projection.replace({ messages: [message('m1', 'user', 'Hi')], activeTurn: { active: true, running: true } })
     expect(projection.active).toBe(true)
     expect(projection.items().map((item) => item.text)).toEqual(['Hi'])
 
-    projection.apply([event('t1', 'thread.message', { threadId: 't1', message: message('m2', 'assistant', 'Part', 2_000) })])
-    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: message('m2', 'assistant', 'Whole', 2_000) })])
-    projection.apply([event('t1', 'turn.completed', { threadId: 't1' })])
-    expect(projection.items().map((item) => item.text)).toEqual(['Hi', 'Whole'])
+    expect(projection.change({ type: 'thread.message', data: { message: message('m2', 'assistant', 'Part', 2_000, { streaming: true }) } })).toBe(true)
+    expect(projection.items().at(-1)).toMatchObject({ id: 'm2', text: 'Part', status: 'streaming' })
+    projection.change({ type: 'thread.message-updated', data: { message: message('m2', 'assistant', 'Whole', 2_000) } })
+    projection.change({ type: 'turn.completed', data: {} })
+    expect(projection.items().map((item) => [item.text, item.status])).toEqual([['Hi', 'done'], ['Whole', 'done']])
     expect(projection.active).toBe(false)
-
-    // A list without `replace` keeps messages that arrived after it.
-    projection.apply([event('t1', 'thread.messages', { threadId: 't1', messages: [message('m1', 'user', 'Hi!')] })])
-    expect(projection.items().map((item) => item.text)).toEqual(['Hi!', 'Whole'])
-    projection.apply([event('t1', 'thread.messages', { threadId: 't1', messages: [message('m9', 'user', 'Reset')], replace: true })])
-    expect(projection.items().map((item) => item.text)).toEqual(['Reset'])
+    // A type this phone does not know, or a message it cannot read, changes nothing.
+    expect(projection.change({ type: 'thread.sparkle', data: {} })).toBe(false)
+    expect(projection.change({ type: 'thread.message', data: { message: { id: 1 } } })).toBe(false)
   })
 
-  it('ignores other threads, bad hashes and broken chunk sequences', () => {
+  it('refuses a state it cannot read, keeping what it shows', () => {
     const projection = new ThreadProjection('t1')
-    expect(projection.apply([event('t2', 'thread.message', { threadId: 't2', message: message('x', 'user', 'no') })])).toBe(false)
-
-    const records = snapshot('t1', { messages: [message('m1', 'user', 'Hi')] })
-    const end = records[2].envelope.body as Record<string, unknown>
-    const begin = records[0].envelope.body as Record<string, unknown>
-    begin.sha256 = b64url(new Uint8Array(32))
-    expect(projection.apply(records)).toBe(false)
-    expect(end.snapshot).toBe(begin.snapshot)
-
-    const skipped = snapshot('t1', { messages: [message('m1', 'user', 'Hi')] })
-    const chunk = skipped[1].envelope.body as Record<string, unknown>
-    chunk.index = 1
-    expect(projection.apply(skipped)).toBe(false)
-
-    const oversized = snapshot('t1', { messages: [] })
-    ;(oversized[1].envelope.body as Record<string, unknown>).data = b64url(utf8('{"messages":[],"extra":1}'))
-    expect(projection.apply(oversized)).toBe(false)
-    expect(projection.items()).toEqual([])
+    projection.replace({ messages: [message('m1', 'user', 'Hi')] })
+    expect(() => projection.replace({ messages: 'none' })).toThrow()
+    expect(() => projection.replace(null)).toThrow()
+    expect(projection.items().map((item) => item.text)).toEqual(['Hi'])
   })
 
-  it('says how many older messages of a long thread the snapshot left on the computer, and keeps where to read them in the saved state', () => {
+  it('shows the queue the computer says, and each change of it', () => {
     const projection = new ThreadProjection('t1')
-    projection.apply(snapshot('t1', { messages: [message('m9', 'assistant', 'Newest', 9_000)], earlier: { before: 'c', count: 412 } }))
+    expect(projection.state().queue).toBeUndefined()
+    projection.replace({ messages: [], queue: [{ id: 'q1', content: 'Next', enqueuedAt: '2026-01-01T00:00:00Z' }] })
+    expect(projection.state().queue?.map((item) => item.content)).toEqual(['Next'])
+    projection.change({ type: 'queue.updated', data: { items: [] } })
+    expect(projection.state().queue).toEqual([])
+  })
+
+  it('says how many older messages of a long thread are still on the computer, and keeps where to read them in the saved state', () => {
+    const projection = new ThreadProjection('t1')
+    projection.replace({ messages: [message('m9', 'assistant', 'Newest', 9_000)], earlier: { before: 'c', count: 412 } })
     expect(projection.items().map((item) => item.text)).toEqual(['412 earlier messages', 'Newest'])
     expect(projection.state().earlier).toEqual({ count: 412, loadable: true })
-    expect(projection.settled()).toMatchObject({ earlier: 412, earlierBefore: 'c' })
+    expect(projection.saved()).toMatchObject({ earlier: 412, earlierBefore: 'c' })
     const restored = new ThreadProjection('t1')
-    restored.restore(projection.settled())
+    restored.restore(projection.saved())
     expect(restored.earlierBefore).toBe('c')
     expect(restored.items()[0]?.text).toBe('412 earlier messages')
     // A copy saved by an older phone has no cursor: the messages can only be read on the computer.
     const old = new ThreadProjection('t1')
-    old.restore({ ...projection.settled(), earlierBefore: undefined })
+    old.restore({ ...projection.saved(), earlierBefore: undefined })
     expect(old.items()[0]?.text).toBe('412 earlier messages are on the computer.')
     expect(old.state().earlier).toEqual({ count: 412, loadable: false })
-    // A snapshot of the whole thread clears it.
-    projection.apply(snapshot('t1', { messages: [message('m1', 'user', 'Hi', 1_000)] }))
+    // A state with the whole thread clears it.
+    projection.replace({ messages: [message('m1', 'user', 'Hi', 1_000)] })
     expect(projection.items().map((item) => item.text)).toEqual(['Hi'])
     expect(projection.state().earlier).toBeUndefined()
   })
 
-  it('keeps the older pages it loaded when a new snapshot continues them, and drops a page asked for an old start', () => {
+  it('keeps the older pages it loaded when a new state continues them, and drops a page asked for an old start', () => {
     const projection = new ThreadProjection('t1')
     const all = Array.from({ length: 8 }, (_, n) => message(`m${n}`, 'assistant', `reply ${n}`, 1_000 + n))
-    projection.apply(snapshot('t1', { messages: all.slice(5, 7), earlier: { before: 'm5', count: 5 } }))
+    projection.replace({ messages: all.slice(5, 7), earlier: { before: 'm5', count: 5 } })
     expect(projection.prependEarlier('m5', { messages: all.slice(2, 5), earlier: { before: 'm2', count: 2 } })).toBe(true)
-    // The thread grew and the computer sent a new snapshot that starts later (at m6): what the phone read stays.
-    projection.apply(snapshot('t1', { messages: all.slice(6, 8), earlier: { before: 'm6', count: 6 } }))
+    // The thread grew and the computer sent a new state that starts later (at m6): what the phone read stays.
+    projection.replace({ messages: all.slice(6, 8), earlier: { before: 'm6', count: 6 } })
     expect(projection.items().map((item) => item.id)).toEqual(['local-earlier', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'])
     expect(projection.earlierBefore).toBe('m2')
     expect(projection.earlier).toBe(2)
@@ -112,30 +89,35 @@ describe('ThreadProjection', () => {
     expect(projection.prependEarlier('m5', { messages: all.slice(0, 5) })).toBe(false)
     expect(projection.prependEarlier('m2', { messages: all.slice(0, 2) })).toBe(true)
     expect(projection.items().map((item) => item.id)).toEqual(all.map((entry) => entry.id))
-    // A snapshot that does not continue what the phone shows replaces it.
-    projection.apply(snapshot('t1', { messages: [message('x1', 'user', 'Other', 9_000)], earlier: { before: 'x1', count: 40 } }))
+    // A state that does not continue what the phone shows replaces it.
+    projection.replace({ messages: [message('x1', 'user', 'Other', 9_000)], earlier: { before: 'x1', count: 40 } })
     expect(projection.items().map((item) => item.id)).toEqual(['local-earlier', 'x1'])
     expect(projection.earlier).toBe(40)
   })
 
-  it('stops showing a run and a reply still being written', () => {
+  it('saves the newest page and what came since, and never what the thread does now', () => {
     const projection = new ThreadProjection('t1')
-    projection.apply(snapshot('t1', { messages: [message('m1', 'assistant', 'Half', 1_000, { streaming: true })], activeTurn: { active: true, running: true } }))
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'streaming' })])
-    expect(projection.active).toBe(true)
-    projection.stopRun()
-    expect(projection.active).toBe(false)
-    expect(projection.state().phase).toBeUndefined()
-    expect(projection.items().some((item) => item.status === 'streaming')).toBe(false)
-    expect(projection.items()[0]?.text).toBe('Half')
+    const all = Array.from({ length: 5 }, (_, n) => message(`m${n}`, 'assistant', `reply ${n}`, 1_000 + n))
+    projection.replace({ messages: all.slice(2, 4), earlier: { before: 'm2', count: 2 }, activeTurn: { active: true, running: true }, pendingQuestions: [{ requestId: 'q1', threadId: 't1', questions: [{ id: 'a', prompt: 'Go?', options: [] }] }] })
+    projection.prependEarlier('m2', { messages: all.slice(0, 2) })
+    projection.change({ type: 'thread.message', data: { message: { ...all[4]!, streaming: true } } })
+    const saved = projection.saved()
+    expect(saved).toEqual({ messages: [all[2], all[3], { ...all[4], streaming: true }], earlier: 2, earlierBefore: 'm2' })
+
+    // Shown again, nothing of it runs: not the turn, and not the reply saved half written.
+    const restored = new ThreadProjection('t1')
+    expect(restored.restore(JSON.parse(JSON.stringify(saved)))).toBe(true)
+    expect(restored.active).toBe(false)
+    expect(restored.state()).toEqual({ earlier: { count: 2, loadable: true }, questions: [] })
+    expect(restored.items().some((item) => item.status === 'streaming')).toBe(false)
   })
 
-  it('keeps local items until the next snapshot', () => {
+  it('keeps local items until the next whole state', () => {
     const projection = new ThreadProjection('t1')
-    projection.apply(snapshot('t1', { messages: [message('m1', 'user', 'Hi', 1_000)] }))
+    projection.replace({ messages: [message('m1', 'user', 'Hi', 1_000)] })
     projection.addLocal({ id: 'local', role: 'system', text: 'The reply failed', createdAt: 3_000, status: 'error' })
     expect(projection.items().map((item) => item.id)).toEqual(['m1', 'local'])
-    projection.apply(snapshot('t1', { messages: [message('m1', 'user', 'Hi', 1_000)] }))
+    projection.replace({ messages: [message('m1', 'user', 'Hi', 1_000)] })
     expect(projection.items().map((item) => item.id)).toEqual(['m1'])
   })
 })
@@ -266,16 +248,14 @@ describe('timeline items', () => {
 
   it('merges consecutive thoughts and folds a repeated reply', () => {
     const projection = new ThreadProjection('t1')
-    projection.apply(
-      snapshot('t1', {
-        messages: [
-          message('a', 'assistant', '', 1, { kind: 'thinking', thinking: { content: 'One', status: 'complete' } }),
-          message('b', 'assistant', '', 2, { kind: 'thinking', thinking: { content: 'Two', status: 'processing' } }),
-          message('c', 'assistant', 'Same', 3),
-          message('d', 'assistant', 'Same', 4),
-        ],
-      }),
-    )
+    projection.replace({
+      messages: [
+        message('a', 'assistant', '', 1, { kind: 'thinking', thinking: { content: 'One', status: 'complete' } }),
+        message('b', 'assistant', '', 2, { kind: 'thinking', thinking: { content: 'Two', status: 'processing' } }),
+        message('c', 'assistant', 'Same', 3),
+        message('d', 'assistant', 'Same', 4),
+      ],
+    })
     expect(projection.items().map((item) => [item.id, item.text, item.status])).toEqual([
       ['a', 'One\n\nTwo', 'streaming'],
       ['c', 'Same', 'done'],
@@ -286,91 +266,62 @@ describe('timeline items', () => {
 describe('thread display state', () => {
   it('says what a turn not started yet is set up with, as the computer reports it, until the turn starts', () => {
     const projection = new ThreadProjection('t1')
-    projection.apply(snapshot('t1', { messages: [], activeTurn: { active: true }, turnState: { phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'check' } } }))
+    projection.replace({ messages: [], activeTurn: { active: true }, turnState: { phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'check' } } })
     expect(projection.state().setup).toBe('check')
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'queued', turnId: 'run-1', opensTurn: true })])
+    projection.change({ type: 'turn.state', data: { phase: 'queued', turnId: 'run-1', opensTurn: true } })
     expect(projection.state().setup).toBeUndefined()
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'worktree' } })])
+    projection.change({ type: 'turn.state', data: { phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'worktree' } } })
     expect(projection.state()).toMatchObject({ phase: 'queued', setup: 'worktree', runId: 'run-1' })
     // An unknown step, or one on a turn that started, shows nothing of its own.
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'teleport' } })])
+    projection.change({ type: 'turn.state', data: { phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'teleport' } } })
     expect(projection.state().setup).toBeUndefined()
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'snapshot' } })])
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'thinking', turnId: 'run-1', step: { kind: 'starting' } })])
+    projection.change({ type: 'turn.state', data: { phase: 'queued', turnId: 'run-1', step: { kind: 'preparing', what: 'snapshot' } } })
+    projection.change({ type: 'turn.state', data: { phase: 'thinking', turnId: 'run-1', step: { kind: 'starting' } } })
     expect(projection.state().setup).toBeUndefined()
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'thinking', turnId: 'run-1', step: { kind: 'preparing', what: 'worktree' } })])
+    projection.change({ type: 'turn.state', data: { phase: 'thinking', turnId: 'run-1', step: { kind: 'preparing', what: 'worktree' } } })
     expect(projection.state().setup).toBeUndefined()
   })
 
   it('reads pending questions, turn phases and provider failures', () => {
     const projection = new ThreadProjection('t1')
     const pending = [{ requestId: 'q1', threadId: 't1', questions: [{ id: 'approval', prompt: 'Run it?', options: [{ id: 'approve', label: 'Approve' }] }] }]
-    projection.apply(snapshot('t1', { messages: [], pendingQuestions: pending, activeTurn: { active: true, running: true } }))
+    projection.replace({ messages: [], pendingQuestions: pending, activeTurn: { active: true, running: true } })
     expect(projection.state().questions).toEqual([{ requestId: 'q1', questions: [{ id: 'approval', prompt: 'Run it?', options: [{ id: 'approve', label: 'Approve' }] }] }])
 
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'tool_running', startedAt: '2026-01-01T00:00:00.000Z' })])
+    projection.change({ type: 'turn.state', data: { phase: 'tool_running', startedAt: '2026-01-01T00:00:00.000Z' } })
     expect(projection.state()).toMatchObject({ phase: 'tool_running', turnStartedAt: Date.parse('2026-01-01T00:00:00.000Z') })
     expect(projection.active).toBe(true)
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'failed', error: 'Rate limited' })])
+    projection.change({ type: 'turn.state', data: { phase: 'failed', error: 'Rate limited' } })
     expect(projection.state()).toMatchObject({ phase: 'failed', turnError: 'Rate limited' })
     expect(projection.active).toBe(false)
-    projection.apply([event('t1', 'connection.failed', { threadId: 't1', error: { message: 'Provider unreachable.' } })])
+    projection.change({ type: 'connection.failed', data: { error: { message: 'Provider unreachable.' } } })
     expect(projection.state().connectionFailed).toBe('Provider unreachable.')
-    projection.apply([event('t1', 'turn.started', { threadId: 't1' })])
+    projection.change({ type: 'turn.started', data: {} })
     expect(projection.state().connectionFailed).toBeUndefined()
-    projection.apply([event('t1', 'turn.interrupted', { threadId: 't1' })])
+    projection.change({ type: 'turn.interrupted', data: {} })
     expect(projection.state().phase).toBe('stopped')
   })
 
-  it('reads a usage-limit pause from a snapshot and from turn states, and keeps it in saved state', () => {
+  it('reads a usage-limit pause from the whole thread and from turn states', () => {
     const until = '2026-12-09T15:40:00.000Z'
     const projection = new ThreadProjection('t1')
-    projection.apply(snapshot('t1', {
+    projection.replace({
       messages: [],
       activeTurn: { active: false, running: false, paused: { runId: 'r1', until, estimated: false, autoResume: true, limitKind: 'five_hour' } },
       turnState: { threadId: 't1', phase: 'paused', pause: { runId: 'r1', until, estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } },
-    }))
+    })
     expect(projection.state()).toMatchObject({ phase: 'paused', pause: { runId: 'r1', until: Date.parse(until), estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } })
     expect(projection.active).toBe(false)
 
-    const restored = new ThreadProjection('t1')
-    expect(restored.restore(JSON.parse(JSON.stringify(projection.settled())))).toBe(true)
-    expect(restored.state().pause).toEqual(projection.state().pause)
-
-    // An older computer sends only `activeTurn.paused`.
-    const older = new ThreadProjection('t1')
-    older.apply(snapshot('t1', { messages: [], activeTurn: { active: false, paused: { runId: 'r2', until, estimated: true, autoResume: false } } }))
-    expect(older.state()).toMatchObject({ phase: 'paused', pause: { runId: 'r2', estimated: true, autoResume: false } })
-
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'thinking' })])
+    projection.change({ type: 'turn.state', data: { phase: 'thinking' } })
     expect(projection.state().pause).toBeUndefined()
-    projection.apply([event('t1', 'turn.state', { threadId: 't1', phase: 'paused', pause: { runId: 'r3', until, estimated: false, autoResume: false, again: true } })])
+    projection.change({ type: 'turn.state', data: { phase: 'paused', pause: { runId: 'r3', until, estimated: false, autoResume: false, again: true } } })
     expect(projection.state()).toMatchObject({ phase: 'paused', pause: { runId: 'r3', again: true } })
-    projection.apply(snapshot('t1', { messages: [], activeTurn: { active: false } }))
+    projection.replace({ messages: [], activeTurn: { active: false } })
     expect(projection.state().pause).toBeUndefined()
-    expect(projection.state().phase).toBeUndefined()
+    expect(projection.state().phase).toBe('idle')
   })
-
-  it('applies live deltas without undoing finished messages', () => {
-    const projection = new ThreadProjection('t1')
-    projection.apply(snapshot('t1', { messages: [message('m1', 'user', 'Hi')] }))
-    const delta = (msg: unknown) => ({ threadId: 't1', type: 'thread.message-updated', data: { threadId: 't1', message: msg } })
-
-    expect(projection.applyDelta(delta(message('m2', 'assistant', 'Par', 2_000, { streaming: true })))).toBe(true)
-    expect(projection.items().at(-1)).toMatchObject({ id: 'm2', text: 'Par', status: 'streaming' })
-    // Settled messages arrive in the signed stream; a late streaming delta cannot regress them.
-    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: message('m2', 'assistant', 'Partial done', 2_000) })])
-    expect(projection.applyDelta(delta(message('m2', 'assistant', 'Par', 2_000, { streaming: true })))).toBe(false)
-    expect(projection.items().at(-1)).toMatchObject({ text: 'Partial done', status: 'done' })
-    // Only streaming rows, only this thread.
-    expect(projection.applyDelta(delta(message('m3', 'assistant', 'x', 3_000)))).toBe(false)
-    expect(projection.applyDelta({ threadId: 't2', type: 'thread.message', data: { threadId: 't2', message: message('m4', 'assistant', 'x', 4_000, { streaming: true }) } })).toBe(false)
-
-    expect(projection.applyDelta({ threadId: 't1', type: 'questions.updated', data: { threadId: 't1', pending: [{ requestId: 'q', threadId: 't1', questions: [{ id: 'a', prompt: 'Which?', options: [] }] }] } })).toBe(true)
-    expect(projection.state().questions.map((entry) => entry.requestId)).toEqual(['q'])
-    expect(projection.applyDelta({ threadId: 't1', type: 'questions.updated', data: { threadId: 't1', pending: [] } })).toBe(true)
-    expect(projection.state().questions).toEqual([])
-  })
+})
 
 describe('rows the phone does not hold', () => {
   const steer = (at: number, extra: object = {}) => message('s-old', 'user', 'specular on floating button?', at, { steered: true, ...extra })
@@ -378,34 +329,30 @@ describe('rows the phone does not hold', () => {
 
   it("keeps a turn's rows where they belong, and leaves an older row it does not hold to the earlier pages", () => {
     const projection = newest()
-    projection.apply(snapshot('t1', {
+    projection.replace({
       messages: [message('u1', 'user', 'Earlier ask', 10_000), message('a1', 'assistant', 'Earlier answer', 11_000), message('u2', 'user', 'Hmm', 20_000)],
       earlier: { before: 'c', count: 300 },
-    }))
+    })
     // The turn's end repeats the rows it changed: an old steer the turn touched (from a page the phone never read), the
     // prompt, and the answer it wrote.
-    projection.apply([event('t1', 'thread.messages', {
-      threadId: 't1',
-      partial: true,
-      messages: [steer(1_000), message('u2', 'user', 'Hmm', 20_000), message('a2', 'assistant', 'Say go to start it', 21_000)],
-    })])
+    for (const row of [steer(1_000), message('u2', 'user', 'Hmm', 20_000), message('a2', 'assistant', 'Say go to start it', 21_000)])
+      projection.change({ type: 'thread.message-updated', data: { message: row } })
     expect(projection.items().map((item) => item.id)).toEqual(['local-earlier', 'u1', 'a1', 'u2', 'a2'])
     // A lone update of that old row does not bring it in either.
-    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: steer(1_000, { content: 'edited' }) })])
+    projection.change({ type: 'thread.message-updated', data: { message: steer(1_000, { content: 'edited' }) } })
     expect(projection.items().map((item) => item.id)).toEqual(['local-earlier', 'u1', 'a1', 'u2', 'a2'])
   })
 
   it('puts an older row in its place by time when the phone holds the whole thread', () => {
     const projection = newest()
-    projection.apply(snapshot('t1', { messages: [message('u1', 'user', 'First', 1_000), message('u2', 'user', 'Hmm', 20_000), message('a2', 'assistant', 'Answer', 21_000)] }))
-    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: steer(5_000) })])
+    projection.replace({ messages: [message('u1', 'user', 'First', 1_000), message('u2', 'user', 'Hmm', 20_000), message('a2', 'assistant', 'Answer', 21_000)] })
+    projection.change({ type: 'thread.message-updated', data: { message: steer(5_000) } })
     expect(projection.items().map((item) => item.id)).toEqual(['u1', 's-old', 'u2', 'a2'])
     // A steer the computer re-times to read after the rows written since moves there.
-    projection.apply([event('t1', 'thread.message-updated', { threadId: 't1', message: steer(22_000) })])
+    projection.change({ type: 'thread.message-updated', data: { message: steer(22_000) } })
     expect(projection.items().map((item) => item.id)).toEqual(['u1', 'u2', 'a2', 's-old'])
     // New rows still go last.
-    projection.apply([event('t1', 'thread.message', { threadId: 't1', message: message('a3', 'assistant', 'More', 23_000) })])
+    projection.change({ type: 'thread.message', data: { message: message('a3', 'assistant', 'More', 23_000) } })
     expect(projection.items().map((item) => item.id)).toEqual(['u1', 'u2', 'a2', 's-old', 'a3'])
   })
-})
 })
