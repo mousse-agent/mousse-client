@@ -2753,8 +2753,10 @@ fn direct_search(
     (search, seen)
 }
 
-/// Where a punch is set up from: the live relayed session, or, while a cheaper
-/// path (a tunnel) carries the computer, a relay leg opened only for the punch.
+/// Where a punch is set up from: the live relayed session, or a relay leg opened
+/// only for the punch, while a cheaper path (a tunnel) carries the computer or the
+/// session came in with the pairing's invitation (`joined`): the relay does not tell
+/// such a session this phone's public address.
 #[derive(Debug, PartialEq, Eq)]
 enum PunchFrom {
     Session,
@@ -2762,9 +2764,9 @@ enum PunchFrom {
     NeedsRelay,
 }
 
-fn punch_from(live: Way, relay_allowed: bool) -> PunchFrom {
+fn punch_from(live: Way, joined: bool, relay_allowed: bool) -> PunchFrom {
     match (live, relay_allowed) {
-        (Way::Relay, _) => PunchFrom::Session,
+        (Way::Relay, _) if !joined => PunchFrom::Session,
         (_, true) => PunchFrom::SetupLeg,
         (_, false) => PunchFrom::NeedsRelay,
     }
@@ -2793,7 +2795,8 @@ async fn punch_once(
         return Err(PunchMiss::Failed("direct QUIC is not allowed here".into()));
     }
     let mut leg = None;
-    let relayed = match punch_from(live.way, selector.allows(Way::Relay)) {
+    let joined = live.app.bulk.as_ref().is_some_and(|bulk| bulk.path.joined);
+    let relayed = match punch_from(live.way, joined, selector.allows(Way::Relay)) {
         PunchFrom::Session => live.app.transport.clone(),
         PunchFrom::NeedsRelay => return Err(PunchMiss::Failed(crate::quic::NEEDS_RELAY.into())),
         PunchFrom::SetupLeg => {
@@ -3741,9 +3744,16 @@ mod route_fix_tests {
 
     #[test]
     fn a_tunnel_sets_up_quic_through_a_relay_leg_when_it_has_one() {
-        assert_eq!(punch_from(Way::Relay, true), PunchFrom::Session);
-        assert_eq!(punch_from(Way::Tunnel, true), PunchFrom::SetupLeg);
-        assert_eq!(punch_from(Way::Tunnel, false), PunchFrom::NeedsRelay);
+        assert_eq!(punch_from(Way::Relay, false, true), PunchFrom::Session);
+        assert_eq!(punch_from(Way::Tunnel, false, true), PunchFrom::SetupLeg);
+        assert_eq!(punch_from(Way::Tunnel, false, false), PunchFrom::NeedsRelay);
+    }
+
+    /// The session opened with the invitation has no observe token: on mobile data
+    /// a punch from it has no address to offer.
+    #[test]
+    fn the_first_session_after_pairing_sets_up_quic_through_a_leg_of_its_own() {
+        assert_eq!(punch_from(Way::Relay, true, true), PunchFrom::SetupLeg);
     }
 
     #[test]

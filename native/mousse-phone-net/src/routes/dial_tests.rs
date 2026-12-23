@@ -207,3 +207,40 @@ async fn a_refusal_arrives_through_a_slow_relay() {
     assert!(peer_refused(&error), "{error:?}");
     assert!(*give_up.0.borrow() > Instant::now(), "given up before it");
 }
+
+/// Right after a pairing the relay knows only the invitation. A session opened with it is
+/// told apart, for it can never learn the phone's public address; one opened with the key can.
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_opened_with_the_invitation_has_no_observe_token() {
+    let caller = Caller::new(signer(), Arc::new(ManualClock::new()), Limits::DEFAULT);
+    let host = paired_host(signer(), &caller).await;
+    let relay = TestRelay::start().await;
+    let (key, tag) = (relay_key(), [7; 32]);
+    let registered = relay.register(&host, &key).await;
+    let mut dial = dial(
+        relay.running().local_addr,
+        relay.id(),
+        registered.handle,
+        &key,
+    );
+    dial.auth = RelayAuth::Paired((*key).clone(), Some(tag));
+    let dialer = RelayDialer::new(AddrPolicy::debug());
+    let open = async || {
+        let (_conn, token, path) = connect(
+            &dialer,
+            std::slice::from_ref(&dial),
+            &caller,
+            host.identity(),
+            Class::Interactive,
+            &GiveUp::after(ADMIT_WITHIN),
+        )
+        .await
+        .expect("a session through the relay");
+        (path.joined, token.is_some())
+    };
+
+    registered.let_in(None, Some(tag)).await;
+    assert_eq!(open().await, (true, false));
+    registered.let_in(Some(&key), None).await;
+    assert_eq!(open().await, (false, true));
+}
