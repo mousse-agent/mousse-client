@@ -124,6 +124,18 @@ mod enabled {
             }
         }
 
+        /// Tests: every later use of the puncher fails.
+        #[cfg(test)]
+        pub(crate) fn break_down(&self) {
+            std::thread::scope(|scope| {
+                let broken = scope.spawn(|| {
+                    let _held = self.puncher.lock();
+                    panic!("broken for a test");
+                });
+                assert!(broken.join().is_err());
+            });
+        }
+
         /// Tests: how many tokens wait for the foreground.
         #[cfg(test)]
         pub(crate) fn pending_tokens(&self) -> usize {
@@ -253,6 +265,11 @@ mod enabled {
         pub fn network_changed(&self) {
             self.lan.store(true, Ordering::SeqCst);
             if let Some(puncher) = self.puncher() {
+                // An open socket is replaced here and now, on the caller's thread.
+                let Ok(runtime) = crate::pairing::runtime() else {
+                    return;
+                };
+                let _entered = runtime.enter();
                 if self.awake.load(Ordering::SeqCst) {
                     puncher.network_changed();
                 }
@@ -694,6 +711,37 @@ pub(crate) mod loopback_tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(quic.socket_state(), (false, false), "a UDP socket was made");
         echo(&c.relayed).await;
+        c.host.close_all(ErrorCode::NoError);
+    }
+
+    /// The app calls the engine from threads of its own, outside the runtime. With a
+    /// socket open, as after any direct QUIC, each of its lifecycle calls must work
+    /// there: one that fails leaves the rest of its work undone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_apps_calls_work_outside_the_runtime_with_a_socket_open() {
+        type Call = (&'static str, fn(&DirectQuic));
+        const CALLS: [Call; 5] = [
+            ("a network change", |quic| quic.network_changed()),
+            ("to the background", |quic| quic.set_foreground(false)),
+            ("the grace ends", |quic| quic.sleep()),
+            ("back", |quic| quic.set_foreground(true)),
+            ("started again", |quic| quic.start()),
+        ];
+        let c = computer().await;
+        let quic = Arc::new(DirectQuic::with_view(loopback_view()));
+        quic.set_foreground(true);
+        quic.start();
+        let punched = within("punch", quic.punch(&c.caller, &c.relayed, c.pin())).await;
+        let (_conn, _) = punched.unwrap();
+        assert_eq!(quic.socket_state(), (true, true));
+        for (name, call) in CALLS {
+            let app = quic.clone();
+            let done = std::thread::spawn(move || call(&app)).join();
+            assert!(done.is_ok(), "{name}");
+            if name == "a network change" {
+                assert_eq!(quic.socket_state(), (true, true), "no new socket");
+            }
+        }
         c.host.close_all(ErrorCode::NoError);
     }
 
