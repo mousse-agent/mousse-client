@@ -911,8 +911,12 @@ impl MobileSessions {
     pub fn network_changed(&self) {
         // What the last browse found was on the old network.
         self.finder.forget();
-        // A new UDP socket; punch attempts start over.
-        self.quic.network_changed();
+        // A new UDP socket; punch attempts start over. A fault there must not keep the
+        // phone from looking for its computers on the new network.
+        let quic = std::panic::AssertUnwindSafe(|| self.quic.network_changed());
+        if std::panic::catch_unwind(quic).is_err() {
+            crate::perf::log("network change: direct QUIC failed");
+        }
         let state = self.book.state.lock().unwrap();
         if state.foreground {
             for worker in state.workers.values() {
@@ -3658,6 +3662,54 @@ mod route_select_tests {
         }
         assert!(s.proven(Way::Lan));
         assert_eq!(s.current(), Some(Way::Lan));
+    }
+}
+
+#[cfg(all(test, feature = "quic"))]
+mod network_change_tests {
+    use super::*;
+    use crate::identity::tests::Sandbox;
+    use mousse_net_core::identity::SoftwareKey;
+
+    /// Whatever goes wrong with direct QUIC, a network change makes the phone look for
+    /// its computers again.
+    #[test]
+    fn a_network_change_reaches_every_computer_when_direct_quic_fails() {
+        let (sandbox, key) = (
+            Sandbox::new(),
+            SoftwareKey::generate(&mut mousse_net_io::rng::os_rng()),
+        );
+        let quic = Arc::new(DirectQuic::default());
+        quic.start();
+        let identity = sandbox.open(key.public_key(), key);
+        let sessions = MobileSessions::new(identity, "phone".into(), quic.clone()).unwrap();
+        let (refresh, looks) = watch::channel(());
+        {
+            let mut state = sessions.book.state.lock().unwrap();
+            state.foreground = true;
+            state.workers.insert(
+                "studio".into(),
+                Worker {
+                    record: serde_json::from_value(serde_json::json!({
+                        "name": "Studio", "identity": "studio", "role": "work",
+                        "routes": [], "last_route": null, "paired_at": 1
+                    }))
+                    .unwrap(),
+                    routes: ConfiguredRoutes {
+                        listed: Vec::new(),
+                        blocked: Arc::default(),
+                    },
+                    account: false,
+                    account_access: None,
+                    refresh,
+                    kick: watch::channel(0).0,
+                    link: watch::channel(Link::down(ComputerStatusKind::Offline)).0,
+                },
+            );
+        }
+        quic.break_down();
+        sessions.network_changed();
+        assert!(looks.has_changed().unwrap());
     }
 }
 
