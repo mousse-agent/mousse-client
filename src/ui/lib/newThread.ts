@@ -92,6 +92,16 @@ export function projectGroups(sources: ReadonlyArray<{ nodeId: string; projects:
 }
 
 /**
+ * The groups whose name, or the name of a computer that has them, contains what is typed, as the thread list is
+ * searched. `computerName` gives nothing where the rows name no computer, so only what a row shows is matched.
+ */
+export function matchingGroups(groups: readonly ProjectGroup[], typed: string, computerName: (nodeId: string) => string | undefined): ProjectGroup[] {
+  const needle = typed.trim().toLowerCase()
+  const holds = (text: string | undefined) => !!text?.toLowerCase().includes(needle)
+  return groups.filter((group) => !needle || holds(group.name) || group.places.some((place) => holds(computerName(place.nodeId))))
+}
+
+/**
  * Where a thread in a project group starts. Online computers come first: the one last used for that project, else
  * the one the screen is on, else the first online one. With none online: the last used, the current, then the
  * first. `online` lists the computers that can be reached now.

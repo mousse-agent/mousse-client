@@ -3,7 +3,7 @@ import type { ComputerLists, ListProject, ListThread, RunState } from '../../src
 import { rolledUp } from '../../src/connection/lists'
 import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unarchiveTargets, unreadTargets } from '../../src/ui/sidebar/batch'
 import { mergeLists, threadsAtWork, triageCounts, triageMatches, TRIAGE_FILTERS, withoutUnknownWork, type TriageFilter } from '../../src/ui/sidebar/model'
-import { placeFor, projectGroups } from '../../src/ui/lib/newThread'
+import { matchingGroups, placeFor, projectGroups } from '../../src/ui/lib/newThread'
 
 const thread = (id: string, extra: Partial<ListThread> = {}): ListThread => ({ id, title: id, createdAt: 1, updatedAt: 1, order: 0, pinned: false, settled: false, started: true, ...extra })
 const project = (id: string, name: string, order = 0): ListProject => ({ id, name, order, pinned: false })
@@ -159,6 +159,15 @@ describe('project-first placement', () => {
     const twice = projectGroups([{ nodeId: 'mac', projects: [project('a1', 'app', 0), project('a2', 'App', 1)] }, { nodeId: 'pc', projects: [project('b1', 'app')] }])
     expect(twice.map((group) => group.places.map((place) => `${place.nodeId}/${place.projectId}`))).toEqual([['mac/a1', 'pc/b1'], ['mac/a2']])
     expect(new Set(twice.map((group) => group.key)).size).toBe(2)
+  })
+
+  it('finds projects by name, and by computer only where the rows name one', () => {
+    const found = (typed: string, computer: (nodeId: string) => string | undefined) => matchingGroups(groups, typed, computer).map((group) => group.name)
+    const named = (nodeId: string) => ({ mac: 'Studio Mac', pc: 'Office PC' })[nodeId]
+    expect(found(' WEB', named)).toEqual(['Website'])
+    expect(found('office', named)).toEqual(['mousse', 'notes'])
+    expect(found('mac', () => undefined)).toEqual([])
+    expect(found('  ', named)).toEqual(['Website', 'mousse', 'notes'])
   })
 
   it('prefers an online computer: the one last used for the project, then the current one, then any; offline ones only when none is online', () => {

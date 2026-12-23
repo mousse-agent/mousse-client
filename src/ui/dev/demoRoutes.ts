@@ -8,6 +8,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=thread:node-studio:t-redesign
  *   &sendMs=3000  (the computer takes that long to take a thread's message, to see it on its way)
  *   ?signedIn&screen=new:node-studio
+ *   &manyProjects  (each computer has 14 projects, for a long Project sheet)
  *   ?signedIn&screen=settings
  *   ?signedIn&screen=reports  (Settings › Your reports; fakePlus.ts's &reports and &revoke switches pick the answers)
  *   ?signedIn&screen=speed:node-studio  (Settings › a computer's Connection and speed, over made-up data)
