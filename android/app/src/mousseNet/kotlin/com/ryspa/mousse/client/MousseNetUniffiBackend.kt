@@ -48,6 +48,8 @@ internal object MousseNetTls {
 internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents) : MousseNetBackend {
     private val engine: PhoneNetEngine
     private val appContext: Context = context.applicationContext
+    /** This device's name: the engine's own default for pairing, and what `start` hands the WebView for its hello. */
+    private val deviceName: String = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
     /** Pairing-time mDNS browses, by attempt id; closed when the attempt ends. */
     private val discoveries = java.util.concurrent.ConcurrentHashMap<String, MousseNetPairingDiscovery>()
 
@@ -55,7 +57,6 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
         MousseNetTls.initAndroidTls(context)
         val directory = File(context.noBackupFilesDir, "mousse-net")
         check(directory.mkdirs() || directory.isDirectory)
-        val deviceName = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
         engine = PhoneNetEngine(
             MousseNetKeys(),
             directory.absolutePath,
@@ -114,7 +115,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
         fun text(key: String): String = options.getString(key)
         fun optional(key: String): String? = if (options.isNull(key)) null else options.optString(key)
         return when (method) {
-            "start" -> engine.start().toJson().toString()
+            "start" -> engine.start().toJson().put("deviceName", deviceName).toString()
             "stop" -> { engine.stop(); null }
             "engineProtocol" -> engine.engineProtocol().toJson().toString()
             "bytePathEndpoint" -> engine.bytePathEndpoint().toJson().toString()
