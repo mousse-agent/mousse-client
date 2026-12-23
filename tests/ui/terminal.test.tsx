@@ -197,6 +197,7 @@ describe('what goes to the shell', () => {
     ['as the answer to a question', 'Token: ', []],
     ['as the answer to one that ends like a prompt', 'Token > ', []],
     ['as the answer to one in a shell that marks its prompt', '\x1b[?2004h$ \x1b[?2004l\r\nToken $ ', []],
+    ['as the answer to one asked the way a prompt is shown', '\x1b[?2004hToken: ', []],
     ['ahead of the prompt', '', []],
   ])('keeps as a command only what is typed at a prompt: %s', async (_where, prompt, commands) => {
     const { terminal, ran, type, drawn } = await open({ plain: true })

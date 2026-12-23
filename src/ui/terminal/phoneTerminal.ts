@@ -65,6 +65,8 @@ const WORD_END = /[\s"'`(){}[\]<>|,;]/
 const CONTROLS = /[^\P{Cc}\t\n]/gu
 /** How a shell's prompt ends: with `>` only on Windows, after a folder, and in PowerShell. */
 const PROMPT_END = /(?:[$#%❯]|(?:^PS |\\)[^>]*>)\s*$/
+/** How a question ends. `read -e` asks one the way a shell shows its prompt. */
+const QUESTION_END = /[:?]\s*$/
 const BRACKETED_PASTE = 2004
 const URL_START = /https?:\/\/[^\s"'<>]+/g
 
@@ -418,7 +420,7 @@ export class PhoneTerminal {
     // Without a prompt it is typed ahead, or answers what `read` asks. Most shells mark their prompt; another's is
     // known by how it ends.
     const before = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false, 0, buffer.cursorX) ?? ''
-    const prompt = !this.entered && before && (this.marksPrompt ? this.terminal.modes.bracketedPasteMode : PROMPT_END.test(before))
+    const prompt = !this.entered && before && !QUESTION_END.test(before) && (this.marksPrompt ? this.terminal.modes.bracketedPasteMode : PROMPT_END.test(before))
     const marker = prompt ? this.terminal.registerMarker(0) : undefined
     this.line = marker ? { marker, col: buffer.cursorX } : null
   }
