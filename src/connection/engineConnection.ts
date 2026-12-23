@@ -574,7 +574,9 @@ export class EngineMousseConnection implements MousseConnection {
     try {
       return await work()
     } catch (error) {
-      entry.error = error instanceof Error ? error.message : String(error)
+      // For the copied diagnostics, not a screen: the code and the reason say more there than the words.
+      const { code, reason, message } = Object(error) as { code?: string; reason?: string; message?: string }
+      entry.error = [code, reason ?? message].filter(Boolean).join(': ') || String(error)
       throw error
     } finally {
       entry.durationMs = this.now() - startedAtMs

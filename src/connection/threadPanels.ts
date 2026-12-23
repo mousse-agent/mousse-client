@@ -459,7 +459,7 @@ export function panelMessage(error: unknown, fallback: string): string {
   if (error instanceof NetError) {
     if (error.code === 'upgrade_required' || error.code === 'unsupported_version') return 'Update Mousse on this computer to see this from the phone.'
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer.'
-    if (error.message && error.message !== error.code) return error.message
+    if (!error.unsaid) return error.message
   }
   return fallback
 }

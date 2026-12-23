@@ -3,6 +3,7 @@
 // it; it rides the loopback byte path the plugin's start() returns. Android and iOS ship the plugin;
 // the web has none, and there nativeMousseNet() returns undefined.
 import { Capacitor, registerPlugin } from '@capacitor/core'
+import { plainWords } from '../errors'
 import type { MousseNetPluginInterface } from './contract'
 
 export { PLUS_RETURN_LINK, plusReturnCode } from './contract'
@@ -46,7 +47,28 @@ type PhoneEngine = MousseNetPluginInterface & {
   ): Promise<import('@capacitor/core').PluginListenerHandle>
 }
 
-const MousseNet = registerPlugin<PhoneEngine>('MousseNet')
+/**
+ * The plugin with its failures in plain words: a native failure's message is its code again or a detail for
+ * developers, and screens show messages as they are. The code stays.
+ */
+export function inPlainWords<T extends object>(plugin: T): T {
+  return new Proxy(plugin, {
+    get(target, name) {
+      const method: unknown = Reflect.get(target, name)
+      if (typeof method !== 'function') return method
+      return (...args: unknown[]) => {
+        const answer: unknown = method.apply(target, args)
+        if (!(answer instanceof Promise)) return answer
+        return answer.catch((error: unknown) => {
+          if (error instanceof Error) error.message = plainWords(String((error as { code?: unknown }).code))
+          throw error
+        })
+      }
+    },
+  })
+}
+
+const MousseNet = inPlainWords(registerPlugin<PhoneEngine>('MousseNet'))
 
 /** Whether this build has the native engine plugin (native platforms only). */
 export function isMousseNetAvailable(): boolean {
