@@ -283,6 +283,8 @@ export interface ChatItem {
   incomplete?: boolean
   /** A reply with applets, in order; `text` then holds only its text parts. */
   parts?: ChatPart[]
+  /** On a `compaction` row: a person started it (`/compact`), so messages sent meanwhile wait until it ends. */
+  compactionManual?: boolean
   /** Mousse's line that a Stop, a restart or a crash cut the turn off: it shows nothing itself. */
   turnEnd?: TurnEnd
   /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */
@@ -624,7 +626,10 @@ export interface QueuedMessage {
   id: string
   content: string
   mode?: ChatMode
-  imageCount: number
+  /** Its pictures, as the computer lists them: without their bytes (`queuedImage` reads one). */
+  images?: ChatImage[]
+  /** The key of the send that queued it (`SendOptions.clientRequestId`), so the phone that sent it knows its message. */
+  clientRequestId?: string
   enqueuedAt: number
   /** Another thread's agent (or a bot) queued it: who, and its words without the header Mousse wrote around them. */
   agent?: import('./mousseNotices').ChatAgentOrigin
@@ -809,6 +814,8 @@ export interface ComputerSession {
   replyImage?(threadId: string, messageId: string, src: string): Promise<ThreadPicture>
   /** The image at `index` of a message the thread sent without its bytes (`thread.messageImage`). */
   messageImage?(threadId: string, messageId: string, index: number): Promise<ThreadPicture>
+  /** The image at `index` of a queued message (`thread.messageImage`, by its place in the queue's item). */
+  queuedImage?(threadId: string, itemId: string, index: number): Promise<ThreadPicture>
   /**
    * Reads a file the reply `messageId` hands over (`thread.handedFile`), piece by piece into `sink`, in order. A failed
    * read throws the computer's error.

@@ -189,12 +189,13 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             store.outbox.forget(THREAD_SEND, key)
             throw cause
           }
-        }, handled, key)
+        }, { handled, key })
         return result(queued)
       }
+      const key = sendOptions.clientRequestId ?? newId('rpc')
       const queued = await queue.enqueue(text, async () => {
         if (!connected && !attached) throw new LinkDownError()
-        const { itemId, through } = await enqueueQuietly(session, link, threadId, text, sendOptions)
+        const { itemId, through } = await enqueueQuietly(session, link, threadId, text, sendOptions, key)
         if (signal?.aborted) return
         // Moved into the run through the session that queued it: a try after a drop may have used a newer one.
         if (steerRun && typeof itemId === 'string')
@@ -206,7 +207,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             // The reply refused it while it still waits in the queue (not one that ended or already took it): say so.
             else if (!replyGone(cause)) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
           })
-      }, handled)
+      }, { handled, key, images: sent.images })
       return attached && signal?.aborted ? true : result(queued)
     }
     if (!attached) return result(await thread.send(text, sendOptions, handled))
@@ -425,13 +426,12 @@ function tilesOf(sent: Pick<SendExtras, 'images' | 'files'>, details: SendExtras
 }
 
 /**
- * Queues a message on the computer. One with pictures or files keeps one key on every attempt and is tried again
+ * Queues a message on the computer as the send `key`. One with pictures or files keeps one key on every attempt and is tried again
  * quietly while the link drops (`sendQuietly`), going on from the bytes the computer holds; the app keeps going
  * meanwhile, also in the background.
  */
-async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadId: string, text: string, options: SendOptions): Promise<{ itemId: string | void; through: ComputerSession }> {
-  if (!options.images?.length && !options.files?.length) return { itemId: await session.enqueue(threadId, text, options), through: session }
-  const key = crypto.randomUUID()
+async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadId: string, text: string, options: SendOptions, key: string): Promise<{ itemId: string | void; through: ComputerSession }> {
+  if (!options.images?.length && !options.files?.length) return { itemId: await session.enqueue(threadId, text, { ...options, clientRequestId: key }), through: session }
   const signal = link.signal
   let itemId: string | void = undefined
   let through = session

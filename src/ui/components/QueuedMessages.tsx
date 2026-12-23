@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { canReorderQueued, isUncertain, type QueuedMessage } from '../../connection/types'
 import { splitAppendedFiles, withAppendedFiles, withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import { canEditQueued, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
-import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Image as ImageIcon, Loader2, Paperclip, Pencil, Trash2, X } from './icons'
+import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Loader2, Paperclip, Pencil, Trash2, X } from './icons'
 import { QueueItemSheet } from './ComposerSheets'
 import { PersonMarkdown } from '../timeline/PersonText'
+import { SentAttachments } from '../timeline/SentFiles'
 import { AgentMessageGroup, AgentMessageRow } from '../timeline/NoticeMessage'
 import { plainResultText } from '../timeline/format'
 
@@ -95,7 +96,8 @@ function QueuedAgentMessages({ items, queue, sendLabel, state }: { items: Queued
   const rows = items.map((item) => {
     const { text, files } = withoutAttachedFiles(item.agentWords ?? item.content)
     const busy = queue.busyIds.has(item.id)
-    const attached = files.length + item.imageCount
+    const images = item.images ?? []
+    const attached = files.length + images.length
     const fixed = (item.intent === 'steer' && !isUncertain(item)) || (queue.steersWaiting?.has(item.id) ?? false)
     return (
       <AgentMessageRow
@@ -113,6 +115,7 @@ function QueuedAgentMessages({ items, queue, sendLabel, state }: { items: Queued
           </span>
         )}
       >
+        <SentAttachments messageId={item.id} images={images} files={[]} />
         {text && <div className="m-notice__words"><PersonMarkdown text={text} /></div>}
         {files.length > 0 && <p className="m-queued__note">{files.map((file) => file.name).join(', ')}</p>}
         {isUncertain(item) && <p className="m-queued__note">May have been delivered</p>}
@@ -165,6 +168,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const editing = editDraft?.itemId === item.id
         // A message sent with files names them in an `[Attached files: …]` line: shown as a count, not as text.
         const shown = withoutAttachedFiles(item.content)
+        const images = item.images ?? []
         const at = movable.indexOf(item)
         const uncertain = isUncertain(item)
         // A pending steer item is the running reply's to take; it cannot be sent now.
@@ -174,7 +178,8 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const sendLabel = sendLabelOf(item)
         const label = last && !item.heldAfterStop && state
         return (
-          <div key={item.id} className="m-queued__item" data-editing={editing || undefined} data-busy={busy || undefined}>
+          // The same key as the phone's own copy had: the picture stays as the computer's takes its place.
+          <div key={item.clientRequestId ?? item.id} className="m-queued__item" data-editing={editing || undefined} data-busy={busy || undefined}>
             {editing ? (
               <>
                 <QueuedEditor queue={queue} item={item} />
@@ -183,7 +188,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
             ) : (
               <>
                 <div
-                  className="m-tl-user__bubble m-queued__bubble"
+                  className={`m-tl-user__bubble m-queued__bubble${images.length > 0 ? ' m-tl-user__bubble--attached' : ''}`}
                   onContextMenu={(event) => { event.preventDefault(); openMenu(item) }}
                   onPointerDown={(event) => {
                     if (event.pointerType === 'mouse') return
@@ -194,14 +199,10 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                   onPointerCancel={() => clearTimeout(press.current)}
                   onPointerMove={() => clearTimeout(press.current)}
                 >
-                  {shown.text && <PersonMarkdown text={shown.text} />}
-                  {item.imageCount > 0 && (
-                    <span className="m-queued__images" aria-label={`${item.imageCount} ${item.imageCount === 1 ? 'image' : 'images'}`}>
-                      <ImageIcon size={13} />{item.imageCount}
-                    </span>
-                  )}
+                  {images.length > 0 && <SentAttachments messageId={item.id} images={images} files={[]} />}
+                  {shown.text && (images.length > 0 ? <div className="m-tl-user__text"><PersonMarkdown text={shown.text} /></div> : <PersonMarkdown text={shown.text} />)}
                   {shown.files.length > 0 && (
-                    <span className="m-queued__images m-queued__files" aria-label={`${shown.files.length} ${shown.files.length === 1 ? 'file' : 'files'}`}>
+                    <span className="m-queued__files" aria-label={`${shown.files.length} ${shown.files.length === 1 ? 'file' : 'files'}`}>
                       <Paperclip size={13} />{shown.files.length}
                     </span>
                   )}

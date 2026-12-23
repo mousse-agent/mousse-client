@@ -3,7 +3,7 @@
 import type { LiveChange } from '../net/live'
 import type { ChatItem, ChatMode, PendingQuestions, QueuedMessage, RunPause, SteerWait, ThreadDisplayState, TurnPhase, TurnSetupStep } from './types'
 import { sentByAgent } from './mousseNotices'
-import { foldItems, pendingQuestionsOf, toChatItem } from './timelineItems'
+import { foldItems, imagesOf, pendingQuestionsOf, toChatItem } from './timelineItems'
 
 const KNOWN_PHASES = new Set<TurnPhase>(['idle', 'queued', 'thinking', 'streaming', 'tool_running', 'awaiting_input', 'finalizing', 'completed', 'stopped', 'failed', 'paused'])
 const ACTIVE_PHASES = new Set<TurnPhase>(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
@@ -47,6 +47,8 @@ export interface DesktopMessage {
   thinking?: unknown
   planCard?: unknown
   contextHandoff?: unknown
+  /** On a compaction's row: whether a person started it (`{ manual?, kept? }`). */
+  compaction?: unknown
   /** On a user message: the model its turn ran (`{ provider, model, effort, name }`). */
   modelSelection?: unknown
   responseMetadata?: unknown
@@ -116,12 +118,14 @@ export function queuedMessage(value: unknown): QueuedMessage | undefined {
   const mode = chatMode(value.mode)
   const at = typeof value.enqueuedAt === 'string' ? Date.parse(value.enqueuedAt) : NaN
   const sent = sentByAgent(value.content, value.origin)
+  const images = imagesOf(value.images)
   return {
     id: value.id,
     content: value.content,
     ...(sent ? { agent: sent.origin, agentWords: sent.words } : {}),
     ...(mode ? { mode } : {}),
-    imageCount: Array.isArray(value.images) ? value.images.length : 0,
+    ...(images.length ? { images } : {}),
+    ...(typeof value.clientRequestId === 'string' && value.clientRequestId ? { clientRequestId: value.clientRequestId } : {}),
     enqueuedAt: Number.isFinite(at) ? at : 0,
     intent: typeof value.intent === 'string' ? value.intent : 'normal',
     state: typeof value.state === 'string' ? value.state : 'pending',

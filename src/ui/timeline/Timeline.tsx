@@ -8,7 +8,7 @@ import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
-import { Pause } from '../components/icons'
+import { Pause, WifiOff } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
 import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, type TimelineActions } from './context'
 import { WORKING_PHASES } from '../hooks/useThread'
@@ -408,14 +408,17 @@ function HandoffRow({ item }: { item: ChatItem }) {
 }
 
 function SystemRow({ item, live }: { item: ChatItem; live: boolean }) {
+  const offline = useOfflineComputer()
   switch (item.kind) {
     case 'compaction': {
-      const compacting = item.status === 'streaming' && live
+      // One a person started runs with no turn. Out of reach, it may be over: nothing turns, as with a turn's work.
+      const running = item.status === 'streaming'
+      const compacting = running && !offline
       return (
         <div className="m-tl-chrome m-tl-row" data-testid="chat-item" data-role="system" data-animating={compacting || undefined}>
           <div className="m-tl-row__header">
-            <span className="m-tl-row__icon">{compacting ? <Spinner size={16} /> : <Check size={16} />}</span>
-            <Shimmer active={compacting} className="m-tl-row__label">{compacting ? 'Compacting context…' : item.text.trim().split('\n')[0] || 'Context compacted'}</Shimmer>
+            <span className="m-tl-row__icon">{compacting ? <Spinner size={16} /> : running ? <WifiOff size={16} /> : <Check size={16} />}</span>
+            <Shimmer active={compacting} className="m-tl-row__label m-tl-row__label--alone">{compacting ? 'Compacting context…' : running ? `Was compacting when ${offline} went offline` : item.text.trim().split('\n')[0] || 'Context compacted'}</Shimmer>
           </div>
         </div>
       )

@@ -146,8 +146,8 @@ function initialThreads(): ThreadSummary[] {
 /** Messages waiting in the showcase thread's queue, for screenshots of the queue at the end of the conversation. */
 function showcaseQueue(): QueuedMessage[] {
   return [
-    { id: 'q-show-1', content: 'Then move the reconnecting pill above the composer, as we discussed.', imageCount: 0, enqueuedAt: BASE_TIME - 60_000, intent: 'normal', state: 'pending' },
-    { id: 'q-show-2', content: 'And add a test for the retry backoff:\n- first retry after 1 s\n- then double up to 30 s', imageCount: 0, enqueuedAt: BASE_TIME - 30_000, intent: 'normal', state: 'pending' }
+    { id: 'q-show-1', content: 'Then move the reconnecting pill above the composer, as we discussed.', enqueuedAt: BASE_TIME - 60_000, intent: 'normal', state: 'pending' },
+    { id: 'q-show-2', content: 'And add a test for the retry backoff:\n- first retry after 1 s\n- then double up to 30 s', enqueuedAt: BASE_TIME - 30_000, intent: 'normal', state: 'pending' }
   ]
 }
 
@@ -617,7 +617,7 @@ export class FakeSession implements ComputerSession {
    */
   private steerIn(threadId: string, text: string, item?: QueuedMessage): void {
     const queue = this.queues.get(threadId) ?? []
-    const row: QueuedMessage = { ...(item ?? { id: `q${this.nextId++}`, content: text, imageCount: 0, enqueuedAt: Date.now() }), intent: 'steer', state: 'steering' }
+    const row: QueuedMessage = { ...(item ?? { id: `q${this.nextId++}`, content: text, enqueuedAt: Date.now() }), intent: 'steer', state: 'steering' }
     this.setQueue(threadId, item ? queue.map((entry) => (entry.id === row.id ? row : entry)) : [...queue, row])
     this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, steered: true, steerItemId: row.id, createdAt: Date.now(), status: 'done' })
     this.emit(threadId)
@@ -640,7 +640,8 @@ export class FakeSession implements ComputerSession {
       id,
       content,
       ...(options?.mode ? { mode: options.mode } : {}),
-      imageCount: options?.images?.length ?? 0,
+      ...(options?.images?.length ? { images: options.images } : {}),
+      ...(options?.clientRequestId ? { clientRequestId: options.clientRequestId } : {}),
       enqueuedAt: Date.now(),
       intent: 'normal',
       state: 'pending'
