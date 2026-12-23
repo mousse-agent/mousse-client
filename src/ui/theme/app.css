@@ -1278,10 +1278,11 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
    line's buttons always show, at half strength. */
 .m-queued { display: flex; flex-direction: column; margin-top: 10px; }
 /* What other agents sent, waiting: the one line each will be (notices.css), its two actions at the line's end. */
-.m-queued__agents { display: flex; align-items: flex-start; margin-bottom: 8px; color: var(--an-foreground-muted); }
+.m-queued__agents { display: flex; flex-wrap: wrap; align-items: flex-start; margin-bottom: 8px; color: var(--an-foreground-muted); }
 .m-queued__agents:last-child { margin-bottom: 0; }
 .m-queued__agents > .m-tl-notice { flex: 1 1 auto; min-width: 0; }
 .m-queued__agents > .m-queued__state { flex: none; height: 32px; }
+.m-queued__agents > .m-queued__note { flex: 1 0 100%; }
 .m-queued__agents .m-agent-message:has(> .m-queued__line) { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-right: 0; }
 .m-queued__agents .m-agent-message > .m-queued__line { align-self: start; min-height: 32px; }
 .m-queued__item { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
@@ -1350,6 +1351,9 @@ html[data-theme='light'] .m-welcome-mark { --m-mark-liquid: rgba(var(--accent-rg
 .m-queued__changed { display: flex; align-items: center; justify-content: flex-end; gap: 4px; padding-top: 4px; font-size: 13px; color: var(--warning); }
 .m-queued__text-btn { height: 30px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-secondary); font: inherit; }
 .m-queued__text-btn:active { background: var(--ui-pressed); color: var(--text-primary); }
+.m-queued__text-btn--accent { position: relative; color: var(--accent-text); }
+.m-queued__text-btn--accent::after { content: ''; position: absolute; inset: -6px 0; }
+.m-queued__text-btn--accent:disabled { opacity: 0.3; }
 .m-queue-preview { font-size: 14px; color: var(--text-secondary); white-space: pre-wrap; max-height: 120px; overflow: auto; }
 
 /* Menus in sheets (composer-mode-menu, model-picker-row). */

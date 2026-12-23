@@ -616,6 +616,8 @@ export interface QueuedMessage {
   /** "steer" items join the running turn instead of starting a new one. */
   intent: string
   state: string
+  /** A Stop left it waiting: nothing sends it until the reply to the person's next message ends, or they send it now. */
+  heldAfterStop?: true
 }
 
 /** Whether the message may have been delivered: the computer stopped while a reply had it, and waits for a decision. */
