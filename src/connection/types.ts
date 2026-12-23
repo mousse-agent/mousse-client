@@ -428,7 +428,6 @@ export interface QuestionAnswerOutcome {
   answeredBy?: { kind: 'user'; via?: string } | { kind: 'agent' }
 }
 
-/** Thread state beside the items. */
 /** What the running turn's waiting steers wait for, as the computer names it (`turn.state`'s `steerWait`). */
 export interface SteerWait {
   /** The queued messages that wait. */
@@ -438,6 +437,7 @@ export interface SteerWait {
   tools: string[]
 }
 
+/** Thread state beside the items. */
 export interface ThreadDisplayState {
   /** The latest turn phase the computer reported. */
   phase?: TurnPhase
@@ -632,6 +632,8 @@ export interface QueuedMessage {
   /** "steer" items join the running turn instead of starting a new one. */
   intent: string
   state: string
+  /** A Stop left it waiting: nothing sends it until the reply to the person's next message ends, or they send it now. */
+  heldAfterStop?: true
 }
 
 /** Whether the message may have been delivered: the computer stopped while a reply had it, and waits for a decision. */

@@ -8,6 +8,7 @@ import { JumpToLatest, Timeline } from '../../src/ui/timeline/Timeline'
 import { Markdown, keepLiteralBackslashes } from '../../src/ui/timeline/Markdown'
 import { toChatItem } from '../../src/connection/timelineItems'
 import { SubagentProvidersContext } from '../../src/ui/lib/subagentProvider'
+import { OfflineComputerContext } from '../../src/ui/timeline/context'
 
 afterEach(() => cleanup())
 // The highlighter is a lazy chunk; load it up front so its first compile does not eat the waitFor timeout.
@@ -736,6 +737,48 @@ describe('timeline', () => {
     const texts = [...container.querySelectorAll('.m-tl-answer > :not(.m-collapse), .m-tl-answer .m-collapse__inner > *')].map((node) => node.textContent)
     expect(texts[texts.length - 1]).toContain('All fixed.')
     expect(screen.getByRole('button', { name: /Read 2 files/ })).toBeInTheDocument()
+  })
+
+  it('counts no time for a turn or its subagents while their computer is offline, and says only what is known', () => {
+    const helper = (id: string): ChatItem => ({ id, role: 'tool', kind: 'tool', text: '', createdAt: Date.now() - 65_000, status: 'streaming', tool: { name: 'Task', title: 'Task', summary: '', details: [], input: { description: `Helper ${id}` } } })
+    const draw = (computer: string | undefined, live: ChatItem[], phase: string) => (
+      <OfflineComputerContext.Provider value={computer}>
+        <Timeline items={live} display={{ questions: [], phase: phase as never, turnStartedAt: Date.now() - 70_000 }} active />
+      </OfflineComputerContext.Provider>
+    )
+    const working = [items[0], helper('s1'), helper('s2')]
+    const { rerender } = render(draw(undefined, working, 'tool_running'))
+    const group = screen.getByRole('group', { name: /^2 subagents/ })
+    expect(group).toHaveTextContent('2 working')
+    expect(group).toHaveTextContent('1m 5s')
+    rerender(draw('Studio Mac', working, 'tool_running'))
+    expect(screen.getByTestId('work-status')).toHaveTextContent('Was working when Studio Mac went offline')
+    expect(group).toHaveTextContent('2 were working')
+    expect(group).not.toHaveTextContent('1m 5s')
+    // A turn that waited on the person, or a message still on its way, was not known to work.
+    rerender(draw('Studio Mac', working, 'awaiting_input'))
+    expect(screen.getByTestId('work-status')).toHaveTextContent(/^Studio Mac is offline$/)
+    rerender(draw('Studio Mac', [items[0]], 'completed'))
+    expect(screen.getByTestId('work-status')).toHaveTextContent(/^Studio Mac is offline$/)
+  })
+
+  it('stops saying Thinking above a steer that waits once the computer goes offline, and keeps the steer', () => {
+    const waiting: ChatItem = { id: 'pending:steer:a', role: 'user', kind: 'message', text: 'Use the cache', createdAt: at + 5000, status: 'done', steered: true, steering: true, steerWait: 'Waiting for turn to end' }
+    const reply: ChatItem = { id: 'n1', role: 'assistant', kind: 'message', text: 'Looking at it.', createdAt: at + 3000, status: 'done' }
+    const draw = (computer: string | undefined) => (
+      <OfflineComputerContext.Provider value={computer}>
+        <Timeline items={[items[0], reply, waiting]} display={{ ...idle, phase: 'thinking', turnStartedAt: Date.now() - 70_000 }} active />
+      </OfflineComputerContext.Provider>
+    )
+    const { container, rerender } = render(draw(undefined))
+    expect(screen.getByTestId('work-status')).toHaveTextContent(/^Working · /)
+    expect(screen.getByTestId('turn-live')).toHaveTextContent('Thinking…')
+    expect(screen.getByTestId('turn-live').nextElementSibling).toHaveTextContent('Use the cache')
+
+    rerender(draw('Studio Mac'))
+    expect(screen.getByTestId('work-status')).toHaveTextContent(/^Was working when Studio Mac went offline$/)
+    expect(container).not.toHaveTextContent('Thinking')
+    expect(container.querySelector('.m-tl-answer')!.lastElementChild).toHaveTextContent('Use the cacheWaiting for turn to end')
   })
 
   it('shows a subagent as one compact row that opens on its whole report', () => {

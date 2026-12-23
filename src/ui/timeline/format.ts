@@ -788,9 +788,9 @@ export function waitingSteersFrom(segments: Segment[]): number {
 }
 
 /**
- * The turn's current run of work while it runs: its last segment before the steers that still wait, when that is thoughts and calls (message-list.tsx
- * `liveRun`). The live row stands for it, so it has no group line of its own until text starts or the turn ends.
- * Answers the segment's index and its rows, or undefined.
+ * The turn's current run of work while it runs: its last segment before the steers that still wait, when that is
+ * thoughts and calls (message-list.tsx `liveRun`). The live row stands for it, so it has no group line of its own
+ * until text starts or the turn ends. Answers the segment's index and its rows, or undefined.
  */
 export function liveRunOf(segments: Segment[], live: boolean): { index: number; items: ChatItem[] } | undefined {
   if (!live) return undefined

@@ -16,7 +16,7 @@ import { useFollowEnd } from '../hooks/useFollowEnd'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
-import { planApprovalText } from '../timeline/context'
+import { OfflineComputerContext, planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
 import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
 import { useThreadSettings } from '../hooks/useThreadSettings'
@@ -62,6 +62,8 @@ export interface ThreadViewProps {
   secrets?: SecretAnswerSender
   /** Opens the thread's Browser screen full screen, with Take control ready (a needs-you chip's Open page). */
   onOpenBrowser?(): void
+  /** The computer cannot be reached (`connectionProblem`): what the thread was doing may be over by now. */
+  offline?: boolean
 }
 
 /** The first message the reader sees, and where its row is on screen. */
@@ -131,7 +133,7 @@ export function threadComposerKey(nodeId: string, threadId: string): string {
 }
 
 const NO_SENDS: readonly OutboxItem[] = []
-export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser }: ThreadViewProps) {
+export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser, offline = false }: ThreadViewProps) {
   const thread = useThread(session, threadId, answers, connected, store)
   const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
   const secretAnswer = secretRequests.answer
@@ -139,6 +141,8 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const speech = useSpeech(session.speech, session.nodeId)
   // What the thread runs in the background, above the composer: subagents, commands, monitors, wake-ups.
   const background = useBackgroundJobs(session, threadId)
+  // Out of reach, none of it is known to still run: the jobs stay, with no ring turning and no time counting up.
+  const jobs = useMemo(() => (offline ? background.jobs.map((job) => ({ ...job, working: false, since: undefined })) : background.jobs), [offline, background.jobs])
   const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
@@ -161,11 +165,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // a failed last turn as the lists say it.
   const liveState = useMemo((): ThreadLiveState | undefined => {
     if (header?.status?.secret) return { kind: 'waiting', secret: true }
-    if (thread.active) return { kind: 'working' }
+    if (thread.active && !offline) return { kind: 'working' }
     if (thread.display.questions.length > 0 || header?.status?.state === 'awaiting_input') return { kind: 'waiting' }
     if (header?.status?.state === 'failed') return { kind: 'failed', ...(header.status.error ? { error: header.status.error } : {}) }
     return undefined
-  }, [thread.active, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
+  }, [thread.active, offline, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
   // While a compaction runs it holds the queue; Send now on the first message skips it.
   const compacting = thread.active && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming')
   const hold = useMemo(() => (compacting ? {} : null), [compacting])
@@ -452,6 +456,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <SpeechProvider speech={speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
     <SubagentProvidersContext.Provider value={subagentProviders}>
+    <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
     <div className="m-thread m-thread--timeline">
       {header && <ThreadTitleBar header={header} settings={settings} usage={usage} state={liveState} wide={wide} />}
       <div
@@ -467,7 +472,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           checkBack(event.currentTarget)
         }}
       >
-        <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={thread.active || undefined}>
+        <div ref={transcript} className="m-transcript" role="log" aria-live="polite" aria-busy={(thread.active && !offline) || undefined}>
           {connected && thread.loading && !startingFirst && <div className="m-loading m-loading--late"><Spinner label="Loading thread" /></div>}
           {thread.loadingEarlier && <div className="m-loading"><Spinner label="Loading earlier messages" /></div>}
           {!thread.loading && thread.openError && thread.items.length === 0 && (
@@ -529,16 +534,17 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         </div>
       </div>
       {!accessLost && <div ref={composerArea} className="m-thread__composer">
-        {thread.items.length > 0 && <JumpToLatest live={thread.active} shown={away && !back} onClick={toEnd} />}
+        {thread.items.length > 0 && <JumpToLatest live={thread.active && !offline} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
         <ReadAloudBar />
         <SelectionActions source={scroller} />
         {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
-        <BackgroundRail needs={needs} jobs={background.jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
+        <BackgroundRail needs={needs} jobs={jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
         <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} keepPasted={!!secretRequests.support?.keepPasted} />
       </div>}
     </div>
+    </OfflineComputerContext.Provider>
     </SubagentProvidersContext.Provider>
     </ShowQuotedContext.Provider>
     </SpeechProvider>

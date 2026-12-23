@@ -10,7 +10,8 @@ import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { Pause } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
-import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, type TimelineActions } from './context'
+import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, type TimelineActions } from './context'
+import { WORKING_PHASES } from '../hooks/useThread'
 import {
   describeTurnProgress,
   foldTurnWork,
@@ -480,6 +481,7 @@ function ReplyItem({ item: raw, live, nested }: { item: ChatItem; live: boolean;
 
 function WorkStatus({
   live,
+  atWork,
   startedAt,
   durationMs,
   fold,
@@ -488,6 +490,8 @@ function WorkStatus({
   foldedSubagents = 0,
 }: {
   live: boolean
+  /** Whether a running turn was last known to work, not only to be on its way or waiting on the person. */
+  atWork: boolean
   startedAt?: number
   durationMs?: number
   /** A finished turn whose work folds behind this line: the line opens it in place ("Worked for 32s ›"). */
@@ -499,13 +503,21 @@ function WorkStatus({
   /** How many subagents the fold hides. */
   foldedSubagents?: number
 }) {
+  const offline = useOfflineComputer()
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    if (!live) return
+    if (!live || offline) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [live])
+  }, [live, offline])
+  if (live && offline) {
+    return (
+      <div className="m-tl-work" data-testid="work-status">
+        <span className="m-tl-work__label m-tl-work__label--offline">{atWork ? `Was working when ${offline} went offline` : `${offline} is offline`}</span>
+      </div>
+    )
+  }
   if (live) {
     const elapsed = startedAt ? Math.max(0, now - startedAt) : undefined
     if (elapsed === undefined) return null
@@ -599,7 +611,9 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const progress = describeTurnProgress(replies, phase, waiting, start)
+  // Out of reach, the turn may be over: the line says nothing it does now, and the steps it had stay to open.
+  const offline = useOfflineComputer() !== undefined
+  const progress = offline ? undefined : describeTurnProgress(replies, phase, waiting, start)
   const rows = run ?? []
   const runKey = rows[0]?.id
   const hasThinking = rows.some((item) => item.kind === 'thinking')
@@ -624,7 +638,7 @@ function TurnProgressRow({ replies, phase, waiting, start, run, nested, open, on
   if (latestHeadline) {
     lastHeadlineRef.current = { runKey, headline: latestHeadline, title: liveThoughtText(thought?.text) || latestHeadline }
   }
-  const headline = hasThinking ? (latestHeadline || lastHeadlineRef.current.headline) : ''
+  const headline = hasThinking && !offline ? (latestHeadline || lastHeadlineRef.current.headline) : ''
   const headlineTitle = latestHeadline ? (liveThoughtText(thought?.text) || latestHeadline) : lastHeadlineRef.current.title
   // While the turn runs, a failure nothing has got past yet counts, as it will if the turn ends there.
   const failed = useMemo(() => {
@@ -903,6 +917,7 @@ const TurnView = memo(function TurnView({
         {turn.user && (
           <WorkStatus
             live={live}
+            atWork={!waiting && (turn.replies.length > 0 || (phase !== undefined && WORKING_PHASES.has(phase)))}
             startedAt={startedAt ?? turn.user.createdAt}
             durationMs={durationMs}
             fold={hasFold ? { open: workOpen, onToggle: () => setWorkOpen((open) => !open) } : undefined}

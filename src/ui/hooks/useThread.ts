@@ -62,7 +62,8 @@ export interface ThreadState {
 
 const NO_DISPLAY: ThreadDisplayState = { questions: [], live: 'loading' }
 
-const WORKING_PHASES = new Set(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
+/** The phases in which the computer works on a turn. */
+export const WORKING_PHASES: ReadonlySet<string> = new Set(['queued', 'thinking', 'streaming', 'tool_running', 'finalizing'])
 
 /** An older computer refuses the answer methods; say where to answer instead. */
 function questionError(cause: unknown): string {
