@@ -396,22 +396,6 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-chat-color-3 { --chat-hue: var(--hue-4); }
 .m-chat-color-4 { --chat-hue: var(--hue-5); }
 
-/* ---------- Connection line under the search field ---------- */
-.m-sb-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 0 8px;
-  padding: 8px 10px 8px 12px;
-  border: 1px solid var(--ui-line);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ui-ink) 3%, transparent);
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-.m-sb-banner > span { flex: 1; min-width: 0; }
-.m-sb-banner--error { border-color: color-mix(in srgb, var(--status-error) 35%, transparent); }
-
 @media (prefers-reduced-motion: reduce) {
   .m-sb-spin { animation-duration: 2.4s; }
     .m-sb-card.is-active::before,

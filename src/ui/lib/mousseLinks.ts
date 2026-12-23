@@ -80,6 +80,16 @@ export function parseMousseLink(value: string | undefined): MousseLink | undefin
   return undefined
 }
 
+/**
+ * The link to a thread by its id, `<id>` or `<node>:<id>`. `computer`: the id its computer has on every device, which
+ * places the thread even when nothing here knows that node.
+ */
+export function threadLink(threadId: string, computer?: string): MousseLink | undefined {
+  const link = parseMousseLink(`mousse://thread/${threadId}`)
+  const placed = link?.node && computer ? parseMousseLink(`mousse://thread/${computer}:${link.id}`) : undefined
+  return placed?.computer ? { ...placed, node: link!.node } : link
+}
+
 const ADDRESS_CHAR = /[!-~]/
 const STOP_CHARS = new Set(['<', '>', '[', ']', '`', '"', "'", '(', ')'])
 const TRAILING = new Set(['.', ',', ';', ':', '!', '?', ')', '*', '~'])
