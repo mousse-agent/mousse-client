@@ -111,8 +111,8 @@ function listedSteer(item: QueuedMessage, rows: readonly ChatItem[]): SteerOnThe
   return text ? { key: `item:${item.id}`, text, itemId: item.id, ...(agent ? { agent } : {}), at: item.enqueuedAt, since: item.enqueuedAt, known: rows.filter(isCopy).map((row) => row.id) } : undefined
 }
 
-/** `itemId`: the queued message it is (Send now). `queued`: the queue as it is when it is sent. */
-export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], extra: { itemId?: string; queued?: readonly QueuedMessage[] } = {}): SteerOnTheWay {
+/** `itemId`: the queued message it is (Send now), and the agent that sent it. `queued`: the queue as it is when it is sent. */
+export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], extra: { itemId?: string; agent?: ChatAgentOrigin; queued?: readonly QueuedMessage[] } = {}): SteerOnTheWay {
   const text = shownWords(content)
   const rows = items.filter((item) => !item.steering)
   const last = rows.at(-1)
@@ -120,6 +120,7 @@ export function steerOnTheWay(key: string, content: string, items: readonly Chat
     key,
     text,
     ...(extra.itemId ? { itemId: extra.itemId } : {}),
+    ...(extra.agent ? { agent: extra.agent } : {}),
     at: Date.now(),
     ...(last ? { after: last.id } : {}),
     since: rows.reduce((latest, item) => Math.max(latest, item.createdAt), 0),

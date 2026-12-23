@@ -236,6 +236,13 @@ describe('a steer the reply has and has not read yet, which the computer still l
     expect(withSteersOnTheWay(thread, hook.result.current.steersOnTheWay).at(-1)).toMatchObject({ text: 'Use the new port.', agent: { threadId: 't9', title: 'Build' }, steering: true })
   })
 
+  it("shows under the agent that sent it from the moment it is sent now, never with the header around its words", async () => {
+    const { hook } = open([{ ...queued('q1', '[Message from an agent in thread "Build" (t9), not from the user.]\n\nUse the new port.\n[End of message from an agent]'), agent: { threadId: 't9', title: 'Build' }, agentWords: 'Use the new port.' }], { steerQueued: vi.fn(async () => undefined) })
+    await waitFor(() => expect(hook.result.current.items).toHaveLength(1))
+    act(() => hook.result.current.steer('q1'))
+    expect(withSteersOnTheWay(thread, hook.result.current.steersOnTheWay).at(-1)).toMatchObject({ text: 'Use the new port.', agent: { threadId: 't9', title: 'Build' }, steering: true })
+  })
+
   it('shows in the queue again when the reply did not read it', async () => {
     const { hook, lists, waiting, inReply } = open([queued('q1', 'Bruh')], { steerQueued: vi.fn(async () => undefined) })
     await waitFor(() => expect(waiting()).toEqual(['Bruh']))
