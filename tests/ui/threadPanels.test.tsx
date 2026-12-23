@@ -117,15 +117,14 @@ describe('a thread’s page', () => {
     })
     renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
-    expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
-    expect(heading()).toBe('Terminal')
+    expect(await screen.findByRole('button', { name: 'Open terminals: Terminal 1' })).toBeInTheDocument()
 
+    await waitFor(() => expect(stops.length).toBeGreaterThan(0))
     // Switching unmounts the terminal, which lets go of it.
     fireEvent.click(screen.getByRole('button', { name: 'Switch panel' }))
     fireEvent.click(within(await screen.findByRole('list', { name: 'Panels' })).getByRole('button', { name: 'Changes' }))
     expect(await screen.findByRole('list', { name: 'Changed files' })).toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: 'Terminal 1' })).not.toBeInTheDocument()
-    expect(stops.length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Open terminals: Terminal 1' })).not.toBeInTheDocument()
     for (const stop of stops) expect(stop).toHaveBeenCalled()
 
     // Swiping again opens the list of panels, not Changes, the panel last used.
@@ -139,7 +138,7 @@ describe('a thread’s page', () => {
   it('goes back from a panel to the list of panels, and from the list to the thread', async () => {
     renderApp({ signedIn: true, routes: THREAD })
     fireEvent.click(await screen.findByRole('button', { name: 'Terminal' }))
-    expect(await screen.findByRole('tab', { name: 'Terminal 1', selected: true })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Open terminals: Terminal 1' })).toBeInTheDocument()
     // A panel's Back goes to the list, not to the thread.
     expect(screen.queryByRole('button', { name: 'Back to thread' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back to panels' }))
@@ -153,7 +152,7 @@ describe('a thread’s page', () => {
     // A swipe opens the list of panels, not Terminal, the panel last used.
     swipeRight(await message())
     expect(await screen.findByRole('list', { name: 'Panels' })).toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: 'Terminal 1' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open terminals: Terminal 1' })).not.toBeInTheDocument()
   })
 
   it('lists the thread’s changes and shows a file’s diff, a step back at a time', async () => {

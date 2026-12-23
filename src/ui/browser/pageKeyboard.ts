@@ -104,7 +104,8 @@ export class PageKeyboard {
   private field?: Field
   /** What the field holds after the sentinel, as the page has it from this field: each change of it goes to the page. */
   private mirror = ''
-  private composing = false
+  /** The keyboard is composing a word. */
+  composing = false
   /** The focus generation the composition began on: all of it goes with that one, never with a later field's. */
   private compositionFocus?: number
   /** The tab epoch the composition began on. */
