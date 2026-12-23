@@ -19,6 +19,7 @@ use mousse_net_io::{
     },
     conn::local_minor,
     pipe::{route_from_addr, route_uri, AddrClass, AddrPolicy, LocalRoute, Route},
+    relay::RelayError,
     store::{hex, short_id, FlowRecordStore, PeerRecord},
     Connection, Limits, NetError, SystemClock,
 };
@@ -49,6 +50,9 @@ pub enum PairingError {
     NotFound,
     NotMousse,
     ForbiddenAddress,
+    /// The invitation goes through a relay whose address works only on its own
+    /// network, and this phone uses no such relay of another device.
+    RelayNotPublic,
     NeedsUpdate,
     AttemptsExhausted,
     WrongCode,
@@ -102,6 +106,20 @@ impl From<NetError> for PairingError {
             }
             _ => Self::Internal,
         }
+    }
+}
+
+/// Why one way of an invitation did not open.
+pub(crate) fn open_failure(way: &InvitationRoute, error: NetError) -> PairingError {
+    match error {
+        NetError::Forbidden(_) if way.is_relay() => PairingError::RelayNotPublic,
+        NetError::Relay(
+            RelayError::Io(_)
+            | RelayError::Timeout
+            | RelayError::Unreachable
+            | RelayError::Closed(_),
+        ) => PairingError::Unreachable,
+        error => error.into(),
     }
 }
 
@@ -552,7 +570,7 @@ impl MobilePairing {
             {
                 Ok(pipe) => pipe,
                 Err(error) => {
-                    last_error = error.into();
+                    last_error = open_failure(&candidate, error);
                     continue;
                 }
             };

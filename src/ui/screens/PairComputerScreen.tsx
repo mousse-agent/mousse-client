@@ -59,6 +59,7 @@ const FAILURE_REASONS: Record<string, string> = {
   not_found: 'No computer has that name here. Type its IP address instead.',
   not_mousse: 'That address answered, but it is not a Mousse computer. Check the address.',
   forbidden_address: 'This phone does not pair with that address. Use the computer’s local or Tailscale address.',
+  relay_not_public: 'The computer’s relay has a home network address, so this phone can’t use it. Pair on the same Wi-Fi instead, or give the relay a public address.',
   needs_update: 'Update Mousse on this phone or the computer, then try again.',
   attempts_exhausted: 'Too many wrong codes. Make a new link on the computer.',
   wrong_code: 'That code did not work. Check it on the computer and try again.',

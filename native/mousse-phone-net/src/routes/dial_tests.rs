@@ -244,3 +244,42 @@ async fn a_session_opened_with_the_invitation_has_no_observe_token() {
     registered.let_in(Some(&key), None).await;
     assert_eq!(open().await, (false, true));
 }
+
+/// A relay on its owner's home network is never used through another device's invitation.
+/// The person learns that, not only that pairing did not finish.
+#[tokio::test]
+async fn an_invitation_through_a_home_relay_says_so() {
+    use crate::pairing::{open_failure, PairingError};
+    use mousse_net_core::pairing::{InvitationId, InvitationKind, TicketSecret, TICKET_VERSION};
+
+    let caller = Caller::new(signer(), Arc::new(ManualClock::new()), Limits::DEFAULT);
+    let ticket = Ticket {
+        version: TICKET_VERSION,
+        kind: InvitationKind::SendLink,
+        host_identity: SoftwareKey::generate(&mut os_rng()).public_key(),
+        invitation: InvitationId([7; 16]),
+        secret: TicketSecret::from_bytes([9; 16]),
+        expires_at: mousse_net_core::UnixTime(u64::MAX / 2),
+        routes: Vec::new(),
+    };
+    let why = async |endpoint: &str| {
+        let way = InvitationRoute::Relay(RelayRoute {
+            relay: RelayId([1; 32]),
+            endpoint: RelayEndpoint::parse(endpoint).unwrap(),
+            handle: [2; 32],
+        });
+        let dialer = RelayDialer::new(AddrPolicy::debug());
+        match way.open(&caller, &dialer, &ticket).await {
+            Ok(_) => panic!("{endpoint} opened"),
+            Err(error) => open_failure(&way, error),
+        }
+    };
+    for home in ["192.168.1.9:443", "10.0.0.4:443", "[fd12:3456::9]:443"] {
+        assert_eq!(why(home).await, PairingError::RelayNotPublic, "{home}");
+    }
+    // Allowed, but nothing answers there.
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = gone.local_addr().unwrap().to_string();
+    drop(gone);
+    assert_eq!(why(&addr).await, PairingError::Unreachable);
+}

@@ -10,6 +10,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
 - When a thread's agent needs you to sign in or solve a captcha, a card shows it. Tap Done and it goes on by itself.
+- When a link's relay only works at the computer's home, pairing now says so instead of just failing.
 - The phone also connects directly over IPv6, which helps on mobile networks that block it over IPv4.
 - The terminal is a real one now: full color, programs like vim, copy and paste, and swiping between terminals.
 - The terminal stays open when the connection drops for a moment, and goes on where it was.

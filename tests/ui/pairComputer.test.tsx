@@ -594,13 +594,14 @@ describe('ConnectionSpeedScreen', () => {
 
 describe('pairing failure text', () => {
   it('is one plain sentence that says what to do, never a raw code', () => {
-    const codes = ['invalid_invitation', 'scan_in_app', 'own_device', 'invalid_address', 'invalid_code', 'no_route', 'unreachable', 'not_found', 'not_mousse', 'forbidden_address', 'needs_update', 'attempts_exhausted', 'wrong_code', 'declined', 'not_authorized', 'disconnected', 'storage', 'busy', 'internal', 'Pairing', 'weird_case']
+    const codes = ['invalid_invitation', 'scan_in_app', 'own_device', 'invalid_address', 'invalid_code', 'no_route', 'unreachable', 'not_found', 'not_mousse', 'forbidden_address', 'relay_not_public', 'needs_update', 'attempts_exhausted', 'wrong_code', 'declined', 'not_authorized', 'disconnected', 'storage', 'busy', 'internal', 'Pairing', 'weird_case']
     for (const code of [...codes, undefined]) {
       const text = pairingFailureText(code)
       expect(text).toMatch(/^[A-Z].*\.$/)
       expect(text).not.toMatch(/code=|_|Pairing:/)
     }
     expect(pairingFailureText('no_route')).toMatch(/same Wi-Fi/)
+    expect(pairingFailureText('relay_not_public')).toMatch(/relay has a home network address/)
     expect(pairingFailureText('weird_case')).toBe(pairingFailureText())
   })
 })

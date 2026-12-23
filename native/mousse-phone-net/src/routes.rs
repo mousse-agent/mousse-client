@@ -14,7 +14,8 @@ use mousse_net_core::{
         proof::{invitation_tag, RelayClientKey},
     },
     relay_endpoint::{
-        decode_keys_answer, derive_key, encode_keys_request, RelayRoute, CALLER_KEY_INFO,
+        decode_keys_answer, derive_key, encode_keys_request, EndpointHost, RelayRoute,
+        CALLER_KEY_INFO,
     },
     ErrorCode,
 };
@@ -89,7 +90,14 @@ impl InvitationRoute {
                         },
                     )
                     .await
-                    .map_err(race_error)?;
+                    .map_err(|error| match (error, &route.endpoint.host) {
+                        // An IP address needs no lookup, so it was left out by the
+                        // rule for another device's relay: public and tailnet only.
+                        (RaceError::NoTargets, EndpointHost::Ipv4(_) | EndpointHost::Ipv6(_)) => {
+                            NetError::Forbidden(route.endpoint.to_string())
+                        }
+                        (error, _) => race_error(error),
+                    })?;
                 Ok(Box::new(won.conn))
             }
         }
