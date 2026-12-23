@@ -568,6 +568,17 @@ describe('ConnectionSpeedScreen', () => {
     expect(connectionLines({ identity: 'id', kind: 'connecting', path: 'relay', directFailed: false, relayKind: 'mousse' })[0]).toBe('Not connected')
   })
 
+  it('says in plain words why a computer on the relay is not direct', () => {
+    const direct = (directProblem?: string, directFailed = false) =>
+      connectionLines({ identity: 'id', kind: 'connected', path: 'relay', directFailed, directProblem }).at(-1)
+    expect(direct('no_local_network')).toBe('Direct: this phone is not on Wi-Fi.')
+    expect(direct('no_answer')).toBe('Direct: the computer did not answer on its own address.')
+    expect(direct('looking')).toBe(direct())
+    expect(direct(undefined, true)).toBe('Direct: the direct path failed.')
+    // A code this version does not know shows as it is.
+    expect(direct('a_new_reason')).toBe('Direct: a_new_reason')
+  })
+
   it('adds the phone’s last crash to the diagnostics when there is one', async () => {
     const { conn } = setup()
     const copy = vi.fn(async () => undefined)

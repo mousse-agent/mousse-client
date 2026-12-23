@@ -94,6 +94,7 @@ export interface AlternateRoute {
   readonly cost?: number
   readonly automatic?: boolean
   readonly active?: boolean
+  /** Why its last try failed, in plain words. */
   readonly failure?: string
 }
 
@@ -135,6 +136,7 @@ export interface EngineConnectionInfo {
   directKind?: EngineDirectKind
   changedAtMs?: number
   change?: EnginePathChange
+  /** A code of the engine's `MobileDirectProblem`, such as `no_local_network`. */
   directProblem?: string
 }
 

@@ -12,7 +12,7 @@
 //!   (`mousse_net_core::route_select`, cost 2): automatic for a Plus computer,
 //!   otherwise only once the person added it. The session's one loop punches
 //!   while the computer is on a dearer way and QUIC is due, only in the
-//!   foreground, only through a live relayed session ([`NEEDS_RELAY`]); a failure
+//!   foreground, only through a live relayed session ([`NoQuic::NeedsRelay`]); a failure
 //!   backs QUIC off there, as any way.
 //! - **Mobile lifecycle.** A network change rebinds the socket and cancels
 //!   attempts ([`Puncher::network_changed`]); the background suspends it (QUIC
@@ -28,34 +28,116 @@ pub(crate) use enabled::DirectQuic;
 /// ends the punch itself well inside this; it is only a guard.
 pub(crate) const PUNCH_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Why a QUIC way fails on any path but a relayed one: a punch learns this
-/// phone's and the computer's public addresses through the relayed session. An
-/// added QUIC route needs a relay route too.
-pub(crate) const NEEDS_RELAY: &str =
-    "Direct QUIC needs a relay route to find public addresses; add a relay route too";
+/// Why there is no direct QUIC path: a short code for the speed log's `quic` row
+/// ([`NoQuic::code`]) and plain words for the route list ([`NoQuic::words`]).
+#[derive(Debug)]
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
+pub(crate) enum NoQuic {
+    /// The computer does not let this phone use it.
+    NotAllowed,
+    /// The computer answered that it has direct QUIC off, or refused the offer.
+    ComputerRefused,
+    /// The computer's Mousse has no direct QUIC.
+    ComputerTooOld,
+    /// The session is on another way and no relay route is allowed: a punch learns
+    /// both public addresses through the relay.
+    NeedsRelay,
+    /// The relay leg for the punch did not open.
+    NoRelay(String),
+    /// Neither side has an address to try: the relay did not say this phone's.
+    NoAddress,
+    /// Pings went out and none came back.
+    NoReply,
+    /// The deadline passed some other way.
+    TimedOut,
+    /// It does not run on this phone now: switched off, or the app is in the
+    /// background.
+    Off,
+    /// Another path change holds the computer's path turn.
+    PathTurn,
+    Error(String),
+}
+
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
+impl NoQuic {
+    /// Holds no address or other detail: the speed log is copied into reports.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::NotAllowed => "not_allowed",
+            Self::ComputerRefused => "computer_refused",
+            Self::ComputerTooOld => "computer_too_old",
+            Self::NeedsRelay => "needs_relay",
+            Self::NoRelay(_) => "no_relay",
+            Self::NoAddress => "no_address",
+            Self::NoReply => "no_reply",
+            Self::TimedOut => "timed_out",
+            Self::Off => "off",
+            Self::PathTurn => "path_turn",
+            Self::Error(_) => "error",
+        }
+    }
+
+    /// For the person, after "Failed ·" on the route's row.
+    pub(crate) fn words(&self) -> &'static str {
+        match self {
+            Self::NotAllowed => "The computer does not allow it for this phone",
+            Self::ComputerRefused => "The computer has it off, or does not allow it for this phone",
+            Self::ComputerTooOld => "Update Mousse on the computer",
+            Self::NeedsRelay => "Needs a relay route too",
+            Self::NoRelay(_) => "The relay did not answer",
+            Self::NoAddress => "The relay could not tell this phone’s public address",
+            Self::NoReply => "No reply, so one of the two networks may block it",
+            Self::TimedOut => "The computer did not answer in time",
+            Self::Off | Self::PathTurn | Self::Error(_) => ROUTE_FAILED,
+        }
+    }
+}
+
+impl std::fmt::Display for NoQuic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())?;
+        match self {
+            Self::NoRelay(detail) | Self::Error(detail) => write!(f, ": {detail}"),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What a failed route shows when nothing more is known.
+pub(crate) const ROUTE_FAILED: &str = "Could not connect";
 
 /// Why one attempt gave no QUIC path.
 #[derive(Debug)]
 #[cfg_attr(not(feature = "quic"), allow(dead_code))]
 pub(crate) enum PunchMiss {
     /// No path this time: try again on the schedule.
-    Failed(String),
+    Failed(NoQuic),
     /// The computer is busy with another attempt: retry after this many seconds.
     Busy(u64),
     /// Not now, nothing sent: this phone has direct QUIC off or is in the
     /// background, or another path change holds the computer's path turn.
-    Later(String),
+    Later(NoQuic),
     /// Nothing to punch for on this session: the computer has punch off, or is too
     /// old.
-    Stop(String),
+    Stop(NoQuic),
+}
+
+impl PunchMiss {
+    /// The reason, for the speed log.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Failed(why) | Self::Later(why) | Self::Stop(why) => why.code(),
+            Self::Busy(_) => "computer_busy",
+        }
+    }
 }
 
 #[cfg(feature = "quic")]
 mod enabled {
-    use super::PunchMiss;
+    use super::{NoQuic, PunchMiss};
     use mousse_net_core::{
         identity::PublicKey,
-        punch::{classify, AddrClass, Candidate, LanInterface, LanScope},
+        punch::{classify, AddrClass, Candidate, LanInterface, LanScope, PunchFailure},
         ConnectionId,
     };
     use mousse_net_io::{
@@ -337,26 +419,33 @@ mod enabled {
             pin: PublicKey,
         ) -> Result<(Connection, SocketAddr), PunchMiss> {
             let Some(puncher) = self.puncher() else {
-                return Err(PunchMiss::Later("direct QUIC is off".into()));
+                return Err(PunchMiss::Later(NoQuic::Off));
             };
             if !self.foreground.load(Ordering::SeqCst) {
-                return Err(PunchMiss::Later("in the background".into()));
+                return Err(PunchMiss::Later(NoQuic::Off));
             }
             // Just back: the socket may not be open again yet. This reopens it now
             // (gated like the puncher's own resume, so never in the background).
             if let Err(error) = puncher.resume().await {
-                return Err(PunchMiss::Failed(format!("socket: {error}")));
+                return Err(PunchMiss::Failed(NoQuic::Error(format!("socket: {error}"))));
             }
-            match puncher.punch(caller, relayed, pin).await {
-                Ok((conn, reached)) => Ok((conn, reached.addr)),
-                Err(PunchError::Busy(secs)) => Err(PunchMiss::Busy(secs)),
-                // Switched off here while it ran.
-                Err(error @ PunchError::Disabled) => Err(PunchMiss::Later(error.to_string())),
-                Err(error @ (PunchError::HostDisabled | PunchError::Unsupported)) => {
-                    Err(PunchMiss::Stop(error.to_string()))
-                }
-                Err(error) => Err(PunchMiss::Failed(error.to_string())),
-            }
+            puncher
+                .punch(caller, relayed, pin)
+                .await
+                .map(|(conn, reached)| (conn, reached.addr))
+                .map_err(|error| match error {
+                    PunchError::Busy(secs) => PunchMiss::Busy(secs),
+                    // Switched off here while it ran.
+                    PunchError::Disabled => PunchMiss::Later(NoQuic::Off),
+                    PunchError::HostDisabled => PunchMiss::Stop(NoQuic::ComputerRefused),
+                    PunchError::Unsupported => PunchMiss::Stop(NoQuic::ComputerTooOld),
+                    PunchError::Failed(PunchFailure::NoPath) => {
+                        PunchMiss::Failed(NoQuic::NoAddress)
+                    }
+                    PunchError::Unanswered => PunchMiss::Failed(NoQuic::NoReply),
+                    PunchError::TimedOut => PunchMiss::Failed(NoQuic::TimedOut),
+                    error => PunchMiss::Failed(NoQuic::Error(error.to_string())),
+                })
         }
     }
 
@@ -407,7 +496,7 @@ mod enabled {
 
 #[cfg(not(feature = "quic"))]
 mod disabled {
-    use super::PunchMiss;
+    use super::{NoQuic, PunchMiss};
     use mousse_net_core::identity::PublicKey;
     use mousse_net_io::{relay::ObserveToken, Caller, Connection};
     use std::{net::SocketAddr, sync::Arc};
@@ -432,7 +521,7 @@ mod disabled {
             _relayed: &Connection,
             _pin: PublicKey,
         ) -> Result<(Connection, SocketAddr), PunchMiss> {
-            Err(PunchMiss::Later("direct QUIC is not built in".into()))
+            Err(PunchMiss::Later(NoQuic::Off))
         }
     }
 }
@@ -886,7 +975,10 @@ pub(crate) mod loopback_tests {
         quic.set_foreground(true);
         quic.start();
         let refused = within("punch", quic.punch(&c.caller, &c.relayed, c.pin())).await;
-        assert!(matches!(refused, Err(PunchMiss::Stop(_))), "{refused:?}");
+        assert!(
+            matches!(refused, Err(PunchMiss::Stop(NoQuic::ComputerRefused))),
+            "{refused:?}"
+        );
         echo(&c.relayed).await;
         c.host.close_all(ErrorCode::NoError);
     }
@@ -902,7 +994,10 @@ pub(crate) mod loopback_tests {
         quic.start();
         let started = tokio::time::Instant::now();
         let failed = within("punch", quic.punch(&c.caller, &c.relayed, c.pin())).await;
-        assert!(matches!(failed, Err(PunchMiss::Failed(_))), "{failed:?}");
+        assert!(
+            matches!(failed, Err(PunchMiss::Failed(NoQuic::NoAddress))),
+            "{failed:?}"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "{:?}",
