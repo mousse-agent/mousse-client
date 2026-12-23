@@ -47,6 +47,8 @@ export interface DesktopMessage {
   thinking?: unknown
   planCard?: unknown
   contextHandoff?: unknown
+  /** On a compaction's row: whether a person started it (`{ manual?, kept? }`). */
+  compaction?: unknown
   /** On a user message: the model its turn ran (`{ provider, model, effort, name }`). */
   modelSelection?: unknown
   responseMetadata?: unknown

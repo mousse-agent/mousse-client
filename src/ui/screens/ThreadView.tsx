@@ -170,8 +170,9 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     if (header?.status?.state === 'failed') return { kind: 'failed', ...(header.status.error ? { error: header.status.error } : {}) }
     return undefined
   }, [thread.active, offline, thread.display.questions.length, header?.status?.state, header?.status?.error, header?.status?.secret])
-  // While a compaction runs it holds the queue; Send now on the first message skips it.
-  const compacting = thread.active && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming')
+  // While a compaction the person started runs it holds the queue; Send now on the first message skips it. One the agent
+  // makes inside its turn holds nothing: the queue waits for the turn, as ever (the desktop's `compactionRunning`).
+  const compacting = !offline && thread.items.some((item) => item.kind === 'compaction' && item.status === 'streaming' && item.compactionManual)
   const hold = useMemo(() => (compacting ? {} : null), [compacting])
   // A steer sent from here shows at the end of the running reply at once, until the computer's copy replaces it.
   const takesSteer = replyTakesSteer(thread.active, thread.display.phase)
