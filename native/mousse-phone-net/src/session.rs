@@ -1,7 +1,7 @@
 use crate::{
     direct::{self, LanFinder, LocalNetworkBrowser, MobileDirectKind, MobileDirectProblem},
     pairing::{hello, runtime},
-    quic::{DirectQuic, PunchMiss, PUNCH_WITHIN},
+    quic::{DirectQuic, NoQuic, PunchMiss, PUNCH_WITHIN, ROUTE_FAILED},
     routes::{self, RelayPath},
     session_routes::{self, AddRouteKind, AlternateRoute, ConfiguredRoutes, RouteEdit},
     transfers::{self, Busy, Running},
@@ -487,7 +487,8 @@ struct Link {
     change: Option<MobilePathChange>,
     direct_problem: Option<MobileDirectProblem>,
     active_route: Option<String>,
-    route_failures: BTreeSet<Way>,
+    /// The ways whose last try failed, with what to show for each.
+    route_failures: BTreeMap<Way, &'static str>,
     deadline: Option<u64>,
 }
 
@@ -506,7 +507,7 @@ impl Link {
             change: None,
             direct_problem: None,
             active_route: None,
-            route_failures: BTreeSet::new(),
+            route_failures: BTreeMap::new(),
             deadline: None,
         }
     }
@@ -656,14 +657,12 @@ impl Book {
                                 && route.automatic
                                 && route.kind == "lan"
                                 && link.direct_kind == Some(MobileDirectKind::SameNetwork)));
-                    if route.enabled
-                        && !route.active
-                        && link
+                    if route.enabled && !route.active {
+                        route.failure = link
                             .route_failures
                             .iter()
-                            .any(|way| way.name() == route.kind)
-                    {
-                        route.failure = Some("Could not connect");
+                            .find(|(way, _)| way.name() == route.kind)
+                            .map(|(_, words)| *words);
                     }
                 }
                 routes.sort_by_key(|route| (route.cost, !route.automatic));
@@ -1873,10 +1872,15 @@ pub(crate) fn ways_for(
     route_select::allowed(link, &added, removed)
 }
 
-fn route_failures(selector: &Selector) -> BTreeSet<Way> {
+/// The ways whose last try failed; one that already says why in `before` keeps it.
+fn route_failures(
+    selector: &Selector,
+    before: &BTreeMap<Way, &'static str>,
+) -> BTreeMap<Way, &'static str> {
     Way::ALL
         .into_iter()
         .filter(|way| selector.health(*way).last == Some(false))
+        .map(|way| (way, before.get(&way).copied().unwrap_or(ROUTE_FAILED)))
         .collect()
 }
 
@@ -1904,7 +1908,17 @@ fn failed(peer: &Peer, selector: &mut Selector, ways: &[Way]) {
         selector.failed(*way, now);
     }
     amend(&peer.book, &peer.link, |link| {
-        link.route_failures = route_failures(selector);
+        link.route_failures = route_failures(selector, &link.route_failures);
+        true
+    });
+}
+
+/// A punch failed: back direct QUIC off and show `why` on its route.
+fn quic_failed(peer: &Peer, selector: &mut Selector, why: &NoQuic) {
+    selector.failed(Way::Quic, now_ms());
+    amend(&peer.book, &peer.link, |link| {
+        link.route_failures = route_failures(selector, &link.route_failures);
+        link.route_failures.insert(Way::Quic, why.words());
         true
     });
 }
@@ -1964,7 +1978,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         };
         if !matches!(link.borrow().kind, AwaitingApproval | AccessDenied) {
             let mut connecting = Link::down(Connecting).until(within);
-            connecting.route_failures = route_failures(&selector);
+            connecting.route_failures = route_failures(&selector, &link.borrow().route_failures);
             update(book, link, connecting);
         }
         let timer = crate::perf::Timer::start_in(
@@ -2038,6 +2052,8 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     // Direct QUIC observes this phone's public address through it.
                     peer.quic.set_token(&live.app.transport, opened.token);
                 }
+                // Read before the update below, which writes the link.
+                let route_failures = route_failures(&selector, &link.borrow().route_failures);
                 update(
                     book,
                     link,
@@ -2058,7 +2074,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         deadline: None,
                         direct_problem: relayed.then_some(MobileDirectProblem::Looking),
                         active_route,
-                        route_failures: route_failures(&selector),
+                        route_failures,
                     },
                 );
                 let ended = online(
@@ -2160,7 +2176,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             _ => None,
         };
         let mut down = Link::down(if quiet { Connecting } else { kind });
-        down.route_failures = route_failures(&selector);
+        down.route_failures = route_failures(&selector, &link.borrow().route_failures);
         update(
             book,
             link,
@@ -2342,7 +2358,7 @@ async fn online(
                 Via::Quic if peer.access.is_some() => AlternateRoute::automatic(Way::Quic).id,
                 Via::Quic => session_routes::route_id(route_select::QUIC_ROUTE),
             });
-            link.route_failures = route_failures(selector);
+            link.route_failures = route_failures(selector, &link.route_failures);
             link.direct_failed = false;
             // The connect time shown was the old path's.
             link.connect_ms = None;
@@ -2630,14 +2646,11 @@ async fn climb(
                 &peer.record.identity,
             );
             let tried = punch_once(peer, pin, live, selector).await;
-            // Misses of one kind in a row are one row of the speed log, with a count.
-            timer.repeating(match &tried {
-                Ok(_) => "moving",
-                Err(PunchMiss::Failed(_)) => "failed",
-                Err(PunchMiss::Busy(_)) => "busy",
-                Err(PunchMiss::Later(_)) => "later",
-                Err(PunchMiss::Stop(_)) => "stop",
-            });
+            // The row says why there is no path: a try refused here takes 0 ms and
+            // has no `quic report`. The same reason in a row is one row, with a count.
+            let outcome = tried.as_ref().map_or_else(PunchMiss::code, |_| "moving");
+            timer.note(outcome);
+            timer.repeating(outcome);
             match tried {
                 Ok(found) => return found,
                 Err(PunchMiss::Later(why)) => {
@@ -2650,11 +2663,11 @@ async fn climb(
                 }
                 Err(PunchMiss::Failed(why)) => {
                     crate::perf::log(&format!("quic: {why}"));
-                    failed(peer, selector, &[Way::Quic]);
+                    quic_failed(peer, selector, &why);
                 }
                 Err(PunchMiss::Stop(why)) => {
                     crate::perf::log(&format!("quic: {why}"));
-                    failed(peer, selector, &[Way::Quic]);
+                    quic_failed(peer, selector, &why);
                     // The computer refused, and each offer carries this phone's
                     // addresses: none again until the next connection, or until the
                     // person asks.
@@ -2791,14 +2804,21 @@ async fn punch_once(
     live: &Live,
     selector: &Selector,
 ) -> Result<Found, PunchMiss> {
-    if !live.may_punch || !peer.quic.may_punch() {
-        return Err(PunchMiss::Failed("direct QUIC is not allowed here".into()));
+    if !live.may_punch {
+        // A computer that names no role is from before direct QUIC.
+        return Err(PunchMiss::Failed(match live.app.transport.can_punch() {
+            None => NoQuic::ComputerTooOld,
+            Some(_) => NoQuic::NotAllowed,
+        }));
+    }
+    if !peer.quic.may_punch() {
+        return Err(PunchMiss::Failed(NoQuic::Off));
     }
     let mut leg = None;
     let joined = live.app.bulk.as_ref().is_some_and(|bulk| bulk.path.joined);
     let relayed = match punch_from(live.way, joined, selector.allows(Way::Relay)) {
         PunchFrom::Session => live.app.transport.clone(),
-        PunchFrom::NeedsRelay => return Err(PunchMiss::Failed(crate::quic::NEEDS_RELAY.into())),
+        PunchFrom::NeedsRelay => return Err(PunchMiss::Failed(NoQuic::NeedsRelay)),
         PunchFrom::SetupLeg => {
             let mut side = Caller::new(
                 peer.identity.signer(),
@@ -2815,9 +2835,7 @@ async fn punch_once(
                     &GiveUp::after(ADMIT_WITHIN),
                 )
                 .await
-                .map_err(|error| {
-                    PunchMiss::Failed(format!("no relay leg for the punch: {error}"))
-                })?;
+                .map_err(|error| PunchMiss::Failed(NoQuic::NoRelay(error.to_string())))?;
             let connection = Arc::new(connection);
             peer.quic.set_token(&connection, token);
             leg = Some(SetupLeg(connection.clone()));
@@ -2827,11 +2845,13 @@ async fn punch_once(
     let relayed = &*relayed;
     // Live: the computer's `HELLO` came back on the relayed session.
     if relayed.hello_minor().await.is_none() {
-        return Err(PunchMiss::Failed("relayed session not live".into()));
+        return Err(PunchMiss::Failed(NoQuic::Error(
+            "relayed session not live".into(),
+        )));
     }
     // One path change at a time: TCP probes and renewals wait for this.
     let Some(_turn) = peer.caller.try_path_turn(&pin) else {
-        return Err(PunchMiss::Later("path turn taken".into()));
+        return Err(PunchMiss::Later(NoQuic::PathTurn));
     };
     // LAN candidates unless a fresh browse found the phone off a local network.
     // Mobile data interfaces are never offered (`quic.rs` `view`).
@@ -2839,14 +2859,14 @@ async fn punch_once(
     let (connection, _addr) =
         time::timeout(PUNCH_WITHIN, peer.quic.punch(&peer.caller, relayed, pin))
             .await
-            .map_err(|_| PunchMiss::Failed("the punch took too long".into()))??;
+            .map_err(|_| PunchMiss::Failed(NoQuic::TimedOut))??;
     let hello = match hello::exchange(&connection, &peer.name).await {
         Ok(hello) => hello,
         Err(error) => {
             connection.close(ErrorCode::Cancelled);
-            return Err(PunchMiss::Failed(format!(
+            return Err(PunchMiss::Failed(NoQuic::Error(format!(
                 "no app hello on QUIC: {error:?}"
-            )));
+            ))));
         }
     };
     drop(leg);
@@ -3983,7 +4003,7 @@ mod punch_tests {
             .until(async move {
                 link_is(link.clone(), |link| link.candidate.is_some()).await;
                 link_is(link.clone(), |link| link.candidate.is_none()).await;
-                link_is(link, |link| link.route_failures.contains(&Way::Quic)).await;
+                link_is(link, |link| link.route_failures.contains_key(&Way::Quic)).await;
             })
             .await;
         assert_eq!(session.live.way, Way::Relay);
@@ -4011,7 +4031,7 @@ mod punch_tests {
         let link = session.peer.link.clone();
         session
             .until(async move {
-                let refused = |link: &Link| link.route_failures.contains(&Way::Quic);
+                let refused = |link: &Link| link.route_failures.contains_key(&Way::Quic);
                 link_is(link, refused).await;
                 // Past the first tries' backoff, and back on screen: looks again, but
                 // not there.
@@ -4029,6 +4049,64 @@ mod punch_tests {
         assert!(session.selector.health(Way::Lan).fails > 0, "the LAN too");
         assert_eq!(session.live.way, Way::Relay);
         echo(&session.live.app.transport).await;
+        session.computer.close_all(ErrorCode::NoError);
+    }
+
+    /// A direct QUIC that fails says why, on its route and in the speed log, and the
+    /// reason stays while the phone connects again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_direct_quic_that_fails_says_why() {
+        let mut session = on_the_relay(&[Way::Lan, Way::Relay]).await;
+        let link = session.peer.link.clone();
+        session
+            .until(link_is(link.clone(), |link| {
+                link.route_failures.contains_key(&Way::Quic)
+            }))
+            .await;
+        let words = NoQuic::ComputerRefused.words();
+        let shown = || {
+            let snapshot = session.sessions.book.statuses.borrow().clone();
+            let quic = snapshot.computers[0]
+                .routes
+                .iter()
+                .find(|r| r.kind == "quic");
+            quic.and_then(|route| route.failure)
+        };
+        assert_eq!(shown(), Some(words));
+        let mut again = Link::down(ComputerStatusKind::Connecting);
+        again.route_failures = route_failures(&session.selector, &link.borrow().route_failures);
+        update(&session.peer.book, &link, again);
+        assert_eq!(shown(), Some(words), "while it connects again");
+
+        let row = crate::perf::perf_spans()
+            .into_iter()
+            .find(|row| {
+                row.action == "quic" && row.key == crate::perf::short(&session.peer.record.identity)
+            })
+            .expect("a quic row");
+        assert_eq!(row.note.as_deref(), Some("computer_refused"));
+        session.computer.close_all(ErrorCode::NoError);
+    }
+
+    /// A try this phone does not even start takes 0 ms and has no report of its own:
+    /// the reason it gives is all there is to see.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_try_that_never_starts_gives_its_reason() {
+        let mut session = on_the_relay(&EVERY_WAY).await;
+        async fn tried(session: &Session) -> &'static str {
+            let (peer, live) = (&session.peer, &session.live);
+            let tried = punch_once(peer, session.pin, live, &session.selector).await;
+            tried.err().expect("no path").code()
+        }
+        session.peer.quic.set_foreground(false);
+        assert_eq!(tried(&session).await, "off");
+        session.peer.quic.set_foreground(true);
+        session.live.may_punch = false;
+        assert_eq!(tried(&session).await, "not_allowed");
+        session.live.may_punch = true;
+        session.live.way = Way::Tunnel;
+        session.selector.set_allowed(vec![Way::Lan, Way::Quic]);
+        assert_eq!(tried(&session).await, "needs_relay");
         session.computer.close_all(ErrorCode::NoError);
     }
 
@@ -4053,7 +4131,7 @@ mod punch_tests {
         let link = session.peer.link.clone();
         session
             .until(async move {
-                let refused = |link: &Link| link.route_failures.contains(&Way::Quic);
+                let refused = |link: &Link| link.route_failures.contains_key(&Way::Quic);
                 link_is(link.clone(), refused).await;
                 sessions.set_local_network_browser(Some(nearby));
                 link_is(link.clone(), |link| link.candidate.is_some()).await;
