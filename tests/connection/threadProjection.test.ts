@@ -187,6 +187,9 @@ describe('timeline items', () => {
     expect(chatItem(message('u1', 'user', 'Go', 1, { modelSelection: { provider: 'claude', model: 'opus', name: 'Claude Opus 5.5' } }))).toMatchObject({ role: 'user', modelProvider: 'claude' })
     expect(chatItem(message('u2', 'user', 'Go', 1))!.modelProvider).toBeUndefined()
     expect(chatItem(message('cc', 'assistant', '', 1, { kind: 'context_compaction', streaming: true }))).toMatchObject({ kind: 'compaction', status: 'streaming' })
+    // Only a compaction a person started holds the queue; the agent's own, inside its turn, says nothing of it.
+    expect(chatItem(message('cc', 'assistant', '', 1, { kind: 'context_compaction', streaming: true }))!.compactionManual).toBeUndefined()
+    expect(chatItem(message('cc', 'assistant', '', 1, { kind: 'context_compaction', streaming: true, compaction: { manual: true } }))).toMatchObject({ kind: 'compaction', compactionManual: true })
     expect(chatItem(message('wa', 'assistant', 'Careful', 1, { kind: 'warning' }))).toMatchObject({ kind: 'warning', role: 'system' })
     expect(chatItem(message('st', 'assistant', 'Done.\n\n(Stopped)', 1, { responseMetadata: { modelName: 'm', tokensUsed: 12, bogus: 1 } }))).toMatchObject({
       text: 'Done.',

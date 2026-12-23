@@ -283,6 +283,8 @@ export interface ChatItem {
   incomplete?: boolean
   /** A reply with applets, in order; `text` then holds only its text parts. */
   parts?: ChatPart[]
+  /** On a `compaction` row: a person started it (`/compact`), so messages sent meanwhile wait until it ends. */
+  compactionManual?: boolean
   /** Mousse's line that a Stop, a restart or a crash cut the turn off: it shows nothing itself. */
   turnEnd?: TurnEnd
   /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */
