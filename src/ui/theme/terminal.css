@@ -13,12 +13,16 @@
 .m-terminal__stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .m-terminal__body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .m-terminal__area { position: relative; flex: 1; min-height: 0; overflow: hidden; }
-.m-terminal__lift { position: absolute; inset: 0; }
+/* xterm's layers stay under what lies over the terminal: its topmost one is unseen, and would take the taps. */
+.m-terminal__lift { position: absolute; inset: 0; isolation: isolate; }
 /* Fingers are the terminal's own here (terminal/touch.ts). The font's ligatures would draw two characters as one and
    shift the rest of the line. */
 .m-terminal__host { position: absolute; inset: 2px 4px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; font-variant-ligatures: none; font-feature-settings: 'calt' 0, 'liga' 0; }
 .m-terminal__host .xterm .xterm-viewport { background: none; }
 .m-terminal__host .xterm-scrollable-element > .scrollbar { display: none; }
+/* The unseen field the keyboard types into stays at the top. At the cursor, where xterm keeps it, it is out of view for a
+   moment as the keyboard takes the terminal's lower half: the web view then scrolls the terminal to it, and leaves it so. */
+.m-terminal__host .xterm-helper-textarea { top: 0 !important; left: 0 !important; }
 /* What the screen shows, for a screen reader: the terminal itself is a picture. */
 .m-terminal__read { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: pre; pointer-events: none; }
 

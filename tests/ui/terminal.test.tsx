@@ -176,13 +176,13 @@ async function typing(name = 'Terminal 1') {
     },
   }
 }
-/** What every open terminal's shell was sent. */
+/** What the shells of the open terminals got. */
 function sent() {
   const data: string[] = []
   const attach = FakeTerminals.prototype.attach
   vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, ...args) {
     const attachment = attach.apply(this, args)
-    return { ...attachment, write: (generation, text) => { data.push(text); return attachment.write(generation, text) } }
+    return { ...attachment, write: (generation, text) => attachment.write(generation, text) && data.push(text) > 0 }
   })
   return data
 }
@@ -246,7 +246,8 @@ describe('the terminal screen', () => {
     // jsdom lays nothing out, so the terminal is given a size.
     const element = document.querySelector<HTMLElement>('.xterm-screen')!
     Object.assign(element.style, { width: '800px', height: '480px' })
-    fireEvent.touchStart(element, { touches: [{ clientX: 1, clientY: 1 }] })
+    // The touch is the terminal's from its start: a web view that selects text itself closes the keyboard.
+    expect(fireEvent.touchStart(element, { touches: [{ clientX: 1, clientY: 1 }] })).toBe(false)
     await act(() => new Promise((resolve) => { setTimeout(resolve, 450) }))
     fireEvent.touchEnd(element, { touches: [] })
     fireEvent.click(await screen.findByRole('button', { name: 'Paste' }))
@@ -309,6 +310,48 @@ describe('the terminal screen', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Up arrow' }))
     fireEvent.click(screen.getByRole('button', { name: 'Tab' }))
     expect(data).toEqual(['\x03', '\x04', '\x1b[A', '\t'])
+  })
+
+  it('sends what was typed while the terminal is being reached once it is there, unless that took long', async () => {
+    const data = sent()
+    const events: Array<(event: TerminalEvent) => void> = []
+    const { attach } = FakeTerminals.prototype
+    vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation(function (this: FakeTerminals, threadId, id, onEvent) {
+      events.push(onEvent)
+      return attach.call(this, threadId, id, onEvent)
+    })
+    renderApp({ signedIn: true, routes: PANEL })
+    const { field, type } = await typing()
+    const tell = (event: TerminalEvent) => act(async () => events.at(-1)!(event))
+    await type('l')
+    await tell({ type: 'connecting' })
+    await type('lz')
+    await type('ls')
+    expect(data).toEqual(['l'])
+    await tell({ type: 'ready', generation: 1 })
+    expect(data).toEqual(['l', 'z\x7fs'])
+    // The word goes on where it was.
+    await type('lsof')
+    expect(data).toEqual(['l', 'z\x7fs', 'of'])
+
+    data.length = 0
+    await tell({ type: 'connecting' })
+    await type('lsof x')
+    const { now } = performance
+    vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + 11_000)
+    await tell({ type: 'ready', generation: 1 })
+    expect(await screen.findByText('Not typed: the terminal took too long to open')).toBeInTheDocument()
+    expect(field.value).toBe('\u200b')
+
+    // A computer that is offline says so: nothing waits for it.
+    await tell({ type: 'connecting' })
+    await type('a')
+    await tell({ type: 'paused', message: 'The computer is offline.', final: false })
+    await type('ab')
+    await tell({ type: 'connecting' })
+    await tell({ type: 'ready', generation: 1 })
+    expect(data).toEqual([])
+    expect(field.value).toBe('\u200b')
   })
 
   it('answers what a program asks the terminal now, and not what one asked before it was opened', async () => {

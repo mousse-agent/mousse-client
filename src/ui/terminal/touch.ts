@@ -65,6 +65,9 @@ export function followTouches(element: HTMLElement, target: TouchTarget): () => 
   }
 
   const onStart = (event: TouchEvent) => {
+    // No click, focus change, system menu or text selection of its own comes from a touch on the terminal: after half a
+    // second the web view would select, and take the focus from the keyboard.
+    event.preventDefault()
     // A touch that stops a fling is not also a tap.
     const stopping = frame !== 0
     stopFling()
@@ -118,7 +121,6 @@ export function followTouches(element: HTMLElement, target: TouchTarget): () => 
 
   const onEnd = (event: TouchEvent) => {
     if (mode === 'none') return
-    // No click, focus change or system menu of its own comes from a touch on the terminal.
     event.preventDefault()
     clearTimeout(timer)
     if (mode === 'pinch' && event.touches.length === 1) return
@@ -138,7 +140,7 @@ export function followTouches(element: HTMLElement, target: TouchTarget): () => 
     }
   }
 
-  element.addEventListener('touchstart', onStart, { passive: true })
+  element.addEventListener('touchstart', onStart, { passive: false })
   element.addEventListener('touchmove', onMove, { passive: false })
   element.addEventListener('touchend', onEnd, { passive: false })
   element.addEventListener('touchcancel', drop)

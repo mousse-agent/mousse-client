@@ -12,7 +12,7 @@ import { followTouches } from './touch'
 export interface PhoneTerminalOptions {
   fontSize: number
   /** What was typed, or the terminal's own answer to a program, for the shell. */
-  send(data: string): void
+  send(data: string, typed: boolean): void
   /** The terminal now has room for this many characters. */
   resized(cols: number, rows: number): void
   /** The title a program gave the terminal. */
@@ -118,7 +118,7 @@ export class PhoneTerminal {
     // typed into the shell. What the person types meanwhile goes on.
     terminal.onKey(() => { this.byHand = true })
     terminal.onData((data) => {
-      if (this.byHand || !this.replaying) options.send(data)
+      if (this.byHand || !this.replaying) options.send(data, this.byHand)
       this.byHand = false
     })
     terminal.onTitleChange((title) => options.title(title))

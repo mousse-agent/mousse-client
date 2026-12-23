@@ -23,6 +23,9 @@ type AttachState =
   | { kind: 'paused'; message: string; final: boolean }
   | { kind: 'exited' }
 
+/** What is typed while a terminal is being reached waits this long for it. Later it may no longer fit what shows. */
+const EARLY_MS = 10_000
+
 /** What a modifier does with the keys used most, offered while it is held. */
 const COMBOS: Record<Modifier, Array<{ key: string; does: string }>> = {
   ctrl: [{ key: 'C', does: 'Stop' }, { key: 'D', does: 'End' }, { key: 'R', does: 'Search' }, { key: 'L', does: 'Clear' }, { key: 'Z', does: 'Pause' }, { key: 'A', does: 'Start' }],
@@ -149,10 +152,16 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   const still = useMotionScale() === 0
   const attachment = useRef<TerminalAttachment>()
   const ready = !closing && state.kind === 'ready'
+  // The state as it is now, which shows a moment later.
+  const now = useRef(state)
+  const change = (next: AttachState) => { now.current = next; setState(next) }
+  const generation = () => (now.current.kind === 'ready' ? now.current.generation : 0)
+  /** What was typed while the terminal is being reached, and since when. */
+  const early = useRef<{ text: string; since: number }>()
 
   // What the terminal calls back with is as it is then, not as when the terminal was made.
-  const latest = useRef({ terminals, generation: 0, row, onTitle, onChanged, onStep, still })
-  latest.current = { terminals, generation: ready ? state.generation : 0, row, onTitle, onChanged, onStep, still }
+  const latest = useRef({ terminals, row, onTitle, onChanged, onStep, still })
+  latest.current = { terminals, row, onTitle, onChanged, onStep, still }
 
   useEffect(() => {
     let gone = false
@@ -161,11 +170,15 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
       if (gone || !host.current) return
       made = new module.PhoneTerminal(host.current, {
         fontSize: savedFontSize(),
-        send: (data) => {
-          const sent = attachment.current?.write(latest.current.generation, data)
+        send: (data, typed) => {
+          if (typed && now.current.kind === 'connecting') {
+            early.current = { text: (early.current?.text ?? '') + data, since: early.current?.since ?? performance.now() }
+            return
+          }
+          const sent = attachment.current?.write(generation(), data)
           if (sent === false && data.length > 1_000) showToast({ message: 'Couldn’t paste all of that into the terminal', tone: 'error', key: 'terminal-paste' })
         },
-        resized: (cols, rows) => attachment.current?.resize(latest.current.generation, cols, rows),
+        resized: (cols, rows) => attachment.current?.resize(generation(), cols, rows),
         title: (title) => latest.current.onTitle(latest.current.row.id, title),
         selected: setSpot,
         modifierUsed: () => setModifier(undefined),
@@ -180,7 +193,7 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         fontSizeChosen: saveFontSize,
       })
       setView(made)
-    }, () => { if (!gone) setState({ kind: 'paused', message: 'The terminal couldn’t be shown. Open it again.', final: true }) })
+    }, () => { if (!gone) change({ kind: 'paused', message: 'The terminal couldn’t be shown. Open it again.', final: true }) })
     const slid = (step: -1 | 0 | 1) => {
       const element = host.current
       const go = latest.current.onStep
@@ -205,17 +218,25 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     setText('')
     setSpot(undefined)
     setAsked(undefined)
-    setState({ kind: 'connecting', again: false })
+    early.current = undefined
+    change({ kind: 'connecting', again: false })
     const attached = latest.current.terminals.attach(threadId, row.id, (event) => {
       if (event.type === 'output') view.output(event.text, event.reset)
       else if (event.type === 'ready') {
+        change({ kind: 'ready', generation: event.generation })
+        const typed = early.current
+        early.current = undefined
+        if (typed && performance.now() - typed.since < EARLY_MS) return void attachment.current?.write(event.generation, typed.text)
         // What was typed while there was no connection went nowhere.
         view.forgetTyped()
-        setState({ kind: 'ready', generation: event.generation })
+        if (typed) showToast({ message: 'Not typed: the terminal took too long to open', key: 'terminal-typed' })
       }
-      else if (event.type === 'connecting') setState((now) => ({ kind: 'connecting', again: now.kind !== 'connecting' || now.again }))
-      else if (event.type === 'paused') setState({ kind: 'paused', message: event.message, final: event.final })
-      else setState({ kind: 'exited' })
+      else if (event.type === 'connecting') change({ kind: 'connecting', again: now.current.kind !== 'connecting' || now.current.again })
+      else {
+        // It says so, and what was typed meanwhile goes nowhere.
+        early.current = undefined
+        change(event.type === 'paused' ? { kind: 'paused', message: event.message, final: event.final } : { kind: 'exited' })
+      }
     })
     attachment.current = attached
     return () => {
@@ -259,10 +280,11 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
   }
   const paste = async () => {
     view?.clearSelection()
-    const { row: into, generation } = latest.current
+    const into = latest.current.row.id
+    const from = generation()
     const pasted = await readClipboard()
     // Reading may take a while, as when Android asks first.
-    if (latest.current.row.id !== into.id || latest.current.generation !== generation) showToast({ message: 'Not pasted: the terminal changed', key: 'terminal-paste' })
+    if (latest.current.row.id !== into || generation() !== from) showToast({ message: 'Not pasted: the terminal changed', key: 'terminal-paste' })
     else if (pasted) view?.paste(pasted)
     else showToast({ message: 'Nothing to paste', key: 'terminal-paste' })
   }
