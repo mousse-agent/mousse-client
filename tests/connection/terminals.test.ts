@@ -202,11 +202,28 @@ describe('an attached terminal', () => {
     terminal.stop()
   })
 
-  it('says what was typed may not have arrived when the link drops with it on its way', async () => {
-    const { lose, terminal, events, generation } = await ready({ 'routed.pty.write': pending })
-    expect(terminal.write(generation, 'ls\r')).toBe(true)
+  it.each([
+    ['nothing of it', 4, undefined],
+    ['its first part, which was on its way', 5, 2],
+  ])('hands back what got no answer when the link goes, and says once ready that the computer had %s', async (_what, lastSeq, had) => {
+    let cancelled!: (error: Error) => void
+    const { views, lose, terminal, events, generation, writes } = await ready({ 'routed.pty.write': () => new Promise((_, reject) => { cancelled = reject }) })
+    terminal.write(generation, 'ec')
+    terminal.write(generation, 'ho ok')
+    terminal.write(generation, '\r')
     lose()
-    expect(events.at(-1)).toEqual({ type: 'paused', message: expect.stringMatching(/may not have reached the terminal/), final: false })
+    cancelled(new NetError('peer_offline'))
+    expect(events.at(-1)).toEqual({ type: 'connecting', unsent: 'echo ok\r' })
+    const next = fakeLink(attachHandlers({ 'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq }) }))
+    views.attach(next.link)
+    await vi.waitFor(() => expect(next.opened).toHaveLength(1))
+    next.opened[0].batch(output(2))
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'ready', generation: expect.any(Number), ...(had ? { had } : {}) }))
+    // It is not sent again by itself, and its number is free for what is.
+    expect(writes()).toHaveLength(1)
+    expect(next.writes()).toHaveLength(0)
+    terminal.write((events.at(-1) as { generation: number }).generation, 'x')
+    await vi.waitFor(() => expect(next.writes()[0]?.params.seq).toBe(lastSeq + 1))
     terminal.stop()
   })
 

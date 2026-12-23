@@ -1,6 +1,7 @@
 // A thread's terminals on its computer: list, open, close and attach to one. Every call is a routed row the desktop
 // already answers for other devices (`routed.pty.*`), and what a terminal shows is its own live view (`liveViews.ts`).
-// Input and resizes are numbered per attach ("generation"): what was typed for one connection is never sent on the next.
+// Input and resizes are numbered per attach ("generation"). What was typed for one connection is never sent on the next
+// by itself: whoever attached hears what did not go through, and whether it still fits is for them to say.
 import { NetError } from '../net/errors'
 import type { LiveBatch } from '../net/live'
 import type { LiveState } from '../net/liveReader'
@@ -36,12 +37,15 @@ export type TerminalEvent =
    * before now, so what it asks the terminal is asked no more.
    */
   | { type: 'output'; text: string; reset: boolean; past: boolean }
-  /** Attached and caught up: input and resizes for this generation go through. */
-  | { type: 'ready'; generation: number }
-  /** Attaching again at once, with nothing to say: input waits for the next `ready`. */
-  | { type: 'connecting' }
+  /**
+   * Attached and caught up: input and resizes for this generation go through. `had`: so many characters of what was
+   * `unsent` had arrived after all.
+   */
+  | { type: 'ready'; generation: number; had?: number }
+  /** Attaching again at once, with nothing to say: input waits for the next `ready`. `unsent`: no answer came for it. */
+  | { type: 'connecting'; unsent?: string }
   /** Not attached now. `final`: it will not try again (no access, or the computer's Mousse is too old). */
-  | { type: 'paused'; message: string; final: boolean }
+  | { type: 'paused'; message: string; final: boolean; unsent?: string }
   /** The terminal's shell ended, or the terminal is gone. */
   | { type: 'exited' }
 
@@ -276,8 +280,10 @@ export class AttachedTerminal implements TerminalAttachment {
   /** UTF-8 bytes of the input waiting to be sent. */
   private queuedBytes = 0
   private sending = false
-  /** Input of this generation went out and is not answered yet. */
-  private inFlight = 0
+  /** What went out last, until the computer answers. */
+  private inFlight?: Action & { seq: number }
+  /** The input that was on its way when its generation ended. Its number tells whether it arrived. */
+  private onItsWay?: { seq: number; length: number }
   private retry?: ReturnType<typeof setTimeout>
   /** Cancels the current generation's calls; its input is never sent again once aborted. */
   private abort?: AbortController
@@ -340,16 +346,20 @@ export class AttachedTerminal implements TerminalAttachment {
     return !this.stopped && this.ready && generation !== 0 && generation === this.generation
   }
 
-  /** Leaves the current generation: its queued input is dropped and its calls cancelled. */
-  private endGeneration(): void {
+  /** Leaves the current generation: its queued input is dropped and its calls cancelled. What was typed and got no answer. */
+  private endGeneration(): { unsent?: string } {
+    const { inFlight } = this
+    const unsent = [...(inFlight ? [inFlight] : []), ...this.actions].map((action) => (action.kind === 'write' ? action.data : '')).join('')
+    if (inFlight?.kind === 'write') this.onItsWay = { seq: inFlight.seq, length: inFlight.data.length }
     this.generation += 1
     this.ready = false
     this.actions = []
     this.queuedBytes = 0
-    this.inFlight = 0
+    this.inFlight = undefined
     this.abort?.abort()
     this.abort = undefined
     clearTimeout(this.retry)
+    return unsent ? { unsent } : {}
   }
 
   /** The view's state, as what this attach can do now. */
@@ -358,13 +368,12 @@ export class AttachedTerminal implements TerminalAttachment {
     const { alive, live, error } = this.screen
     if (!alive || (live === 'refused' && error?.code === 'stream_unknown')) return this.exited()
     if (live === 'live') return void this.number()
-    const lost = this.inFlight > 0 || this.actions.length > 0
-    this.endGeneration()
-    if (live === 'refused') this.emit({ type: 'paused', message: terminalMessage(error), final: true })
-    else if (live === 'offline') this.emit({ type: 'paused', message: 'The computer is offline.', final: false })
-    // Only the connection went away, which the computer's own notice says; what was typed on it may not have arrived.
-    else if (error && (lost || !isUnreachable(error))) this.emit({ type: 'paused', message: lost ? UNCERTAIN : terminalMessage(error), final: false })
-    else this.emit({ type: 'connecting' })
+    const typed = this.endGeneration()
+    if (live === 'refused') this.emit({ type: 'paused', message: terminalMessage(error), final: true, ...typed })
+    else if (live === 'offline') this.emit({ type: 'paused', message: 'The computer is offline.', final: false, ...typed })
+    // Of one that only went away the computer's own notice tells.
+    else if (error && !isUnreachable(error)) this.emit({ type: 'paused', message: terminalMessage(error), final: false, ...typed })
+    else this.emit({ type: 'connecting', ...typed })
   }
 
   private exited(): void {
@@ -384,7 +393,9 @@ export class AttachedTerminal implements TerminalAttachment {
       if (found.alive !== true || !Number.isSafeInteger(found.lastSeq)) throw bad('pty.lookup')
       this.seq = found.lastSeq as number
       this.ready = true
-      this.emit({ type: 'ready', generation })
+      const { onItsWay } = this
+      this.onItsWay = undefined
+      this.emit({ type: 'ready', generation, ...(onItsWay && onItsWay.seq <= this.seq ? { had: onItsWay.length } : {}) })
     } catch (error) {
       if (generation === this.generation) this.fail(error)
     }
@@ -400,18 +411,14 @@ export class AttachedTerminal implements TerminalAttachment {
         const action = this.actions.shift()!
         this.seq += 1
         const params = { threadId: this.threadId, ptyId: this.ptyId, seq: this.seq, ...(action.kind === 'write' ? { data: action.data } : { cols: action.cols, rows: action.rows }) }
-        this.inFlight += 1
-        try {
-          const reply = await routedCall(this.at, action.kind === 'write' ? 'pty.write' : 'pty.resize', params, { signal })
-          // The computer had this number already (another attach used it): stop, and number again from where it is.
-          if (reply.duplicate === true) throw new NetError('outcome_uncertain', UNCERTAIN)
-        } finally {
-          if (generation === this.generation) {
-            this.inFlight -= 1
-            // Counted until the computer answers, so input in flight counts against the limit too.
-            if (action.kind === 'write') this.queuedBytes -= action.bytes
-          }
-        }
+        this.inFlight = { ...action, seq: this.seq }
+        const reply = await routedCall(this.at, action.kind === 'write' ? 'pty.write' : 'pty.resize', params, { signal })
+        if (generation !== this.generation) break
+        // The computer had this number already (another attach used it): stop, and number again from where it is.
+        if (reply.duplicate === true) throw new NetError('outcome_uncertain', UNCERTAIN)
+        this.inFlight = undefined
+        // Counted until the computer answers, so input in flight counts against the limit too.
+        if (action.kind === 'write') this.queuedBytes -= action.bytes
       }
     } catch (error) {
       if (generation === this.generation) this.fail(error)
@@ -425,8 +432,7 @@ export class AttachedTerminal implements TerminalAttachment {
   private fail(error: unknown): void {
     if (error instanceof NetError && error.code === 'pty_not_found') return this.exited()
     const final = error instanceof NetError && FINAL_CODES.has(error.code)
-    this.endGeneration()
-    this.emit({ type: 'paused', message: terminalMessage(error), final })
+    this.emit({ type: 'paused', message: terminalMessage(error), final, ...this.endGeneration() })
     if (!final)
       this.retry = setTimeout(() => {
         if (this.screen.live === 'live') void this.number()

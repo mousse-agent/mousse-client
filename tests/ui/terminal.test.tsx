@@ -441,6 +441,37 @@ describe('the terminal screen', () => {
     expect(field.value).toBe('\u200b')
   })
 
+  it('sends the rest of what was typed as the connection went, when nothing but its echo came since', async () => {
+    const data = sent()
+    const tell = teller()
+    renderApp({ signedIn: true, routes: PANEL })
+    const { field, type } = await typing()
+    await type('echo o')
+    expect(data.splice(0)).toEqual(['echo o'])
+    await tell({ type: 'connecting', unsent: 'ho o' })
+    await type('echo ok')
+    await tell({ type: 'output', text: 'h', reset: false, past: true })
+    await tell({ type: 'ready', generation: 1, had: 1 })
+    expect(data.splice(0)).toEqual(['o ok'])
+    expect(field.value).toBe('\u200becho ok')
+
+    // All of it had arrived.
+    await tell({ type: 'connecting', unsent: 'k' })
+    await tell({ type: 'ready', generation: 1, had: 1 })
+    expect(screen.queryByText(/^Not typed/)).toBeNull()
+    // Another program asks something now, or the computer was away: it says what was not typed.
+    await type('\n')
+    data.length = 0
+    await tell({ type: 'connecting', unsent: '\r' })
+    await tell({ type: 'output', text: '\r\nSure? ', reset: false, past: true })
+    await tell({ type: 'ready', generation: 1 })
+    expect(await screen.findByText(/^Not typed/)).toBeInTheDocument()
+    await tell({ type: 'paused', message: 'The computer is offline.', final: false, unsent: 'y' })
+    await tell({ type: 'connecting' })
+    await tell({ type: 'ready', generation: 1 })
+    expect(data).toEqual([])
+  })
+
   it('answers what a program asks the terminal now, and not what one asked before it was opened', async () => {
     const data = sent()
     const { attach } = FakeTerminals.prototype
