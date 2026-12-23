@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The phone leaves the relay for a direct connection again, once Mousse on the computer is updated too.
 - A subagent that runs on another of your computers opens its thread there when you tap it.
 - A message another agent sends to a thread is now one small line you can tap to read, not a big message in your chat.
 - You can dictate a reply again: the microphone stays until you type, then slides away.
