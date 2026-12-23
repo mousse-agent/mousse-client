@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
 import type { ChatItem, ComputerSession, QueuedMessage } from '../../connection/types'
-import { isSteerNotReady } from '../../connection/types'
+import { canReorderQueued, isSteerNotReady, isUncertain } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
-import { landedSteerCopies, queueItemsOnTheWay, steerOnTheWay, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
+import { landedSteerCopies, placeMessages, steerOnTheWay, steersAfterRead, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { showToast } from '../toast/toastStore'
 
 /** An open edit of a queued message: the text it started from (a save expects the message still has it) and the draft. */
@@ -23,7 +23,7 @@ export interface QueueHold {
 export interface ThreadQueue {
   /**
    * The messages waiting, in order; one still on its way to the computer shows last, busy. A message moved into the
-   * running reply (`steering`) is not among them: the thread shows it there.
+   * running reply is not among them while the thread shows it there (`placeMessages`).
    */
   items: QueuedMessage[]
   busyIds: ReadonlySet<string>
@@ -37,11 +37,14 @@ export interface ThreadQueue {
   /** Queues through `work`, with the text shown last in the queue until the computer lists it. */
   /** `handled` answers true for a failure the caller shows itself; it is then not the queue's error. */
   enqueue(text: string, work: () => Promise<unknown>, handled?: (cause: unknown) => boolean, key?: string): Promise<boolean>
-  /** Sends the message into the running reply now (or starts it when nothing runs); it leaves the list at once. */
+  /**
+   * Sends the message into the running reply now (or starts it when nothing runs); it leaves the list at once. One whose
+   * delivery is uncertain is sent again instead, as a turn of its own.
+   */
   steer(itemId: string): void
   /**
-   * Steers sent from here that the thread does not show yet: drawn at the end of the running reply from the moment
-   * they are sent (`withSteersOnTheWay`), until the computer's copy arrives.
+   * Steers the thread does not show yet, drawn at the end of the running reply (`withSteersOnTheWay`) until the
+   * computer's copy arrives: those sent from here, from the moment they are sent, and any the computer lists as unread.
    */
   steersOnTheWay: SteerOnTheWay[]
   /**
@@ -85,6 +88,7 @@ export interface QueueThread {
 }
 
 const NO_THREAD: QueueThread = { items: [], takesSteer: false }
+const NO_STEERS: SteerOnTheWay[] = []
 
 /**
  * The thread's message queue on the computer, as the desktop's useThreadQueue: as the thread's live view has it, and
@@ -94,7 +98,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const editKey = `${session.nodeId}.${threadId}`
   const [listed, setListed] = useState<QueuedMessage[]>([])
   const [optimistic, setOptimistic] = useState<QueuedMessage[]>([])
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set())
+  // The messages an action here is taking out of the queue, each with the reads of the queue started when the computer
+  // had done it (none while it is asked): the first read after that says where the message is.
+  const [hidden, setHidden] = useState<ReadonlyMap<string, number | undefined>>(new Map())
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set())
   const [error, setError] = useState<string>()
   const [editDraft, setEditDraft] = useState<QueueEditDraft | undefined>(() => openEdits.get(editKey))
@@ -103,10 +109,12 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const currentOwner = useRef(owner)
   const steersWaiting = useSteersWaiting(session.nodeId, threadId)
   const generation = useRef(0)
-  // Steers sent from here on their way into the running reply, drawn there until their copy arrives.
+  /** Reads of the queue started, and the newest that answered: an older answer changes nothing. */
+  const reads = useRef(0)
+  const lastRead = useRef(0)
+  // Steers sent from here on their way into the running reply, drawn there until their copy arrives or a read of the
+  // queue finds them waiting there.
   const [onTheWay, setOnTheWay] = useState<SteerOnTheWay[]>([])
-  const drawnNow = useRef(onTheWay)
-  drawnNow.current = onTheWay
   const settleTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   const latestThread = useRef(thread)
   latestThread.current = thread
@@ -116,7 +124,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     alive.current = true
     setListed([])
     setOptimistic([])
-    setHidden(new Set())
+    setHidden(new Map())
     setBusyIds(new Set())
     setError(undefined)
     setEditDraft(openEdits.get(editKey))
@@ -130,27 +138,34 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     }
   }, [owner, editKey])
 
-  const take = useCallback((items: QueuedMessage[]) => {
+  // What the queue holds after the `started`th read of it.
+  const take = useCallback((items: QueuedMessage[], started: number) => {
+    lastRead.current = started
     setListed((current) => sameQueue(current, items) ? current : items)
-    // A message sent now that the computer still lists stays hidden only while that call runs.
-    setHidden((current) => current.size ? new Set([...current].filter((id) => items.some((item) => item.id === id))) : current)
+    // What the computer took or removed before this read is where the read says it is.
+    setOnTheWay((current) => steersAfterRead(current, items, started))
+    setHidden((current) => {
+      const next = [...current].filter(([id, done]) => (done === undefined || done >= started) && items.some((item) => item.id === id))
+      return next.length === current.size ? current : new Map(next)
+    })
   }, [])
-  // How often the thread's view moved the queue: a read asked for before it did is older than what it says.
-  const told = useRef(0)
+  // What the thread's view says is a read that answers at once: one asked for before it and still on its way is older.
   const viewed = thread.queue
   useLayoutEffect(() => {
-    told.current++
-    if (viewed) take(viewed)
+    if (viewed) take(viewed, ++reads.current)
   }, [viewed, take, owner])
 
+  const read = useCallback(async (): Promise<void> => {
+    const asked = generation.current
+    const started = ++reads.current
+    const items = await session.listQueue(threadId)
+    if (signal?.aborted || !alive.current || asked !== generation.current || started < lastRead.current) return
+    take(items, started)
+  }, [session, threadId, signal, take])
   const refresh = useCallback(() => {
     if (signal?.aborted || !alive.current || currentOwner.current !== owner) return
-    const asked = generation.current
-    const seen = told.current
-    session.listQueue(threadId).then((items) => {
-      if (!signal?.aborted && alive.current && asked === generation.current && seen === told.current) take(items)
-    }, () => undefined)
-  }, [owner, session, threadId, signal, take])
+    read().catch(() => undefined)
+  }, [owner, read, signal])
 
   const setEdit = useCallback((next: QueueEditDraft | undefined) => {
     if (next) openEdits.set(editKey, next)
@@ -196,36 +211,37 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       return await run(work, handled, asked)
     } finally {
       // Dropped once the list that has the message is read (a moment later), never before.
-      const seen = told.current
-      if (shown(asked)) void session.listQueue(threadId).then((items) => {
-        if (!shown(asked)) return
-        if (seen === told.current) take(items)
-        setOptimistic((current) => current.filter((entry) => entry.id !== item.id))
-      }, () => { if (shown(asked)) setOptimistic((current) => current.filter((entry) => entry.id !== item.id)) })
+      const drop = () => { if (shown(asked)) setOptimistic((current) => current.filter((entry) => entry.id !== item.id)) }
+      if (shown(asked)) void read().then(drop, drop)
     }
   }
 
   const dropSteer = useCallback((key: string) => {
-    clearTimeout(settleTimers.current.get(key))
-    settleTimers.current.delete(key)
     setOnTheWay((current) => (current.some((steer) => steer.key === key) ? current.filter((steer) => steer.key !== key) : current))
   }, [])
   /** Draws a steer in the running reply from now on, when the reply takes steers now. */
   const drawSteer = (key: string, text: string, itemId?: string): boolean => {
     const { items: rows, takesSteer } = latestThread.current
     if (!takesSteer || !text.trim()) return false
-    const drawn = steerOnTheWay(key, text, rows, itemId ? { itemId } : { queued: listed })
+    const drawn = steerOnTheWay(key, text, rows, { ...(itemId ? { itemId } : {}), queued: listed })
     setOnTheWay((current) => [...current.filter((steer) => steer.key !== key), drawn])
     return true
   }
   const endSteer = useCallback((key: string, taken: boolean) => {
     if (!taken) { dropSteer(key); return }
-    // Taken: drawn until its copy shows (it may have already). One whose copy never comes (a reply another process
-    // runs) goes after a while.
-    if (!drawnNow.current.some((steer) => steer.key === key)) return
-    clearTimeout(settleTimers.current.get(key))
-    settleTimers.current.set(key, setTimeout(() => dropSteer(key), STEER_SETTLE_MS))
+    // Taken: from its next read on, the queue says where the message is.
+    const started = reads.current
+    setOnTheWay((current) => current.map((steer) => (steer.key === key ? { ...steer, taken: started } : steer)))
   }, [dropSteer])
+  const hide = (id: string, done?: number) => setHidden((current) => new Map(current).set(id, done))
+  const unhide = (id: string) => setHidden((current) => new Map([...current].filter(([entry]) => entry !== id)))
+  // One that left the queue goes after a while when its copy never comes (a reply another process runs).
+  useEffect(() => {
+    const timers = settleTimers.current
+    const left = new Set(onTheWay.flatMap((steer) => (steer.left ? [steer.key] : [])))
+    for (const [key, timer] of timers) if (!left.has(key)) { clearTimeout(timer); timers.delete(key) }
+    for (const key of left) if (!timers.has(key)) timers.set(key, setTimeout(() => dropSteer(key), STEER_SETTLE_MS))
+  }, [onTheWay, dropSteer])
 
   // A drawn steer goes once its copy is in the thread, or once the reply it joined has ended (a copy the reply never
   // read is taken out of it, and the message waits in the queue or starts a turn of its own).
@@ -238,55 +254,46 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     }
     const landed = landedSteerCopies(onTheWay, rows)
     if (!landed.size) return
-    for (const key of landed.keys()) {
-      clearTimeout(settleTimers.current.get(key))
-      settleTimers.current.delete(key)
-    }
     // A copy that settled one steer never settles another: two steers with the same words each wait for their own.
     const used = [...landed.values()]
     setOnTheWay((current) => current
       .filter((steer) => !landed.has(steer.key))
       .map((steer) => ({ ...steer, known: [...steer.known, ...used.filter((id) => !steer.known.includes(id))] })))
   }, [onTheWay, rows, active, dropSteer])
-  // A message sent now that the queue lists as waiting again after it was moved into the reply (a Stop put it back
-  // first in the queue): it shows there again at once.
-  const seenSteering = useRef(new Set<string>())
-  useEffect(() => {
-    for (const item of listed) if (item.state === 'steering') seenSteering.current.add(item.id)
-    for (const steer of onTheWay) {
-      if (!steer.itemId) continue
-      const item = listed.find((entry) => entry.id === steer.itemId)
-      if (item?.state === 'pending' && seenSteering.current.has(item.id)) {
-        seenSteering.current.delete(item.id)
-        dropSteer(steer.key)
-      }
-    }
-  }, [listed, onTheWay, dropSteer])
 
   const steer = (itemId: string) => {
     // A second tap while the first is on its way sends nothing more, nor one (from the list or its menu) while the
     // phone already moves it in once the reply runs.
     if (busyIds.has(itemId) || steersWaiting.has(itemId)) return
     markBusy(itemId, true)
-    setHidden((current) => new Set(current).add(itemId))
+    const item = listed.find((entry) => entry.id === itemId)
+    const asked = generation.current
+    // The computer sends one that may have been delivered again as a turn of its own: it stays in the list, busy.
+    if (item && isUncertain(item)) {
+      void run(() => session.resolveUncertain(threadId, itemId, 'resend'), undefined, asked).then(() => { if (shown(asked)) markBusy(itemId, false) })
+      return
+    }
+    hide(itemId)
     // Sent into a running reply, it shows there at once, where its copy will land. One with pictures or files shows
     // once its copy, which has them, arrives. A reply that has not started its turn yet takes the message once it
     // runs: it stays in the list, saying so, and is moved in quietly then, never shown as an error.
     const key = `item:${itemId}`
-    // What an earlier try was seen doing (moved in, then put back) says nothing about this one.
-    seenSteering.current.delete(itemId)
-    const item = listed.find((entry) => entry.id === itemId)
     const wordsOnly = !!item && item.imageCount === 0 && !splitAppendedFiles(item.content).line
     const drawn = wordsOnly && drawSteer(key, item.content, itemId)
     let notReady = false
-    const asked = generation.current
-    void run(() => session.steerQueued(threadId, itemId), (cause) => (notReady = isSteerNotReady(cause)), asked).then((ok) => {
-      if (notReady) retrySteer(session, threadId, itemId)
+    void run(async () => {
+      await session.steerQueued(threadId, itemId)
       // Another thread opened meanwhile: its drawings were cleared then, and a newer try may draw under the same key.
       if (!shown(asked)) return
-      if (drawn) endSteer(key, ok)
+      hide(itemId, reads.current)
+      if (drawn) endSteer(key, true)
+    }, (cause) => (notReady = isSteerNotReady(cause)), asked).then((ok) => {
+      if (notReady) retrySteer(session, threadId, itemId)
+      if (!shown(asked)) return
       markBusy(itemId, false)
-      if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
+      if (ok) return
+      dropSteer(key)
+      unhide(itemId)
     })
   }
 
@@ -298,7 +305,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const remove = (itemId: string) => {
     if (busyIds.has(itemId)) return
     markBusy(itemId, true)
-    setHidden((current) => new Set(current).add(itemId))
+    hide(itemId)
+    const item = listed.find((entry) => entry.id === itemId)
     // A message the phone was moving into the reply: no further try goes for it, and one already on its way decides
     // first. If it took the message into the reply, there is nothing left to remove. The removal still goes if the
     // person opened another thread meanwhile, but only this thread's screen hears how it went.
@@ -306,34 +314,37 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     void stopSteer(session.nodeId, threadId, itemId).then(async (wentIn) => {
       if (wentIn) {
         showToast({ key: `queue-remove:${itemId}`, message: 'It had already gone into the reply.' })
-        if (shown(asked)) { markBusy(itemId, false); refresh() }
+        if (shown(asked)) { markBusy(itemId, false); hide(itemId, reads.current); refresh() }
         return
       }
-      const ok = await run(() => session.removeQueued(threadId, itemId), undefined, asked)
+      const ok = await run(async () => {
+        await (item && isUncertain(item) ? session.resolveUncertain(threadId, itemId, 'dismiss') : session.removeQueued(threadId, itemId))
+        if (shown(asked)) hide(itemId, reads.current)
+      }, undefined, asked)
       if (!shown(asked)) return
       markBusy(itemId, false)
-      if (!ok) setHidden((current) => { const next = new Set(current); next.delete(itemId); return next })
+      if (!ok) unhide(itemId)
     })
   }
 
-  // A message moved into the running reply (`steering`) shows in the thread, where the computer wrote its copy as it
-  // took it, not here too; nor does one a steer drawn in the reply stands for.
-  const onTheWayIds = useMemo(() => queueItemsOnTheWay(onTheWay, listed), [onTheWay, listed])
-  const items = useMemo(
-    () => [...listed.filter((item) => !hidden.has(item.id) && item.state !== 'steering' && !onTheWayIds.has(item.id)), ...optimistic],
-    [listed, hidden, onTheWayIds, optimistic],
-  )
+  const takesSteer = thread.takesSteer
+  const { items, steersOnTheWay } = useMemo(() => {
+    // Once the reply has ended, nothing is drawn in it.
+    const { queue, reply } = placeMessages({ listed, sent: active ? onTheWay : NO_STEERS, hidden, rows, takesSteer })
+    return { items: [...queue, ...optimistic], steersOnTheWay: reply.length ? reply : NO_STEERS }
+  }, [listed, rows, takesSteer, active, hidden, onTheWay, optimistic])
 
-  // Up or down past the message shown next to it: messages the queue does not show (moving into the reply) keep their
-  // place in the order sent to the computer.
+  // Up or down past the message shown next to it. The order sent to the computer has every message whose place can
+  // change, also those the queue does not show, and no other: it refuses one with a message the reply has already.
   const move = (itemId: string, delta: -1 | 1) => {
-    const visible = items.filter((entry) => !isOptimisticQueueItem(entry)).map((entry) => entry.id)
+    const visible = items.filter((entry) => !isOptimisticQueueItem(entry) && canReorderQueued(entry)).map((entry) => entry.id)
     const neighbor = visible[visible.indexOf(itemId) + delta]
     if (!visible.includes(itemId) || !neighbor) return
     const ids = listed.map((entry) => entry.id).filter((id) => id !== itemId)
     ids.splice(ids.indexOf(neighbor) + (delta > 0 ? 1 : 0), 0, itemId)
     setListed(ids.map((id) => listed.find((entry) => entry.id === id)!))
-    void run(() => session.reorderQueue(threadId, ids))
+    const fixed = new Set(listed.filter((entry) => !canReorderQueued(entry)).map((entry) => entry.id))
+    void run(() => session.reorderQueue(threadId, ids.filter((id) => !fixed.has(id))))
   }
 
   const saveEdit = (item: QueuedMessage, text: string) => {
@@ -372,7 +383,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     refresh,
     enqueue,
     steer,
-    steersOnTheWay: onTheWay,
+    steersOnTheWay,
     beginSteer,
     endSteer,
     remove,

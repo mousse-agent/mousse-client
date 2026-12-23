@@ -103,17 +103,16 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
    */
   const steerNow = (text: string, options?: SteerOptions): Promise<boolean> => {
     const drawn = queue.beginSteer(text)
-    let taken = false
     return attempt(async () => {
       if (!connected) throw new LinkDownError()
       const queued = await session.steer(threadId, text, options)
-      taken = !queued
+      // Only a steer the reply took stays drawn there; one left in the queue shows only in the queue.
+      if (drawn) queue.endSteer(drawn, !queued)
       if (queued?.notReady) retrySteer(session, threadId, queued.itemId)
       // The reply takes no steer now: the message is queued, and goes after it.
       else if (queued) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
     }).then((ok) => {
-      // Only a steer the reply took stays drawn there; one left in the queue shows only in the queue.
-      if (drawn) queue.endSteer(drawn, ok && taken)
+      if (drawn && !ok) queue.endSteer(drawn, false)
       // Typed, spoken or a quick action's: a steer counts once the computer took or queued it, never when it failed.
       if (ok) noteSent()
       return ok
