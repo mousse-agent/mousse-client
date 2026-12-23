@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink } from '../../src/ui/lib/mousseLinks'
-import { launchReady, linkTarget, type LinkSource } from '../../src/ui/lib/linkTargets'
+import { launchReady, linkTarget, threadOnComputer, type LinkSource } from '../../src/ui/lib/linkTargets'
 import { LinksContext, takeLaunchUrlOnce, type LinksValue } from '../../src/ui/links/MousseLinks'
 import { Markdown } from '../../src/ui/timeline/Markdown'
 import type { ComputerLists } from '../../src/connection/types'
@@ -98,6 +98,19 @@ describe('linkTarget', () => {
     expect(launchReady(parseMousseLink(`mousse://thread/${studio}:t-1`)!, proven, true, true)).toBe(true)
     // No pairing proved that id: never guessed from the lists, even when one lists the thread.
     expect(linkTarget(parseMousseLink('mousse://thread/cmp_zzzzzzzzzzzzzzzzzzzzzzzzzz:t-1')!, undefined, 'n1', proven)).toMatchObject({ status: 'Other computer' })
+  })
+
+  it('opens a subagent on the computer that proved the id its row names, whatever the other computer calls it', () => {
+    const studio = 'cmp_0123456789abcdefghjkmnpqrs'
+    const proven: LinkSource[] = sources.map((source) => (source.nodeId === 'n1' ? { ...source, computer: studio } : source))
+    // The lists leave a subagent's thread out, and `node` is the other computer's own name for that one.
+    const far = { node: 'nod_9999999999999999999999999a', name: 'Studio' }
+    expect(threadOnComputer({ ...far, computer: studio }, 't-sub', proven)).toEqual({ route: { name: 'thread', nodeId: 'n1', threadId: 't-sub' } })
+    // Without the id, with one nobody proved, or with one two pairings proved, it can't tell.
+    const cannotTell = { notice: { title: "Can't open this thread here" } }
+    expect(threadOnComputer(far, 't-sub', proven)).toMatchObject(cannotTell)
+    expect(threadOnComputer({ ...far, computer: 'cmp_zzzzzzzzzzzzzzzzzzzzzzzzzz' }, 't-sub', proven)).toMatchObject(cannotTell)
+    expect(threadOnComputer({ ...far, computer: studio }, 't-sub', proven.map((source) => ({ ...source, computer: studio })))).toMatchObject(cannotTell)
   })
 })
 

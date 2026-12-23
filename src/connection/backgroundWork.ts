@@ -6,6 +6,7 @@
 // link follows; elsewhere the list is read again every few seconds. Stop and Cancel go through `threads.stopBackground`
 // (a command, a monitor, a hold, a wake-up, the provider's work) and `orchestrator.abort` (a subagent's run).
 import { NetError } from '../net/errors'
+import { isComputerId, type ComputerId } from '../net/ref'
 import type { SessionLink } from '../net/session'
 import { needsComputerGrant, routedCall } from './terminals'
 import { routedRead } from './workspaceFiles'
@@ -14,6 +15,14 @@ type Link = Pick<SessionLink, 'rpc'>
 
 /** What a job is: each has its own ring colour and its own icon. */
 export type BackgroundJobKind = 'subagent' | 'command' | 'monitor' | 'waiting' | 'wake' | 'schedule'
+
+/** The other computer a subagent runs on, as the computer that lists the subagent names it. */
+export interface SubagentComputer {
+  node: string
+  name: string
+  computer?: ComputerId
+  ref?: string
+}
 
 export interface BackgroundJob {
   /** Unique in the list. */
@@ -59,9 +68,10 @@ export interface BackgroundJob {
   /**
    * A subagent that runs on another computer: that computer (its Net node id and name), whose ids its `provider` names,
    * and its thread there as a qualified id (`<node>:<id>`) once that computer has made it. Its `childThreadId` is only
-   * a stand-in on this computer.
+   * a stand-in on this computer. `node` is this computer's own name for that one, which the phone may not know it by;
+   * `computer` is the id that computer proves (`cmp_…`), the same for every computer and phone, where it is known.
    */
-  computer?: { node: string; name: string; ref?: string }
+  computer?: SubagentComputer
 }
 
 /**
@@ -72,7 +82,7 @@ export interface BackgroundJob {
 export interface SubagentIdentity {
   childThreadId: string
   provider?: string
-  computer?: { node: string; name: string; ref?: string }
+  computer?: SubagentComputer
   /** Its thread is gone (`subagents.list`'s `removed` rows), and its row no longer names the computer it ran on. */
   removed?: true
 }
@@ -136,11 +146,9 @@ function identityOf(entry: Record<string, unknown> & { childThreadId: string }):
   return {
     childThreadId: entry.childThreadId,
     ...(provider ? { provider } : {}),
-    ...(node ? { computer: { node, name: text(computer?.name) ?? node, ...(ref ? { ref } : {}) } } : {}),
+    ...(node ? { computer: { node, name: text(computer?.name) ?? node, ...(isComputerId(computer?.computer) ? { computer: computer.computer } : {}), ...(ref ? { ref } : {}) } } : {}),
   }
 }
-
-type Computer = NonNullable<SubagentIdentity['computer']>
 
 const identities = (rows: unknown): SubagentIdentity[] =>
   (Array.isArray(rows) ? rows : []).flatMap((entry) => (isObject(entry) && typeof entry.childThreadId === 'string' ? [identityOf(entry as Record<string, unknown> & { childThreadId: string })] : []))
@@ -150,7 +158,7 @@ const identities = (rows: unknown): SubagentIdentity[] =>
  * leaves a removed row's `computer` out: one `elsewhere` remembers from earlier answers (each subagent's computer, by
  * its thread) is kept on it.
  */
-export function subagentIdentities(value: unknown, elsewhere?: Map<string, Computer>): SubagentIdentity[] {
+export function subagentIdentities(value: unknown, elsewhere?: Map<string, SubagentComputer>): SubagentIdentity[] {
   if (!isObject(value)) return []
   const live = identities(value.subagents)
   const removed = identities(value.removed)
@@ -170,7 +178,7 @@ export function subagentIdentities(value: unknown, elsewhere?: Map<string, Compu
  * for when its thread is gone.
  */
 export function subagentReader(): (value: unknown) => SubagentIdentity[] {
-  const elsewhere = new Map<string, Computer>()
+  const elsewhere = new Map<string, SubagentComputer>()
   let from: unknown
   let list: SubagentIdentity[] = []
   let key = '[]'
