@@ -919,6 +919,11 @@ describe('composer controls', () => {
     await remote.answer('queue.remove', { ok: false, error: 'This message already started or is no longer queued.' })
     await expect(removing).rejects.toThrow(/already started/)
 
+    // A message whose delivery is uncertain: a person sends it again or lets it go.
+    const resending = session.resolveUncertain('t1', 'q1', 'resend')
+    expect((await remote.answer('queue.resolveUncertain', { outcome: 'resent', items: [] })).params).toEqual({ threadId: 't1', itemId: 'q1', action: 'resend', clientRequestId: expect.any(String) })
+    await resending
+
     // Steering a turn this phone did not start: queue the text, then move it into the turn.
     const steering = session.steer('t1', 'Use the other API')
     const steerQueue = await remote.answer('queue.enqueue', { ok: true, item: { id: 'q9' } })
@@ -1021,7 +1026,8 @@ describe('composer controls', () => {
     await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
     expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q3' } })).params).toEqual({ threadId: 't1', content: 'New' })
     expect((await remote.answer('queue.remove', { outcome: 'removed' })).params).toEqual({ threadId: 't1', itemId: 'q1' })
-    await remote.answer('queue.list', { items: [pending('q2', 'Later'), pending('q3', 'New')] })
+    // A steer the reply has already is listed too; the computer refuses an order that names it.
+    await remote.answer('queue.list', { items: [{ ...pending('s1', 'Steered'), intent: 'steer', state: 'claimed' }, pending('q2', 'Later'), pending('q3', 'New')] })
     expect((await remote.answer('queue.reorder', { items: [] })).params).toEqual({ threadId: 't1', orderedIds: ['q3', 'q2'] })
     expect(await editing).toEqual({ item: expect.objectContaining({ id: 'q3', content: 'New' }) })
 

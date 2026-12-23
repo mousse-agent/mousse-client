@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { Computer, ComputerLists } from '../../src/connection/types'
-import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { NetError } from '../../src/net/errors'
 import { defaultComputer, defaultProject, quickChatComputer } from '../../src/ui/lib/newThread'
 import { listedChoice } from '../../src/ui/lib/modelChoice'
 import { loadProjectChoice } from '../../src/ui/lib/composerPrefs'
@@ -46,6 +47,29 @@ const cards = () => [...document.querySelectorAll('.m-sb-card')] as HTMLElement[
 /** The new thread is open and shows the message as the computer's copy, not only as it goes. */
 const shownInThread = (text: string) => waitFor(() => expect(screen.getAllByTestId('chat-item').some((row) => row.textContent?.includes(text))).toBe(true))
 const titles = () => cards().map((card) => card.querySelector('.m-sb-card__title')?.textContent)
+
+describe('computers that no longer let this phone in', () => {
+  it('says so instead of calling them offline, and what to do', async () => {
+    const refused = vi.spyOn(FakeMousseConnection.prototype, 'openComputer').mockRejectedValue(new NetError('revoked', 'This computer removed this phone.', { reason: 'removed' }))
+    const listed = vi.spyOn(FakeMousseConnection.prototype, 'listComputers')
+    try {
+      // Studio Mac removed it, Travel laptop is only offline.
+      const both = renderApp({ signedIn: true })
+      expect(await screen.findByText('Studio Mac doesn’t let this phone in. Pair it again in Settings to see its threads.')).toBeInTheDocument()
+      expect(screen.getByText('Your computers are offline')).toBeInTheDocument()
+      both.unmount()
+
+      listed.mockResolvedValue([{ nodeId: 'node-studio', name: 'Studio Mac', kind: 'computer', online: true, enrolled: true }])
+      renderApp({ signedIn: true })
+      expect(await screen.findByText('Studio Mac doesn’t let this phone in')).toBeInTheDocument()
+      expect(screen.getByText('It was removed there. Pair it again in Settings to see your threads.')).toBeInTheDocument()
+      expect(screen.queryByText('Your computers are offline')).not.toBeInTheDocument()
+    } finally {
+      refused.mockRestore()
+      listed.mockRestore()
+    }
+  })
+})
 
 describe('one thread list', () => {
   it('lists the threads of every computer by recent activity, each with its computer', async () => {

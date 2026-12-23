@@ -76,6 +76,7 @@ export function redactConnectionDiagnostics(text: string, reaches: readonly Engi
   const bracketedIp = String.raw`\[[\da-f.]*:[\da-f:.]+(?:%[\w-]+)?\](?::\d+)?`
   const address = new RegExp(String.raw`(?<![\w.:])(?:${bracketedIp}|${ipv6}|${ipv4})(?![\w:]|\.\w)`, 'gi')
   return withoutRelayAddresses(text, reaches).replace(address, (match) =>
-    visibleHosts.has(bareHost(match)) ? match : 'Address hidden',
+    // A time of day (`8:02:44`) has the look of an IPv6 address and is none: that has eight groups, or a `::`.
+    /^\d{1,2}:\d\d:\d\d$/.test(match) || visibleHosts.has(bareHost(match)) ? match : 'Address hidden',
   )
 }

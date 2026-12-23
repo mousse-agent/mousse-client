@@ -410,15 +410,15 @@ export class ComputerStore {
       }
       return
     }
+    // It doesn't let this phone in. Told as an event too, but a store made after that event only sees it here.
+    if (peer?.reason === 'access_denied') return this.endAccess()
     // A disappearing native row may be a foreground restart or a user edit.
     // The existing removal signal owns cache/outbox disposal.
     this.set({
       link: peer?.state === 'connecting' ? 'connecting' : 'closed',
       session: undefined,
       unreachable: peer?.reason ? undefined : true,
-      error: peer?.reason === 'update_needed' ? 'Update Mousse on this computer to connect.'
-        : peer?.reason === 'access_denied' ? 'This computer denied access.'
-        : undefined,
+      error: peer?.reason === 'update_needed' ? 'Update Mousse on this computer to connect.' : undefined,
       listsState: this.current.lists ? 'saved' : 'none',
     })
   }

@@ -49,7 +49,7 @@ import {
 
 /**
  * About → Can use: the Sandbox row, its state on the right, opening the Sandbox settings. A phone at Use is told it
- * needs Full access there; a computer that offers no sandbox to phones shows no row.
+ * needs Full control there; a computer that offers no sandbox to phones shows no row.
  */
 export function BotSandboxRow({ bot, bots, refresh }: { bot: ListBot; bots: ComputerBots; refresh?: unknown }) {
   const state = useBotSandbox(bots, bot.id)

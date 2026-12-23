@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { QueuedMessage } from '../../connection/types'
+import { canReorderQueued, isUncertain, type QueuedMessage } from '../../connection/types'
 import { splitAppendedFiles, withAppendedFiles, withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import { canEditQueued, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
 import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Image as ImageIcon, Loader2, Paperclip, Pencil, Trash2, X } from './icons'
@@ -81,7 +81,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
   const press = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => clearTimeout(press.current), [])
   if (items.length === 0) return null
-  const movable = items.filter((item) => !isOptimisticQueueItem(item))
+  const movable = items.filter((item) => !isOptimisticQueueItem(item) && canReorderQueued(item))
   const firstHeld = movable.find((item) => item.state === 'pending')?.id
   const menuIndex = menu ? movable.findIndex((item) => item.id === menu.id) : -1
   const openMenu = (item: QueuedMessage) => { if (!isOptimisticQueueItem(item) && editDraft?.itemId !== item.id) setMenu(item) }
@@ -96,12 +96,13 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         // A message sent with files names them in an `[Attached files: …]` line: shown as a count, not as text.
         const shown = withoutAttachedFiles(item.content)
         const at = movable.indexOf(item)
+        const uncertain = isUncertain(item)
         // A pending steer item is the running reply's to take; it cannot be sent now.
-        const fixed = item.intent === 'steer'
+        const fixed = item.intent === 'steer' && !uncertain
         // A steer that came before the reply's turn started: the phone moves it in once the reply runs.
         const readying = queue.steersWaiting?.has(item.id) ?? false
         const skipsCompaction = hold !== null && item.id === firstHeld
-        const sendLabel = fixed ? 'Sent into the running reply' : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : 'Send now'
+        const sendLabel = uncertain ? 'Send again' : fixed ? 'Sent into the running reply' : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : 'Send now'
         const label = last && (
           // The state as one icon (rulebook §12): a clock, or a spinner while a compaction holds the queue.
           <span className="m-queued__state" data-held={hold ? '' : undefined} role="img" aria-label={hold ? 'Queued until compacting ends' : 'Queued'} title={hold ? 'Queued until compacting ends' : 'Queued'}>
@@ -141,14 +142,15 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                     </span>
                   )}
                 </div>
+                {uncertain && <p className="m-queued__note">May have been delivered</p>}
                 {readying && <p className="m-queued__note" role="status">Will steer when the thread starts</p>}
                 <div className="m-queued__line">
-                  {movable.length > 1 && !optimistic && (
+                  {movable.length > 1 && at >= 0 && (
                     <>
                       <button type="button" className="m-queued__btn" aria-label="Move up" disabled={busy || at <= 0} onClick={() => queue.move(item.id, -1)}>
                         <ArrowUp size={16} />
                       </button>
-                      <button type="button" className="m-queued__btn" aria-label="Move down" disabled={busy || at < 0 || at >= movable.length - 1} onClick={() => queue.move(item.id, 1)}>
+                      <button type="button" className="m-queued__btn" aria-label="Move down" disabled={busy || at >= movable.length - 1} onClick={() => queue.move(item.id, 1)}>
                         <ArrowDown size={16} />
                       </button>
                     </>
@@ -180,11 +182,12 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
       <QueueItemSheet
         item={menu}
         onClose={() => setMenu(undefined)}
-        canSteer={!!menu && menu.intent !== 'steer'}
+        canSteer={!!menu && (menu.intent !== 'steer' || isUncertain(menu))}
+        canEdit={!!menu && canEditQueued(menu)}
         isFirst={menuIndex <= 0}
-        isLast={menuIndex === movable.length - 1}
+        isLast={menuIndex < 0 || menuIndex === movable.length - 1}
         onSteer={(item) => queue.steer(item.id)}
-        onEdit={(item) => { if (canEditQueued(item)) queue.startEdit(item) }}
+        onEdit={(item) => queue.startEdit(item)}
         onMove={(item, delta) => queue.move(item.id, delta)}
         onRemove={(item) => queue.remove(item.id)}
       />

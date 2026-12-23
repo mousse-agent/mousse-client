@@ -78,8 +78,8 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
   if (!read) return null
   if ('needsFull' in read) {
     return (
-      <PageSection icon={Cpu} title="Runs on" summary="Full access">
-        <p className="bot-about__empty">Give this phone Full access on the computer to see and change its models.</p>
+      <PageSection icon={Cpu} title="Runs on" summary="Full control">
+        <p className="bot-about__empty">Give this phone Full control on the computer to see and change its models.</p>
       </PageSection>
     )
   }

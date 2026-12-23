@@ -371,9 +371,9 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
               ))}
             </div>
           ) : (
-            <Notice tone="info">None of your computers makes bots for this phone now. Open Mousse on a computer and turn on Share bots with other devices (Settings, Devices).</Notice>
+            <Notice tone="info">None of your computers makes bots for this phone now. In Mousse on a computer, give this phone Full control (Settings, Devices).</Notice>
           )}
-          {row && !ready && !row.offline && row.host === 'needsFull' && <Notice tone="info">Give this phone Full access to bots on {row.name} to make a bot there.</Notice>}
+          {row && !ready && !row.offline && row.host === 'needsFull' && <Notice tone="info">Give this phone Full control on {row.name} to make a bot there.</Notice>}
         </>}
 
         {step === 'models' && <NewBotModels

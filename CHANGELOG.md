@@ -7,6 +7,12 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - You can dictate a reply again: the microphone stays until you type, then slides away.
+- A message you steer into a running reply shows once, not also as a queued message, and stays in view until it is read.
+- A message that may not have arrived stays in view, so you can send it again or remove it.
+- Forgetting a computer now also takes the phone off that computer's list, so it no longer stays there as offline.
+- When a computer has removed this phone, the app says so and how to fix it, instead of calling the computer offline.
+- Connection and speed shows since when it is connected again, instead of "Address hidden" where the time belongs.
+- Pairing steps and bot messages now use the same button and access names as Mousse on the computer.
 - Opening the app no longer sometimes says "Lost the connection" to a computer that is there until you tap Try again.
 - In voice chat, a reply can put an email or other long text in the chat without reading it aloud.
 - When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.

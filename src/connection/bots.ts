@@ -4,7 +4,7 @@
 // of mousse/src/mms/bridge/remote/RemoteBots.ts. No payload carries a model, an instance id or a
 // computer path. A computer from before a method or field leaves that feature out on the phone: a
 // method it does not offer fails with `BotsUnsupportedError`, and a missing field reads as absent. A
-// computer whose "Share bots with other devices" is off lists no bots and refuses every call
+// computer that turned this phone off lists no bots and refuses every call
 // (`BotsNotSharedError`).
 import { sha256 } from '../net/crypto'
 import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
@@ -299,7 +299,7 @@ export interface BotOpenedServer {
 
 // ---- A bot's system instructions, command sandbox and file access, as About → Settings shows them (issue #81), after
 // the desktop's shared/bots/personal/sandbox.ts, localServers.ts and fileAccess.ts. Kept on the bot's computer; only a
-// person changes them, and only at Full access.
+// person changes them, and only at Full control.
 
 /** Mousse's own text of the bot's chat turns (`bots.systemInstructions.get`): the owner's edit while one stands. */
 export interface BotSystemInstructions {
@@ -769,10 +769,10 @@ export class BotsUnsupportedError extends Error {
 
 export const isBotsUnsupported = (error: unknown): boolean => error instanceof BotsUnsupportedError
 
-/** The computer's "Share bots with other devices" is off: every bot call is refused. */
+/** The computer lets this phone use none of its bots (it turned the phone off): every bot call is refused. */
 export class BotsNotSharedError extends Error {
   constructor() {
-    super('This computer doesn’t share its bots with other devices. Turn on Share bots with other devices in Mousse there (Settings, Devices).')
+    super('This computer doesn’t let this phone use its bots now. Turn this phone on in Mousse there (Settings, Devices).')
     this.name = 'BotsNotSharedError'
   }
 }
@@ -785,7 +785,7 @@ export class BotGoneError extends Error {
   }
 }
 
-/** A row that needs Full access to bots, refused to a phone at Use (`bots_full_needed`). */
+/** A row that needs Full control, refused to a phone at Use (`bots_full_needed`). */
 export class BotsFullNeededError extends Error {
   constructor() {
     super(BOTS_FULL_NEEDED)
@@ -987,10 +987,10 @@ export interface ComputerBots {
    * request may have reached the computer but its answer was lost.
    */
   react?(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
-  /** About → Models: the models it runs on by level (`bots.model.get`, Full access only). Absent where not offered. */
+  /** About → Models: the models it runs on by level (`bots.model.get`, Full control only). Absent where not offered. */
   models?(botId: string): Promise<BotModelsRead>
   /**
-   * Runs on: picks the model (and reasoning level) of some of the bot's rows (`bots.model.setSlots`, Full access), as
+   * Runs on: picks the model (and reasoning level) of some of the bot's rows (`bots.model.setSlots`, Full control), as
    * the desktop's About → Runs on does. Every row given gets a pick on one of the computer's entries.
    */
   setModelSlots?(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot>
@@ -1063,7 +1063,7 @@ export interface BotModelChoices {
   slots: Record<BotModelSlotKey, BotModelPick | null>
 }
 
-/** What `bots.model.get` tells a phone, or that the computer shows the models only at Full access (`bots_full_needed`). */
+/** What `bots.model.get` tells a phone, or that the computer shows the models only at Full control (`bots_full_needed`). */
 export type BotModelsRead =
   | { rows: BotModelRow[]; images?: { today: number; perDay: number }; choices?: BotModelChoices }
   | { needsFull: true }
@@ -2295,7 +2295,7 @@ const GONE: Record<string, string> = {
 }
 
 /** A Full row refused to a phone at Use (`bots_full_needed`). */
-export const BOTS_FULL_NEEDED = 'Give this phone Full access to bots on the computer to change this.'
+export const BOTS_FULL_NEEDED = 'Give this phone Full control on the computer to change this.'
 
 /** A folder ask's refusals (desktop `BOT_FILE_ACCESS_REFUSALS`, shared/bots/personal/fileAccess.ts): only the reason crosses. */
 export const BOT_FILE_ACCESS_REFUSALS: Readonly<Record<string, string>> = {
@@ -2354,7 +2354,7 @@ export function plainBotError(method: string, error: unknown): unknown {
     if (reason === 'bots_full_needed') return new BotsFullNeededError()
     // An ask only the bot's computer answers: one from before it took a let-alone or memory export answer from a phone.
     if (reason === 'answer_on_computer') return new Error('Answer this on the computer.')
-    // A grant that would let the bot use threads with full access needs Full access there.
+    // A grant that would let the bot use threads with full access needs Full control there.
     if (reason === 'full_access_needed' || method === 'bots.permissions.set') return new Error('Allow this on the computer.')
     // A method a computer does not offer phones is refused with no reason.
     if (reason === undefined) return new BotsUnsupportedError()
@@ -2803,7 +2803,7 @@ export class SessionBots implements ComputerBots {
   }
 
   // ---- About → Settings: the bot's system instructions, command sandbox and file access (issue #81). Reads and changes
-  // need Full access; the rows only a person changes carry the person's mark, the reads of sandbox and files don't.
+  // need Full control; the rows only a person changes carry the person's mark, the reads of sandbox and files don't.
 
   async systemInstructions(botId: string): Promise<BotSystemInstructions> {
     const value = parseSystemInstructions(await this.call('bots.systemInstructions.get', { botId, ...BOT_PERSON }, false))
@@ -3190,7 +3190,7 @@ export class SessionBots implements ComputerBots {
       value = await this.rpc('bots.model.get', { botId })
       refusalOf(value)
     } catch (error) {
-      // Only a Use phone is told it needs Full access; any other refusal (bots off, a bot gone) hides the models.
+      // Only a phone with less is told it needs Full control; any other refusal (bots off, a bot gone) hides the models.
       if ((error as { reason?: unknown } | undefined)?.reason === 'bots_full_needed') return { needsFull: true }
       throw plainBotError('bots.model.get', error)
     }

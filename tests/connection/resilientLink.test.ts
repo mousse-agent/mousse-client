@@ -125,6 +125,27 @@ describe('native session recovery', () => {
       publishPeerStates(undefined)
     }
   })
+
+  it('knows a computer doesn’t let this phone in when that was told before anything followed it, and connects once it does', async () => {
+    const open = vi.fn(async () => new Session() as unknown as ComputerSession)
+    const publish = (state: PeerConnectionState) =>
+      publishPeerStates(new Map([['node', state]]), { open, retry: vi.fn() })
+    publish({ ...peer, generation: null, state: 'offline', path: null, reason: 'access_denied', appReady: false })
+    const { store } = setup()
+    try {
+      expect(store.view().link).toBe('removed')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(open).not.toHaveBeenCalled()
+      // Let in again: the connection says so, then publishes the new state.
+      store.paired()
+      publish(peer)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.view().link).toBe('open')
+    } finally {
+      store.dispose()
+      publishPeerStates(undefined)
+    }
+  })
 })
 
 describe('quiet reconnect', () => {
