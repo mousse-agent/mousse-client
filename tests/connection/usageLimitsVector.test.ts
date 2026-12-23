@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parseDeviceUsage } from '../../src/connection/usageLimits'
-import { usageView, deviceSources } from '../../src/ui/usage/usage'
+import { usageView } from '../../src/ui/usage/usage'
 
 const FILE = join(__dirname, '../../test-vectors/usage-limits-1.json')
 
@@ -22,9 +22,8 @@ describe('usage.limits shared vector', () => {
     expect(json).toEqual(kept.phone?.parsed)
     // Every provider and account the computer told is kept.
     expect(parsed!.providers).toHaveLength(8)
-    // As cards: one keyed account per provider kind, the proxy's two sign-ins apart (unkeyed), the budget, and the rest
-    // as notes. Nothing is merged by a label.
-    const view = usageView(deviceSources('node-a', 'Studio Mac', parsed!, receivedAt), new Map([['node-a', 'Studio Mac']]), receivedAt)
+    // As cards: one account per provider kind, the proxy's two sign-ins apart, the budget, and the rest as notes.
+    const view = usageView([{ nodeId: 'node-a', computer: 'Studio Mac', usage: parsed!, fetchedAt: receivedAt }], receivedAt)
     expect(view.cards.map((card) => [card.name, card.email ?? null, card.limits.length])).toEqual([
       ['ChatGPT', 'dev@example.com', 1],
       ['OpenRouter', null, 0],
@@ -32,8 +31,8 @@ describe('usage.limits shared vector', () => {
       ['Claude', 'first@example.com', 1],
       ['Claude', null, 1],
     ])
-    expect(view.noLimits).toEqual([{ name: 'Gemini', computers: ['Studio Mac'] }, { name: 'xAI', computers: ['Studio Mac'] }])
-    expect(view.failed).toEqual([{ name: 'Claude', computers: ['Studio Mac'] }, { name: 'OpenAI', computers: ['Studio Mac'] }])
-    expect(view.pending).toEqual([])
+    expect(view.noLimits).toEqual(['Gemini', 'xAI'])
+    expect(view.missing).toEqual(['Claude on Studio Mac', 'OpenAI on Studio Mac'])
+    expect(view.pending).toEqual(['Antigravity on Studio Mac'])
   })
 })

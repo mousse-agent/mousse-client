@@ -10,60 +10,28 @@
 .usage-bar__reset { font-size: 12px; color: var(--text-secondary); }
 .usage-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
 
-/* The home screen's Usage tab, after the native app's (mousse-mobile UsageTab.kt, design/mobile-tokens.json). */
-.usage-tab { display: flex; flex-direction: column; gap: 12px; padding: 8px 0 96px; }
-.usage-tab:focus-visible { outline: none; background: var(--ui-focus-layer); border-radius: 12px; }
-.usage-tab .m-empty__title { font-size: 17px; line-height: 22px; letter-spacing: -0.2px; }
-.usage-tab .m-empty__body { max-width: 320px; font-size: 15px; line-height: 21px; }
-
-.usage-card {
-  display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 12px;
-  background: var(--ui-raised); background-image: var(--ui-sheen); box-shadow: var(--ui-specular); border: 1px solid var(--ui-line);
+/* The Usage limits page. One grid for the whole page, so every bar starts and ends on the same lines whatever the
+   labels, the share and the time need at any text size; each login's header takes a row of its own. */
+.usage-page { padding-top: 0; }
+.usage-list {
+  display: grid; grid-template-columns: fit-content(46%) minmax(28px, 1fr) auto auto; align-items: center;
+  column-gap: 12px; font-size: 14px; line-height: 20px;
 }
-.usage-card__head { display: flex; align-items: center; gap: 8px; color: var(--text-primary); }
-.usage-card__head .m-provider-icon { flex: none; }
-.usage-card__name { flex: 1; min-width: 0; margin: 0; font-size: 17px; line-height: 22px; font-weight: 600; letter-spacing: -0.2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.usage-card__tightest { flex: none; font-size: 14px; line-height: 19px; font-weight: 600; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.usage-card__tightest[data-tone='tight'] { color: var(--warning); }
-.usage-card__tightest[data-tone='low'] { color: var(--danger); }
-.usage-card__state { margin: -4px 0 0; font-size: 15px; line-height: 21px; color: var(--text-secondary); }
-.usage-card__plan {
-  flex: none; padding: 1px 7px; border-radius: 999px; font-size: 12px; line-height: 17px; font-weight: 600;
-  color: var(--text-secondary); background: var(--ui-pressed); max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-/* The account wraps rather than truncating: a long email stays readable at any width and text size. */
-.usage-card__account {
-  display: flex; flex-wrap: wrap; column-gap: 8px; margin: -6px 0 0 28px; min-width: 0;
-  font-size: 13px; line-height: 18px; color: var(--text-secondary); overflow-wrap: anywhere;
-}
-.usage-card__account:not([data-named]) { font-style: italic; color: var(--an-foreground-muted, var(--ui-faint)); }
-.usage-card__org { color: var(--an-foreground-muted, var(--ui-faint)); }
-
-.usage-limit { display: flex; flex-direction: column; gap: 6px; }
-.usage-limit__top { display: flex; flex-wrap: wrap; align-items: baseline; min-width: 0; column-gap: 0; }
-/* A long window name wraps onto its own line; the share and reset stay together after it. */
-.usage-limit__label { flex: 1 1 auto; min-width: 0; margin-right: 8px; overflow-wrap: anywhere; font-size: 15px; line-height: 21px; color: var(--text-primary); }
-/* The share, reset and an older reading's age flow together on the right, wrapping as a whole at large text sizes. */
-.usage-limit__meta { margin-left: auto; max-width: 100%; min-width: 0; text-align: right; font-size: 13px; line-height: 18px; }
-.usage-limit__left { color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.usage-limit__reset { color: var(--an-foreground-muted, var(--ui-faint)); white-space: nowrap; }
-.usage-limit__track { height: 6px; border-radius: 999px; background: var(--ui-pressed); overflow: hidden; }
-.usage-limit__fill { height: 100%; border-radius: inherit; background: var(--accent); }
-.usage-limit[data-tone='tight'] .usage-limit__fill { background: var(--warning); }
-.usage-limit[data-tone='low'] .usage-limit__fill { background: var(--danger); }
-
-.usage-devices { display: flex; align-items: flex-start; gap: 6px; margin: -2px 0 0; min-width: 0; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--an-foreground-muted, var(--ui-faint)); }
-.usage-devices__icon { flex: none; margin-top: 1.5px; }
-.usage-devices__words { min-width: 0; overflow-wrap: anywhere; }
-.usage-devices[data-stale] > .usage-devices__words > .usage-devices__age:last-child,
-.usage-devices__age[data-stale] { color: var(--warning); }
-
-.usage-foot { margin: 0; padding: 4px 8px; font-size: 13px; line-height: 18px; color: var(--an-foreground-muted, var(--ui-faint)); }
-.usage-link { border: 0; background: none; padding: 0; font: inherit; color: var(--accent-text); text-decoration: underline; cursor: pointer; min-height: 24px; }
-
-.usage-skeleton { display: flex; flex-direction: column; }
-.usage-skeleton__row { display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; }
-.usage-skeleton__bar { display: block; height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--ui-ink) 8%, transparent); animation: usage-pulse 0.9s ease-in-out infinite alternate; }
-.usage-skeleton__bar--wide { height: 13px; }
-@keyframes usage-pulse { from { opacity: 0.55; } to { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .usage-skeleton__bar { animation: none; } }
+.usage-heads, .usage-login, .usage-limit { display: contents; }
+.usage-heads > span { font-size: 12px; line-height: 16px; text-align: right; color: var(--an-foreground-muted); }
+.usage-heads > span:first-child { grid-column: 3; }
+/* Wraps rather than truncates: a long email drops to its own line in full. */
+.usage-login__head { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; padding: 9px 0 3px; color: var(--text-secondary); font-size: 13px; }
+.usage-login ~ .usage-login > .usage-login__head { margin-top: 10px; border-top: 1px solid var(--ui-line); }
+.usage-login__head h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
+.usage-login__email { min-width: 0; overflow-wrap: anywhere; }
+.usage-login__old { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 16px; color: var(--warning); }
+.usage-limit__label { overflow-wrap: anywhere; color: var(--text-primary); }
+.usage-limit__track { height: 4px; border-radius: 999px; background: var(--ui-pressed); overflow: hidden; }
+.usage-limit__track > div { height: 100%; border-radius: inherit; background: var(--accent); }
+.usage-limit__left, .usage-limit__reset { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.usage-limit[data-tone='tight'] > .usage-limit__track > div { background: var(--warning); }
+.usage-limit[data-tone='low'] > .usage-limit__track > div { background: var(--danger); }
+.usage-limit[data-tone='tight'] > .usage-limit__left { color: var(--warning); }
+.usage-limit[data-tone='low'] > .usage-limit__left { color: var(--danger); }
+.usage-foot { margin: 8px 0 0; font-size: 13px; line-height: 18px; color: var(--an-foreground-muted); }

@@ -1,9 +1,9 @@
 // The home screen's dock, floating over the bottom of the list: one raised full-width bar holding three icon-only tabs,
-// Threads, Bots and Usage (no tab name is shown; the open one is a tinted pill behind an accent icon), and at its right
-// end a round accent button that makes what the open tab lists (a thread, a project or a bot). Usage lists nothing to
-// make, so there it starts a thread: the button never comes and goes, so the tabs keep their places.
+// Threads, Bots and Groups (no tab name is shown; the open one is a tinted pill behind an accent icon), and at its right
+// end a round accent button that makes what the open tab lists (a thread, a project, a bot or a Group). It is on every
+// tab, dimmed when there is nothing it can make, so the tabs keep their places.
 import { useRef, type ComponentType, useState, type KeyboardEvent } from 'react'
-import { Bot, BotActive, CircleGauge, FolderKanban, MessageSquare, type IconComponent, type MascotIconProps } from '../components/icons'
+import { Bot, BotActive, FolderKanban, MessageSquare, Users, type IconComponent, type MascotIconProps } from '../components/icons'
 import { useToastFloor } from '../toast/ToastHost'
 import { DOCK_TABS, dockTabOf, type DockTab, type SidebarTab } from './model'
 import './homeDock.css'
@@ -13,7 +13,7 @@ export const TAB_META: Record<SidebarTab, { label: string; icon: IconComponent; 
   projects: { label: 'Projects', icon: FolderKanban },
   threads: { label: 'Threads', icon: MessageSquare },
   chats: { label: 'Bots', icon: Bot, activeIcon: BotActive },
-  usage: { label: 'Usage', icon: CircleGauge },
+  groups: { label: 'Groups', icon: Users },
 }
 
 /** The dock's tabs. Arrow keys, Home and End move between them, as in any tab list. */

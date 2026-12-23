@@ -1,15 +1,12 @@
-// How much of a provider's limits is left, as bars a screen reader reads as spoken percentages. Shared by a bot's About
-// sheet (its provider's limits) and the home screen's Usage tab (every provider across computers).
+// How much of a bot's provider limits is left, for its About sheet: bars a screen reader reads as spoken percentages.
 import type { BotTalkUsage, BotUsageLimit } from '../../connection/bots'
-import { limitSpeech, resetText } from './usage'
+import { limitSpeech, resetText, shareTone } from './usage'
 import './usage.css'
-
-const toneOf = (left: number) => (left < 10 ? 'low' : left < 25 ? 'tight' : 'ok')
 
 export function UsageBar({ limit, now }: { limit: BotUsageLimit; now: number }) {
   const left = Math.round(limit.left)
   return (
-    <div className="usage-bar" data-tone={toneOf(limit.left)}>
+    <div className="usage-bar" data-tone={shareTone(limit.left)}>
       <div className="usage-bar__top">
         <span className="usage-bar__label">{limit.label}</span>
         <span className="usage-bar__left">{left}% left</span>

@@ -1,10 +1,9 @@
-// Dev-only demo of the Usage tab across several computers (`?usageDemo`), with synthetic accounts that belong to no
-// one (example.com). Studio Mac, Home desktop and Build server answer `usage.limits`; Build server has no bots; Older
-// laptop runs a Mousse from before `usage.limits`, so the tab reads it through its bots.
+// Dev-only demo of Usage limits across several computers (`?usageDemo`), with synthetic accounts that belong to no
+// one (example.com). Build server has no bots.
 //
-// - One Claude account (Max, an organization, a long email) is read on three computers, each at another time; the
-//   newest reading has no model pool, which an older one tells.
-// - Two ChatGPT accounts read exactly the same numbers and resets, on two computers: they stay two accounts.
+// - One Claude account (Max, an organization, a long email) is read on four computers, each at another time. The
+//   newest reading has no model pool, which an older one tells; Older laptop's names no account.
+// - Two ChatGPT accounts, one of them also read on Older laptop without its name: they stay two accounts.
 // - Antigravity names no account, and its reading is a few hours old.
 import type { Computer } from '../../connection/types'
 import { parseDeviceUsage, type DeviceUsage, type UsageLimitsApi } from '../../connection/usageLimits'
@@ -41,22 +40,25 @@ export function demoUsageAnswer(nodeId: string, now: number): unknown {
       ],
     }],
   })
-  const chatgpt = (email: string, seed: string, plan: string) => ({
+  const chatgpt = (email: string, seed: string, plan: string, [fiveHour, weekly]: [number, number], [soon, later]: [number, number]) => ({
     id: 'codex', provider: 'openai-codex', label: 'Codex', state: 'shown', readAt: minutesAgo(now, 3),
     accounts: [{
       key: key(seed), email, plan,
       limits: [
-        { id: 'five_hour', label: '5-hour', left: 18, resetsAt: hoursFromNow(now, 1.5) },
-        { id: 'seven_day', label: 'Weekly', left: 64, resetsAt: hoursFromNow(now, 80) },
+        { id: 'five_hour', label: '5-hour', left: fiveHour, resetsAt: hoursFromNow(now, soon) },
+        { id: 'seven_day', label: 'Weekly', left: weekly, resetsAt: hoursFromNow(now, later) },
       ],
     }],
   })
+  const dev = chatgpt('dev@example.com', 'demoChatgptDev', 'Pro', [18, 64], [1.5, 80])
+  /** What a computer that does not know the account tells: the same numbers, with no name. */
+  const unnamed = <T extends { accounts: Array<{ limits: unknown }> }>(provider: T) => ({ ...provider, accounts: provider.accounts.map(({ limits }) => ({ limits })) })
   const answer = (providers: unknown[]) => ({ version: 1, now: new Date(now).toISOString(), providers })
   switch (nodeId) {
     case 'node-studio':
-      return answer([claude(4, 72), chatgpt('dev@example.com', 'demoChatgptDev', 'Pro')])
+      return answer([claude(4, 72), dev])
     case 'node-home':
-      return answer([claude(25, 80), chatgpt('alex@example.com', 'demoChatgptAlex', 'Plus')])
+      return answer([claude(25, 80), chatgpt('alex@example.com', 'demoChatgptAlex', 'Plus', [8, 57], [2.2, 121])])
     case 'node-build':
       return answer([
         // The newest reading of the Claude account, without the model pool Studio Mac's tells.
@@ -67,6 +69,8 @@ export function demoUsageAnswer(nodeId: string, now: number): unknown {
         },
         { id: 'openai', provider: 'openai', label: 'OpenAI', state: 'no_info', accounts: [] },
       ])
+    case 'node-older':
+      return answer([unnamed(claude(12, 75)), unnamed(dev)])
     default:
       return undefined
   }

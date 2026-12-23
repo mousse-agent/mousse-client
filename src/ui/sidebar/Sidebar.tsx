@@ -3,7 +3,7 @@
 // mousse/src/renderer/components/ThreadsSidebar.tsx and chats/ChatsSidebar.tsx.
 import { useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import '../bots/bots.css'
-import { GroupsTree, matchingGroups } from '../groups/GroupsTree'
+import { GroupsTree, matchingGroups, NoGroupsHere } from '../groups/GroupsTree'
 import type { Directory } from '../groups/useGroups'
 import type { ListBot } from '../../connection/bots'
 import type { ComputerLists, ListChat, ListProject, ListThread, ThreadStatus } from '../../connection/types'
@@ -693,8 +693,10 @@ export interface SidebarProps {
   onStartSelect?(thread: ListThread): void
   /** Swiping a Threads tab card to the left archives (or unarchives) it. */
   onSwipeArchive?(thread: ListThread): void
-  /** What the Usage tab shows. */
-  usage?: ReactNode
+  /** Counts taps on the dock's + in the Groups tab, which makes or joins a Group. */
+  addGroup?: number
+  /** Signs in with Mousse ID, where that is what brings Groups to this phone. */
+  onSignIn?(): void
   /** Each project's picture from its computer (merged project id → data URL). */
   projectIcons?: ReadonlyMap<string, string>
   /** Switches the Threads tab between the list and the projects (the search row's swap button). */
@@ -712,7 +714,7 @@ function useNow(ms = 30_000): number {
   return now
 }
 
-export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, usage, projectIcons, onSwapView, onArchived }: SidebarProps) {
+export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread, onOpenChat, onNewThread, onOpenBot, onBotOptions, onNewBot, canMakeBots, selectedBotId, computerOf, threadComputerOf, order = 'desktop', onThreadOptions, selection, onToggleSelect, onStartSelect, onSwipeArchive, addGroup = 0, onSignIn, projectIcons, onSwapView, onArchived }: SidebarProps) {
   const whereRuns = threadComputerOf ?? computerOf
   const lists = useMemo(() => withoutUnknownWork(given, (key) => whereRuns?.(key)?.offline === true), [given, whereRuns])
   const [query, setQuery] = useState('')
@@ -748,9 +750,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
       return next
     })
   }
-  const hasGroups = directory && (directory.status !== 'ready' || (!!directory.session.creation && !needle) || matchingGroups(directory, needle).length > 0)
   const botsOpen = searching || !chatsCollapsed.bots
-  const groupsOpen = searching || !chatsCollapsed.groups
   const recentOpen = searching || !chatsCollapsed.recent
 
   // Like the desktop, the project holding the open thread starts expanded.
@@ -769,6 +769,9 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
       .filter((bot) => !needle || bot.name.toLowerCase().includes(needle) || bot.stateText.toLowerCase().includes(needle))
       .sort((a, b) => botActivityAt(b).localeCompare(botActivityAt(a)))
     : []
+  // The Groups tab has a search once it lists something; reading the list again leaves it in place.
+  const listsGroups = useRef(false)
+  if (!directory || directory.status === 'ready') listsGroups.current = !!directory?.groups.length || lists.chats.some((chat) => chat.kind === 'group')
   // Recent: direct chats, the latest first.
   const recent = model.direct
     .map((chat) => ({ at: chat.updatedAt, key: chat.id, row: () => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} /> }))
@@ -837,13 +840,19 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
   const emptyLine = searching
     ? `No threads match “${query.trim()}”.`
     : filter === 'all' ? 'No threads yet.' : `No ${TRIAGE_LABELS[filter].toLowerCase()} threads.`
+  const computerGroups = tab === 'groups' && model.groups.length > 0 && (
+    <section aria-labelledby="computer-groups">
+      <div className="m-section-heading bot-section-heading"><h2 id="computer-groups">On your computers</h2></div>
+      <div className="m-chat-list">{model.groups.map((chat) => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} />)}</div>
+    </section>
+  )
 
   return (
     <div className="m-sidebar">
-      {tab !== 'usage' && (
+      {(tab !== 'groups' || searching || listsGroups.current) && (
         <div className="m-sidebar__top">
-          <SearchField value={query} onChange={setQuery} placeholder={tab === 'chats' ? 'Search bots and chats' : 'Search threads'} />
-          {tab !== 'chats' && (
+          <SearchField value={query} onChange={setQuery} placeholder={tab === 'chats' ? 'Search bots and chats' : tab === 'groups' ? 'Search Groups' : 'Search threads'} />
+          {(tab === 'threads' || tab === 'projects') && (
             <>
               <button
                 type="button"
@@ -864,7 +873,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
           )}
         </div>
       )}
-      {tab !== 'chats' && tab !== 'usage' && (
+      {(tab === 'threads' || tab === 'projects') && (
         <ThreadFilterSheet
           open={filterOpen}
           onClose={() => setFilterOpen(false)}
@@ -878,7 +887,6 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
       )}
       <div className="m-sidebar__panel" role="tabpanel" id={`m-sidebar-panel-${tab}`} aria-labelledby={`m-sidebar-tab-${dockTabOf(tab)}`}>
         {tab === 'projects' && scopeChips.length > 0 && <ScopeChips chips={scopeChips} />}
-        {tab === 'usage' && usage}
         {tab === 'projects' && (
           <>
             {projects.length === 0 && <p className="m-sb-empty">No projects yet.</p>}
@@ -1008,20 +1016,11 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
                 </section>
               </BotBoundary>
             )}
-            {!hasGroups && model.groups.length + recent.length === 0 && !onOpenBot && (
+            {recent.length === 0 && !onOpenBot && (
               <p className="m-sb-empty">{searching ? `No chats match “${query.trim()}”.` : 'No chats yet. Start one with an agent on the computer.'}</p>
             )}
-            {searching && !hasGroups && model.groups.length + recent.length + bots.length === 0 && onOpenBot && (
+            {searching && recent.length + bots.length === 0 && onOpenBot && (
               <p className="m-sb-empty">{`No chats match “${query.trim()}”.`}</p>
-            )}
-            {(hasGroups || model.groups.length > 0) && (
-              <section aria-label="Groups">
-                <FoldableChatHeading title="Groups" open={groupsOpen} onToggle={() => toggleChatSection('groups')} />
-                <Collapse open={groupsOpen}>
-                  {directory && <GroupsTree key={JSON.stringify([directory.session.profileId, directory.session.sessionId])} directory={directory} needle={needle} />}
-                  <div className="m-chat-list">{model.groups.map((chat) => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} />)}</div>
-                </Collapse>
-              </section>
             )}
             {recent.length > 0 && (
               <section aria-label="Recent">
@@ -1033,6 +1032,17 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
                   </>
                 </Collapse>
               </section>
+            )}
+          </>
+        )}
+
+        {tab === 'groups' && (
+          <>
+            {directory
+              ? <GroupsTree key={JSON.stringify([directory.session.profileId, directory.session.sessionId])} directory={directory} needle={needle} add={addGroup}>{computerGroups}</GroupsTree>
+              : <NoGroupsHere searching={searching} onSignIn={onSignIn}>{computerGroups}</NoGroupsHere>}
+            {searching && !model.groups.length && (!directory || (directory.status === 'ready' && !matchingGroups(directory, needle).length)) && (
+              <p className="m-sb-empty">{`No Groups match “${query.trim()}”.`}</p>
             )}
           </>
         )}
