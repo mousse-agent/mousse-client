@@ -1,0 +1,35 @@
+name: Probe the emulator's Wi-Fi
+on:
+  push:
+    branches: [verify/lan-317]
+    paths: [.github/workflows/probe317.yml]
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: a, api: 34, flags: "-wifi-tap tap0 -feature -WiFiPacketStream" }
+          - { name: b, api: 34, flags: "-wifi-tap tap0" }
+          - { name: c, api: 33, flags: "-wifi-tap tap0 -feature -WiFiPacketStream" }
+          - { name: d, api: 35, flags: "-wifi-tap tap0 -feature -WiFiPacketStream" }
+          - { name: e, api: 34, flags: "-net-tap tap0" }
+    steps:
+      - run: |
+          sudo apt-get update -q && sudo apt-get install -y -q dnsmasq-base > /dev/null
+          sudo ip tuntap add tap0 mode tap user "$USER"; sudo ip addr add 192.168.77.1/24 dev tap0; sudo ip link set tap0 up
+          sudo dnsmasq --interface=tap0 --bind-interfaces --dhcp-range=192.168.77.50,192.168.77.99,1h --log-dhcp --log-facility=/tmp/dhcp.log
+          sudo chmod 666 /dev/kvm; export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          I="system-images;android-${{ matrix.api }};google_apis;x86_64"; sdkmanager "$I" emulator > /dev/null
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android" ANDROID_EMULATOR_HOME="$RUNNER_TEMP/android" ANDROID_AVD_HOME="$RUNNER_TEMP/android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -f -n v -p "$ANDROID_AVD_HOME/v.avd" -k "$I" -d pixel_5
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-${{ matrix.api }}\n' "$ANDROID_AVD_HOME/v.avd" > "$ANDROID_AVD_HOME/v.ini"
+          emulator -avd v -port 5554 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim -no-metrics -memory 3072 -cores 3 ${{ matrix.flags }} > /tmp/emu.log 2>&1 &
+          for i in {1..120}; do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
+          echo "== booted"; adb shell svc wifi enable; sleep 25
+          adb shell ip -4 -o addr; adb shell cmd wifi status | head -8; adb shell cmd wifi list-scan-results | head -5
+          adb shell cmd wifi connect-network AndroidWifi open; sleep 15; adb shell ip -4 -o addr; adb shell cmd wifi status | head -8 | cut -c1-300
+          adb shell ping -c 2 -W 2 192.168.77.1 | tail -2; ip -s link show tap0; cat /tmp/dhcp.log | tail -12; grep -i "wifi\|tap\|netsim\|error" /tmp/emu.log | head -20
