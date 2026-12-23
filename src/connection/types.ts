@@ -2,6 +2,7 @@ import type { AccountComputersApi } from './accountComputers'
 import type { SecretRequestsApi } from './secretRequests'
 import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
+import type { FolderList } from './folders'
 import type { ThreadTerminals } from './terminals'
 import type { ThreadFiles } from './workspaceFiles'
 import type { ThreadPanelsApi } from './threadPanels'
@@ -706,9 +707,6 @@ export function isUnreachable(error: unknown): boolean {
   return value.unreachable === true || (typeof value.code === 'string' && UNREACHABLE.has(value.code))
 }
 
-/** What a computer answered to a request to open a folder as a project. */
-export type OpenProjectResult = { ok: true; project: Project } | { ok: false; error: string }
-
 export interface ComputerSession {
   readonly nodeId: string
   state(): SessionState
@@ -740,9 +738,14 @@ export interface ComputerSession {
   projectBranches?(projectId: string): Promise<ProjectBranches | null>
   /**
    * Asks the computer to open one of its folders, named by its full path, as a project (`projects.open`).
-   * The computer checks the path and answers why it refuses; a failed call throws.
+   * The computer checks the path; its refusal is thrown as a `NetError` in its words.
    */
-  openProject?(path: string): Promise<OpenProjectResult>
+  openProject?(path: string): Promise<Project>
+  /**
+   * The folders in `path` on the computer, or the places to start from without one (`folders.browse`). It needs the
+   * access `openProject` needs, and fails with the computer's refusal as a `NetError`.
+   */
+  browseFolders?(path?: string): Promise<FolderList>
   /**
    * Follows a thread: calls onItems with the full item list and the thread's display state at once, with what the phone
    * has saved of it until the computer answers, and after every change. Returns an unsubscribe.

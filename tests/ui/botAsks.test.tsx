@@ -7,13 +7,12 @@ import {
   openedServerUrl,
   parseBot,
   parseBotMessage,
-  parseFolderList,
   parseSandboxView,
   SessionBots,
   type BotAskCard,
-  type BotFolderList,
   type ComputerBots,
 } from '../../src/connection/bots'
+import { parseFolderList, type FolderList } from '../../src/connection/folders'
 import { fromWireError, NetError } from '../../src/net/errors'
 import { BotAskReplies } from '../../src/ui/bots/BotAskReplies'
 import { BotCards } from '../../src/ui/bots/BotCards'
@@ -292,7 +291,7 @@ describe('a person’s answers from the phone', () => {
     })
 
     it('a memory export ask picks a folder the computer listed, saves there, and keeps a refusal in the sheet', async () => {
-      const lists: Record<string, BotFolderList> = {
+      const lists: Record<string, FolderList> = {
         '': { path: null, parent: null, folders: [{ name: 'Home', path: '/Users/sam' }] },
         '/Users/sam': { path: '/Users/sam', parent: null, folders: [{ name: '.ssh', path: '/Users/sam/.ssh' }, { name: 'Documents', path: '/Users/sam/Documents' }] },
         '/Users/sam/.ssh': { path: '/Users/sam/.ssh', parent: '/Users/sam', folders: [] },
