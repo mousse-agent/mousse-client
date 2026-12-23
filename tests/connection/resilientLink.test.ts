@@ -148,6 +148,92 @@ describe('native session recovery', () => {
   })
 })
 
+describe('a failure on screen while the engine dials', () => {
+  const up: PeerConnectionState = {
+    identity: 'node', name: 'Computer', generation: 'g1', state: 'connected', path: 'lan',
+    reason: null, routes: [], appReady: true, deadline: null, candidate: null, companion: null,
+  }
+  const down = (state: 'connecting' | 'offline'): PeerConnectionState => ({ ...up, generation: null, state, path: null, appReady: false })
+  const say = async (state: PeerConnectionState, ms: number) => {
+    publishPeerStates(new Map([['node', state]]), { open: async () => new Session() as unknown as ComputerSession, retry: () => undefined })
+    await vi.advanceTimersByTimeAsync(ms)
+  }
+  /** A computer that was open for a while, and what a screen is told from here on. */
+  async function opened() {
+    await say(up, 0)
+    const { store, network } = setup()
+    await vi.advanceTimersByTimeAsync(60_000)
+    const seen: string[] = []
+    store.subscribe(() => seen.push(store.view().reconnecting ? 'reconnecting' : store.view().link))
+    return { store, network, seen }
+  }
+  /** The engine tries quietly first, then says it is offline and dials again, for 2 seconds each time. */
+  async function goAway() {
+    await say(down('connecting'), 8_000)
+    for (const wait of [1_000, 2_000, 4_000]) {
+      await say(down('offline'), wait)
+      await say(down('connecting'), 2_000)
+    }
+  }
+  afterEach(() => publishPeerStates(undefined))
+
+  it('stays through every dial until the link is open', async () => {
+    const { store, seen } = await opened()
+    await goAway()
+    expect(seen).toEqual(['connecting', 'reconnecting', 'closed'])
+    // What waits for the link still waits for the dial that is on its way.
+    const waiting = store.whenOpen(false)
+    await say({ ...up, generation: 'g2' }, 0)
+    expect(seen).toEqual(['connecting', 'reconnecting', 'closed', 'open'])
+    await expect(waiting).resolves.toBe(store.view().session)
+    store.dispose()
+  })
+
+  it('never shows for a drop that heals at once', async () => {
+    const { store, seen } = await opened()
+    await say(down('connecting'), 2_000)
+    await say({ ...up, generation: 'g2' }, 0)
+    expect(seen).not.toContain('closed')
+    expect(seen.at(-1)).toBe('open')
+    store.dispose()
+  })
+
+  it('is over when the app comes back, also when the engine only then tells of the drop, but not on a network change', async () => {
+    const { store, network } = await opened()
+    await goAway()
+    network.fire()
+    expect(store.view().link).toBe('closed')
+    network.fire(true)
+    await say(down('offline'), 0)
+    await say(down('connecting'), 0)
+    expect(store.view().link).toBe('connecting')
+    store.dispose()
+  })
+
+  it('is not kept from what the engine says as the app starts', async () => {
+    await say(down('offline'), 0)
+    const { store } = setup()
+    await say(down('connecting'), 0)
+    expect(store.view().link).toBe('connecting')
+    store.dispose()
+  })
+
+  it('says Reconnecting after a tap on Retry, until that try fails', async () => {
+    const { store, seen } = await opened()
+    await goAway()
+    await say(down('offline'), 0)
+    // An action that asks for the link is not a tap: the line stays as it is.
+    void store.whenOpen().catch(() => undefined)
+    expect(store.view().link).toBe('closed')
+    seen.length = 0
+    store.retry()
+    await say(down('connecting'), 2_000)
+    await say(down('offline'), 0)
+    expect(seen).toEqual(['reconnecting', 'closed'])
+    store.dispose()
+  })
+})
+
 describe('quiet reconnect', () => {
   it('keeps a short blip off the screen: no hint, no error', async () => {
     const { store, sessions, links, hints } = setup()
@@ -164,7 +250,7 @@ describe('quiet reconnect', () => {
 
   it('shows the reconnecting hint only after its wait, and the error only after the quiet window', async () => {
     let reachable = true
-    const { store, sessions } = setup(() => reachable)
+    const { store, sessions, links } = setup(() => reachable)
     await vi.advanceTimersByTimeAsync(0)
     reachable = false
     sessions[0]!.close('lost')
@@ -179,6 +265,10 @@ describe('quiet reconnect', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(store.view().link).toBe('error')
     expect(store.view().reconnecting).toBeUndefined()
+    // It stays while the phone tries again.
+    links.length = 0
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(links).toEqual([])
     // Back: the hint is gone at once.
     reachable = true
     store.retry()

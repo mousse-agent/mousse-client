@@ -27,6 +27,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Connection and speed shows since when it is connected again, instead of "Address hidden" where the time belongs.
 - Pairing steps and bot messages now use the same button and access names as Mousse on the computer.
 - Opening the app no longer sometimes says "Lost the connection" to a computer that is there until you tap Try again.
+- "Lost the connection" stays until your computer is back, instead of going away for a moment at each try.
 - In voice chat, a reply can put an email or other long text in the chat without reading it aloud.
 - When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.
 - Applets no longer stop with "Unknown Mousse icon", and they draw the same icons as on the computer.

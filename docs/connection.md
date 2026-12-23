@@ -23,6 +23,7 @@ that. This is the rule for every screen that talks to a computer.
 6. **Show only real failures.** An error shows only when the link is still down after the quiet window, or when the
    computer refused (removed this phone, access withdrawn, over the account's budget). It is a calm line with Retry
    (`ConnectionNotice`), never a red alert, and a screen does not add a second error or toast for the same cause.
+   It stays, through every try, until the link is open again.
 
 ## Live views
 
@@ -52,7 +53,9 @@ then only what changed. The desktop's `docs/plans/live-views.md` says how it wor
 Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instead of building it themselves:
 
 - **Link state.** `ComputerView.link` stays `connecting` through the quiet window: `closed` and `error` mean a real
-  failure. `ComputerView.reconnecting` is the debounced hint.
+  failure. `ComputerView.reconnecting` is the debounced hint. After a failure, `link` and `error` keep it while the
+  phone dials again, until the link is open. A tap on Retry shows `reconnecting` instead until that try fails, and a
+  return to the app starts over quietly.
 - **Parts that outlive a session.** `store.bots()` is the same object across reconnects (`liveApi`,
   `src/connection/liveApi.ts`). A read made while the link is down waits for it; once the failure is real it fails
   with a `LinkDownError` (`isLinkDown`), which the screen leaves to the connection notice. An action fails at once
