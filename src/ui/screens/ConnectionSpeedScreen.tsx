@@ -8,6 +8,8 @@ import { Button, IconButton, Notice, SectionHeading, TopBar } from '../component
 import { ChevronLeft, ChevronRight, Copy, Trash2, Zap } from '../components/icons'
 import { ConnectionRoutes } from './ConnectionRoutes'
 import { Collapse } from '../components/Collapse'
+import { Sheet } from '../components/Sheet'
+import { computerProblem } from '../../connection/accountComputers'
 import { ConnectionNotice } from '../components/ConnectionNotice'
 import '../theme/pairing.css'
 import { readLastCrash } from '../lib/crashLog'
@@ -126,7 +128,8 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
   const [probing, setProbing] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string>()
-  const [forgetting, setForgetting] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const [asking, setAsking] = useState(false)
   const advancedId = useId()
 
   useLayoutEffect(() => {
@@ -134,16 +137,17 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
     return () => { active.current = false }
   }, [])
 
-  async function onForget() {
-    setForgetting(true)
+  async function onRemove() {
+    setRemoving(true)
     setError(undefined)
     try {
       await connection.forgetComputer(identity)
       if (active.current) onBack?.()
     } catch (cause) {
       if (!active.current) return
+      setAsking(false)
       setError(errorMessage(cause))
-      setForgetting(false)
+      setRemoving(false)
     }
   }
 
@@ -231,6 +235,8 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
     }
   }
 
+  const peer = connection.peerSnapshot?.()?.get(identity)
+  const onAccount = !!peer?.account
   const diagnosticReaches = reachesFailed ? undefined : reaches
   const plain = (text: string) => redactConnectionDiagnostics(text, diagnosticReaches ?? [])
   const copyInfo = info && {
@@ -331,11 +337,25 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
           </Collapse>
         </div>
 
-        {(info?.kind === 'removed' || (info?.kind === 'offline' && connection.peerSnapshot?.()?.get(identity)?.reason === 'access_denied')) && (
-          <Notice>{`${name ?? 'This computer'} doesn’t let this phone in. Pair it again, or forget it here.`}</Notice>
+        {info?.kind === 'offline' && peer?.reason && peer.reason !== 'access_denied' && computerProblem(peer.reason) && (
+          <Notice>{computerProblem(peer.reason)}</Notice>
+        )}
+        {(info?.kind === 'removed' || (info?.kind === 'offline' && peer?.reason === 'access_denied')) && (
+          <Notice>{`${name ?? 'This computer'} doesn’t let this phone in. Pair it again, or remove it here.`}</Notice>
         )}
 
-        <Button block variant="danger" icon={<Trash2 size={18} />} busy={forgetting} onClick={() => void onForget()}>Forget this computer</Button>
+        <Button block variant="danger" icon={<Trash2 size={18} />} onClick={() => setAsking(true)}>Remove this computer</Button>
+        <Sheet open={asking} title={`Remove ${name ?? 'this computer'}?`} onClose={() => setAsking(false)} dismissible={!removing}>
+          <div className="m-route-form">
+            <p>{onAccount
+              ? 'This phone and the computer let go of each other. It stays on your Mousse ID for your other devices. To use it from this phone again, pair them with a code.'
+              : 'This phone and the computer let go of each other. To use it again, pair them once more.'}</p>
+            <div className="m-route-form__actions">
+              <Button disabled={removing} onClick={() => setAsking(false)}>Cancel</Button>
+              <Button variant="danger" busy={removing} onClick={() => void onRemove()}>Remove</Button>
+            </div>
+          </div>
+        </Sheet>
 
         {error && <Notice>{plain(error)}</Notice>}
       </div>

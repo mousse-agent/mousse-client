@@ -193,13 +193,45 @@ describe('ConnectionSpeedScreen', () => {
     const { conn, plugin } = setup()
     plugin.connectionInfo.mockResolvedValue({ identity: 'id-studio', kind: 'offline', directFailed: false } as never)
     const states = (reason?: 'access_denied') => () => new Map([['id-studio', { identity: 'id-studio', state: 'offline', ...(reason ? { reason } : {}) }]])
-    const said = 'Studio doesn’t let this phone in. Pair it again, or forget it here.'
+    const said = 'Studio doesn’t let this phone in. Pair it again, or remove it here.'
     const shown = render(<ConnectionSpeedScreen connection={{ ...speedOnly(conn), peerSnapshot: states('access_denied') } as never} identity="id-studio" name="Studio" refreshMs={0} />)
     expect(await screen.findByText(said)).toBeInTheDocument()
     shown.unmount()
     render(<ConnectionSpeedScreen connection={{ ...speedOnly(conn), peerSnapshot: states() } as never} identity="id-studio" name="Studio" refreshMs={0} />)
     expect(await screen.findByText('Offline')).toBeInTheDocument()
     expect(screen.queryByText(said)).not.toBeInTheDocument()
+  })
+
+  it('removes a computer only once asked, and says what becomes of one on the Mousse ID', async () => {
+    const { conn, plugin } = setup()
+    const states = (account: boolean) => () => new Map([['id-studio', { identity: 'id-studio', state: 'connected', paired: !account, account }]])
+    const shown = render(<ConnectionSpeedScreen connection={{ ...speedOnly(conn), peerSnapshot: states(true) } as never} identity="id-studio" name="Studio" refreshMs={0} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove this computer' }))
+    expect(screen.getByRole('dialog', { name: 'Remove Studio?' })).toHaveTextContent('It stays on your Mousse ID for your other devices.')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(plugin.forgetComputer).not.toHaveBeenCalled()
+    shown.unmount()
+
+    const onBack = vi.fn()
+    render(<ConnectionSpeedScreen connection={{ ...speedOnly(conn), peerSnapshot: states(false) } as never} identity="id-studio" name="Studio" refreshMs={0} onBack={onBack} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove this computer' }))
+    expect(screen.getByRole('dialog', { name: 'Remove Studio?' })).not.toHaveTextContent('Mousse ID')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Remove' })))
+    expect(plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' })
+    expect(onBack).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['route_not_allowed', 'That way is turned off for this device.'],
+    ['ways_off', 'Every way to connect is off.'],
+    ['pin_mismatch', 'Another device answered at that address.'],
+  ])('says in words why no way works (%s)', async (reason, said) => {
+    const { conn, plugin } = setup()
+    plugin.connectionInfo.mockResolvedValue({ identity: 'id-studio', kind: 'offline', directFailed: false } as never)
+    const peers = new Map([['id-studio', { identity: 'id-studio', state: 'offline', reason }]])
+    render(<ConnectionSpeedScreen connection={{ ...speedOnly(conn), peerSnapshot: () => peers } as never} identity="id-studio" name="Studio" refreshMs={0} />)
+    expect(await screen.findByText(said)).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain(reason)
   })
 
   it('shows connection status while reaches are pending and waits to expose diagnostic text until it can redact it', async () => {

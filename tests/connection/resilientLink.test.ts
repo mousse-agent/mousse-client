@@ -91,7 +91,7 @@ afterEach(() => { vi.useRealTimers() })
 
 describe('native session recovery', () => {
   const peer: PeerConnectionState = {
-    identity: 'node', name: 'Computer', generation: 'g1', state: 'connected', path: 'relay',
+    identity: 'node', name: 'Computer', generation: 'g1', paired: true, account: false, state: 'connected', path: 'relay',
     reason: null, routes: [], appReady: true, deadline: null, candidate: null, companion: null,
   }
 

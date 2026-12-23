@@ -88,18 +88,16 @@ export function ConnectionRoutes({ identity, snapshot, subscribe, addRoute, edit
                     {state}{state === 'Failed' && route.failure ? ` · ${route.failure}` : ''}
                   </span>
                 </div>
-                {!route.automatic && (
-                  <div className="m-route-row__controls">
-                    <button type="button" className="m-route-switch" role="switch" aria-label={name}
-                      aria-checked={route.enabled} disabled={pending}
-                      onClick={() => void change(() => editRoute(route.id, route.enabled ? 'disable' : 'enable'))}>
-                      <span className="m-route-switch__track" aria-hidden="true" />
-                    </button>
-                    <IconButton label={`Remove ${name}`} disabled={pending} onClick={() => { setDialogError(undefined); setRemoving(route) }}>
-                      <Trash2 size={18} />
-                    </IconButton>
-                  </div>
-                )}
+                <div className="m-route-row__controls">
+                  <button type="button" className="m-route-switch" role="switch" aria-label={name}
+                    aria-checked={route.enabled} disabled={pending}
+                    onClick={() => void change(() => editRoute(route.id, route.enabled ? 'disable' : 'enable'))}>
+                    <span className="m-route-switch__track" aria-hidden="true" />
+                  </button>
+                  {!route.automatic && <IconButton label={`Remove ${name}`} disabled={pending} onClick={() => { setDialogError(undefined); setRemoving(route) }}>
+                    <Trash2 size={18} />
+                  </IconButton>}
+                </div>
               </li>
             )
           })}

@@ -12,7 +12,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "MousseNet"
     public let pluginMethods: [CAPPluginMethod] = [
         "plusOpen", "plusStatus", "plusLinkStart", "plusLinkCode", "plusLinkCancel", "plusUnlink", "accountStatus",
-        "accountDevices", "accountRefresh", "accountConnect", "accountDisconnect", "accountShortId",
+        "accountDevices", "accountRefresh", "accountShortId",
         "hostedSession", "hostedRequest", "hostedWatch", "hostedUnwatch", "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
         "reaches", "forgetComputer", "proofContext", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
         "cancelPairing", "onForeground", "onBackground", "onNetworkChange", "perfSpans",
@@ -109,8 +109,6 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func plusUnlink(_ call: CAPPluginCall) { run(call, "plusUnlink") }
     @objc func accountDevices(_ call: CAPPluginCall) { run(call, "accountDevices") }
     @objc func accountRefresh(_ call: CAPPluginCall) { run(call, "accountRefresh") }
-    @objc func accountConnect(_ call: CAPPluginCall) { run(call, "accountConnect", needs: ["identity", "name"]) }
-    @objc func accountDisconnect(_ call: CAPPluginCall) { run(call, "accountDisconnect", needs: ["identity"]) }
     @objc func accountShortId(_ call: CAPPluginCall) { run(call, "accountShortId") }
     @objc func accountStatus(_ call: CAPPluginCall) { run(call, "accountStatus") }
     @objc func hostedSession(_ call: CAPPluginCall) { run(call, "hostedSession") }
@@ -283,12 +281,6 @@ final class MousseNetHost: @unchecked Sendable {
                 }])
             case "accountRefresh":
                 try engine.accountRefresh()
-                return nil
-            case "accountConnect":
-                try engine.accountConnect(identity: text("identity"), name: text("name"))
-                return nil
-            case "accountDisconnect":
-                try engine.accountDisconnect(identity: text("identity"))
                 return nil
             case "accountShortId":
                 return Events.encode(["shortId": engine.accountShortId()])

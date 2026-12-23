@@ -49,7 +49,7 @@ describe('settings', () => {
     ])
     vi.spyOn(connection, 'connectionInfo').mockResolvedValue({ kind: 'offline', identity: 'studio', directFailed: false })
     let peer: PeerConnectionState = {
-      identity: 'studio', name: 'Studio', generation: null, state: 'offline',
+      identity: 'studio', name: 'Studio', generation: null, paired: true, account: false, state: 'offline',
       path: null, reason: null, appReady: false, deadline: null, candidate: null, companion: null,
       routes: [
         { id: 'relay', host: '', kind: 'relay', cost: 30, automatic: true, enabled: true },
@@ -80,12 +80,18 @@ describe('settings', () => {
     render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings' }]} />)
 
     const speed = await screen.findByRole('button', { name: 'Connection to Studio' })
-    expect(screen.queryByRole('button', { name: /forget/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument()
     fireEvent.click(speed)
     const routes = await screen.findByRole('region', { name: 'Routes' })
-    expect(screen.getByRole('button', { name: 'Forget this computer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove this computer' })).toBeInTheDocument()
     expect(within(routes).getAllByRole('listitem').map((row) => row.querySelector('strong')?.textContent)).toEqual(['LAN', 'Relay'])
-    expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
+    // A way the phone found by itself can be turned off, not removed.
+    const relay = within(routes).getByRole('switch', { name: 'Relay' })
+    expect(within(routes).queryByRole('button', { name: 'Remove Relay' })).not.toBeInTheDocument()
+    await act(async () => fireEvent.click(relay))
+    expect(edit).toHaveBeenCalledWith('studio', 'relay', 'disable')
+    expect(relay).toHaveAttribute('aria-checked', 'false')
+    edit.mockClear()
 
     fireEvent.click(within(routes).getByRole('button', { name: 'Add route' }))
     const form = screen.getByRole('dialog', { name: 'Add route' })
@@ -108,7 +114,36 @@ describe('settings', () => {
     const confirmation = screen.getByRole('dialog', { name: 'Remove route?' })
     await act(async () => fireEvent.click(within(confirmation).getByRole('button', { name: 'Remove route' })))
     expect(edit).toHaveBeenCalledWith('studio', 'tunnel', 'remove')
-    expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
+    expect(within(routes).queryByRole('switch', { name: `Tunnel ${address}` })).not.toBeInTheDocument()
+  })
+
+  it('lists each computer once, with Connect on one that waits for Allow', async () => {
+    const plugin = {
+      listComputers: vi.fn(),
+      addListener: vi.fn(async () => ({ remove: async () => undefined })),
+      engineProtocol: vi.fn(async () => ({ protocol: '1.5', minor: 5 })),
+    } as unknown as MousseNetPluginInterface
+    const connection = new EngineMousseConnection({ plugin, openSessionLink: vi.fn(), threadCache: null })
+    vi.spyOn(connection, 'hasPairedComputers').mockReturnValue(true)
+    vi.spyOn(connection, 'listComputers').mockResolvedValue([
+      { nodeId: 'studio', name: 'Studio', kind: 'computer', online: false, enrolled: true },
+      { nodeId: 'laptop', name: 'Laptop', kind: 'computer', online: false, enrolled: true },
+    ])
+    const base = { generation: null, path: null, state: 'offline', appReady: false, deadline: null, candidate: null, companion: null, routes: [] } as const
+    const snapshot = new Map<string, PeerConnectionState>([
+      ['studio', { ...base, identity: 'studio', name: 'Studio', paired: true, account: true, reason: null }],
+      ['laptop', { ...base, identity: 'laptop', name: 'Laptop', paired: false, account: true, reason: 'awaiting_approval' }],
+    ])
+    vi.spyOn(connection, 'peerSnapshot').mockImplementation(() => snapshot)
+    vi.spyOn(connection, 'onPeerStatesChange').mockImplementation(() => () => undefined)
+    render(<App connection={connection} initialRoutes={[{ name: 'home' }, { name: 'settings' }]} />)
+
+    const computers = await screen.findByRole('group', { name: 'Computers' })
+    expect(within(computers).getAllByText(/^(Studio|Laptop)$/)).toHaveLength(2)
+    expect(within(computers).getByText('Waiting for Allow')).toBeInTheDocument()
+    expect(within(computers).queryByRole('button', { name: 'Connect to Studio' })).not.toBeInTheDocument()
+    fireEvent.click(within(computers).getByRole('button', { name: 'Connect to Laptop' }))
+    expect(await screen.findByRole('heading', { name: 'Waiting for Laptop to allow this phone' })).toBeInTheDocument()
   })
 
   it('explains Direct QUIC from an info button on its row and in its routes, and says End-to-end encrypted once', async () => {
@@ -124,7 +159,7 @@ describe('settings', () => {
       { nodeId: 'laptop', name: 'Laptop', kind: 'computer', online: true, enrolled: true },
     ])
     vi.spyOn(connection, 'connectionInfo').mockResolvedValue({ kind: 'connected', identity: 'studio', path: 'direct', directKind: 'quic', directFailed: false })
-    const base = { generation: null, reason: null, appReady: true, deadline: null, candidate: null, companion: null } as const
+    const base = { generation: null, paired: true, account: false, reason: null, appReady: true, deadline: null, candidate: null, companion: null } as const
     const snapshot = new Map<string, PeerConnectionState>([
       ['studio', { ...base, identity: 'studio', name: 'Studio', state: 'connected', path: 'quic', routes: [
         { id: 'quic', host: '', kind: 'quic', cost: 5, automatic: true, enabled: true, active: true },

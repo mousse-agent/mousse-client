@@ -117,8 +117,6 @@ export function fromEngineError(error: unknown): NetError {
  * A stream the other side refused before reading it (all its places for streams are taken): the phone's pipe says
  * `refused`, and the engine's `RefusedStream` reset comes through the native pipe by its name.
  */
-/** How long forgetting a computer waits until the computer heard it. */
-const FORGOTTEN_HEARD_MS = 1_500
 const REFUSED = new Set(['refused', 'refused_stream', 'RefusedStream'])
 
 function linkLost(reason: string | undefined): NetError {
@@ -403,29 +401,6 @@ export class EngineClient {
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
     this.connection.markAppReady?.()
     return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(computer ? { computer } : {}) }
-  }
-
-  /**
-   * Says this phone forgot the computer, so that it takes the phone off its list, and waits at most `ms` until it was
-   * heard. Never throws: a computer that didn't hear it lists the phone as offline until it is removed there.
-   */
-  async sayForgotten(ms = FORGOTTEN_HEARD_MS): Promise<void> {
-    if (this.state() !== 'open') return
-    let channel: Channel | undefined
-    try {
-      channel = new Channel(this.connection.open('mousse.hello'))
-      const said = channel
-      const heard = new Promise<void>((resolve) => {
-        said.onMessage(({ header }) => { if (header.t === 'access.heard') resolve() })
-        said.onEnd(() => resolve())
-      })
-      said.send({ t: 'access.state', granted: false, uses: false })
-      await this.bounded(heard, ms)
-    } catch {
-      // The connection went, or no answer came in time.
-    } finally {
-      channel?.end()
-    }
   }
 
   watchAccessChanges(changed: () => void, ended: () => void): () => void {

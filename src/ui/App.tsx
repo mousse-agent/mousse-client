@@ -33,6 +33,7 @@ import { Capacitor } from '@capacitor/core'
 import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
 import { Button, MousseLogo } from './components/primitives'
 import { ToastHost } from './toast/ToastHost'
+import { EngineNotices } from './components/EngineNotices'
 import { VoicePillSheet } from './speech/VoicePillSheet'
 import { LinkMenuHost } from './links/LinkMenu'
 import { ReportHost } from './reports/ReportSheet'
@@ -376,6 +377,7 @@ export function App({ connection, initialRoutes, plus, reports }: AppProps) {
           </PlusProvider>
           {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
           <ToastHost />
+          {isEngineConnection(connection) && <EngineNotices source={connection} />}
           <VoicePillSheet />
           {/* A held web link's menu (links/LinkMenu.tsx: Copy link, Open, Share), for every screen's messages. */}
           <LinkMenuHost />

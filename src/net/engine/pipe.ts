@@ -417,6 +417,13 @@ export class LoopbackPipeClient {
     }
   }
 
+  /** The person was shown the notice `id`: the engine drops it. */
+  noticeSeen(id: string): void {
+    if (this.snapshot && this.isOpen()) {
+      this.send({ op: PIPE_OP.CONTROL, command: JSON.stringify({ op: 'notice_seen', id }) })
+    }
+  }
+
   appReady(identity: string, generation: string): void {
     if (this.snapshot && this.isOpen()) {
       this.send({ op: PIPE_OP.CONTROL, command: JSON.stringify({ op: 'ready', identity, generation }) })

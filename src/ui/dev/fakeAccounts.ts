@@ -1,15 +1,15 @@
 // Account computers that answer in memory, for the demo build and tests (src/connection/accountComputers.ts):
-//   ?plus&plusLinked&accountComputers         two computers on the account; a connect waits for Allow
-//   &accountAllowMs=4000                      the computer allows this phone that long after the connect
+//   ?plus&plusLinked&accountComputers         two computers on the account; Connect waits for Allow
+//   &accountAllowMs=4000                      the computer allows this phone that long after Connect
 //   &accountDecline                           the computer declines instead
 //   &accountOffline                           the computer can't be reached
 //   &accountNone                              the account has no computers yet
 import type { AccountDevice, EngineComputerReason, EngineComputerStatus, EngineComputerStatusKind } from '../../net/engine/contract'
-import type { AccountComputersApi } from '../../connection/accountComputers'
+import { accountComputerName, type AccountComputersApi } from '../../connection/accountComputers'
 
 export interface FakeAccountsOptions {
   devices?: AccountDevice[]
-  /** The computer answers this long after a connect (default: never, it keeps waiting for Allow). */
+  /** The computer answers this long after Connect (default: never, it keeps waiting for Allow). */
   answerAfterMs?: number
   /** How it answers: Allow (default) or Decline. */
   answer?: 'allow' | 'decline'
@@ -32,14 +32,12 @@ export const DEMO_ACCOUNT_DEVICES: AccountDevice[] = [
 export function createFakeAccounts(options: FakeAccountsOptions = {}): FakeAccounts {
   const devices = options.devices ?? DEMO_ACCOUNT_DEVICES
   const statuses = new Map<string, EngineComputerStatus>()
-  const kept = new Map<string, string>()
   const listeners = new Set<() => void>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const calls: string[] = []
   const emit = () => { for (const listener of [...listeners]) listener() }
   const set = (identity: string, kind: EngineComputerStatusKind, reason?: EngineComputerReason) => {
-    const name = kept.get(identity)
-    if (name === undefined) return
+    const name = accountComputerName(devices.find((d) => d.identity === identity) ?? { platform: '' })
     statuses.set(identity, { identity, name, kind, ...(reason ? { reason } : {}) })
     emit()
   }
@@ -54,9 +52,8 @@ export function createFakeAccounts(options: FakeAccountsOptions = {}): FakeAccou
     async shortId() {
       return options.shortId ?? '3f9a0c7e12b45d68'
     },
-    async connect(identity, name) {
-      calls.push(`connect ${identity}`)
-      kept.set(identity, name)
+    retry(identity) {
+      calls.push(`retry ${identity}`)
       clearTimeout(timers.get(identity))
       set(identity, 'connecting')
       timers.set(identity, setTimeout(() => {
@@ -67,15 +64,8 @@ export function createFakeAccounts(options: FakeAccountsOptions = {}): FakeAccou
         }
       }, 300))
     },
-    async disconnect(identity) {
-      calls.push(`disconnect ${identity}`)
-      clearTimeout(timers.get(identity))
-      kept.delete(identity)
-      statuses.delete(identity)
-      emit()
-    },
     status: (identity) => statuses.get(identity),
-    has: (identity) => kept.has(identity),
+    has: (identity) => devices.some((d) => d.identity === identity),
     onChange(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }

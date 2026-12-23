@@ -1,93 +1,31 @@
-// Computers of the Mousse Plus account this phone reaches with no pairing (docs/mousse-net-bridge-contract.md,
-// "Account computers"). The engine keeps none across starts, so the ones connected here are saved and added again
-// after each start. What a connect looks like on screen comes from the engine's status for the computer.
-import type { AccountDevice, EngineComputerStatus } from '../net/engine/contract'
+// Computers of the Mousse ID this phone reaches with no pairing (docs/mousse-net-bridge-contract.md, "Account
+// computers"). The engine keeps them, and dials them by itself; the app only shows where each one stands.
+import type { AccountDevice, EngineComputerReason, EngineComputerStatus } from '../net/engine/contract'
 
-/** Where the connected account computers are kept (identity and name, public). */
-export const ACCOUNT_COMPUTERS_KEY = 'mousse.accountComputers'
+/** Where the app kept a copy of them before the engine did. Nothing reads it; it is removed at start. */
+const OLD_KEYS = ['mousse.accountComputers', 'mousse.accountComputers.stopped', 'mousse.accountComputers.url']
 
-export interface AccountComputer {
-  identity: string
-  name: string
-}
-
-export interface AccountComputerStorage {
-  getItem(key: string): string | null
-  setItem(key: string, value: string): void
-  removeItem(key: string): void
-}
-
-function defaultStorage(): AccountComputerStorage | undefined {
-  try {
-    return typeof localStorage === 'undefined' ? undefined : localStorage
-  } catch {
-    return undefined
+export function removeOldAccountCopies(storage?: Pick<Storage, 'removeItem'>): void {
+  for (const key of OLD_KEYS) {
+    try {
+      (storage ?? localStorage).removeItem(key)
+    } catch {
+      /* No storage here, or blocked: nothing reads it anyway. */
+    }
   }
 }
 
-/** The saved account computers; anything unreadable counts as none. */
-export function loadAccountComputers(storage = defaultStorage()): AccountComputer[] {
-  try {
-    const raw = storage?.getItem(ACCOUNT_COMPUTERS_KEY)
-    const list: unknown = raw ? JSON.parse(raw) : []
-    if (!Array.isArray(list)) return []
-    return list.filter((item): item is AccountComputer =>
-      !!item && typeof item.identity === 'string' && /^[0-9a-f]+$/i.test(item.identity) && typeof item.name === 'string')
-  } catch {
-    return []
-  }
-}
-
-export function saveAccountComputers(list: readonly AccountComputer[], storage = defaultStorage()): void {
-  try {
-    if (list.length) storage?.setItem(ACCOUNT_COMPUTERS_KEY, JSON.stringify(list))
-    else storage?.removeItem(ACCOUNT_COMPUTERS_KEY)
-  } catch {
-    /* Storage full or blocked: the computer is reached until the app stops, and connected again by hand after. */
-  }
-}
-
-/**
- * The account computers this phone stopped reaching (Cancel, Stop trying, Forget): they are not connected again on
- * their own, only by Connect. Signing out clears it.
- */
-export const ACCOUNT_COMPUTERS_STOPPED_KEY = 'mousse.accountComputers.stopped'
-
-export function loadStoppedAccountComputers(storage = defaultStorage()): Set<string> {
-  try {
-    const raw = storage?.getItem(ACCOUNT_COMPUTERS_STOPPED_KEY)
-    const list: unknown = raw ? JSON.parse(raw) : []
-    return new Set(Array.isArray(list) ? list.filter((item): item is string => typeof item === 'string' && /^[0-9a-f]+$/i.test(item)) : [])
-  } catch {
-    return new Set()
-  }
-}
-
-export function saveStoppedAccountComputers(stopped: ReadonlySet<string>, storage = defaultStorage()): void {
-  try {
-    if (stopped.size) storage?.setItem(ACCOUNT_COMPUTERS_STOPPED_KEY, JSON.stringify([...stopped]))
-    else storage?.removeItem(ACCOUNT_COMPUTERS_STOPPED_KEY)
-  } catch {
-    /* As for the list: kept until the app stops. */
-  }
-}
-
-/** The Plus URL the saved account computers were connected through. */
-export const ACCOUNT_COMPUTERS_URL_KEY = 'mousse.accountComputers.url'
-
-export function loadAccountUrl(storage = defaultStorage()): string | undefined {
-  try {
-    return storage?.getItem(ACCOUNT_COMPUTERS_URL_KEY) ?? undefined
-  } catch {
-    return undefined
-  }
-}
-
-export function saveAccountUrl(url: string, storage = defaultStorage()): void {
-  try {
-    storage?.setItem(ACCOUNT_COMPUTERS_URL_KEY, url)
-  } catch {
-    /* As for the list: kept until the app stops. */
+/** Why a computer can't be used now, in words, or undefined when it is only offline. */
+export function computerProblem(reason: EngineComputerReason | string | null | undefined): string | undefined {
+  switch (reason) {
+    case 'access_denied': return 'It doesn’t let this phone in.'
+    case 'awaiting_approval': return 'It is waiting for you to choose Allow there.'
+    case 'update_needed': return 'Update Mousse on this computer to connect.'
+    case 'route_not_allowed': return 'That way is turned off for this device.'
+    case 'pin_mismatch': return 'Another device answered at that address.'
+    case 'no_routes': return 'There is no way to reach the other device now.'
+    case 'ways_off': return 'Every way to connect is off.'
+    default: return undefined
   }
 }
 
@@ -126,19 +64,17 @@ export function accountConnectState(status: Pick<EngineComputerStatus, 'kind' | 
 
 /** The account computers' calls the screens use; the engine connection's own, or a fake in the demo and tests. */
 export interface AccountComputersApi {
-  /** The account's computers, as the last verified device list named them. */
+  /** The account's computers, as the last verified device list named them, without those removed on this phone. */
   devices(): Promise<AccountDevice[]>
   /** Fetch the account's device list again now. */
   refresh(): Promise<void>
   /** This phone's short device ID, as the computer's Allow prompt shows it. */
   shortId(): Promise<string>
-  /** Reach `identity` (kept across starts); connecting again to one kept starts it over. */
-  connect(identity: string, name: string): Promise<void>
-  /** Stop reaching `identity` and forget it here. */
-  disconnect(identity: string): Promise<void>
+  /** Try `identity` again now; the engine goes on trying by itself too. */
+  retry(identity: string): void
   /** The engine's status for `identity` now, if it lists it. */
   status(identity: string): EngineComputerStatus | undefined
-  /** Whether `identity` is reached through the account (not paired). */
+  /** Whether `identity` is reached through the account alone (not paired). */
   has(identity: string): boolean
   /** Calls `listener` when a status or the account's device list may have changed. */
   onChange(listener: () => void): () => void

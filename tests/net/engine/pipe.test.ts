@@ -31,7 +31,7 @@ class FakeSocket implements PipeSocket {
 }
 
 const peer: PeerConnectionState = {
-  identity: 'peer-a', name: 'Studio', generation: '1', state: 'connected',
+  identity: 'peer-a', name: 'Studio', generation: '1', paired: true, account: false, state: 'connected',
   reason: null, path: 'relay', routes: [], appReady: true, deadline: 200,
   candidate: null, companion: null,
 }
@@ -44,7 +44,7 @@ async function setup(first?: PeerConnectionState) {
   )
   const connecting = pipe.connect()
   socket.accept()
-  if (first) socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [first] } })
+  if (first) socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [first], notices: [] } })
   await connecting
   return { pipe, socket }
 }
@@ -123,7 +123,7 @@ describe('LoopbackPipeClient', () => {
     const { pipe, socket } = await setup(peer)
     expect(socket.sent[0]).toEqual({ op: PIPE_OP.WATCH_PEERS })
     const snapshot = (revision: number, state: PeerConnectionState) =>
-      socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision, computers: [state] } })
+      socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision, computers: [state], notices: [] } })
     const old = pipe.connectionAt(peer.identity, '1')
     snapshot(2, { ...peer, candidate: '2' })
     const candidate = pipe.candidate(peer.identity, '2')
@@ -315,7 +315,7 @@ describe('opening the pipe', () => {
         socket.accept()
         await vi.advanceTimersByTimeAsync(2_999)
         expect(done).not.toHaveBeenCalled()
-        if (lists) socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [] } })
+        if (lists) socket.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: 1, computers: [], notices: [] } })
         await vi.advanceTimersByTimeAsync(60_000)
         expect([done, failed].map((fn) => fn.mock.calls.length)).toEqual(lists ? [1, 0] : [0, 1])
         expect(pipe.isOpen()).toBe(lists)

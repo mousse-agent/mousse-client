@@ -1,11 +1,11 @@
 import { vi } from 'vitest'
-import { PIPE_OP, PIPE_CONN_STATE, PIPE_PATH_KIND, type PeerConnectionState } from '../../src/net/engine/contract'
+import { PIPE_OP, PIPE_CONN_STATE, PIPE_PATH_KIND, type EngineNotice, type PeerConnectionState } from '../../src/net/engine/contract'
 import { encodeMessage, MessageReader } from '../../src/net/engine/frame'
 import { decodePipeFrame, encodePipeFrame, type PipeFrame, type PipeSocket } from '../../src/net/engine/pipe'
 
 export function peer(identity: string, more: Partial<PeerConnectionState> = {}): PeerConnectionState {
   return {
-    identity, name: identity, generation: '1', state: 'connected', reason: null, path: 'relay', routes: [], appReady: true,
+    identity, name: identity, generation: '1', state: 'connected', paired: true, account: false, reason: null, path: 'relay', routes: [], appReady: true,
     deadline: null, candidate: null, companion: null, ...more,
   }
 }
@@ -20,6 +20,8 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
   const sockets = new Set<Socket>()
   const hellos: Array<{ peer: string; refused: boolean }> = []
   const answering = new Set<string>()
+  const commands: Array<{ op: string; [key: string]: unknown }> = []
+  let notices: EngineNotice[] = []
 
   class Socket implements PipeSocket {
     binaryType = 'blob'
@@ -51,7 +53,7 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
       if (this.readyState === 1) this.onmessage?.({ data: encodePipeFrame(frame) })
     }
     list(): void {
-      this.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: ++revision, computers: peers } })
+      this.push({ op: PIPE_OP.PEER_SNAPSHOT, snapshot: { revision: ++revision, computers: peers, notices } })
     }
     send(data: Uint8Array): void {
       const frame = decodePipeFrame(data)
@@ -61,7 +63,13 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
         else queueMicrotask(() => this.list())
       } else if (frame.op === PIPE_OP.CONTROL) {
         // The account's devices: none are known.
-        const { op, request } = JSON.parse(frame.command) as { op: string; request: number }
+        const command = JSON.parse(frame.command) as { op: string; request: number; id?: string }
+        const { op, request } = command
+        commands.push(command)
+        if (op === 'notice_seen') {
+          notices = notices.filter((notice) => notice.id !== command.id)
+          for (const socket of sockets) if (socket.watches) socket.list()
+        }
         if (op === 'descriptors') this.push({ op: PIPE_OP.CONTROL_RESULT, request, ok: true, data: new TextEncoder().encode('[]') })
       } else if (frame.op === PIPE_OP.OPEN_STREAM || frame.op === PIPE_OP.OPEN_STREAM_AT) {
         this.streams.set(frame.streamId, { peer: frame.peer, label: frame.label, reader: new MessageReader() })
@@ -89,6 +97,13 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
   vi.stubGlobal('WebSocket', Socket)
   return {
     hellos,
+    /** What the app asked of the engine, in order. */
+    commands,
+    /** The engine has these to tell the person. */
+    tell(next: EngineNotice[]): void {
+      notices = next
+      for (const socket of sockets) if (socket.watches) socket.list()
+    },
     /** Tells every socket that asked for it the list again, changed. */
     list(next: PeerConnectionState[]): void {
       peers = next

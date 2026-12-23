@@ -5,6 +5,7 @@ import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
 import type { ComputerLists, ComputerSession, ListsState, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
 import { isComputerAccessLoss, isUnreachable, LinkDownError } from './types'
+import { computerProblem } from './accountComputers'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
 import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
@@ -418,7 +419,7 @@ export class ComputerStore {
       link: peer?.state === 'connecting' ? 'connecting' : 'closed',
       session: undefined,
       unreachable: peer?.reason ? undefined : true,
-      error: peer?.reason === 'update_needed' ? 'Update Mousse on this computer to connect.' : undefined,
+      error: computerProblem(peer?.reason),
       listsState: this.current.lists ? 'saved' : 'none',
     })
   }

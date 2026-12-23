@@ -74,10 +74,19 @@ export interface BytePathEndpoint {
 export type EngineComputerStatusKind = 'offline' | 'connecting' | 'connected' | 'removed'
 
 /**
- * Why an offline computer can't be used: `access_denied` (it removed this phone, or an account computer declined it),
- * `update_needed`, or `awaiting_approval` (an account computer whose owner has not chosen Allow for this phone yet).
+ * Why an offline computer can't be used: `access_denied` (it doesn't let this phone in, or an account computer declined
+ * it), `update_needed`, `awaiting_approval` (an account computer whose owner has not chosen Allow for this phone yet),
+ * `route_not_allowed` (the ways left are turned off there), `pin_mismatch` (another device answered), `no_routes` (no
+ * way is known), or `ways_off` (every way is off).
  */
-export type EngineComputerReason = 'access_denied' | 'update_needed' | 'awaiting_approval'
+export type EngineComputerReason =
+  | 'access_denied'
+  | 'update_needed'
+  | 'awaiting_approval'
+  | 'route_not_allowed'
+  | 'pin_mismatch'
+  | 'no_routes'
+  | 'ways_off'
 
 export interface EngineComputerStatus {
   identity: string
@@ -104,6 +113,10 @@ export interface PeerConnectionState {
   readonly identity: string
   readonly name: string
   readonly generation: string | null
+  /** Paired with this phone. */
+  readonly paired: boolean
+  /** On this phone's Mousse ID. A computer can be both: it is one entry with the ways of each. */
+  readonly account: boolean
   readonly state: EngineComputerStatusKind
   readonly reason: EngineComputerReason | null
   readonly path: EngineDirectKind | 'relay' | null
@@ -114,9 +127,17 @@ export interface PeerConnectionState {
   readonly companion: string | null
 }
 
+/** One sentence the person is told once: a computer that ended the pairing, or what an update asks of them. */
+export interface EngineNotice {
+  readonly id: string
+  readonly text: string
+}
+
 export interface PeerSnapshot {
   readonly revision: number
   readonly computers: readonly PeerConnectionState[]
+  /** Those not shown yet, oldest first; `notice_seen` takes one off. */
+  readonly notices: readonly EngineNotice[]
 }
 
 export type EngineConnectionPath = 'direct' | 'relay'
@@ -489,15 +510,6 @@ export interface MousseNetPluginInterface {
   accountDevices?(): Promise<{ devices: AccountDevice[] }>
   /** Fetch the account's device list again now. */
   accountRefresh?(): Promise<void>
-  /**
-   * Reach a computer of the Plus account with no pairing. It shows in `computersChanged` like a paired one, named
-   * `name`: `offline` with reason `awaiting_approval` until its owner chooses Allow (asked again every few seconds),
-   * `access_denied` once declined. The engine keeps none across starts: the app adds its account computers after each
-   * start. Rejects `not_linked` when the phone is signed out.
-   */
-  accountConnect?(options: { identity: string; name: string }): Promise<void>
-  /** Stop reaching an account computer (Cancel, or forgotten). */
-  accountDisconnect?(options: { identity: string }): Promise<void>
   /** This phone's short device ID (16 hex digits), as account computers show it on their Allow prompt. */
   accountShortId?(): Promise<{ shortId: string }>
   addListener(

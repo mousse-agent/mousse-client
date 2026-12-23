@@ -25,11 +25,9 @@ import { usePlus } from '../hooks/plus'
 import { PlusAddressField } from '../components/PlusAddressField'
 import { PLUS_DASHBOARD_URL, isHostedPlus } from '../../plus/plusAddress'
 import { plusErrorText } from '../../plus/plusApi'
-import type { AccountDevice, PeerConnectionState, PlusStatus } from '../../net/engine/contract'
+import type { PeerConnectionState, PlusStatus } from '../../net/engine/contract'
 import { plusLinked } from '../../net/engine/contract'
 import { openLink } from '../timeline/actions'
-import { useAccountComputers } from './AccountComputersScreen'
-import { accountComputerLabel } from '../../connection/engineConnection'
 import { reportProblem } from '../reports/reportStore'
 import { ANONYMOUS_LINE } from '../reports/ReportSheet'
 import '../theme/plus.css'
@@ -283,15 +281,13 @@ const connectionPaths: Record<NonNullable<PeerConnectionState['path']>, string> 
 }
 
 /**
- * The paired computers and, signed in to Mousse ID, the account's computers this phone hasn't connected to yet (with
- * Connect on each), with Pair a computer as the way to add one.
+ * The computers this phone knows, paired or on its Mousse ID, each once, with Pair a computer as the way to add one.
+ * One that still waits for Allow offers Connect, which shows this phone's ID to compare there.
  */
 function DevicesSection({ computers }: { computers: ReturnType<typeof useComputers> }) {
   const connection = useConnection()
   const router = useRouter()
-  const plus = usePlus()
   const engine = isEngineConnection(connection)
-  const account = useAccountComputers(plusLinked(plus.status) ? connection.accounts : undefined)
   const peers = useSyncExternalStore(
     engine ? connection.onPeerStatesChange : noPeerSubscription,
     engine ? connection.peerSnapshot : noPeerSnapshot,
@@ -300,23 +296,6 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
   const list = computers.data ?? []
   const desktops = list.filter((device) => device.kind === 'computer')
   const phones = list.filter((device) => device.kind === 'phone')
-  // An account computer this phone connected to is in the list above already.
-  const notConnected = (account.devices ?? []).filter((device) => !list.some((computer) => computer.nodeId === device.identity))
-  const accountRow = (device: AccountDevice) => {
-    const name = accountComputerLabel(device)
-    const platform = device.platform.trim()
-    return (
-      <SettingsRow
-        key={device.identity}
-        leading={<span className="m-row__icon"><Monitor /></span>}
-        title={name}
-        description={[platform, 'Not connected'].filter(Boolean).join(' · ')}
-        control={
-          <Button variant="primary" onClick={() => router.push({ name: 'accountConnect', identity: device.identity, computerName: name })} aria-label={`Connect to ${name}`}>Connect</Button>
-        }
-      />
-    )
-  }
   const row = (device: Computer) => {
     const Icon = device.kind === 'phone' ? Smartphone : Monitor
     const peer = peers?.get(device.nodeId)
@@ -334,9 +313,14 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
           title={device.name}
           description={peer?.path === 'quic' ? <>{detail}<DirectQuicInfo /></> : detail}
           control={engine && device.kind === 'computer' && (
-            <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
-              <CircleGauge size={20} />
-            </IconButton>
+            <>
+              {peer?.reason === 'awaiting_approval' && (
+                <Button variant="primary" onClick={() => router.push({ name: 'accountConnect', identity: device.nodeId, computerName: device.name })} aria-label={`Connect to ${device.name}`}>Connect</Button>
+              )}
+              <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
+                <CircleGauge size={20} />
+              </IconButton>
+            </>
           )}
         />
       </div>
@@ -351,7 +335,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
       after={
         <>
           {computers.error && !computers.data && <Notice>{computers.error}</Notice>}
-          {computers.data && !list.length && !notConnected.length && <p className="m-muted">No paired computers yet.</p>}
+          {computers.data && !list.length && <p className="m-muted">No paired computers yet.</p>}
           {/* Pairing runs in the engine: a build without it (the demo) has none to offer. */}
           {engine && <Button variant="primary" block icon={<QrCode />} onClick={() => router.push({ name: 'pair' })}>Pair a computer</Button>}
         </>
@@ -363,7 +347,6 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
           {phones.length > 0 && <div className="m-set-subrows" role="group" aria-label="Phones">{phones.map(row)}</div>}
         </>
       )}
-      {notConnected.length > 0 && <div className="m-set-subrows" role="group" aria-label="On your Mousse ID account">{notConnected.map(accountRow)}</div>}
     </SettingsGroup>
   )
 }
@@ -450,7 +433,7 @@ function PlusAccountSection({ status }: { status: PlusStatus }) {
           <span className="m-set-row__main">
             <span className="m-set-row__text">
               <span className="m-set-row__title">Your computers</span>
-              <span className="m-set-row__desc">Connect to your account’s computers, no pairing needed.</span>
+              <span className="m-set-row__desc">Your Mousse ID’s computers, no pairing needed.</span>
             </span>
             <span className="m-set-row__control"><ChevronRight size={18} aria-hidden="true" /></span>
           </span>

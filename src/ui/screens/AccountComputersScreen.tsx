@@ -1,7 +1,7 @@
 // The computers of this phone's Mousse Plus account, reached with no pairing (docs/mousse-net-bridge-contract.md,
-// "Account computers"). The list offers Connect on each; connecting asks the computer, whose owner chooses Allow there
-// the first time. Until then the phone waits, asking again every few seconds, and shows its short device ID to compare
-// with the one on the computer's prompt.
+// "Account computers"). The engine dials each by itself; its owner chooses Allow there the first time. Until then the
+// phone waits, asking again every few seconds, and Connect shows its short device ID to compare with the one on the
+// computer's prompt.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { AccountDevice } from '../../net/engine/contract'
 import { accountComputerLabel } from '../../connection/engineConnection'
@@ -16,10 +16,10 @@ import { AlertTriangle, ChevronLeft, CircleCheck, CircleX, Monitor, RefreshCw, W
 import { useBackLayer } from '../state/backLayers'
 import '../theme/plus.css'
 
-/** What a list row says of a computer: its platform, and where connecting to it stands when it does. */
-function rowDetail(device: AccountDevice, state: AccountConnectState | undefined): string {
+/** What a list row says of a computer: its platform, and where connecting to it stands. */
+function rowDetail(device: AccountDevice, state: AccountConnectState): string {
   const platform = device.platform.trim()
-  const where = state === undefined ? undefined : {
+  const where = {
     connected: 'Connected',
     connecting: 'Connecting…',
     waiting: 'Waiting for Allow',
@@ -115,12 +115,11 @@ export function AccountComputerList({ accounts, account, onConnect, onPair }: Ac
       {account && <div className="m-account-computers__email">{account}</div>}
       <ul className="m-account-computers__list" aria-label="Your computers">
         {devices.map((device) => {
-          const kept = accounts.has(device.identity)
-          const state = kept ? accountConnectState(accounts.status(device.identity)) : undefined
+          const state = accountConnectState(accounts.status(device.identity))
           const name = accountComputerLabel(device)
           return (
             <li key={device.identity} className="m-account-computers__row">
-              <span className="m-row__icon"><Monitor size={22} />{state && <StatusDot state={state === 'connected' ? 'online' : state === 'waiting' || state === 'connecting' ? 'waiting' : 'offline'} />}</span>
+              <span className="m-row__icon"><Monitor size={22} /><StatusDot state={state === 'connected' ? 'online' : state === 'waiting' || state === 'connecting' ? 'waiting' : 'offline'} /></span>
               <span className="m-account-computers__text">
                 <span className="m-account-computers__name">{name}</span>
                 <span className="m-account-computers__detail">{rowDetail(device, state)}</span>
@@ -157,7 +156,7 @@ export interface AccountConnectScreenProps {
   name: string
   /** Connected: on to the computer. */
   onDone(): void
-  /** Cancelled or given up: back to the list. */
+  /** Back to the list; the engine goes on trying. */
   onBack(): void
 }
 
@@ -194,51 +193,27 @@ function useConnectState(accounts: AccountComputersApi, identity: string): Accou
 export function AccountConnectScreen({ accounts, identity, name, onDone, onBack }: AccountConnectScreenProps) {
   const state = useConnectState(accounts, identity)
   const [shortId, setShortId] = useState<string>()
-  const [failure, setFailure] = useState<string>()
-  const [leaving, setLeaving] = useState(false)
   const longOffline = useLongOffline(state === 'offline')
 
-  const connect = useCallback(async () => {
-    setFailure(undefined)
-    try {
-      await accounts.connect(identity, name)
-    } catch (cause) {
-      setFailure(cause instanceof Error && cause.message ? cause.message : 'Couldn’t start connecting.')
-    }
-  }, [accounts, identity, name])
+  const connect = useCallback(() => accounts.retry(identity), [accounts, identity])
 
-  // Once on open: a computer already connected stays as it is.
+  // Once on open, not at the engine's next try: a computer already connected stays as it is.
   const started = useRef(false)
   useEffect(() => {
     if (started.current) return
     started.current = true
-    if (!accounts.has(identity) || accountConnectState(accounts.status(identity)) !== 'connected') void connect()
+    if (accountConnectState(accounts.status(identity)) !== 'connected') connect()
     accounts.shortId().then(setShortId, () => undefined)
   }, [accounts, identity, connect])
 
-  async function cancel() {
-    setLeaving(true)
-    await accounts.disconnect(identity).catch(() => undefined)
-    onBack()
-  }
+  // Android's Back leaves as the Back icon does.
+  useBackLayer(true, onBack)
 
-  // Android's Back leaves as the Back icon does: while not connected, it stops asking.
-  useBackLayer(true, () => (state === 'connected' ? onBack() : void cancel()))
-
-  const cancelLink = <button type="button" className="m-plus__link m-plus__link--accent" disabled={leaving} onClick={() => void cancel()}>Cancel</button>
-  const back = <IconButton label="Back" onClick={() => (state === 'connected' ? onBack() : void cancel())}><ChevronLeft size={22} /></IconButton>
+  const backLink = <button type="button" className="m-plus__link" onClick={onBack}>Back to your computers</button>
+  const back = <IconButton label="Back" onClick={onBack}><ChevronLeft size={22} /></IconButton>
 
   let body
-  if (failure) {
-    body = (
-      <>
-        <div className="m-plus__done m-plus__done--bad" aria-hidden="true"><AlertTriangle size={48} /></div>
-        <Heading title={`Couldn’t connect to ${name}`} text={failure} />
-        <Button variant="primary" block onClick={() => void connect()}>Try again</Button>
-        {cancelLink}
-      </>
-    )
-  } else if (state === 'connected') {
+  if (state === 'connected') {
     body = (
       <>
         <div className="m-plus__done" aria-hidden="true"><CircleCheck size={56} /></div>
@@ -257,7 +232,7 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
         </div>
         <p className="m-account-connect__hint">Choose Allow on {name} only if it shows this ID.</p>
         <div className="m-plus__waiting"><Spinner size={18} /><span>Waiting for Allow…</span></div>
-        {cancelLink}
+        {backLink}
       </>
     )
   } else if (state === 'declined') {
@@ -265,8 +240,8 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
       <>
         <div className="m-plus__done m-plus__done--bad" aria-hidden="true"><CircleX size={56} /></div>
         <Heading title="Request declined" text={`${name} didn’t allow this phone.`} />
-        <Button variant="primary" block onClick={() => void connect()}>Ask again</Button>
-        <button type="button" className="m-plus__link" disabled={leaving} onClick={() => void cancel()}>Back to your computers</button>
+        <Button variant="primary" block onClick={connect}>Ask again</Button>
+        {backLink}
       </>
     )
   } else if (state === 'offline') {
@@ -277,16 +252,15 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
           <>
             {/* The relay refuses a blocked phone as it does an offline computer: the screen says both. */}
             <Heading title={`Can’t reach ${name}`} text="It may be offline, or the owner declined this phone." />
-            <Button variant="primary" block disabled={leaving} onClick={() => void cancel()}>Stop trying</Button>
-            <button type="button" className="m-plus__link" disabled={leaving} onClick={onBack}>Back to your computers</button>
+            <Button variant="primary" block onClick={connect}>Try again</Button>
           </>
         ) : (
           <>
             <Heading title={`Can’t reach ${name}`} text={`Make sure Mousse is open on ${name} and it’s online.`} />
             <div className="m-plus__waiting"><Spinner size={18} /><span>Trying again…</span></div>
-            {cancelLink}
           </>
         )}
+        {backLink}
       </>
     )
   } else if (state === 'update') {
@@ -294,8 +268,8 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
       <>
         <div className="m-plus__done m-plus__done--muted" aria-hidden="true"><AlertTriangle size={48} /></div>
         <Heading title={`${name} needs an update`} text={`Update Mousse on ${name}, then try again.`} />
-        <Button variant="primary" block onClick={() => void connect()}>Try again</Button>
-        <button type="button" className="m-plus__link" disabled={leaving} onClick={() => void cancel()}>Back to your computers</button>
+        <Button variant="primary" block onClick={connect}>Try again</Button>
+        {backLink}
       </>
     )
   } else {
@@ -304,7 +278,7 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
         <div className="m-plus__hero" aria-hidden="true"><MousseLogo size={64} /></div>
         <Heading title={`Connecting to ${name}…`} />
         <Spinner size={22} label={`Connecting to ${name}`} />
-        {cancelLink}
+        {backLink}
       </>
     )
   }
@@ -313,7 +287,7 @@ export function AccountConnectScreen({ accounts, identity, name, onDone, onBack 
     <main className="m-screen m-plus">
       <TopBar title="Connect" leading={back} />
       <div className="m-plus__body">
-        <div className="m-plus__panel" aria-live="polite" data-state={failure ? 'failed' : state}>{body}</div>
+        <div className="m-plus__panel" aria-live="polite" data-state={state}>{body}</div>
       </div>
     </main>
   )

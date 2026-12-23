@@ -106,49 +106,31 @@ describe('EngineMousseConnection', () => {
     expect(shortcuts.forgotten).toEqual([['id-studio', true]])
   })
 
-  it('tells a connected computer that it is forgotten before the engine lets go of it, and forgets one it cannot tell', async () => {
-    const { plugin, calls } = fakePlugin([studio])
-    fakeEngine([peer('id-studio')])
-    const conn = new EngineMousseConnection({
-      plugin, bootStorage: memoryStorage(),
-      openSessionLink: async () => ({ ...fakeLink(), sayForgotten: async () => { await Promise.resolve(); calls.push(['told', undefined]) } }),
-    })
+  it('leaves telling a removed computer to the engine, and keeps it listed when the engine could not remove it', async () => {
+    const { plugin } = fakePlugin([studio])
+    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
     await conn.start()
-    await conn.openComputer('id-studio')
+    plugin.forgetComputer.mockRejectedValueOnce(Object.assign(new Error('Pairing { code: "storage" }'), { code: 'storage' }))
+    await expect(conn.forgetComputer('id-studio')).rejects.toThrow('Couldn’t remove it from this phone. Try again.')
+    expect(conn.hasPairedComputers()).toBe(true)
     await conn.forgetComputer('id-studio')
-    const told = () => calls.map(([name]) => name).filter((name) => name === 'told' || name === 'forget')
-    expect(told()).toEqual(['told', 'forget'])
+    expect(conn.hasPairedComputers()).toBe(false)
+  })
 
-    // Connected, but no screen has opened a session to it yet.
-    calls.length = 0
-    const unopened = new EngineMousseConnection({
-      plugin, bootStorage: memoryStorage(),
-      openSessionLink: async () => ({ ...fakeLink(), sayForgotten: async () => void calls.push(['told', undefined]) }),
-    })
-    await unopened.start()
-    await unopened.forgetComputer('id-studio')
-    expect(told()).toEqual(['told', 'forget'])
-
-    // One that never opens doesn't keep the phone waiting.
-    calls.length = 0
-    const stuck = new EngineMousseConnection({ plugin, openSessionLink: () => new Promise(() => {}), bootStorage: memoryStorage() })
-    await stuck.start()
-    vi.useFakeTimers()
-    try {
-      const forgetting = stuck.forgetComputer('id-studio')
-      await vi.advanceTimersByTimeAsync(2_000)
-      await forgetting
-    } finally {
-      vi.useRealTimers()
-    }
-    expect(told()).toEqual(['forget'])
-
-    const away = fakePlugin([{ ...studio, kind: 'offline' }])
-    fakeEngine([peer('id-studio', { state: 'offline', generation: null })])
-    const other = new EngineMousseConnection({ plugin: away.plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
-    await other.start()
-    await other.forgetComputer('id-studio')
-    expect(away.plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' })
+  it('keeps nothing of a computer that ended the pairing itself, as after a removal here', async () => {
+    const storage = memoryStorage()
+    const { plugin, emitComputers } = fakePlugin([studio])
+    const forgotten: string[] = []
+    const conn = new EngineMousseConnection({ plugin, openSessionLink: async () => fakeLink(), bootStorage: storage, forgotten: (identity) => void forgotten.push(identity) })
+    await conn.start()
+    const ended = vi.fn()
+    conn.onComputerAccessChange(ended)
+    shortcuts.forgotten = []
+    emitComputers({ revision: 2, computers: [] })
+    await vi.waitFor(() => expect(shortcuts.forgotten).toEqual([['id-studio', true]]))
+    expect(ended).toHaveBeenCalledWith('id-studio', 'ended')
+    expect(forgotten).toEqual(['id-studio'])
+    expect(readBootCache(storage).computers).toEqual([])
   })
 
   it('opens a fresh session after the same computer is paired again', async () => {

@@ -200,8 +200,6 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 JSONArray(engine.accountDevices().map(AccountDevice::toJson)),
             ).toString()
             "accountRefresh" -> { engine.accountRefresh(); null }
-            "accountConnect" -> { engine.accountConnect(text("identity"), text("name")); null }
-            "accountDisconnect" -> { engine.accountDisconnect(text("identity")); null }
             "accountShortId" -> JSONObject().put("shortId", engine.accountShortId()).toString()
             else -> throw IllegalArgumentException("unknown method $method")
         }

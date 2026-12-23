@@ -23,7 +23,7 @@ describe('Your computers', () => {
     const onPair = vi.fn()
     render(<AccountComputerList accounts={createFakeAccounts()} account={<AccountBadge profile={{ username: 'alex', avatarUrl: null, revision: 1 }} />} onConnect={onConnect} onPair={onPair} />)
     expect(await screen.findByText('Mac')).toBeTruthy()
-    expect(screen.getByText('macOS arm64')).toBeTruthy()
+    expect(screen.getByText('macOS arm64 · Connecting…')).toBeTruthy()
     expect(screen.getByText('Linux computer')).toBeTruthy()
     expect(screen.getByTestId('account-badge').textContent).toBe('Aalex')
     expect(screen.getByText(/you’ll need to approve this phone on your computer/)).toBeTruthy()
@@ -44,7 +44,6 @@ describe('Your computers', () => {
 
   it('shows a computer already connected without Connect', async () => {
     const accounts = createFakeAccounts()
-    await accounts.connect(MAC, 'Mac')
     accounts.answer(MAC, 'allow')
     render(<AccountComputerList accounts={accounts} onConnect={vi.fn()} />)
     expect(await screen.findByText('macOS arm64 · Connected')).toBeTruthy()
@@ -59,7 +58,7 @@ describe('Connecting to an account computer', () => {
     expect(await screen.findByText('Waiting for Mac to allow this phone')).toBeTruthy()
     expect(screen.getByTestId('account-short-id').textContent).toContain('3f9a 0c7e 12b4 5d68')
     expect(screen.getByText('Choose Allow on Mac only if it shows this ID.')).toBeTruthy()
-    expect(accounts.calls).toEqual([`connect ${MAC}`])
+    expect(accounts.calls).toEqual([`retry ${MAC}`])
     act(() => accounts.answer(MAC, 'allow'))
     expect(screen.getByText('You’re connected')).toBeTruthy()
     expect(screen.getByText('You can now use Mac from this phone.')).toBeTruthy()
@@ -67,13 +66,14 @@ describe('Connecting to an account computer', () => {
     expect(onDone).toHaveBeenCalled()
   })
 
-  it('Cancel stops asking and goes back', async () => {
+  it('leaves the waiting to the engine when the person goes back', async () => {
     const { accounts, onBack } = connectScreen()
     await screen.findByText('Waiting for Mac to allow this phone')
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => expect(onBack).toHaveBeenCalled())
-    expect(accounts.calls).toContain(`disconnect ${MAC}`)
-    expect(accounts.has(MAC)).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Back to your computers' }))
+    expect(onBack).toHaveBeenCalled()
+    expect(accounts.has(MAC)).toBe(true)
+    act(() => accounts.answer(MAC, 'allow'))
+    expect(accounts.status(MAC)?.kind).toBe('connected')
   })
 
   it('says a decline plainly, and can ask again or go back', async () => {
@@ -83,7 +83,7 @@ describe('Connecting to an account computer', () => {
     expect(screen.getByText('Request declined')).toBeTruthy()
     expect(screen.getByText('Mac didn’t allow this phone.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Ask again' }))
-    await waitFor(() => expect(accounts.calls.filter((c) => c.startsWith('connect'))).toHaveLength(2))
+    await waitFor(() => expect(accounts.calls.filter((c) => c.startsWith('retry'))).toHaveLength(2))
     act(() => accounts.answer(MAC, 'decline'))
     fireEvent.click(screen.getByRole('button', { name: 'Back to your computers' }))
     await waitFor(() => expect(onBack).toHaveBeenCalled())
@@ -97,18 +97,10 @@ describe('Connecting to an account computer', () => {
 
   it('asks for an update when the computer is too old', async () => {
     const accounts = createFakeAccounts()
-    const update = { ...accounts, status: (id: string) => (accounts.has(id) ? { identity: id, name: 'Mac', kind: 'offline' as const, reason: 'update_needed' as const } : undefined) }
+    const update = { ...accounts, status: (id: string) => ({ identity: id, name: 'Mac', kind: 'offline' as const, reason: 'update_needed' as const }) }
     connectScreen(update)
     expect(await screen.findByText('Mac needs an update')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
-  })
-
-  it('says why a connect could not start', async () => {
-    const accounts = createFakeAccounts()
-    const failing = { ...accounts, connect: async () => { throw new Error('This phone isn’t signed in to Mousse ID.') } }
-    connectScreen(failing)
-    expect(await screen.findByText('Couldn’t connect to Mac')).toBeTruthy()
-    expect(screen.getByText('This phone isn’t signed in to Mousse ID.')).toBeTruthy()
   })
 })
 
@@ -134,32 +126,13 @@ describe('Settings › Account', () => {
   })
 })
 
-describe('Settings › Devices', () => {
-  it('lists the account’s computers this phone isn’t reaching, with Connect', async () => {
-    renderApp({ plus: createFakePlus({ linked: true }), accounts: createFakeAccounts({ answerAfterMs: 50 }), routes: [{ name: 'home' }, { name: 'settings' }] })
-    const group = await screen.findByRole('group', { name: 'On your Mousse ID account' })
-    expect(group.textContent).toContain('macOS arm64 · Not connected')
-    expect(group.textContent).toContain('Linux computer')
-    expect(screen.queryByText('No paired computers yet.')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Connect to Mac' }))
-    expect(await screen.findByText('Waiting for Mac to allow this phone')).toBeTruthy()
-  })
-
-  it('lists none when this phone isn’t signed in to Mousse ID', async () => {
-    renderApp({ signedIn: true, plus: createFakePlus({ linked: false }), accounts: createFakeAccounts(), routes: [{ name: 'home' }, { name: 'settings' }] })
-    await screen.findByRole('heading', { name: 'Devices' })
-    expect(screen.queryByRole('group', { name: 'On your Mousse ID account' })).toBeNull()
-  })
-})
-
 describe('Android Back on the connect screen', () => {
-  it('stops asking, as Cancel does', async () => {
+  it('goes back, as the Back icon does', async () => {
     const { closeTopLayer } = await import('../../src/ui/state/backLayers')
-    const { accounts, onBack } = connectScreen()
+    const { onBack } = connectScreen()
     await screen.findByText('Waiting for Mac to allow this phone')
     act(() => { closeTopLayer() })
     await waitFor(() => expect(onBack).toHaveBeenCalled())
-    expect(accounts.calls).toContain(`disconnect ${MAC}`)
   })
 })
 
@@ -168,7 +141,7 @@ describe('the demo computer', () => {
     vi.useFakeTimers()
     try {
       const accounts = createFakeAccounts({ answerAfterMs: 1000 })
-      await accounts.connect(MAC, 'Mac')
+      accounts.retry(MAC)
       accounts.answer(MAC, 'allow')
       vi.advanceTimersByTime(2000)
       expect(accounts.status(MAC)?.kind).toBe('connected')
@@ -179,7 +152,7 @@ describe('the demo computer', () => {
 })
 
 describe('a computer out of reach for a while', () => {
-  it('says it may be offline or declined, and offers Stop trying and Back', async () => {
+  it('says it may be offline or declined, and offers to try again', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       const { accounts, onBack } = connectScreen(createFakeAccounts({ offline: true }))
@@ -187,13 +160,10 @@ describe('a computer out of reach for a while', () => {
       act(() => { vi.advanceTimersByTime(OFFLINE_HINT_MS) })
       expect(screen.getByText('It may be offline, or the owner declined this phone.')).toBeTruthy()
       expect(screen.getByRole('heading', { name: 'Can’t reach Mac' })).toBeTruthy()
-      // Back keeps it trying (backed off); Stop trying forgets it.
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(accounts.calls).toEqual([`retry ${MAC}`, `retry ${MAC}`])
       fireEvent.click(screen.getByRole('button', { name: 'Back to your computers' }))
       expect(onBack).toHaveBeenCalledTimes(1)
-      expect(accounts.calls).not.toContain(`disconnect ${MAC}`)
-      fireEvent.click(screen.getByRole('button', { name: 'Stop trying' }))
-      await waitFor(() => expect(accounts.calls).toContain(`disconnect ${MAC}`))
-      expect(onBack).toHaveBeenCalledTimes(2)
     } finally {
       vi.useRealTimers()
     }
@@ -208,26 +178,6 @@ describe('a computer out of reach for a while', () => {
       act(() => { vi.advanceTimersByTime(OFFLINE_HINT_MS - 1000) })
       act(() => accounts.answer(MAC, 'decline'))
       expect(screen.getByText('Request declined')).toBeTruthy()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-})
-
-describe('leaving a computer out of reach', () => {
-  it('turns Back off while Stop trying is still stopping', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    try {
-      const accounts = createFakeAccounts({ offline: true })
-      const stuck = { ...accounts, disconnect: () => new Promise<void>(() => undefined) }
-      const { onBack } = connectScreen(stuck)
-      await screen.findByText('Make sure Mousse is open on Mac and it’s online.')
-      act(() => { vi.advanceTimersByTime(OFFLINE_HINT_MS) })
-      fireEvent.click(screen.getByRole('button', { name: 'Stop trying' }))
-      const back = screen.getByRole('button', { name: 'Back to your computers' }) as HTMLButtonElement
-      expect(back.disabled).toBe(true)
-      fireEvent.click(back)
-      expect(onBack).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
     }
