@@ -147,7 +147,7 @@ mod enabled {
         Caller, Connection, SystemClock,
     };
     use std::{
-        net::{IpAddr, SocketAddr},
+        net::{IpAddr, Ipv6Addr, SocketAddr, UdpSocket},
         sync::{
             atomic::{AtomicBool, Ordering},
             Arc, Mutex, Weak,
@@ -285,13 +285,13 @@ mod enabled {
         /// This phone's punch view.
         #[cfg(not(test))]
         fn view(&self) -> ViewFn {
-            view(self.lan.clone())
+            view(self.lan.clone(), outgoing_v6)
         }
 
         #[cfg(test)]
         fn view(&self) -> ViewFn {
             let chosen = self.test_view.lock().unwrap().clone();
-            chosen.unwrap_or_else(|| view(self.lan.clone()))
+            chosen.unwrap_or_else(|| view(self.lan.clone(), outgoing_v6))
         }
 
         /// The puncher, while the switch is on.
@@ -449,10 +449,28 @@ mod enabled {
         }
     }
 
-    /// This phone's punch view: its local network's private IPv4 addresses on the
-    /// bound port, while it is on one. Cellular, link-local and down interfaces
-    /// are left out.
-    fn view(lan: Arc<AtomicBool>) -> ViewFn {
+    /// The IPv6 address the system sends from on the network it uses now, if it has
+    /// a way out over IPv6. Connecting a UDP socket sends nothing: it only makes the
+    /// system pick the route and the address.
+    fn outgoing_v6() -> Option<Ipv6Addr> {
+        /// Any address on the internet.
+        const OUTSIDE: Ipv6Addr = Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 1);
+        let socket = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+        socket.connect((OUTSIDE, 9)).ok()?;
+        match socket.local_addr().ok()?.ip() {
+            IpAddr::V6(ip) => Some(ip),
+            IpAddr::V4(_) => None,
+        }
+    }
+
+    /// This phone's punch view, made anew for each attempt: its local network's
+    /// private IPv4 addresses on the bound port, while it is on one, then the IPv6
+    /// address it uses on the internet (`outgoing_v6`), on any network. Cellular
+    /// IPv4, link-local and down interfaces are left out.
+    pub(super) fn view(
+        lan: Arc<AtomicBool>,
+        outgoing_v6: impl Fn() -> Option<Ipv6Addr> + Send + Sync + 'static,
+    ) -> ViewFn {
         Arc::new(move |ports: Ports| {
             let on_lan = lan.load(Ordering::SeqCst);
             let mut candidates = Vec::new();
@@ -480,6 +498,13 @@ mod enabled {
                         });
                         candidates.push(Candidate::new(SocketAddr::from((v4.ip, port))));
                     }
+                }
+            }
+            // The IPv6 address on the IPv6 socket's port. No router changes it, so
+            // the relay is not asked for it.
+            if let Some((ip, port)) = outgoing_v6().zip(ports.v6) {
+                if classify(IpAddr::V6(ip)) == AddrClass::Public {
+                    candidates.push(Candidate::new(SocketAddr::from((ip, port))));
                 }
             }
             (
@@ -580,6 +605,45 @@ pub(crate) mod loopback_tests {
                 },
             )
         })
+    }
+
+    /// The phone offers the IPv6 address it uses on the internet, with the port its
+    /// IPv6 socket has, on mobile data as on Wi-Fi. It is read for each attempt, so
+    /// one of a network the phone left is not offered again.
+    #[test]
+    fn the_phone_offers_the_ipv6_address_it_uses_now() {
+        use mousse_net_io::punch::Ports;
+        use std::{net::Ipv6Addr, sync::atomic::AtomicBool, sync::Mutex};
+        let uses = Arc::new(Mutex::new(None::<Ipv6Addr>));
+        let read = uses.clone();
+        let mobile_data = Arc::new(AtomicBool::new(false));
+        let view = enabled::view(mobile_data, move || *read.lock().unwrap());
+        let ports = Ports {
+            v4: Some(40_000),
+            v6: Some(40_001),
+        };
+        let offers = |ip: Option<&str>, ports: Ports| -> Vec<SocketAddr> {
+            *uses.lock().unwrap() = ip.map(|ip| ip.parse().unwrap());
+            view(ports)
+                .0
+                .iter()
+                .map(|offered| SocketAddr::from((offered.ip, offered.port)))
+                .collect()
+        };
+        let wifi = "[2a00:aa:50::5]:40001".parse().unwrap();
+        let mobile = "[2a00:aa:70::7]:40001".parse().unwrap();
+        assert_eq!(offers(Some("2a00:aa:50::5"), ports), [wifi]);
+        assert_eq!(offers(Some("2a00:aa:70::7"), ports), [mobile]);
+        assert_eq!(offers(None, ports), []);
+        // Not an address of the internet: a home's own, a link's, a tailnet's.
+        for ip in ["fd12:3456::9", "fe80::1", "fd7a:115c:a1e0::1"] {
+            assert_eq!(offers(Some(ip), ports), [], "{ip}");
+        }
+        // No IPv6 socket: nothing listens there.
+        assert_eq!(
+            offers(Some("2a00:aa:70::7"), Ports { v6: None, ..ports }),
+            []
+        );
     }
 
     /// No candidates and no LAN: a phone on mobile data whose relay gave no
