@@ -293,9 +293,12 @@ export interface ChatItem {
   queueItemId?: string
   /**
    * A steer this phone sent that the computer's copy has not replaced yet: drawn where it will land, at the end of the
-   * running reply, in a quiet "Steering" state (`steersOnTheWay.ts`).
+   * running reply, in a quiet "Steering" state (`steersOnTheWay.ts`). Not set once the agent has it: it then stands as
+   * the message it will be.
    */
   steering?: boolean
+  /** While `steering`: what the reply waits for before it takes it, in words, once the computer has said. */
+  steerWait?: string
   /** Drawn here for a message of the person's on its way that the computer has not taken yet (`sendsOnTheWay.ts`). */
   sending?: boolean
   /** Mousse's notice to the agent (a subagent's result, a note, a wake-up): shown as quiet rows, not as your message. */
@@ -426,6 +429,15 @@ export interface QuestionAnswerOutcome {
 }
 
 /** Thread state beside the items. */
+/** What the running turn's waiting steers wait for, as the computer names it (`turn.state`'s `steerWait`). */
+export interface SteerWait {
+  /** The queued messages that wait. */
+  messageIds: string[]
+  kind: 'tool' | 'approval' | 'compaction' | 'turn_end'
+  /** `tool`: the names of the calls it waits for. */
+  tools: string[]
+}
+
 export interface ThreadDisplayState {
   /** The latest turn phase the computer reported. */
   phase?: TurnPhase
@@ -440,6 +452,10 @@ export interface ThreadDisplayState {
    * `preparing`, with phase `queued`), such as making a new thread's worktree.
    */
   setup?: TurnSetupStep
+  /** Why the running turn has not taken its waiting steers yet, once the computer has said. */
+  steerWait?: SteerWait
+  /** The queued messages the running turn's agent has and has not answered yet (`turn.state`'s `steersTaken`). */
+  steersTaken?: string[]
   questions: PendingQuestions[]
   /** The computer could not reach its model provider. */
   connectionFailed?: string

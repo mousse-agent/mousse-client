@@ -190,9 +190,10 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // files as they go up), so the reply's Thinking comes under them, never above them.
   const sendScope = `${session.nodeId}.${threadId}`
   const outgoing = useOutgoingRows(sendScope, thread.items)
+  const { steerWait, steersTaken } = thread.display
   const shownItems = useMemo(
-    () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay), [...sendRows(thread.sendsOnTheWay, thread.items), ...outgoing.rows]),
-    [thread.items, queue.steersOnTheWay, thread.sendsOnTheWay, outgoing.rows],
+    () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay, { steerWait, steersTaken }), [...sendRows(thread.sendsOnTheWay, thread.items), ...outgoing.rows]),
+    [thread.items, queue.steersOnTheWay, steerWait, steersTaken, thread.sendsOnTheWay, outgoing.rows],
   )
   const unshown = textSends.filter((item) => !thread.sendsOnTheWay.some((send) => send.key === item.key)
     && !queue.items.some((queued) => queued.id === `optimistic:${item.key}`))
