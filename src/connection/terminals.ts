@@ -389,7 +389,7 @@ export class AttachedTerminal implements TerminalAttachment {
     this.emit({ type: 'used', here, ...(this.taking ? {} : { size }) })
   }
 
-  /** The computer answered that it has this phone's asking: by now it has the terminal, or another screen took it since. */
+  /** The computer answered this phone's asking. If its output does not say soon that the phone has it, another screen has. */
   private answered(): void {
     clearTimeout(this.taken)
     this.taken = setTimeout(() => {
@@ -529,10 +529,14 @@ export class AttachedTerminal implements TerminalAttachment {
         const action = this.actions.shift()!
         this.seq += 1
         // Only a computer that says which screen is in use knows of `use`: any other gives each size it is told.
-        const use = action.kind === 'resize' && this.claims && this.screen.here !== undefined
+        const claims = action.kind === 'resize' && this.claims
+        const use = claims && this.screen.here !== undefined
         const params = { threadId: this.threadId, ptyId: this.ptyId, seq: this.seq, ...(action.kind === 'write' ? { data: action.data } : { cols: action.cols, rows: action.rows, ...(use ? { use } : {}) }) }
         this.inFlight = { ...action, seq: this.seq, use }
-        if (action.kind === 'resize') this.claims = false
+        if (claims) {
+          this.claims = false
+          this.taking = use
+        }
         const reply = await routedCall(this.at, action.kind === 'write' ? 'pty.write' : 'pty.resize', params, { signal })
         if (generation !== this.generation) break
         // The computer had this number already (another attach used it): stop, and number again from where it is.
@@ -558,7 +562,10 @@ export class AttachedTerminal implements TerminalAttachment {
     const typed = this.endGeneration()
     // The computer took its number and not the input; or something else had the number, and who can say what arrived?
     if (code === 'rate_limited' || code === 'outcome_uncertain') {
-      if (this.onItsWay?.use) this.claims = true
+      if (this.onItsWay?.use) {
+        this.claims = true
+        this.answered()
+      }
       this.onItsWay = undefined
     }
     if (code === 'outcome_uncertain' && typed.unsent) typed.unsent.since = -Infinity
