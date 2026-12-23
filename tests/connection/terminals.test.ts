@@ -249,57 +249,100 @@ describe('an attached terminal', () => {
     terminal.stop()
   })
 
-  it('leaves the terminal to another screen that was used since, until it is used here again', async () => {
-    const { views, lose, view, terminal, events, generation, calls } = await ready()
-    const sent = (from: typeof calls) => from.slice(-9).flatMap(({ method, params }) => (method === 'routed.pty.resize' ? [params.cols] : method === 'routed.pty.write' ? [params.data] : []))
-    const size = (cols: number, seq: number): LiveBatch => ({ at: { run: 'r1', seq }, changes: [{ type: 'pty.size', data: { ptyId: PTY, cols, rows: 40 } }] })
-    terminal.resize(generation, 55, 40)
-    view.batch(size(55, 1))
-    terminal.write(generation, '\x1b[1;1R', false)
-    await vi.waitFor(() => expect(sent(calls)).toEqual([55, '\x1b[1;1R']))
+  describe('with another screen', () => {
+    /** The computer says whether this phone is the screen in use; nothing when none is. */
+    const used = (seq: number, here?: boolean): LiveBatch => ({ at: { run: 'r1', seq }, changes: [{ type: 'pty.used', data: { ptyId: PTY, here } }] })
+    const sent = (calls: Array<{ method: string; params: Record<string, unknown> }>) =>
+      calls.flatMap(({ method, params }) => (method === 'routed.pty.resize' ? [params.cols] : method === 'routed.pty.write' ? [params.data] : []))
 
-    // Used on the computer: this phone answers no program and keeps its size to itself, also when that changes.
-    view.batch(size(110, 2))
-    expect(terminal.write(generation, '\x1b[1;1R', false)).toBe(true)
-    expect(terminal.resize(generation, 60, 40)).toBe(true)
-    terminal.use()
-    terminal.use()
-    await vi.waitFor(() => expect(sent(calls)).toEqual([55, '\x1b[1;1R', 60]))
-    view.batch(size(60, 3))
-    view.batch(size(110, 4))
-    terminal.write(generation, 'ls')
-    await vi.waitFor(() => expect(sent(calls)).toEqual([55, '\x1b[1;1R', 60, 60, 'ls']))
+    /** The terminal open here at 55 columns, on a link that can be lost and come back with what happened meanwhile. */
+    async function opened() {
+      const at = await ready()
+      at.terminal.resize(at.generation, 55, 40)
+      at.view.batch(used(1, true))
+      await vi.waitFor(() => expect(sent(at.calls)).toEqual([55]))
+      const back = async (...missed: LiveBatch[]) => {
+        const next = fakeLink(attachHandlers())
+        at.views.attach(next.link)
+        await vi.waitFor(() => expect(next.opened).toHaveLength(1))
+        for (const batch of missed.length ? missed : [output(9)]) next.opened[0].batch(batch)
+        await vi.waitFor(() => expect(at.events.at(-1)?.type).toBe('ready'))
+        const { generation } = at.events.at(-1) as { generation: number }
+        at.terminal.resize(generation, 55, 40)
+        return { generation, calls: next.calls }
+      }
+      return { ...at, back }
+    }
 
-    // Nor does it take the size when only its connection comes back.
-    view.batch(size(60, 5))
-    view.batch(size(110, 6))
-    lose()
-    const next = fakeLink(attachHandlers())
-    views.attach(next.link)
-    await vi.waitFor(() => expect(next.opened).toHaveLength(1))
-    next.opened[0].batch(output(7))
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('ready'))
-    const again = (events.at(-1) as { generation: number }).generation
-    terminal.resize(again, 60, 40)
-    terminal.resize(again, 62, 40)
-    terminal.write(again, 'x')
-    await vi.waitFor(() => expect(sent(next.calls)).toEqual([62, 'x']))
-    terminal.stop()
-  })
+    it('leaves the terminal to the one used last, until it is used here again', async () => {
+      const { view, terminal, generation, calls } = await opened()
+      terminal.write(generation, '\x1b[1;1R', false)
+      await vi.waitFor(() => expect(sent(calls)).toEqual([55, '\x1b[1;1R']))
+      calls.length = 0
 
-  it('takes its size back after the computer gave it away for a phone it had lost', async () => {
-    const { views, lose, terminal, events, generation, calls } = await ready()
-    terminal.resize(generation, 55, 40)
-    await vi.waitFor(() => expect(calls.at(-1)?.method).toBe('routed.pty.resize'))
-    lose()
-    const next = fakeLink(attachHandlers())
-    views.attach(next.link)
-    await vi.waitFor(() => expect(next.opened).toHaveLength(1))
-    next.opened[0].batch({ at: { run: 'r1', seq: 1 }, changes: [{ type: 'pty.size', data: { ptyId: PTY, cols: 110, rows: 40 } }] })
-    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('ready'))
-    terminal.resize((events.at(-1) as { generation: number }).generation, 55, 40)
-    await vi.waitFor(() => expect(next.calls.at(-1)).toMatchObject({ method: 'routed.pty.resize', params: { cols: 55 } }))
-    terminal.stop()
+      // This phone answers no program and keeps its size to itself, also when that changes.
+      view.batch(used(2, false))
+      expect(terminal.write(generation, '\x1b[1;1R', false)).toBe(true)
+      expect(terminal.resize(generation, 60, 40)).toBe(true)
+      terminal.use()
+      terminal.use()
+      await vi.waitFor(() => expect(sent(calls)).toEqual([60]))
+      view.batch(used(3, true))
+      terminal.use()
+      view.batch(used(4, false))
+      terminal.write(generation, 'ls')
+      await vi.waitFor(() => expect(sent(calls)).toEqual([60, 60, 'ls']))
+      terminal.stop()
+    })
+
+    it('has it again when the other one leaves, at the size this one has now', async () => {
+      const { view, terminal, generation, calls } = await opened()
+      view.batch(used(2, false))
+      terminal.resize(generation, 60, 40)
+      view.batch(used(3, true))
+      await vi.waitFor(() => expect(sent(calls)).toEqual([55, 60]))
+      view.batch(used(4))
+      await vi.waitFor(() => expect(sent(calls)).toEqual([55, 60, 60]))
+      terminal.stop()
+    })
+
+    it('is not taken for another one by its own sizes, however late they are answered', async () => {
+      const { view, terminal, generation, calls } = await opened()
+      for (const rows of [30, 20]) terminal.resize(generation, 55, rows)
+      view.batch(used(2, true))
+      terminal.resize(generation, 55, 10)
+      await vi.waitFor(() => expect(calls.filter(({ method }) => method === 'routed.pty.resize').at(-1)?.params).toMatchObject({ rows: 10 }))
+      terminal.write(generation, '\x1b[1;1R', false)
+      await vi.waitFor(() => expect(sent(calls).at(-1)).toBe('\x1b[1;1R'))
+      terminal.stop()
+    })
+
+    it('takes nothing from it when only the connection comes back', async () => {
+      const { lose, terminal, back } = await opened()
+      lose()
+      const { generation, calls } = await back(used(2, false))
+      expect(sent(calls)).toEqual([])
+      terminal.write(generation, 'x')
+      await vi.waitFor(() => expect(sent(calls)).toEqual([55, 'x']))
+      terminal.stop()
+    })
+
+    it('takes the terminal when the person comes back to the app, also over a connection that went meanwhile', async () => {
+      const { lose, terminal, back } = await opened()
+      lose()
+      terminal.use(true)
+      const { calls } = await back(used(2, false))
+      await vi.waitFor(() => expect(sent(calls)).toEqual([55]))
+      terminal.stop()
+    })
+
+    it('tells its size again after its connection was lost and no other one was used', async () => {
+      const { lose, terminal, back } = await opened()
+      lose()
+      const { calls } = await back()
+      await vi.waitFor(() => expect(sent(calls)).toEqual([55]))
+      terminal.stop()
+    })
   })
 
   it('says the computer is offline only when its status does', async () => {

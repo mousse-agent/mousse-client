@@ -279,6 +279,11 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     if (view && state.kind === 'ready') attachment.current?.resize(state.generation, view.size.cols, view.size.rows)
   }, [view, state])
   useEffect(() => { if (view && made === row.id) view.focus() }, [view, made, row.id])
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') attachment.current?.use(true) }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [])
 
   // The strip lies over the last lines, and the terminal moves up only as far as its cursor needs: a new size would
   // make the shell draw its line again each time Ctrl is tapped.

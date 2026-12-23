@@ -576,7 +576,7 @@ describe('the terminal screen', () => {
     expect(screen.getByLabelText('Type into the terminal')).toBe(field)
   })
 
-  it('tells each terminal its size when it is shown, also one that is ready at once, and that it is used when touched', async () => {
+  it('tells each terminal its size when it is shown, also one that is ready at once, and that it is used when touched or come back to', async () => {
     const resized: Array<[string, number, number]> = []
     const use = vi.fn()
     vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation((_threadId, id, onEvent) => {
@@ -591,7 +591,9 @@ describe('the terminal screen', () => {
     await waitFor(() => expect(resized).toEqual([['a', 80, 24], ['b', 80, 24]]))
     use.mockClear()
     fireEvent.pointerDown(screen.getByRole('log'))
-    expect(use).toHaveBeenCalledOnce()
+    expect(use.mock.calls).toEqual([[]])
+    fireEvent(document, new Event('visibilitychange'))
+    expect(use.mock.calls).toEqual([[], [true]])
   })
 
   it('types nothing into a terminal that is closing', async () => {

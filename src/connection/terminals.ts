@@ -68,8 +68,11 @@ export interface TerminalAttachment {
    * is not the current, ready one.
    */
   resize(generation: number, cols: number, rows: number): boolean
-  /** The person touched the terminal here: it takes this screen's size back from another that was used since. */
-  use(): void
+  /**
+   * The person used the terminal here: it takes this screen's size back from another that was used since. `back`: they
+   * came back to the app, whose connection may be gone without its knowing.
+   */
+  use(back?: boolean): void
   /** Detaches; the terminal keeps running on the computer. */
   stop(): void
 }
@@ -254,7 +257,9 @@ class TerminalScreen implements LiveModel {
   alive = true
   live: LiveState = 'loading'
   error?: NetError
-  readonly listeners = new Set<{ output(text: string, reset: boolean, past: boolean): void; size(cols: number, rows: number): void; state(): void }>()
+  /** Whether this phone is the screen of the terminal in use, as its computer says; nothing when none is. */
+  here?: boolean
+  readonly listeners = new Set<{ output(text: string, reset: boolean, past: boolean): void; used(): void; state(): void }>()
 
   apply(batch: LiveBatch, live: boolean): void {
     if ('full' in batch) {
@@ -263,10 +268,11 @@ class TerminalScreen implements LiveModel {
       this.alive = full.alive !== false
       this.text = full.scrollback
       for (const listener of [...this.listeners]) listener.output(this.text, true, true)
+      this.used(full.here)
     } else
       for (const { type, data } of batch.changes) {
         if (type === 'pty.exit') this.alive = false
-        if (type === 'pty.size' && isObject(data)) for (const listener of [...this.listeners]) listener.size(Number(data.cols), Number(data.rows))
+        if (type === 'pty.used' && isObject(data)) this.used(data.here)
         if (type !== 'pty.data' || !isObject(data) || typeof data.data !== 'string') continue
         this.text += data.data
         // Cut at a line's end, so no half of a control sequence starts it.
@@ -274,6 +280,11 @@ class TerminalScreen implements LiveModel {
         for (const listener of [...this.listeners]) listener.output(data.data, false, !live)
       }
     if (!this.alive) for (const listener of [...this.listeners]) listener.state()
+  }
+
+  private used(here: unknown): void {
+    this.here = typeof here === 'boolean' ? here : undefined
+    for (const listener of [...this.listeners]) listener.used()
   }
 
   changed(state: LiveState, error?: NetError): void {
@@ -310,10 +321,11 @@ export class AttachedTerminal implements TerminalAttachment {
   private retry?: ReturnType<typeof setTimeout>
   /** Cancels the current generation's calls; its input is never sent again once aborted. */
   private abort?: AbortController
-  /** This screen's size, as last asked for. */
+  /** The size this screen shows the terminal at, and the one the terminal has from it. */
   private size?: { cols: number; rows: number }
-  /** Another screen (the computer's own window) was used since and gave the terminal its size. */
-  private taken = false
+  private told?: { cols: number; rows: number }
+  /** The person used it here, as by opening it, and the terminal has not taken this screen's size since. */
+  private claims = true
   private readonly screen: TerminalScreen
   private readonly release: () => void
 
@@ -331,8 +343,10 @@ export class AttachedTerminal implements TerminalAttachment {
         for (const input of this.unanswered()) input.shown += text
         this.emit({ type: 'output', text, reset, past })
       },
-      // One that comes while this phone catches up is not looked at: the computer gave the size back when it lost this phone.
-      size: (cols: number, rows: number) => { if (this.ready && this.size) this.taken = this.size.cols !== cols || this.size.rows !== rows },
+      used: () => {
+        if (this.screen.here === undefined) this.told = undefined
+        this.tellSize()
+      },
       state: () => this.look(),
     }
     model.listeners.add(listener)
@@ -352,7 +366,7 @@ export class AttachedTerminal implements TerminalAttachment {
   write(generation: number, data: string, typed = true): boolean {
     if (!this.accepts(generation) || !data) return false
     if (typed) this.use()
-    else if (this.taken) return true
+    else if (this.screen.here === false) return true
     const bytes = utf8Length(data)
     if (this.queuedBytes + bytes > INPUT_LIMIT) return false
     for (const part of splitInput(data)) this.actions.push({ kind: 'write', data: part, typed, bytes: utf8Length(part), since: performance.now(), shown: '' })
@@ -365,21 +379,25 @@ export class AttachedTerminal implements TerminalAttachment {
     if (!this.accepts(generation) || this.at.state !== 'open' || !Number.isFinite(cols) || !Number.isFinite(rows)) return false
     const clamp = (value: number, max: number) => Math.min(max, Math.max(2, Math.round(value)))
     this.size = { cols: clamp(cols, 512), rows: clamp(rows, 256) }
-    if (!this.taken) this.tellSize()
+    this.tellSize()
     return true
   }
 
-  use(): void {
-    if (!this.taken) return
-    this.taken = false
-    if (this.accepts(this.generation)) this.tellSize()
+  use(back = false): void {
+    if (this.claims || (!back && this.screen.here !== false)) return
+    this.claims = true
+    this.told = undefined
+    this.tellSize()
   }
 
+  /** The terminal has the size of the screen used last: another's stays until this one is used. */
   private tellSize(): void {
-    if (!this.size) return
+    const { size, told } = this
+    if (!size || !this.accepts(this.generation) || (this.screen.here === false && !this.claims) || (told?.cols === size.cols && told.rows === size.rows)) return
+    this.told = size
     // A resize waiting behind others is replaced: only the latest size matters.
     this.actions = this.actions.filter((action) => action.kind !== 'resize')
-    this.actions.push({ kind: 'resize', ...this.size })
+    this.actions.push({ kind: 'resize', ...size })
     void this.drain(this.generation)
   }
 
@@ -406,6 +424,7 @@ export class AttachedTerminal implements TerminalAttachment {
     if (inFlight?.kind === 'write') this.onItsWay = { seq: inFlight.seq, length: inFlight.typed ? inFlight.data.length : 0 }
     this.generation += 1
     this.ready = false
+    this.told = undefined
     this.actions = []
     this.queuedBytes = 0
     this.inFlight = undefined
@@ -470,6 +489,7 @@ export class AttachedTerminal implements TerminalAttachment {
         // The computer had this number already (another attach used it): stop, and number again from where it is.
         if (reply.duplicate === true) throw new NetError('outcome_uncertain', UNCERTAIN)
         this.inFlight = undefined
+        if (action.kind === 'resize') this.claims = false
         // Counted until the computer answers, so input in flight counts against the limit too.
         if (action.kind === 'write') this.queuedBytes -= action.bytes
       }
