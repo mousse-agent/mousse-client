@@ -13,7 +13,7 @@ import { EmptyState } from '../components/EmptyState'
 import { Check, ChevronLeft, Folder, GitBranch, Monitor, Zap } from '../components/icons'
 import { IconButton, ListRow, Notice, StatusDot, TopBar } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { ProjectAvatar } from '../sidebar/Sidebar'
+import { ProjectSheet } from './ProjectSheet'
 import { mergedKey } from '../sidebar/model'
 import { useProjectIcons } from '../sidebar/projectIcons'
 import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, loadQuickChat, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer, saveQuickChat } from '../lib/composerPrefs'
@@ -179,36 +179,18 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
           })}
         </div>
       </Sheet>
-      <Sheet open={pickingProject} title="Project" onClose={() => setPickingProject(false)}>
-        <div className="m-list">
-          <ListRow
-            leading={<ProjectAvatar />}
-            title="No project"
-            detail={computer ? `On ${computer.name}` : undefined}
-            trailing={current?.projectId === '' ? <Check size={18} /> : undefined}
-            onClick={() => pickGroup(undefined)}
-          />
-          {groups.map((group) => {
-            const chosen = !!currentGroup && currentGroup.key === group.key
-            // Where it can start now: an offline computer is named so.
-            const where = group.places.map((place) => `${nameOf(place.nodeId)}${online.has(place.nodeId) ? '' : ' (offline)'}`).join(', ')
-            const path = group.places.length === 1 && usable.length === 1
-              ? views.get(group.places[0]!.nodeId)?.lists?.projects.find((project) => project.id === group.places[0]!.projectId)?.path
-              : undefined
-            return (
-              <ListRow
-                key={group.key}
-                leading={<ProjectAvatar projectId={mergedKey(group.places[0]!.nodeId, group.places[0]!.projectId)} name={group.name} icon={projectIcons.get(mergedKey(group.places[0]!.nodeId, group.places[0]!.projectId))} />}
-                title={group.name}
-                detail={path ?? where}
-                trailing={chosen ? <Check size={18} /> : undefined}
-                onClick={() => pickGroup(group)}
-              />
-            )
-          })}
-          {!groups.length && <p className="m-sb-empty">Projects show here once your computers list them.</p>}
-        </div>
-      </Sheet>
+      <ProjectSheet
+        open={pickingProject}
+        groups={groups}
+        current={current?.projectId === '' ? '' : currentGroup?.key}
+        noProjectDetail={computer ? `On ${computer.name}` : undefined}
+        nameOf={nameOf}
+        online={online}
+        pathOf={usable.length === 1 ? (place) => views.get(place.nodeId)?.lists?.projects.find((project) => project.id === place.projectId)?.path : undefined}
+        icons={projectIcons}
+        onPick={pickGroup}
+        onClose={() => setPickingProject(false)}
+      />
     </main>
   )
 }
