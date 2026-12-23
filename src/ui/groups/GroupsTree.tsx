@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
+import { EmptyState } from '../components/EmptyState'
 import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
+import { useHeldFor } from '../hooks/useHeldFor'
 import { JoinGroupSheet } from './JoinGroupSheet'
 import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
-import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply } from './contract'
+import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
 
@@ -48,7 +50,23 @@ export function matchingGroups(directory: Directory, needle: string) {
     || group.channels.some(c => c.name.toLowerCase().includes(needle)))
 }
 
-type TreeProps = { directory: Directory; needle?: string }
+const GROUPS_ARE = 'A Group is a shared chat for people and their bots, with channels for different topics.'
+
+/** Groups are still loading, or this phone has none to open: what they are, and how to get them. */
+export function NoGroupsHere({ onSignIn }: { onSignIn?(): void }) {
+  if (!useHeldFor(true, 1_500)) return <p className="m-sb-empty" role="status">Loading Groups…</p>
+  return onSignIn
+    ? <EmptyState title="Chat in Groups" body={`${GROUPS_ARE} Sign in to see yours or make one.`} actions={<Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>} />
+    : <EmptyState title="No Groups on this phone yet" body={`${GROUPS_ARE} You can use them in Mousse on your computer.`} />
+}
+
+type Way = 'create' | 'join'
+/** How a Group gets onto this phone: made here, or joined by its link. */
+export const waysIn = ({ creation, manage }: Session): Way[] =>
+  [...(creation ? ['create' as const] : []), ...(manage && creation?.port.kind !== 'hosted' ? ['join' as const] : [])]
+
+/** `add`: a button elsewhere adds Groups (the dock's), so the tree lists no buttons for it; a new number is a tap on it. */
+type TreeProps = { directory: Directory; needle?: string; add?: number }
 
 export function GroupsTree(props: TreeProps) {
   const { session, sessionVersion } = props.directory
@@ -73,9 +91,13 @@ type Creation = {
   failed?: boolean
 }
 
-function SessionTree({ directory, needle = '' }: TreeProps) {
-  const [creatingGroup, setCreatingGroup] = useState(false)
-  const [joining, setJoining] = useState(false)
+function SessionTree({ directory, needle = '', add }: TreeProps) {
+  const [adding, setAdding] = useState<Way | 'pick'>()
+  const added = useRef(add)
+  useEffect(() => {
+    if (added.current !== add) setAdding('pick')
+    added.current = add
+  }, [add])
   const [creation, setCreation] = useState<Creation>()
   const attempt = useRef<Creation>()
   const revalidation = useRef<{ opId: string; version: number }>()
@@ -134,7 +156,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   }
 
   function show(next?: Target) {
-    setCreatingGroup(false)
+    setAdding(undefined)
     track()
     setMessage('')
     setTarget(next)
@@ -183,44 +205,61 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
     } else if (target?.create && !canCreate(active)) setTarget(undefined)
   }, [directory, target, creation, lostAccess])
 
-  // Keep the sheet mounted while a post-create read replaces the directory.
   const hosted = session.creation?.port.kind === 'hosted'
-  const joiner = !hosted && session.manage && !target && (
+  const ways = waysIn(session)
+  const names = { create: session.creation?.pending ? 'Check Group status' : 'New Group', join: 'Join a Group' }
+  const opened = adding === 'pick' && ways.length === 1 ? ways[0] : adding
+  const close = () => setAdding(undefined)
+  const empty = add !== undefined && status === 'ready' && !groups.length && !needle
+  // Keep the sheet mounted while a post-create read replaces the directory.
+  const adder = !target && (
     <>
-      <button className="mg-link" disabled={directory.status !== 'ready'} onClick={() => setJoining(true)}>
-        <Plus size={16} />Join a Group
-      </button>
-      {joining && (
-        <JoinGroupSheet profileId={session.profileId} request={session.request} close={() => setJoining(false)}
-          joined={() => {
-            setJoining(false)
-            directory.refresh()
-          }} />
+      {!empty && ways.filter(way => add === undefined || (way === 'create' && session.creation?.pending)).map(way => (
+        <button key={way} className="mg-link" disabled={status !== 'ready'} onClick={() => setAdding(way)}>
+          <Plus size={16} />{names[way]}
+        </button>
+      ))}
+      {opened === 'pick' && (
+        <Sheet open title="Add a Group" onClose={close}>
+          <div className="m-options">
+            {ways.map(way => (
+              <button key={way} type="button" className="m-option" onClick={() => setAdding(way)}>
+                <span className="m-option__body">
+                  <span className="m-option__title">{names[way]}</span>
+                  <span className="m-option__detail">{way === 'create' ? 'Make one and invite people' : 'With a link someone sent you'}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </Sheet>
       )}
-    </>
-  )
-  const creator = session.creation && !target && (
-    <>
-      <button className="mg-link" disabled={status !== 'ready'} onClick={() => setCreatingGroup(true)}>
-        <Plus size={16} />{session.creation.pending ? 'Check Group status' : 'New Group'}
-      </button>
-      {creatingGroup && (
-        <CreateGroupSheet directory={directory} session={session.creation} close={() => setCreatingGroup(false)}
+      {opened === 'create' && session.creation && (
+        <CreateGroupSheet directory={directory} session={session.creation} close={close}
           select={(group, channelId) => {
             remember(group, { expanded: true, selected: channelId })
             setMessage('')
             setTarget({ groupId: group.groupId, channelId })
           }} />
       )}
+      {opened === 'join' && (
+        <JoinGroupSheet profileId={session.profileId} request={session.request} close={close}
+          joined={() => {
+            close()
+            directory.refresh()
+          }} />
+      )}
     </>
   )
-  if (status === 'loading') return <>{creator}{joiner}<p className="m-sb-empty" role="status">Loading Groups…</p></>
-  if (status === 'failed') return <>{creator}{joiner}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
+  if (status === 'loading') return <>{adder}<p className="m-sb-empty" role="status">Loading Groups…</p></>
+  if (status === 'failed') return <>{adder}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
 
   return (
     <>
-      {creator}
-      {joiner}
+      {adder}
+      {empty && (
+        <EmptyState title="Start a Group" body={ways.length ? GROUPS_ARE : `${GROUPS_ARE} The ones you are in show here.`}
+          actions={ways.map((way, index) => <Button key={way} variant={index ? 'secondary' : 'primary'} onClick={() => setAdding(way)}>{names[way]}</Button>)} />
+      )}
       {session.manage && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
       {message && <Notice>{message}</Notice>}
       <div className="mg-tree" onKeyDown={arrows}>

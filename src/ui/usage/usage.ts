@@ -1,118 +1,79 @@
-// Provider limits across the user's computers, by account. Each connected computer is read from itself
-// (`usage.limits`, src/connection/usageLimits.ts), with or without bots; a computer from before that method is read
-// through the bots it shares with this phone (`talk.usage`), as before. The same account read on several computers is
-// one card: its newest reading counts, never a sum, and every computer that read it is named once. Accounts are told
-// apart only by the key a computer derives from the provider's own account (its email and organization); a reading that
-// names no account is never merged with another, whatever its numbers.
-import { BotUsageRefusedError, type BotTalkUsage, type ComputerBots } from '../../connection/bots'
-import { UsageLimitsRefusedError, type DeviceAccount, type DeviceLimit, type DeviceProviderState, type DeviceUsage, type UsageLimitsApi } from '../../connection/usageLimits'
+// Provider limits across the user's computers, one card per login. Each connected computer is read from itself
+// (`usage.limits`, src/connection/usageLimits.ts). A login read on several computers is one card with the freshest
+// numbers, never a sum; `sameLogin` says when two readings are of one login.
+import { UsageLimitsRefusedError, type DeviceAccount, type DeviceLimit, type DeviceUsage, type UsageLimitsApi } from '../../connection/usageLimits'
+import { normalizeProviderId } from '../components/providerIcons'
 
-/** At most this many bots are read on each computer: each read opens one of its bot chats. */
-export const USAGE_BOTS_PER_COMPUTER = 6
-/** A computer (or a bot) that says nothing within this long is skipped. */
-export const USAGE_READ_MS = 12_000
-/** A reading newer than this is not read again unless Refresh asks; well inside the desktop's ~10 min stream idle time. */
-export const USAGE_FRESH_MS = 60_000
-/** A reading older than this says so: the computer has not read the provider for a while. */
-export const USAGE_STALE_MS = 60 * 60_000
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+/** A computer that says nothing within this long is not waited for; an answer that still comes shows then. */
+const USAGE_READ_MS = 12_000
+/** A reading newer than this is not asked for again unless Refresh asks. */
+export const USAGE_FRESH_MS = MINUTE
+/** A login's numbers older than this say so, and name the computer. */
+const USAGE_OLD_MS = 15 * MINUTE
+/** A computer answers with what it has and reads the provider again when that is over 5 minutes old: ask again soon. */
+const BEHIND_MS = 6 * MINUTE
+/** The same window's reset, told by two computers, is within a second; the rest is the time an answer travels. */
+const SAME_RESET_MS = MINUTE
 
-/** A bot's reading of a computer, as its chat tells it. */
-export interface UsageReading {
+/** What one computer told, as the page draws it. */
+interface ComputerReading {
   nodeId: string
   computer: string
-  /** The bot whose chat told it. */
-  bot: string
-  usage: BotTalkUsage
-  /** When this phone got it (its own clock). */
-  fetchedAt: number
-  /** Its computer is not connected now: the reading is from its last connection. */
-  offline?: boolean
-}
-
-/** One provider account as one computer read it, from the computer itself or one of its bots. */
-export interface LimitSource {
-  nodeId: string
-  computer: string
-  /** The bot whose chat told it; absent when the computer told it itself. */
-  via?: string
-  /** The provider on that computer (its Usage page's id, or a bot's provider). */
-  slot: string
-  /** The provider's kind, for its logo and name. */
-  provider: string
-  /** What the computer calls it. */
-  label?: string
-  state: DeviceProviderState | 'no_model'
-  account: DeviceAccount
-  budgetLeft?: number
-  /** When the computer read it, on this phone's clock where known. */
-  readAt?: number
+  /** Absent when it did not answer, or does not let this phone read its limits. */
+  usage?: DeviceUsage
   /** When this phone got it. */
   fetchedAt: number
+  /** It is not connected now: this is what it told last. */
   offline?: boolean
 }
 
-/** A computer that read an account, as its card lists it. */
-export interface UsageDevice {
+/** One sign-in's numbers as one computer read them. */
+interface Reading {
   nodeId: string
+  computer: string
+  /** The provider's place in the computer's answer. */
+  entry: number
+  provider: string
   name: string
-  /** The bot it was read through, for a computer read through its bots. */
-  via?: string
-  readAt?: number
-  offline?: boolean
-  /** It could not read the account the last time. */
-  failed?: boolean
+  account: DeviceAccount
+  budgetLeft?: number
+  readAt: number
+  offline: boolean
 }
 
-/** A card's limit: from the newest reading, or (`readAt`) from an older one that told a window the newest did not. */
-export interface CardLimit extends DeviceLimit {
-  /** When the older reading it comes from was made. */
-  readAt?: number
-}
-
-/** One provider account across the computers that read it. */
+/** One login, whichever computers read it. */
 export interface UsageCard {
-  id: string
   provider: string
   /** The provider's name ("Claude", "ChatGPT"). */
   name: string
   email?: string
-  organization?: string
   plan?: string
-  /**
-   * Every window any computer read of the account, each from the newest reading that has it (by its id, else its name):
-   * one computer may read a pool or window another does not. Never added up across computers.
-   */
-  limits: CardLimit[]
+  /** What tells it from another card with the same header: its organization, or the computers it is on. */
+  apart?: string
+  limits: DeviceLimit[]
   budgetLeft?: number
-  /** The limit with the least left: the one to watch. */
-  tightest?: DeviceLimit
-  /** When the reading shown was made. */
-  readAt?: number
-  /** The reading shown is older than `USAGE_STALE_MS`, or its computer is offline. */
-  stale?: boolean
-  offline?: boolean
-  /** Each computer once, newest reading first. */
-  devices: UsageDevice[]
-}
-
-/** A provider that has no numbers to show on a computer. */
-export interface UsageQuiet {
-  name: string
-  computers: string[]
+  /** When the numbers were read, and by which computer. */
+  readAt: number
+  computer: string
+  /** Every computer it is on is offline. */
+  offline: boolean
+  /** The numbers were over `USAGE_OLD_MS` old when the page last read. */
+  old: boolean
 }
 
 export interface UsageView {
   /** Tightest first. */
   cards: UsageCard[]
-  /** Providers that report no limits, or are signed out, where they are. */
-  noLimits: UsageQuiet[]
-  /** Providers whose last read failed, with no numbers before it. */
-  failed: UsageQuiet[]
-  /** Connected computers that told nothing (no providers, no bots shared and an older Mousse, or a refusal). */
-  silent: string[]
-  /** Connected computers still reading a provider: Refresh reads them again. */
+  /** What could not be read: "Claude on Studio Mac, Build server", or a whole computer. */
+  missing: string[]
+  /** What a computer is reading for the first time, said the same way. */
   pending: string[]
-  readAt: number
+  /** Providers that report no limits anywhere. */
+  noLimits: string[]
+  /** A connected computer is reading a provider again now: asking once more gets newer numbers. */
+  behind: boolean
 }
 
 const NAMES: Record<string, string> = {
@@ -132,375 +93,210 @@ export function providerName(id: string, label?: string): string {
   return (Object.hasOwn(NAMES, id) ? NAMES[id] : undefined) ?? label ?? (id ? id[0]!.toUpperCase() + id.slice(1) : id)
 }
 
-export const leastOf = (limits: readonly DeviceLimit[]) =>
-  limits.reduce<DeviceLimit | undefined>((least, limit) => (!least || limit.left < least.left ? limit : least), undefined)
-const hasNumbers = (source: LimitSource) => source.account.limits.length > 0 || source.budgetLeft !== undefined
-const when = (source: LimitSource) => source.readAt ?? source.fetchedAt
+/** A window's name as every computer writes it: "5-hour limit" and "5-hour" are one. */
+const windowName = (limit: DeviceLimit) => limit.label.toLowerCase().replace(/ limit$/, '')
+const sameWindow = (a: DeviceLimit, b: DeviceLimit) => (!!a.id && a.id === b.id) || windowName(a) === windowName(b)
+const isWeekly = (limit: DeviceLimit) => /^seven_day|weekly/.test(limit.id ?? '') || /week/.test(windowName(limit))
+/** Started and not over: an untouched window has no reset of its own yet, and a past one says nothing about now. */
+const running = (limit: DeviceLimit, now: number): limit is DeviceLimit & { resetsAt: number } =>
+  limit.left < 100 && limit.resetsAt !== undefined && limit.resetsAt > now
+const sameText = (a?: string, b?: string) => a?.toLowerCase() === b?.toLowerCase()
+const conflict = (a?: string, b?: string) => !!a && !!b && !sameText(a, b)
 
 /**
- * The account's windows across its readings, newest first: each window once, from the newest reading that has it, in
- * the order that reading lists them; a window only an older reading has follows, dated.
+ * Whether two readings are of the same login; undefined when nothing tells.
+ *
+ * - Another provider, email or organization, or two sign-ins of one provider on one computer: no.
+ * - The account key a computer derives from the provider's own answer: the same key is the same login.
+ * - A window running in both must be one window: the same reset (to a minute), no more left later than earlier, and no
+ *   faster weekly use than anyone manages. One that does not fit: no.
+ * - Otherwise the same email is the same login; a reading with no email needs a weekly window that fits. A weekly reset
+ *   is each login's own. A 5-hour one is not proof: Claude's fall on ten-minute marks, so different logins share them.
+ * - A key with a spend budget has neither: the same share left is taken for the same key.
  */
-function mergedLimits(sorted: readonly LimitSource[], newest: number): CardLimit[] {
-  const seen = new Set<string>()
-  const limits: CardLimit[] = []
-  for (const source of sorted) {
-    for (const limit of source.account.limits) {
-      const window = limit.id ? `id:${limit.id}` : `label:${limit.label.toLowerCase()}`
-      if (seen.has(window)) continue
-      seen.add(window)
-      limits.push(when(source) < newest ? { ...limit, readAt: when(source) } : limit)
-    }
+function sameLogin(a: Reading, b: Reading, now: number): boolean | undefined {
+  const [x, y] = [a.account, b.account]
+  if (normalizeProviderId(a.provider) !== normalizeProviderId(b.provider) || (a.nodeId === b.nodeId && a.entry === b.entry)) return false
+  if (conflict(x.email, y.email) || conflict(x.organization, y.organization)) return false
+  if (x.key && x.key === y.key) return true
+  let same = (!!x.email && !!y.email) || (a.budgetLeft !== undefined && b.budgetLeft !== undefined && Math.abs(a.budgetLeft - b.budgetLeft) <= 1)
+  const [earlier, later] = a.readAt <= b.readAt ? [a, b] : [b, a]
+  const fastest = 2 + 30 * ((later.readAt - earlier.readAt) / HOUR)
+  for (const before of earlier.account.limits) {
+    const after = later.account.limits.find((limit) => sameWindow(limit, before))
+    if (!after || !running(before, now) || !running(after, now)) continue
+    const used = before.left - after.left
+    if (Math.abs(before.resetsAt - after.resetsAt) > SAME_RESET_MS || used < -2 || (isWeekly(before) && used > fastest)) return false
+    if (isWeekly(before)) same = true
   }
-  return limits
+  return same || undefined
 }
 
-/** A bot's reading as a source: it names no account, so it stands alone. */
-export function botSource(reading: UsageReading): LimitSource | undefined {
-  const { usage } = reading
-  if (!usage.provider) return undefined
+/**
+ * The readings of each login together, newest first. The best named ones go first, so one that names no account is held
+ * against every account there is: it joins the only one it fits, and stays its own when it fits two or none.
+ */
+function byLogin(readings: readonly Reading[], now: number): Reading[][] {
+  const named = ({ account }: Reading) => Number(!!account.email) + Number(!!account.organization)
+  const logins: Reading[][] = []
+  for (const reading of [...readings].sort((a, b) => named(b) - named(a) || b.readAt - a.readAt)) {
+    const fits = logins.filter((login) => {
+      const said = login.map((other) => sameLogin(reading, other, now))
+      return said.includes(true) && !said.includes(false)
+    })
+    if (fits.length === 1) fits[0]!.push(reading)
+    else logins.push([reading])
+  }
+  return logins.map((login) => login.sort((a, b) => b.readAt - a.readAt || Number(a.offline) - Number(b.offline)))
+}
+
+/** The least left of a card's limits that still count. */
+function leastLeft(card: UsageCard, now: number): number {
+  const counted = card.limits.filter((limit) => limit.resetsAt === undefined || limit.resetsAt > now)
+  return Math.min(...counted.map((limit) => limit.left), card.budgetLeft ?? Infinity)
+}
+
+function cardOf(login: readonly Reading[], now: number): UsageCard {
+  const newest = login[0]!
+  const { email } = login.find((reading) => reading.account.email)?.account ?? {}
+  const { plan } = login.find((reading) => reading.account.plan)?.account ?? {}
+  // A window only another computer tells is shown too, while its reading is about as fresh.
+  const limits: DeviceLimit[] = []
+  for (const reading of login) {
+    if (newest.readAt - reading.readAt > USAGE_OLD_MS) continue
+    limits.push(...reading.account.limits.filter((limit) => !limits.some((shown) => sameWindow(shown, limit))))
+  }
+  const offline = login.every((reading) => reading.offline)
   return {
-    nodeId: reading.nodeId, computer: reading.computer, via: reading.bot, slot: usage.provider, provider: usage.provider,
-    state: usage.state,
-    account: { limits: usage.limits.map((limit) => ({ ...limit })), ...(usage.state === 'read_failed' ? { problem: 'read_failed' as const } : {}) },
-    ...(usage.budgetLeft !== undefined ? { budgetLeft: usage.budgetLeft } : {}),
-    ...(usage.readAt !== undefined ? { readAt: usage.readAt } : {}),
-    fetchedAt: reading.fetchedAt, ...(reading.offline ? { offline: true } : {}),
+    provider: newest.provider, name: newest.name, ...(email ? { email } : {}), ...(plan ? { plan } : {}), limits,
+    ...(newest.budgetLeft !== undefined ? { budgetLeft: newest.budgetLeft } : {}),
+    readAt: newest.readAt, computer: newest.computer, offline, old: offline || now - newest.readAt > USAGE_OLD_MS,
   }
 }
 
-/** A computer's own reading as sources: one per account of each provider (or one per provider with none). */
-export function deviceSources(nodeId: string, computer: string, usage: DeviceUsage, fetchedAt: number, offline?: boolean): LimitSource[] {
-  // The entry's place is part of its slot: a reply that repeats an id never puts two entries' accounts together.
-  return usage.providers.flatMap((provider, place) => {
-    const accounts = provider.accounts.length ? provider.accounts : [{ limits: [] }]
-    return accounts.map((account, index): LimitSource => ({
-      nodeId, computer, slot: `${place}:${provider.id}#${index}`, provider: provider.provider, label: provider.label,
-      state: account.problem === 'signed_out' ? 'signed_out' : provider.state,
-      account,
-      ...(provider.budgetLeft !== undefined && index === 0 ? { budgetLeft: provider.budgetLeft } : {}),
-      ...(provider.readAt !== undefined ? { readAt: provider.readAt } : {}),
-      fetchedAt, ...(offline ? { offline: true } : {}),
-    }))
-  })
+/** An organization a person knows by name, not the id some providers give for one. */
+const orgName = (login: readonly Reading[]) =>
+  login.map((reading) => reading.account.organization).find((name) => name && !/^[0-9a-f-]{20,}$/i.test(name))
+
+/** "Claude on Studio Mac, Build server": each provider once, with its computers. */
+function where(list: ReadonlyArray<{ name: string; computer: string }>): string[] {
+  const computers = new Map<string, Set<string>>()
+  for (const { name, computer } of list) computers.set(name, (computers.get(name) ?? new Set()).add(computer))
+  return [...computers].map(([name, on]) => `${name} on ${[...on].join(', ')}`)
 }
 
-/**
- * The cards: one per account. Sources with the same key (the same provider account, as each computer derived it) are
- * one card; any other is its own, per computer and provider. The newest reading with numbers is shown as it is, and
- * every computer is listed once, with its own newest reading.
- */
-export function usageView(sources: readonly LimitSource[], asked: ReadonlyMap<string, string>, now: number): UsageView {
-  const groups = new Map<string, LimitSource[]>()
-  const told = new Set<string>()
-  const pendingIds = new Set<string>()
-  const noLimits = new Map<string, Set<string>>()
-  const failed = new Map<string, Set<string>>()
-  const note = (map: Map<string, Set<string>>, source: LimitSource) => {
-    const name = providerName(source.provider, source.label)
-    map.set(name, (map.get(name) ?? new Set()).add(source.computer))
-  }
-  for (const source of sources) {
-    if (source.state === 'no_model') continue
-    if (!hasNumbers(source)) {
-      if (source.state === 'reading') { pendingIds.add(source.nodeId); continue }
-      told.add(source.nodeId)
-      if (source.state === 'no_info' || source.state === 'signed_out') { note(noLimits, source); continue }
-      if (!source.account.key) { note(failed, source); continue }
-    }
-    told.add(source.nodeId)
-    // A key is trusted only with the identity it came with: the same key naming another email or organization (a
-    // conflict a computer should never send) stays its own account.
-    const { key, email, organization } = source.account
-    // Each field on its own (JSON keeps them apart), so a separator inside one can never make two identities equal.
-    const id = key
-      ? JSON.stringify(['key', source.provider, key, email?.toLowerCase() ?? '', organization?.toLowerCase() ?? ''])
-      : JSON.stringify(['own', source.nodeId, source.via ? 'bot' : 'own', source.slot])
-    groups.set(id, [...(groups.get(id) ?? []), source])
-  }
-  const cards = [...groups].flatMap(([id, list]): UsageCard[] => {
-    // Newest first; on a tie, the one with numbers, then one still connected.
-    const sorted = [...list].sort((a, b) => when(b) - when(a) || Number(hasNumbers(b)) - Number(hasNumbers(a)) || Number(!b.offline) - Number(!a.offline))
-    const shown = sorted.find(hasNumbers)
-    if (!shown) {
-      for (const source of sorted) note(failed, source)
-      return []
-    }
-    const devices = new Map<string, UsageDevice>()
-    for (const source of sorted) {
-      if (devices.has(source.nodeId)) continue
-      devices.set(source.nodeId, {
-        nodeId: source.nodeId, name: source.computer, ...(source.via ? { via: source.via } : {}),
-        ...(source.readAt !== undefined || source.via ? { readAt: when(source) } : { readAt: source.fetchedAt }),
-        ...(source.offline ? { offline: true } : {}), ...(!hasNumbers(source) ? { failed: true } : {}),
+export function usageView(computers: readonly ComputerReading[], now: number): UsageView {
+  const readings: Reading[] = []
+  const failed: Array<{ name: string; computer: string; provider: string; email?: string }> = []
+  const silent: string[] = []
+  const pending: Array<{ name: string; computer: string }> = []
+  const noLimits = new Set<string>()
+  for (const { nodeId, computer, usage, fetchedAt, offline = false } of computers) {
+    if (!usage && !offline) silent.push(computer)
+    usage?.providers.forEach((told, entry) => {
+      const { provider, state, readAt = fetchedAt } = told
+      const name = providerName(provider, told.label)
+      const accounts = told.accounts.length ? told.accounts : [{ limits: [] } as DeviceAccount]
+      accounts.forEach((account, index) => {
+        const budget = index === 0 && told.budgetLeft !== undefined ? { budgetLeft: told.budgetLeft } : {}
+        if (account.limits.length || 'budgetLeft' in budget) readings.push({ nodeId, computer, entry, provider, name, account, ...budget, readAt, offline })
+        else if (offline) return
+        else if (state === 'reading') pending.push({ name, computer })
+        else if (state === 'no_info' || state === 'signed_out' || account.problem === 'signed_out') noLimits.add(name)
+        else failed.push({ name, computer, provider, ...(account.email ? { email: account.email } : {}) })
       })
-    }
-    // The account as the newest reading that names it says.
-    const named = sorted.find((source) => source.account.email) ?? shown
-    const plan = sorted.find((source) => source.account.plan)?.account.plan
-    const limits = mergedLimits(sorted, when(shown))
-    const tightest = leastOf(limits.filter((limit) => limit.resetsAt === undefined || limit.resetsAt > now))
-    const readAt = when(shown)
-    const stale = now - readAt > USAGE_STALE_MS || !!shown.offline
-    return [{
-      id, provider: shown.provider, name: providerName(shown.provider, shown.label),
-      ...(named.account.email ? { email: named.account.email } : {}),
-      ...(named.account.organization ? { organization: named.account.organization } : {}),
-      ...(plan ? { plan } : {}),
-      limits,
-      ...(shown.budgetLeft !== undefined ? { budgetLeft: shown.budgetLeft } : {}),
-      ...(tightest ? { tightest } : {}),
-      readAt,
-      ...(stale ? { stale: true } : {}),
-      ...(shown.offline ? { offline: true } : {}),
-      devices: [...devices.values()],
-    }]
-  })
-  const left = (card: UsageCard) => card.tightest?.left ?? card.budgetLeft ?? Number.MAX_VALUE
-  cards.sort((a, b) => left(a) - left(b) || a.name.localeCompare(b.name) || (a.email ?? '￿').localeCompare(b.email ?? '￿'))
-  const quiet = (map: Map<string, Set<string>>): UsageQuiet[] =>
-    [...map].map(([name, computers]) => ({ name, computers: [...computers].sort() })).sort((a, b) => a.name.localeCompare(b.name))
-  const silent = [...asked].filter(([nodeId]) => !told.has(nodeId) && !pendingIds.has(nodeId)).map(([, name]) => name).sort()
-  const pending = [...asked].filter(([nodeId]) => pendingIds.has(nodeId) && !told.has(nodeId)).map(([, name]) => name).sort()
-  return { cards, noLimits: quiet(noLimits), failed: quiet(failed), silent, pending, readAt: now }
+    })
+  }
+  const shown = byLogin(readings, now).map((login) => ({ login, card: cardOf(login, now) }))
+  for (const { login, card } of shown) {
+    // Two cards a header cannot tell apart, or one that names no account beside others of its provider.
+    const alike = shown.filter((other) => other.card !== card && other.card.name === card.name && (!card.email || sameText(card.email, other.card.email)))
+    if (!alike.length) continue
+    const org = orgName(login)
+    card.apart = org && alike.every((other) => orgName(other.login) !== org) ? org : `on ${[...new Set(login.map((reading) => reading.computer))].join(', ')}`
+  }
+  const cards = shown.map(({ card }) => card)
+  // A login one computer could not read is not missing while another tells its numbers.
+  const missing = failed.filter(({ provider, email }) => !email || !cards.some((card) => card.provider === provider && sameText(card.email, email)))
+  const left = new Map(cards.map((card) => [card, leastLeft(card, now)]))
+  cards.sort((a, b) => left.get(a)! - left.get(b)! || a.name.localeCompare(b.name) || Number(!a.email) - Number(!b.email) || (a.email ?? '').localeCompare(b.email ?? ''))
+  return {
+    cards,
+    missing: [...where(missing), ...silent], pending: where(pending),
+    noLimits: [...noLimits].filter((name) => !cards.some((card) => card.name === name)).sort(),
+    behind: pending.length > 0 || readings.some((reading) => !reading.offline && now - reading.readAt > BEHIND_MS),
+  }
 }
 
-/** A computer of this phone as the Usage tab sees it. */
+/** A computer of this phone, as the page reads it. */
 export interface UsageComputer {
   nodeId: string
   name: string
-  /** Set while it is connected: this session's identity, its limits and its bots API. */
-  session?: { key: string; limits?: UsageLimitsApi; api?: ComputerBots }
-  /** The bots it shares with this phone now; read only while connected and without `usage.limits`. */
-  bots: ReadonlyArray<{ id: string; name: string }>
-  /**
-   * Its link is down for real (the computer is offline, or reconnecting failed past the quiet window): its readings say
-   * so. Without a session and without this, the link is reconnecting quietly: its readings show as they were.
-   */
+  /** Set while it is connected: this session's identity, and its limits. */
+  session?: { key: string; limits?: UsageLimitsApi }
+  /** Its link is down for real. Without a session and without this, it is connecting: its readings show as they were. */
   away?: boolean
 }
 
-interface KeptBot extends UsageReading { botId: string; session: string }
-interface KeptDevice { usage: DeviceUsage; fetchedAt: number; session: string }
-interface KeptComputer {
-  name: string
-  /** Its own reading: while there is one, its bots are not read. */
-  device?: KeptDevice
-  bots: Map<string, KeptBot>
-}
-
-const REFUSED = Symbol('refused')
-const LATE = Symbol('late')
-
-const withDeadline = <T,>(promise: Promise<T>, ms: number): Promise<T | typeof LATE | typeof REFUSED> =>
-  new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(LATE), ms)
-    promise.then(
-      (value) => { clearTimeout(timer); resolve(value) },
-      (error) => { clearTimeout(timer); resolve(error instanceof BotUsageRefusedError || error instanceof UsageLimitsRefusedError ? REFUSED : LATE) },
-    )
-  })
+/** What a computer last answered, and which request it answered; no `usage` when it refused or has none to tell. */
+interface Kept { turn: number; session: string; fetchedAt: number; usage?: DeviceUsage }
 
 /**
- * The readings of every computer, kept in memory while the app runs (never saved). A connected computer is read from
- * itself; one that does not offer that, or refuses it, through a stable set of at most `USAGE_BOTS_PER_COMPUTER` bots.
- * A fresh reading is not read again unless Refresh asks. An offline computer keeps its readings, shown with their age;
- * a computer that is removed loses them, and one that refuses or stops sharing loses what it refused.
+ * What every computer told, kept in memory while the app runs (never saved). A computer that is offline or does not
+ * answer keeps its last reading, shown as old; one that refuses this phone, or is removed, loses it.
  */
 export class UsageStore {
-  private readonly candidates = new Map<string, string[]>()
-  private readonly kept = new Map<string, KeptComputer>()
-  /** The latest read of each computer: an older one that answers later never changes what a newer one kept. */
-  private readonly reads = new Map<string, number>()
+  private readonly kept = new Map<string, Kept>()
   private readonly listeners = new Set<() => void>()
+  private turn = 0
 
   constructor(private readonly deadlineMs = USAGE_READ_MS) {}
 
-  /** The bots a computer is read through: the ones read before while still shared, topped up in list order. */
-  private pick(computer: UsageComputer): string[] {
-    const shared = computer.bots.map((bot) => bot.id)
-    const ids = (this.candidates.get(computer.nodeId) ?? []).filter((id) => shared.includes(id))
-    for (const id of shared) if (ids.length < USAGE_BOTS_PER_COMPUTER && !ids.includes(id)) ids.push(id)
-    this.candidates.set(computer.nodeId, ids)
-    return ids
-  }
-
-  /** Called when something kept changes outside a read's own answer: a refusal, which shows at once. */
+  /** Called at each answer: a computer shows as soon as it told, without waiting for the others. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
   }
 
-  private emit(): void {
-    for (const listener of [...this.listeners]) listener()
-  }
-
-  /**
-   * A new request to a computer. Only a request takes a turn, never a read answered from what is kept, so an older
-   * request that answers after a newer one changes nothing the newer one kept.
-   */
-  private begin(nodeId: string, kept: KeptComputer): () => boolean {
-    const token = (this.reads.get(nodeId) ?? 0) + 1
-    this.reads.set(nodeId, token)
-    return () => this.reads.get(nodeId) === token && this.kept.get(nodeId) === kept
-  }
-
-  /**
-   * A refusal that comes after the deadline still takes away the reading it refused, unless a newer answer replaced
-   * it meanwhile (`drop` checks), then says so and runs `after`.
-   */
-  private onLateRefusal(promise: Promise<unknown>, drop: () => boolean, after?: () => Promise<unknown>): void {
-    promise.catch((error) => {
-      if (!(error instanceof BotUsageRefusedError || error instanceof UsageLimitsRefusedError) || !drop()) return
-      this.emit()
-      void after?.().then(() => this.emit())
-    })
-  }
-
-  /** Reads the computer itself. True when it told its limits (or its earlier reading stands); false: read its bots. */
-  private async readDevice(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number, begin: () => () => boolean): Promise<boolean> {
-    const session = computer.session!
-    const before = kept.device
-    const reading = before?.usage.providers.some((provider) => provider.state === 'reading')
-    if (!force && before?.session === session.key && !reading && now() - before.fetchedAt < USAGE_FRESH_MS) return true
-    const current = begin()
-    const asked = session.limits!.read()
-    const usage = await withDeadline(asked, this.deadlineMs)
-    const { nodeId } = computer
-    // The reading a refusal refused is still the one kept: it goes, whichever request is newest.
-    const withdraw = () => (before !== undefined && this.kept.get(nodeId) === kept && kept.device === before ? (delete kept.device, true) : false)
-    if (usage === REFUSED) {
-      // Refused: off the screen now, not when every other computer has answered.
-      if (current() ? (delete kept.device, before !== undefined) : withdraw()) this.emit()
-      return !current()
-    }
-    if (usage === LATE) {
-      // Its bots may still tell what the computer refused, unless a newer request now speaks for the computer.
-      this.onLateRefusal(asked, withdraw, () => (current() ? Promise.all(this.readBots(computer, kept, false, now, current)) : Promise.resolve()))
-      // What is kept now, not before: an overlapping refusal may have withdrawn it meanwhile.
-      return current() ? !!kept.device : true
-    }
-    // A newer request to this computer started meanwhile: what it keeps stands.
-    if (!current()) return true
-    if (usage === undefined) {
-      delete kept.device
-      return false
-    }
-    kept.device = { usage, fetchedAt: now(), session: session.key }
-    kept.bots.clear()
-    return true
-  }
-
-  private readBots(computer: UsageComputer, kept: KeptComputer, force: boolean, now: () => number, started?: () => boolean): Array<Promise<void>> {
-    const session = computer.session!
-    const ids = this.pick(computer)
-    for (const id of kept.bots.keys()) if (!ids.includes(id)) kept.bots.delete(id)
-    const read = session.api?.talkUsage?.bind(session.api)
-    if (!read) return []
-    let current = started
-    return ids.flatMap((id) => {
-      const before = kept.bots.get(id)
-      const fresh = before?.session === session.key && before.usage.state !== 'reading' && now() - before.fetchedAt < USAGE_FRESH_MS
-      if (fresh && !force) return []
-      const live = (current ??= this.begin(computer.nodeId, kept))
-      const bot = computer.bots.find((row) => row.id === id)?.name ?? id
-      const asked = read(id)
-      // The reading a refusal refused is still the one kept: it goes, whichever request is newest.
-      const withdraw = () => (before !== undefined && this.kept.get(computer.nodeId) === kept && kept.bots.get(id) === before ? kept.bots.delete(id) : false)
-      return [withDeadline(asked, this.deadlineMs).then((usage) => {
-        if (usage === LATE) this.onLateRefusal(asked, withdraw)
-        else if (usage === REFUSED) {
-          if (live() ? kept.bots.delete(id) : withdraw()) this.emit()
-        } else if (usage && live()) kept.bots.set(id, { nodeId: computer.nodeId, computer: computer.name, bot, botId: id, usage, fetchedAt: now(), session: session.key })
-        // Nothing within the deadline: an earlier reading stays, shown with its age.
-      })]
-    })
-  }
-
-  /** Forgets every computer no longer among `computers` (removed, or this phone unpaired from it). */
-  private prune(computers: readonly UsageComputer[]): void {
-    const known = new Set(computers.map((computer) => computer.nodeId))
-    for (const nodeId of [...this.kept.keys()]) if (!known.has(nodeId)) this.kept.delete(nodeId)
-    for (const nodeId of [...this.candidates.keys()]) if (!known.has(nodeId)) this.candidates.delete(nodeId)
-    for (const nodeId of [...this.reads.keys()]) if (!known.has(nodeId)) this.reads.delete(nodeId)
-    // A connected computer's bots that it no longer shares take their readings with them at once (an offline one's
-    // list is not known, so its readings stay).
-    for (const computer of computers) {
-      const kept = computer.session ? this.kept.get(computer.nodeId) : undefined
-      if (!kept) continue
-      const shared = new Set(computer.bots.map((bot) => bot.id))
-      for (const id of [...kept.bots.keys()]) if (!shared.has(id)) kept.bots.delete(id)
-    }
-  }
-
-  /**
-   * The view of what is kept now, without reading: what the tab shows at once while it reads again. A computer that is
-   * gone is forgotten first, so nothing it told shows. Undefined before anything was read.
-   */
-  peek(computers: readonly UsageComputer[], now = Date.now()): UsageView | undefined {
-    this.prune(computers)
-    return this.kept.size ? this.view(computers, now) : undefined
-  }
-
+  /** Asks every connected computer for its limits, unless they are fresh: the view once each has answered or is late. */
   async read(computers: readonly UsageComputer[], options: { force?: boolean; now?: () => number } = {}): Promise<UsageView> {
     const now = options.now ?? Date.now
-    const force = options.force === true
-    this.prune(computers)
-    await Promise.all(computers.map(async (computer) => {
-      if (!computer.session) return
-      const kept: KeptComputer = this.kept.get(computer.nodeId) ?? { name: computer.name, bots: new Map() }
-      kept.name = computer.name
-      this.kept.set(computer.nodeId, kept)
-      // Set once this read sends a request; still the newest request to the computer while it holds.
-      let current: (() => boolean) | undefined
-      const begin = () => (current = this.begin(computer.nodeId, kept))
-      // A computer without `usage.limits` is read through its bots at once.
-      if (computer.session.limits && await this.readDevice(computer, kept, force, now, begin)) return
-      if (current && !current()) return
-      if (!computer.session.limits) delete kept.device
-      await Promise.all(this.readBots(computer, kept, force, now, current))
+    await Promise.all(computers.map(async ({ nodeId, session }) => {
+      if (!session) return
+      const before = this.kept.get(nodeId)
+      const reading = before?.usage?.providers.some((provider) => provider.state === 'reading')
+      if (!options.force && before?.session === session.key && !reading && now() - before.fetchedAt < USAGE_FRESH_MS) return
+      const turn = ++this.turn
+      // The newest request that got an answer stands, whichever order they come in.
+      const keep = (usage?: DeviceUsage) => {
+        if ((this.kept.get(nodeId)?.turn ?? 0) > turn) return
+        this.kept.set(nodeId, { turn, session: session.key, fetchedAt: now(), ...(usage ? { usage } : {}) })
+        for (const listener of [...this.listeners]) listener()
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        Promise.resolve(session.limits?.read()).then(keep, (error) => { if (error instanceof UsageLimitsRefusedError) keep() }),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, this.deadlineMs) }),
+      ])
+      clearTimeout(timer)
     }))
     return this.view(computers, now())
   }
 
-  private view(computers: readonly UsageComputer[], now: number): UsageView {
-    // Offline only when the link is down for real; a quiet reconnect shows the readings as they were.
-    const online = new Set(computers.filter((computer) => computer.session || !computer.away).map((computer) => computer.nodeId))
-    const names = new Map(computers.map((computer) => [computer.nodeId, computer.name]))
-    const sources = [...this.kept].flatMap(([nodeId, kept]) => {
-      const offline = !online.has(nodeId)
-      const name = names.get(nodeId) ?? kept.name
-      if (kept.device) return deviceSources(nodeId, name, kept.device.usage, kept.device.fetchedAt, offline)
-      // One reading per provider of a computer's bots: the newest, and on a tie the one with numbers.
-      const byProvider = new Map<string, LimitSource>()
-      for (const bot of kept.bots.values()) {
-        const source = botSource({ nodeId, computer: name, bot: bot.bot, usage: bot.usage, fetchedAt: bot.fetchedAt, ...(offline ? { offline: true } : {}) })
-        if (!source) {
-          if (bot.usage.state === 'reading') byProvider.set(`reading:${bot.botId}`, { nodeId, computer: name, slot: '', provider: '', state: 'reading', account: { limits: [] }, fetchedAt: bot.fetchedAt })
-          continue
-        }
-        const known = byProvider.get(source.provider)
-        if (!known || (known.readAt ?? 0) < (source.readAt ?? 0) || ((known.readAt ?? 0) === (source.readAt ?? 0) && !hasNumbers(known) && hasNumbers(source))) byProvider.set(source.provider, source)
-      }
-      return [...byProvider.values()]
-    })
-    const asked = new Map(computers.filter((computer) => computer.session).map((computer) => [computer.nodeId, computer.name]))
-    return usageView(sources, asked, now)
+  /** What is kept of `computers` now; anything a computer no longer among them told is forgotten. */
+  view(computers: readonly UsageComputer[], now = Date.now()): UsageView {
+    const known = new Set(computers.map((computer) => computer.nodeId))
+    for (const nodeId of [...this.kept.keys()]) if (!known.has(nodeId)) this.kept.delete(nodeId)
+    return usageView(computers.flatMap(({ nodeId, name, session, away }): ComputerReading[] => {
+      const kept = this.kept.get(nodeId)
+      return kept || session ? [{ nodeId, computer: name, fetchedAt: kept?.fetchedAt ?? now, ...(kept?.usage ? { usage: kept.usage } : {}), offline: !session && !!away }] : []
+    }), now)
   }
-}
-
-/** "just now", "4 min ago", "2 h ago", "3 d ago". */
-export function ageText(at: number, now = Date.now()): string {
-  const minutes = Math.floor((now - at) / 60_000)
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return `${minutes} min ago`
-  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h ago`
-  return `${Math.floor(minutes / (24 * 60))} d ago`
 }
 
 /** "in 3 h 20 min", "in 12 min", or "Tue 09:00" past a day. */
 export function resetText(at: number, now = Date.now()): string {
-  const minutes = Math.round((at - now) / 60_000)
+  const minutes = Math.round((at - now) / MINUTE)
   if (minutes <= 0) return 'now'
   if (minutes < 60) return `in ${minutes} min`
   if (minutes < 24 * 60) return `in ${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`
@@ -517,7 +313,7 @@ export function limitSpeech(limit: { label: string; left: number; resetsAt?: num
 /** Desktop's short age, as the native app words a reading's: "just now", "5m ago", "3h ago", "2d ago", or "on 3 Dec". */
 export function agoWords(at: number, now = Date.now()): string {
   if (at <= 0) return 'earlier'
-  const minutes = Math.floor((now - at) / 60_000)
+  const minutes = Math.floor((now - at) / MINUTE)
   if (minutes < 1) return 'just now'
   if (minutes < 60) return `${minutes}m ago`
   if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h ago`
@@ -525,31 +321,17 @@ export function agoWords(at: number, now = Date.now()): string {
   return `on ${new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short' })}`
 }
 
-/** When a limit resets, as the native app words it: "in 40m", "in 3h 20m" (minutes only under 6 h), or "Mon 09:00". */
-export function untilWords(at: number, now = Date.now()): string {
-  const minutes = Math.floor((at - now) / 60_000)
-  if (minutes < 1) return 'now'
-  if (minutes < 60) return `in ${minutes}m`
-  if (minutes < 24 * 60) {
-    const rest = minutes % 60
-    return `in ${Math.floor(minutes / 60)}h${rest >= 5 && minutes < 6 * 60 ? ` ${rest}m` : ''}`
-  }
-  const date = new Date(at)
-  return `${date.toLocaleDateString([], { weekday: 'short' })} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}`
+/** The time until a limit resets, in at most two parts: "40m", "3h 20m", "6d 4h". */
+export function spanWords(ms: number): string {
+  const minutes = Math.max(1, Math.floor(ms / MINUTE))
+  const days = Math.floor(minutes / (24 * 60))
+  const hours = Math.floor(minutes / 60) % 24
+  if (days) return hours ? `${days}d ${hours}h` : `${days}d`
+  if (!hours) return `${minutes}m`
+  return minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`
 }
 
 /** The ink of a share left: red when nearly out, amber when low. */
 export function shareTone(left: number): 'low' | 'tight' | 'ok' {
   return left <= 10 ? 'low' : left <= 25 ? 'tight' : 'ok'
-}
-
-/** What a reading says when it has no numbers to show. */
-export function stateWords(state: BotTalkUsage['state'] | DeviceProviderState): string {
-  switch (state) {
-    case 'reading': return 'Reading…'
-    case 'no_info': return 'This provider reports no limits.'
-    case 'read_failed': return 'Couldn’t read it last time.'
-    case 'signed_out': return 'Signed out.'
-    default: return 'Nothing to show.'
-  }
 }

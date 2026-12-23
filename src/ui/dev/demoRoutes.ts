@@ -10,6 +10,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=new:node-studio
  *   &manyProjects  (each computer has 14 projects, for a long Project sheet)
  *   ?signedIn&screen=settings
+ *   ?signedIn&usageDemo&screen=usage  (Usage limits, over made-up accounts on several computers: fakeUsageLimits.ts)
  *   ?signedIn&screen=reports  (Settings › Your reports; fakePlus.ts's &reports and &revoke switches pick the answers)
  *   ?signedIn&screen=speed:node-studio  (Settings › a computer's Connection and speed, over made-up data)
  *   ?signedIn&screen=bot:node-studio:bot-inbox
@@ -33,7 +34,7 @@ export function demoRoutesFromQuery(search: string): Route[] | undefined {
   if (!screen) return undefined
   const [name, nodeId, threadId, tab] = screen.split(':')
   const root: Route = { name: 'home' }
-  if (name === 'settings') return [root, { name: 'settings' }]
+  if (name === 'settings' || name === 'usage') return [root, { name }]
   if (name === 'reports') return [root, { name: 'settings' }, { name: 'reports' }]
   if (name === 'speed' && nodeId) return [root, { name: 'settings' }, { name: 'speed', nodeId, computerName: 'Studio Mac' }]
   if (name === 'new') return [root, { name: 'new', ...(nodeId ? { nodeId } : {}) }]

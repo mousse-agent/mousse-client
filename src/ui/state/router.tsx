@@ -32,6 +32,8 @@ export type Route =
   /** A new thread; the computer and project start as given, or as last used. */
   | { name: 'new'; nodeId?: string; projectId?: string }
   | { name: 'settings' }
+  /** What is left of each provider login's limits (UsageScreen.tsx), from the home bar's gauge. */
+  | { name: 'usage' }
   /** Every version's changes, newest first (Settings, About, and "See all changes" in What's new). */
   | { name: 'changelog' }
   /** Account-free mousse-net pairing screen (QR, link + CPace, or Pair with IP). */
