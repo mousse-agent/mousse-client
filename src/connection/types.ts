@@ -2,6 +2,7 @@ import type { AccountComputersApi } from './accountComputers'
 import type { SecretRequestsApi } from './secretRequests'
 import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
+import type { FolderList } from './folders'
 import type { ThreadTerminals } from './terminals'
 import type { ThreadFiles } from './workspaceFiles'
 import type { ThreadPanelsApi } from './threadPanels'
@@ -743,6 +744,11 @@ export interface ComputerSession {
    * The computer checks the path and answers why it refuses; a failed call throws.
    */
   openProject?(path: string): Promise<OpenProjectResult>
+  /**
+   * The folders in `path` on the computer, or the places to start from without one (`folders.browse`). It needs the
+   * access `openProject` needs, and fails with the computer's refusal as a `NetError`.
+   */
+  browseFolders?(path?: string): Promise<FolderList>
   /**
    * Follows a thread: calls onItems with the full item list and the thread's display state at once, with what the phone
    * has saved of it until the computer answers, and after every change. Returns an unsubscribe.

@@ -748,10 +748,22 @@ function NewBotHost({ open, computers, existing, onClose, onCreated }: { open: b
 }
 
 function NewProjectHost({ open, nodeId, computerName, onClose, onCreated }: { open: boolean; nodeId: string; computerName: string; onClose(): void; onCreated(project: Project): void }) {
-  const { session, lists } = useComputer(nodeId)
+  const { session, lists, ...view } = useComputer(nodeId)
   const projectPaths = useMemo(() => (lists?.projects ?? []).flatMap((project) => (project.path ? [project.path] : [])), [lists?.projects])
   const openProject = session?.openProject?.bind(session)
-  return <NewProjectSheet open={open} computerName={computerName} {...(openProject ? { openProject } : {})} projectPaths={projectPaths} onClose={onClose} onCreated={onCreated} />
+  const browse = useMemo(() => session?.browseFolders?.bind(session), [session])
+  return (
+    <NewProjectSheet
+      open={open}
+      computerName={computerName}
+      {...(openProject ? { openProject } : {})}
+      {...(browse ? { browse } : {})}
+      connectionNotice={<ConnectionNotice name={computerName} view={view} onRetry={() => view.store.retry()} />}
+      projectPaths={projectPaths}
+      onClose={onClose}
+      onCreated={onCreated}
+    />
+  )
 }
 
 function SidebarBotMenuHost({ nodeId, botId, onClose, onOpenBot }: { nodeId: string; botId: string; onClose(): void; onOpenBot(): void }) {

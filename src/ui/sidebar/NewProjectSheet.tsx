@@ -1,43 +1,59 @@
-// New project on the phone, after the desktop's RemoteProjectDialog: the full path of a folder on the
-// computer. The computer decides whether the folder can be a project; its refusal shows here and the
-// sheet stays open for another try. A folder is opened, never created.
-import { useEffect, useRef, useState } from 'react'
+// New project on the phone, after the desktop's: a folder on the computer, found by going through its folders or by
+// typing its full path. Tapping a folder only goes into it; the button adds the folder the field names. The computer
+// decides whether the folder can be a project; its refusal shows here and the sheet stays open for another try. A
+// folder is opened, never created.
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { FolderList } from '../../connection/folders'
 import type { OpenProjectResult, Project } from '../../connection/types'
+import { FolderRows } from '../components/FolderRows'
 import { Sheet } from '../components/Sheet'
 import { Button, Field, Notice, Spinner } from '../components/primitives'
+import { folderName, insideFolder, isFolderPath, matchingFolders, useTypedFolders } from './typedFolders'
 
 export interface NewProjectSheetProps {
   open: boolean
   computerName: string
-  /** Opens the folder on the computer; missing while the computer is not connected or too old. */
+  /** Opens the folder on the computer; missing while the computer is not connected. */
   openProject?(path: string): Promise<OpenProjectResult>
+  /** The computer's folders; missing while the computer is not connected. A new one is asked again. */
+  browse?(path?: string): Promise<FolderList>
+  /** Says why the computer can't be reached, once that is so (`ConnectionNotice`). */
+  connectionNotice?: ReactNode
   /** Paths of the projects the computer already has; the folders holding them are offered to start from. */
   projectPaths: readonly string[]
   onClose(): void
   onCreated(project: Project): void
 }
 
-export function NewProjectSheet({ open, computerName, openProject, projectPaths, onClose, onCreated }: NewProjectSheetProps) {
-  const [path, setPath] = useState('')
+export function NewProjectSheet({ open, computerName, openProject, browse, connectionNotice, projectPaths, onClose, onCreated }: NewProjectSheetProps) {
+  // `filled`: the path was tapped, not typed.
+  const [{ path, filled }, setPath] = useState({ path: '', filled: true })
   const field = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   useEffect(() => {
     if (open) setError(undefined)
   }, [open])
-  const folders = parentFolders(projectPaths)
-  const ready = !!openProject && !!path.trim() && !busy
+  const { listed, loading, missing, note, fullPath } = useTypedFolders(open ? browse : undefined, computerName, path, filled)
+  const typed = path.trim()
+  const starts = typed ? [] : parentFolders(projectPaths)
+  const ready = !!openProject && isFolderPath(typed) && !missing && !busy
+  const goTo = (folder: string) => { setPath({ path: insideFolder(folder), filled: true }); setError(undefined) }
+  // The end of a long path says which folder this is.
+  useLayoutEffect(() => {
+    if (filled && field.current) field.current.scrollLeft = field.current.scrollWidth
+  }, [path, filled])
   const submit = async () => {
     if (!ready || !openProject) return
     setBusy(true)
     setError(undefined)
     try {
-      const result = await openProject(path.trim())
+      const result = await openProject(await fullPath(typed))
       if (!result.ok) {
         setError(result.error)
         return
       }
-      setPath('')
+      setPath({ path: '', filled: true })
       onCreated(result.project)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : `Could not reach ${computerName}.`)
@@ -45,6 +61,7 @@ export function NewProjectSheet({ open, computerName, openProject, projectPaths,
       setBusy(false)
     }
   }
+  const rowsOff = busy || !browse
   return (
     <Sheet
       open={open}
@@ -52,38 +69,51 @@ export function NewProjectSheet({ open, computerName, openProject, projectPaths,
       onClose={onClose}
       dismissible={!busy}
       footer={
-        <Button variant="primary" disabled={!ready} onClick={() => void submit()}>
-          {busy ? <><Spinner size={14} /> Opening…</> : 'Open folder'}
+        <Button variant="primary" className="m-new-project__add" disabled={!ready} onClick={() => void submit()}>
+          {busy ? <><Spinner size={14} /> Adding…</> : <span>{isFolderPath(typed) ? `Add ${folderName(typed)}` : 'Add folder'}</span>}
         </Button>
       }
     >
-      <form className="m-form" aria-busy={busy} onSubmit={(event) => { event.preventDefault(); void submit() }}>
-        <Field label={`Folder on ${computerName}`} hint="A folder that is already there. Its full path, from the root.">
-          <input
-            ref={field}
-            className="m-input"
-            value={path}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            autoComplete="off"
-            enterKeyHint="go"
-            placeholder="/Users/you/code/app"
-            onChange={(event) => { setPath(event.target.value); setError(undefined) }}
-          />
+      <form className="m-form m-new-project" aria-busy={busy} onSubmit={(event) => { event.preventDefault(); void submit() }}>
+        <Field label={`Folder on ${computerName}`} hint={<span role="status">{note ?? 'Open a folder, or type its full path.'}</span>}>
+          <span className="m-new-project__field">
+            <input
+              ref={field}
+              className="m-input"
+              value={path}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoComplete="off"
+              enterKeyHint="go"
+              placeholder="/Users/you/code/app"
+              onChange={(event) => { setPath({ path: event.target.value, filled: false }); setError(undefined) }}
+            />
+            {loading && <span className="m-new-project__reading"><Spinner size={16} label="Reading folders" /></span>}
+          </span>
         </Field>
-        {folders.length > 0 && (
-          <section className="m-new-project__recents" aria-label="Start from">
-            <h3 className="m-field__label">Where your projects are</h3>
-            {folders.map((folder) => (
-              <button key={folder} type="button" className="m-new-project__recent" title={folder} onClick={() => { setPath(folder); setError(undefined); field.current?.focus() }}>
-                {folder}
-              </button>
-            ))}
-          </section>
-        )}
-        {!openProject && <Notice tone="info">{`${computerName} is offline, or its Mousse is too old to add projects from this phone.`}</Notice>}
+        {connectionNotice}
         {error && <Notice>{error}</Notice>}
+        <div className="m-new-project__folders" data-overscroll="" key={listed?.folder}>
+          {starts.length > 0 && (
+            <section>
+              <h3 className="m-field__label">Where your projects are</h3>
+              <FolderRows label="Where your projects are" folders={starts.map((folder) => ({ name: folder, path: folder }))} disabled={rowsOff} onOpen={goTo} />
+            </section>
+          )}
+          {listed && (
+            <section>
+              {!listed.folder && <h3 className="m-field__label">{`Folders on ${computerName}`}</h3>}
+              <FolderRows
+                label={`Folders on ${computerName}`}
+                parent={listed.name ? null : listed.list.parent}
+                folders={matchingFolders(listed.list.folders, listed.name)}
+                disabled={rowsOff}
+                onOpen={goTo}
+              />
+            </section>
+          )}
+        </div>
       </form>
     </Sheet>
   )

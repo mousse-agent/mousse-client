@@ -3,6 +3,7 @@
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
 import { SessionSecretRequests } from './secretRequests'
+import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels } from './threadPanels'
@@ -493,6 +494,10 @@ export class RealComputerSession implements ComputerSession {
     }
     const error = isObject(value) && typeof value.error === 'string' && value.error ? value.error : 'The computer did not open the folder.'
     return { ok: false, error }
+  }
+
+  browseFolders(path?: string): Promise<FolderList> {
+    return browseFolders(this.leaf, path)
   }
 
   openThread(threadId: string, onItems: ItemsListener): () => void {

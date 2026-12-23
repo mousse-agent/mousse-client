@@ -72,26 +72,26 @@ describe('home dock', () => {
 })
 
 describe('new project', () => {
-  it('opens a folder on the computer as a project, and shows its refusal', async () => {
+  it('adds a folder found on the computer, or typed in full', async () => {
     renderApp({ signedIn: true })
     await screen.findByText('Landing page copy')
     fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
     fireEvent.click(screen.getByRole('button', { name: 'New project' }))
     const sheet = await screen.findByRole('dialog', { name: 'New project on Studio Mac' })
     const field = within(sheet).getByLabelText('Folder on Studio Mac')
-    const open = within(sheet).getByRole('button', { name: 'Open folder' })
-    expect(open).toBeDisabled()
+    expect(within(sheet).getByRole('button', { name: 'Add folder' })).toBeDisabled()
 
-    // The computer refuses a path that is not a full one; the sheet stays open with its reason.
+    // Part of a path is nothing to add.
     fireEvent.change(field, { target: { value: 'code/notes' } })
-    fireEvent.click(open)
-    expect(await within(sheet).findByText('Enter the full path of a folder, starting from the root.')).toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: 'Add folder' })).toBeDisabled()
+    fireEvent.change(field, { target: { value: '' } })
 
-    // The folder holding the computer's projects is offered to start from.
+    // The folder holding the computer's projects is offered to start from, and its folders are listed.
     fireEvent.click(within(sheet).getByRole('button', { name: '~/code/' }))
     expect(field).toHaveValue('~/code/')
-    fireEvent.change(field, { target: { value: '~/code/notes' } })
-    fireEvent.click(open)
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'notes' }))
+    expect(field).toHaveValue('/Users/sam/code/notes/')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Add notes' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(await screen.findByRole('button', { name: /^notes Studio Mac/ })).toBeInTheDocument()
   })

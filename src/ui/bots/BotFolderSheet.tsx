@@ -3,10 +3,10 @@
 // a path it read from that computer. The computer decides whether it takes the folder; its refusal shows here and the
 // sheet stays open for another pick.
 import { useEffect, useRef, useState } from 'react'
-import type { BotFolderList } from '../../connection/bots'
+import type { FolderList } from '../../connection/folders'
+import { FolderRows } from '../components/FolderRows'
 import { Sheet } from '../components/Sheet'
-import { ArrowUp, Folder } from '../components/icons'
-import { Button, ListRow, Notice, Spinner } from '../components/primitives'
+import { Button, Notice, Spinner } from '../components/primitives'
 
 const errorText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Something went wrong.')
 
@@ -20,12 +20,12 @@ export function BotFolderSheet({ open, title, computerName, submitLabel, busyLab
   /** What to do before a folder is open. */
   hint?: string
   /** The computer's folders: its starting places without a path, else the folders in it. */
-  browse(path?: string): Promise<BotFolderList>
+  browse(path?: string): Promise<FolderList>
   /** Resolves with the refusal to show, or nothing once the folder is taken. */
   onSubmit(path: string): Promise<string | undefined>
   onClose(): void
 }) {
-  const [view, setView] = useState<BotFolderList>()
+  const [view, setView] = useState<FolderList>()
   const [loading, setLoading] = useState(false)
   const [browseError, setBrowseError] = useState<string>()
   const [error, setError] = useState<string>()
@@ -91,19 +91,8 @@ export function BotFolderSheet({ open, title, computerName, submitLabel, busyLab
         <p className="bot-folder-sheet__where">{picked ? `In ${picked}` : `Folders on ${where}`}</p>
         {browseError && <Notice tone="info">{browseError}</Notice>}
         {!view && loading && <div className="bot-folder-sheet__loading"><Spinner size={16} label="Loading folders" /></div>}
-        {view && (
-          <div className="m-list" role="list" aria-label={`Folders on ${where}`}>
-            {view.parent && (
-              <div role="listitem"><ListRow leading={<ArrowUp size={18} />} title=".." detail={view.parent} disabled={busy} onClick={() => void openFolder(view.parent!)} /></div>
-            )}
-            {view.folders.map((folder) => (
-              <div role="listitem" key={folder.path}>
-                <ListRow leading={<Folder size={18} />} title={folder.name} disabled={busy} onClick={() => void openFolder(folder.path)} />
-              </div>
-            ))}
-            {!loading && view.folders.length === 0 && <p className="bot-folder-sheet__empty">No folders here</p>}
-          </div>
-        )}
+        {view && <FolderRows label={`Folders on ${where}`} parent={view.parent} folders={view.folders} disabled={busy} onOpen={(path) => void openFolder(path)} />}
+        {view && !loading && view.folders.length === 0 && <p className="bot-folder-sheet__empty">No folders here</p>}
         {!picked && view && <p className="bot-folder-sheet__hint">{hint}</p>}
         {error && <Notice>{error}</Notice>}
       </div>

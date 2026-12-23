@@ -83,6 +83,15 @@ describe('computer session', () => {
     const refused = session.openProject('/')
     await remote.answer('projects.open', { ok: false, error: 'Pick a folder, not the root of the disk.' })
     expect(await refused).toEqual({ ok: false, error: 'Pick a folder, not the root of the disk.' })
+
+    // Its folders, to find that one: the call it answers for its other computers too.
+    const listed = session.browseFolders('/home/me')
+    const browseCall = await remote.answer('folders.browse', { path: '/home/me', parent: '/home', folders: [{ name: 'code', path: '/home/me/code' }] })
+    expect(browseCall.params).toEqual({ path: '/home/me' })
+    expect(await listed).toEqual({ path: '/home/me', parent: '/home', folders: [{ name: 'code', path: '/home/me/code' }] })
+    const missing = session.browseFolders('/home/me/nope')
+    await remote.send({ t: 'rpc.result', id: (await remote.next()).id, error: { code: 'not_found', message: 'That folder does not exist on this computer.' } })
+    await expect(missing).rejects.toMatchObject({ code: 'not_found' })
     session.close()
   })
 

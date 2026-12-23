@@ -53,6 +53,8 @@ import { foldItems } from '../../connection/timelineItems'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
+import { fakeFolders } from './fakeFolders'
+import type { FolderList } from '../../connection/folders'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
@@ -461,6 +463,11 @@ export class FakeSession implements ComputerSession {
     if (!input.title?.trim() || /^new (thread|chat)$/i.test(input.title.trim())) this.unstarted.add(thread.id)
     this.emitLists()
     return { ...thread }
+  }
+
+  async browseFolders(path?: string): Promise<FolderList> {
+    await sleep(this.opts.latencyMs)
+    return fakeFolders(path)
   }
 
   /** Opens any full path as a project, as a computer would a folder that exists; a relative path is refused. */
