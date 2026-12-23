@@ -461,6 +461,22 @@ describe('the terminal screen', () => {
     expect(screen.queryByRole('list', { name: 'Open terminals' })).toBeNull()
   })
 
+  it('stays on the terminal shown while the computer is out of reach and after', async () => {
+    const list = vi.spyOn(FakeTerminals.prototype, 'list').mockResolvedValue([{ id: 'pty-1', label: 'Terminal 1' }, { id: 'pty-2', label: 'Terminal 2' }])
+    const connection = renderApp({ signedIn: true, routes: PANEL }).connection as FakeMousseConnection
+    const { field } = await typing()
+    fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 2' }))
+    await title('Terminal 2')
+    const reads = list.mock.calls.length
+    act(() => connection.goOffline('node-studio'))
+    expect(await title('Terminal 2')).toBeInTheDocument()
+    connection.comeBack('node-studio')
+    // The list is read anew from the computer.
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(reads), { timeout: 4_000 })
+    expect(await title('Terminal 2')).toBeInTheDocument()
+    expect(screen.getByLabelText('Type into the terminal')).toBe(field)
+  })
+
   it('tells each terminal its size when it is shown, also one that is ready at once', async () => {
     const resized: Array<[string, number, number]> = []
     vi.spyOn(FakeTerminals.prototype, 'attach').mockImplementation((_threadId, id, onEvent) => {

@@ -23,9 +23,9 @@ const rowName = (row: TerminalRow) => row.program ?? row.label
  * `trailing` are the page's own buttons for its title bar.
  */
 export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThread }: { nodeId: string; threadId: string; leading: ReactNode; trailing?: ReactNode; onShowThread(): void }) {
-  const { session, link, error: linkError, store } = useComputer(nodeId)
-  // While the link comes back the terminal stays as it is, with what was being typed.
-  const terminals = (session ?? (link === 'connecting' ? store.latestSession() : undefined))?.terminals
+  const { session, link, unreachable, error: linkError, store } = useComputer(nodeId)
+  // While the computer is out of reach the terminal stays as it is, with what was being typed. It says so itself.
+  const terminals = (session ?? (unreachable ? store.latestSession() : undefined))?.terminals
   const [rows, setRows] = useState<TerminalRow[]>()
   const [selected, setSelected] = useState(() => nextTerminals.get(terminalKey(nodeId, threadId)))
   // Shown once: the panel opens on its first terminal again after this.
@@ -117,7 +117,7 @@ export function TerminalPanel({ nodeId, threadId, leading, trailing, onShowThrea
 
   let body
   if (!session && link === 'removed') body = <Notice>This computer removed this phone.</Notice>
-  else if (!session && (link === 'error' || link === 'closed')) {
+  else if (!session && !rows?.length && (link === 'error' || link === 'closed')) {
     body = (
       <div className="m-terminal__empty">
         <Notice>{linkError ? `Lost the connection to the computer: ${linkError}` : 'Lost the connection to the computer.'}</Notice>
