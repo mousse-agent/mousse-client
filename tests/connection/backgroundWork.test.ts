@@ -90,6 +90,10 @@ describe('a thread’s background work', () => {
     // Its thread there, once that computer has made it.
     const [far] = backgroundJobs({ subagents: [{ childThreadId: 'c9', title: 'Far', state: 'working', createdAt: T0, tasks: [], computer: { node: 'node-pc', name: 'Studio PC', ref: 'node-pc:t9' } }] }, undefined)
     expect(far!.computer).toEqual({ node: 'node-pc', name: 'Studio PC', ref: 'node-pc:t9' })
+    // The id that computer proves, where the list names one; anything else is not one.
+    const named = (computer: unknown) => subagentIdentities({ subagents: [{ childThreadId: 'c9', computer: { node: 'nod_x', name: 'Studio PC', computer } }] })[0]!.computer
+    expect(named('cmp_0123456789abcdefghjkmnpqrs')).toEqual({ node: 'nod_x', name: 'Studio PC', computer: 'cmp_0123456789abcdefghjkmnpqrs' })
+    expect(named('Studio PC')).toEqual({ node: 'nod_x', name: 'Studio PC' })
     expect(byKey.b1).toMatchObject({ command: 'npm test', latest: 'ok done', since: Date.parse(T0), stopId: 'b1' })
     expect(byKey.m1).toMatchObject({ detail: 'wss://x' })
     // A wake-up on an event says what it waits for; one at a time counts down.

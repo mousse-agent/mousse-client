@@ -358,7 +358,7 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
                   <IconButton
                     label={farThread ? `Open ${job.title} on ${far.name}` : `Open ${job.title}: not started on ${far.name} yet`}
                     disabled={!farThread}
-                    onClick={() => { if (farThread) { onClose(); links.openOn(far, farThread, `mousse://thread/${far.ref}`) } }}
+                    onClick={() => { if (farThread) { onClose(); links.openOn(far, farThread, `mousse://thread/${far.computer ? `${far.computer}:${farThread}` : far.ref}`) } }}
                   >
                     <ChevronRight size={18} />
                   </IconButton>

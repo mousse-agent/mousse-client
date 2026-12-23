@@ -21,7 +21,7 @@ export interface LinksValue {
   target(link: MousseLink, label: string | undefined, from: string | undefined): LinkTarget
   open(link: MousseLink, label: string | undefined, from: string | undefined): void
   /** Opens a thread on the computer it names (a subagent's thread there), or says why it can't open here. */
-  openOn(computer: { node: string; name: string }, threadId: string, href: string): void
+  openOn(computer: { node: string; name: string; computer?: string }, threadId: string, href: string): void
 }
 
 let launchUrlTaken = false
@@ -77,7 +77,7 @@ export function MousseLinksProvider({ children }: { children: ReactNode }) {
     }
   }, [router])
   const open = useCallback((link: MousseLink, label: string | undefined, from: string | undefined) => go(linkTarget(link, label, from, sources).open, link.href), [sources, go])
-  const openOn = useCallback((computer: { node: string; name: string }, threadId: string, href: string) => go(threadOnComputer(computer, threadId, sources), href), [sources, go])
+  const openOn = useCallback((computer: { node: string; name: string; computer?: string }, threadId: string, href: string) => go(threadOnComputer(computer, threadId, sources), href), [sources, go])
 
   // A link opened from outside the app may come before the computers' lists: hold it until they are read.
   const [launched, setLaunched] = useState<{ link: MousseLink; at: number }>()

@@ -107,14 +107,17 @@ const ELSEWHERE_THREAD: LinkNotice = {
 
 /**
  * Where a thread on a computer the caller names opens, when its lists can't say: a subagent's thread on another
- * computer, which computers keep out of the lists they send phones. It opens on that computer, and the thread screen
- * reads it by its id, only when this phone can tell which of its computers that is: the one it knows by that node id
- * (or has learned the id stands for, from a link), else the one whose lists hold the thread. A name is not enough, as
- * two computers may share one. Otherwise, or when that computer is offline, a note says why it can't open here.
+ * computer, which the lists keep apart (`ComputerLists.unlisted`). It opens on that computer, and the thread screen
+ * reads it by its id, only when this phone can tell which of its computers that is: the one that proved the computer id
+ * it names (`computer`), else the one it knows by that node id (or has learned the id stands for, from a link), else the
+ * one whose lists hold the thread. A name is not enough, as two computers may share one. Otherwise, or when that
+ * computer is offline, a note says why it can't open here.
  */
-export function threadOnComputer(computer: { node: string; name: string }, threadId: string, sources: readonly LinkSource[]): LinkTarget['open'] {
+export function threadOnComputer(computer: { node: string; name: string; computer?: string }, threadId: string, sources: readonly LinkSource[]): LinkTarget['open'] {
   const node = nodeAliases.get(computer.node) ?? computer.node
-  const known = sources.find((entry) => entry.nodeId === node)
+  // Two pairings proving one id (a copied profile) name neither, as for a link (`candidates`).
+  const proven = computer.computer ? sources.filter((entry) => entry.computer === computer.computer) : []
+  const known = proven.length === 1 ? proven[0] : sources.find((entry) => entry.nodeId === node)
   const holder = known ? undefined : sources.find(holdsThread(threadId))
   if (holder) nodeAliases.set(computer.node, holder.nodeId)
   const source = known ?? holder
