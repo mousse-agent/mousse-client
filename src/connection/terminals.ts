@@ -18,6 +18,8 @@ export const INPUT_LIMIT = 512 * 1024
 /** A terminal's text kept to draw it again when it is opened again: cut to this once it holds twice as much. */
 const KEPT_CHARS = 512 * 1024
 const RETRY_MS = 1_000
+/** The output says that this phone has the terminal now at most so long after the answer to its asking. */
+const TAKES_MS = 500
 
 export interface TerminalRow {
   id: string
@@ -38,12 +40,18 @@ export interface UnsentInput {
   shown: string
 }
 
+/** How many characters a terminal has room for. */
+export interface TerminalSize {
+  cols: number
+  rows: number
+}
+
 export type TerminalEvent =
   /**
-   * Output to show; `reset` clears what was shown first (the terminal's scrollback follows). `past`: it was printed
-   * before now, so what it asks the terminal is asked no more.
+   * Output to show; `reset` clears what was shown first (the terminal's scrollback follows, last printed for `size`).
+   * `past`: it was printed before now, so what it asks the terminal is asked no more.
    */
-  | { type: 'output'; text: string; reset: boolean; past: boolean }
+  | { type: 'output'; text: string; reset: boolean; past: boolean; size?: TerminalSize }
   /**
    * Attached and caught up: input and resizes for this generation go through. `had`: so many characters of the
    * `unsent` text had arrived after all.
@@ -51,9 +59,10 @@ export type TerminalEvent =
   | { type: 'ready'; generation: number; had?: number }
   /**
    * Whether this phone is the screen of the terminal in use, from the output so far on: it answers what programs ask
-   * there. Nothing when none is.
+   * there. Nothing when none is. `size`: what they draw for from there on; absent while this phone takes the terminal,
+   * so that it does not show at the other screen's size for that moment.
    */
-  | { type: 'used'; here?: boolean }
+  | { type: 'used'; here?: boolean; size?: TerminalSize }
   /** Attaching again at once, with nothing to say: input waits for the next `ready`. */
   | { type: 'connecting'; unsent?: UnsentInput }
   /** Not attached now. `final`: it will not try again (no access, or the computer's Mousse is too old). */
@@ -103,6 +112,8 @@ type Link = Pick<SessionLink, 'state' | 'rpc'>
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+const sizeOf = (value: unknown): TerminalSize | undefined =>
+  isObject(value) && typeof value.cols === 'number' && typeof value.rows === 'number' ? { cols: value.cols, rows: value.rows } : undefined
 const bad = (what: string) => new NetError('bad_request', `The computer sent an unexpected answer to ${what}.`)
 
 /** Whether a reply is a routed envelope (`{ ok: true, result }`, `{ ok: true, paged }`, `{ ok: false, error }`). */
@@ -263,6 +274,8 @@ class TerminalScreen implements LiveModel {
   error?: NetError
   /** Whether this phone is the screen of the terminal in use, as its computer says; nothing when none is. */
   here?: boolean
+  /** The size its programs draw for, that of the screen in use. */
+  size?: TerminalSize
   readonly listeners = new Set<{ output(text: string, reset: boolean, past: boolean): void; used(here?: boolean): void; state(): void }>()
 
   apply(batch: LiveBatch, live: boolean): void {
@@ -271,12 +284,13 @@ class TerminalScreen implements LiveModel {
       if (!isObject(full) || typeof full.scrollback !== 'string') throw bad('the terminal')
       this.alive = full.alive !== false
       this.text = full.scrollback
+      this.size = sizeOf(full.size)
       for (const listener of [...this.listeners]) listener.output(this.text, true, true)
-      this.used(full.here)
+      this.used(full)
     } else
       for (const { type, data } of batch.changes) {
         if (type === 'pty.exit') this.alive = false
-        if (type === 'pty.used' && isObject(data)) this.used(data.here)
+        if (type === 'pty.used' && isObject(data)) this.used(data)
         if (type !== 'pty.data' || !isObject(data) || typeof data.data !== 'string') continue
         this.text += data.data
         // Cut at a line's end, so no half of a control sequence starts it.
@@ -286,8 +300,9 @@ class TerminalScreen implements LiveModel {
     if (!this.alive) for (const listener of [...this.listeners]) listener.state()
   }
 
-  private used(here: unknown): void {
+  private used({ here, size }: Record<string, unknown>): void {
     this.here = typeof here === 'boolean' ? here : undefined
+    this.size = sizeOf(size)
     for (const listener of [...this.listeners]) listener.used(this.here)
   }
 
@@ -298,7 +313,7 @@ class TerminalScreen implements LiveModel {
   }
 }
 
-type Action = { kind: 'write'; data: string; typed: boolean; bytes: number; since: number; shown: string } | { kind: 'resize'; cols: number; rows: number }
+type Action = { kind: 'write'; data: string; typed: boolean; bytes: number; since: number; shown: string } | ({ kind: 'resize' } & TerminalSize)
 
 /** The computer had already applied an input number it was sent: what this phone typed may or may not have arrived. */
 const UNCERTAIN = 'Some of what you typed may not have reached the terminal. Check it before typing again.'
@@ -326,10 +341,13 @@ export class AttachedTerminal implements TerminalAttachment {
   /** Cancels the current generation's calls; its input is never sent again once aborted. */
   private abort?: AbortController
   /** The size this screen shows the terminal at, and the one the computer knows of. */
-  private size?: { cols: number; rows: number }
-  private told?: { cols: number; rows: number }
+  private size?: TerminalSize
+  private told?: TerminalSize
   /** The person used it here, as by opening it, and the computer was not told yet. */
   private claims = true
+  /** The same, until the output says so: the terminal does not turn small for that moment. */
+  private taking = true
+  private taken?: ReturnType<typeof setTimeout>
   private readonly screen: TerminalScreen
   private readonly release: () => void
 
@@ -345,12 +363,13 @@ export class AttachedTerminal implements TerminalAttachment {
     const listener = {
       output: (text: string, reset: boolean, past: boolean) => {
         for (const input of this.unanswered()) input.shown += text
-        this.emit({ type: 'output', text, reset, past })
+        this.emit({ type: 'output', text, reset, past, ...(reset ? { size: model.size } : {}) })
       },
       used: (here?: boolean) => {
-        this.emit({ type: 'used', here })
+        if (here) this.taking = false
+        this.tellUse()
         // The computer may have forgotten this screen, as after a long absence.
-        if (!here) this.told = undefined
+        if (here === undefined) this.told = undefined
         this.tellSize()
       },
       state: () => this.look(),
@@ -360,9 +379,23 @@ export class AttachedTerminal implements TerminalAttachment {
       model.listeners.delete(listener)
       release()
     }
-    if (model.text) emit({ type: 'output', text: model.text, reset: true, past: true })
-    emit({ type: 'used', here: model.here })
+    if (model.text) emit({ type: 'output', text: model.text, reset: true, past: true, size: model.size })
+    this.tellUse()
     this.look()
+  }
+
+  private tellUse(): void {
+    const { here, size } = this.screen
+    this.emit({ type: 'used', here, ...(this.taking ? {} : { size }) })
+  }
+
+  /** The computer answered this phone's asking. If its output does not say soon that the phone has it, another screen has. */
+  private answered(): void {
+    clearTimeout(this.taken)
+    this.taken = setTimeout(() => {
+      this.taking = false
+      this.tellUse()
+    }, TAKES_MS)
   }
 
   /** The link input goes over now. */
@@ -391,7 +424,8 @@ export class AttachedTerminal implements TerminalAttachment {
 
   use(back = false): void {
     if (!back && this.screen.here !== false) return
-    this.claims = true
+    this.claims = this.taking = true
+    clearTimeout(this.taken)
     this.tellSize()
   }
 
@@ -410,6 +444,7 @@ export class AttachedTerminal implements TerminalAttachment {
   stop(): void {
     if (this.stopped) return
     this.stopped = true
+    clearTimeout(this.taken)
     this.endGeneration()
     this.release()
   }
@@ -474,7 +509,10 @@ export class AttachedTerminal implements TerminalAttachment {
       const { onItsWay } = this
       this.onItsWay = undefined
       const arrived = onItsWay && onItsWay.seq <= this.seq
-      if (onItsWay?.use && !arrived) this.claims = true
+      if (onItsWay?.use) {
+        if (arrived) this.answered()
+        else this.claims = true
+      }
       this.emit({ type: 'ready', generation, ...(arrived ? { had: onItsWay.length } : {}) })
     } catch (error) {
       if (generation === this.generation) this.fail(error)
@@ -491,15 +529,20 @@ export class AttachedTerminal implements TerminalAttachment {
         const action = this.actions.shift()!
         this.seq += 1
         // Only a computer that says which screen is in use knows of `use`: any other gives each size it is told.
-        const use = action.kind === 'resize' && this.claims && this.screen.here !== undefined
+        const claims = action.kind === 'resize' && this.claims
+        const use = claims && this.screen.here !== undefined
         const params = { threadId: this.threadId, ptyId: this.ptyId, seq: this.seq, ...(action.kind === 'write' ? { data: action.data } : { cols: action.cols, rows: action.rows, ...(use ? { use } : {}) }) }
         this.inFlight = { ...action, seq: this.seq, use }
-        if (action.kind === 'resize') this.claims = false
+        if (claims) {
+          this.claims = false
+          this.taking = use
+        }
         const reply = await routedCall(this.at, action.kind === 'write' ? 'pty.write' : 'pty.resize', params, { signal })
         if (generation !== this.generation) break
         // The computer had this number already (another attach used it): stop, and number again from where it is.
         if (reply.duplicate === true) throw new NetError('outcome_uncertain', UNCERTAIN)
         this.inFlight = undefined
+        if (use && !this.claims) this.answered()
         // Counted until the computer answers, so input in flight counts against the limit too.
         if (action.kind === 'write') this.queuedBytes -= action.bytes
       }
@@ -519,7 +562,10 @@ export class AttachedTerminal implements TerminalAttachment {
     const typed = this.endGeneration()
     // The computer took its number and not the input; or something else had the number, and who can say what arrived?
     if (code === 'rate_limited' || code === 'outcome_uncertain') {
-      if (this.onItsWay?.use) this.claims = true
+      if (this.onItsWay?.use) {
+        this.claims = true
+        this.answered()
+      }
       this.onItsWay = undefined
     }
     if (code === 'outcome_uncertain' && typed.unsent) typed.unsent.since = -Infinity

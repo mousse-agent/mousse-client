@@ -4,7 +4,7 @@ import { NetError } from '../../src/net/errors'
 import type { LiveBatch, LiveChange, LivePosition } from '../../src/net/live'
 import type { SessionLink } from '../../src/net/session'
 import { LiveViews } from '../../src/connection/liveViews'
-import { INPUT_LIMIT, needsComputerGrant, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, terminalMessage, type TerminalEvent } from '../../src/connection/terminals'
+import { INPUT_LIMIT, needsComputerGrant, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, terminalMessage, type TerminalEvent, type TerminalSize } from '../../src/connection/terminals'
 
 const PTY = 'pty-1'
 const ROWS = { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1 }
@@ -71,12 +71,14 @@ function attach(overrides: Record<string, Handler> = {}) {
   const computer = fakeLink(attachHandlers(overrides))
   views.attach(computer.link)
   const events: TerminalEvent[] = []
-  /** What was printed, and in between whether this phone is the screen in use. */
+  /** What was printed, and in between whether this phone is the screen in use, each with the size it is for when one is told. */
   const uses: unknown[] = []
   const terminals = new SessionTerminals(computer.link, views)
   const terminal = terminals.attach('t1', PTY, (event) => {
-    if (event.type === 'used') return void uses.push(event.here)
-    if (event.type === 'output') uses.push(event.text)
+    const { size } = event as { size?: TerminalSize }
+    const seen = (what: unknown) => uses.push(size ? [what, size.cols] : what)
+    if (event.type === 'used') return void seen(event.here)
+    if (event.type === 'output') seen(event.text)
     events.push(event)
   })
   return { ...computer, views, terminals, terminal, events, uses, view: () => vi.waitFor(() => expect(computer.opened.length).toBeGreaterThan(0)).then(() => computer.opened.at(-1)!) }
@@ -259,6 +261,10 @@ describe('an attached terminal', () => {
     /** The computer says whether this phone is the screen in use; nothing when none is. */
     const use = (here?: boolean): LiveChange => ({ type: 'pty.used', data: { ptyId: PTY, here } })
     const used = (seq: number, here?: boolean): LiveBatch => ({ at: { run: 'r1', seq }, changes: [use(here)] })
+    /** The same, with the size that screen gives it. */
+    const size = (cols: number) => ({ cols, rows: 40 })
+    const sized = (seq: number, here: boolean, ...cols: number[]): LiveBatch =>
+      ({ at: { run: 'r1', seq }, changes: cols.map((wide) => ({ type: 'pty.used', data: { ptyId: PTY, here, size: size(wide) } })) })
     type Calls = Array<{ method: string; params: Record<string, unknown> }>
     /** What the computer was sent: a size, `!` after one that takes the terminal, and what was typed. */
     const sent = (calls: Calls) =>
@@ -317,6 +323,36 @@ describe('an attached terminal', () => {
       terminal.stop()
     })
 
+    it('says what size the output is for, but not another screen’s while this phone takes the terminal', async () => {
+      const answers: Array<(reply: unknown) => void> = []
+      const { view, terminal, terminals, uses, calls, generation } = await ready({ 'routed.pty.resize': () => new Promise((resolve) => answers.push(resolve)) })
+      uses.length = 0
+      // Opened here while the computer uses it: its lines are as long as they are there.
+      view.batch({ at: { run: 'r1', seq: 1 }, full: { ptyId: PTY, alive: true, sequence: 1, scrollback: 'all', here: false, size: size(110) } })
+      terminal.resize(generation, 55, 40)
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!']))
+      view.batch(sized(2, false, 100))
+      expect(uses.splice(0)).toEqual([['all', 110], false, false])
+      answers[0](ok({}))
+      // The computer never says that this phone has it: another screen took it since, and has another size.
+      await vi.waitFor(() => expect(uses.splice(0)).toEqual([[false, 100]]))
+      terminal.use()
+      view.batch(sized(3, false, 100))
+      view.batch(sized(4, true, 55))
+      expect(uses.splice(0)).toEqual([false, [true, 55]])
+      view.batch(sized(5, false, 110, 90))
+      expect(uses).toEqual([[false, 110], [false, 90]])
+      // The computer knows what fits here: it is not told again with each size there.
+      await settled()
+      expect(sent(calls)).toEqual(['55!', '55!'])
+      // Opened a second time, what is kept of it is for the size it has now.
+      const again: TerminalEvent[] = []
+      terminal.stop()
+      const second = terminals.attach('t1', PTY, (event) => again.push(event))
+      expect(again).toMatchObject([{ type: 'output', text: 'all', size: size(90) }, { type: 'used', here: false }])
+      second.stop()
+    })
+
     it.each([
       ['had it', 5, []],
       ['did not', 4, ['55!']],
@@ -340,6 +376,21 @@ describe('an attached terminal', () => {
       await vi.waitFor(() => expect((events.at(-1) as { generation?: number }).generation).toBeGreaterThan(generation), 2_000)
       terminal.resize((events.at(-1) as { generation: number }).generation, 55, 40)
       await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '55!']))
+      terminal.stop()
+    })
+
+    it('shows the other screen while the computer keeps refusing, and one that takes a terminal nobody used', async () => {
+      const refused = await opened({ 'routed.pty.resize': () => { throw new NetError('rate_limited') } })
+      refused.view.batch(sized(2, false, 110))
+      await vi.waitFor(() => expect(refused.uses.at(-1)).toEqual([false, 110]))
+      refused.terminal.stop()
+
+      const { view, terminal, generation, calls, uses } = await ready()
+      terminal.resize(generation, 55, 40)
+      view.batch(sized(1, false, 110))
+      await vi.waitFor(() => expect(sent(calls)).toHaveLength(1))
+      view.batch(sized(2, false, 100))
+      expect(uses.at(-1)).toEqual([false, 100])
       terminal.stop()
     })
 

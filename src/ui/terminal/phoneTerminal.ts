@@ -4,6 +4,7 @@ import { Terminal, type IBuffer, type IMarker } from '@xterm/xterm'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
+import type { TerminalSize } from '../../connection/terminals'
 import { PageKeyboard, SENTINEL } from '../browser/pageKeyboard'
 import { keyBytes, typedBytes, type Modifier } from './keys'
 import { terminalTheme } from './theme'
@@ -85,6 +86,10 @@ export class PhoneTerminal {
   /** What xterm sends next is the person's own key or text, not its answer to a program. */
   private byHand = false
   private fontSize: number
+  /** What fits here at that text size. */
+  private room: TerminalSize
+  /** The terminal's size while another screen is in use: its programs draw for that one, so it shows whole, in smaller text. */
+  private other?: TerminalSize
   private pinchFrom = 0
   /** Pixels dragged that did not make a whole line yet. */
   private dragged = 0
@@ -112,6 +117,7 @@ export class PhoneTerminal {
       theme: terminalTheme(),
     })
     this.terminal = terminal
+    this.room = { cols: terminal.cols, rows: terminal.rows }
     // Emoji and other wide characters take the two cells programs expect.
     terminal.loadAddon(new Unicode11Addon())
     terminal.unicode.activeVersion = '11'
@@ -173,27 +179,42 @@ export class PhoneTerminal {
     this.fit()
   }
 
-  get size(): { cols: number; rows: number } {
-    return { cols: this.terminal.cols, rows: this.terminal.rows }
+  /** What fits here, whichever screen is in use. */
+  get size(): TerminalSize {
+    return this.room
   }
 
-  /** Shows output; `reset` clears what was shown first, and `past` says it was printed before now. */
-  output(text: string, reset: boolean, past: boolean): void {
+  /**
+   * Shows output; `reset` clears what was shown first, and `past` says it was printed before now. It is drawn at the
+   * `size` it was printed for, which stays until `used` says what it has from there on.
+   */
+  output(text: string, reset: boolean, past: boolean, size?: TerminalSize): void {
+    if (size) this.terminal.write('', () => this.terminal.resize(size.cols, size.rows))
     // xterm draws later, in order: only this text is old, not what came just before it.
     if (past) this.terminal.write('', () => { this.replaying += 1 })
     this.terminal.write(reset ? `\x1bc${text}` : text, () => { if (past) this.replaying -= 1 })
   }
 
-  /** Whether this screen is the one in use from the output so far on; nothing when none is. */
-  used(here?: boolean): void {
-    this.terminal.write('', () => { this.answers = here !== false })
+  /**
+   * Whether this screen is the one in use from the output so far on; nothing when none is. `size`: what programs draw
+   * for from there on, if it is known.
+   */
+  used(here?: boolean, size?: TerminalSize): void {
+    this.terminal.write('', () => {
+      const was = this.other
+      this.answers = here !== false
+      this.other = this.answers ? undefined : size ?? was
+      if (this.other) return this.showAll(this.other)
+      // One that has its size keeps it: measured again after each answer, it could go back and forth by a column.
+      if (was || this.terminal.cols !== this.room.cols || this.terminal.rows !== this.room.rows) this.fit()
+    })
   }
 
   /** Clears the screen for another terminal's. */
   clear(): void {
     // What is still to be drawn asked the terminal before.
     this.replaying += 1
-    this.terminal.write('', () => { this.replaying -= 1; this.marksPrompt = false })
+    this.terminal.write('', () => { this.replaying -= 1; this.marksPrompt = false; this.other = undefined; this.fit() })
     this.forgetTyped()
     this.forgetLine()
     this.terminal.reset()
@@ -296,14 +317,42 @@ export class PhoneTerminal {
     return width > 0 && height > 0 ? { width, height } : undefined
   }
 
-  private fit(): void {
+  /** What fits here at the text size it has now. */
+  private fits(): TerminalSize | undefined {
     const cell = this.cell()
     const cols = cell ? Math.floor(this.host.clientWidth / cell.width) : 0
     const rows = cell ? Math.floor(this.host.clientHeight / cell.height) : 0
-    if (cols < 2 || rows < 2 || (cols === this.terminal.cols && rows === this.terminal.rows)) return
-    this.terminal.resize(cols, rows)
+    return cols >= 2 && rows >= 2 ? { cols, rows } : undefined
+  }
+
+  private fit(): void {
+    const { terminal, room, other } = this
+    terminal.options.fontSize = this.fontSize
+    const fits = this.fits()
+    if (!fits) return
+    this.room = fits
+    if (other) this.showAll(other)
+    else {
+      if (fits.cols !== terminal.cols || fits.rows !== terminal.rows) terminal.resize(fits.cols, fits.rows)
+      this.placeSelection()
+    }
+    if (fits.cols === room.cols && fits.rows === room.rows) return
+    this.later('resized', RESIZE_MS, () => this.options.resized(this.room.cols, this.room.rows))
+  }
+
+  /** Shows all of another screen's size, in smaller text where it must. */
+  private showAll({ cols, rows }: TerminalSize): void {
+    const { terminal, room } = this
+    if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
+    let font = Math.max(1, Math.floor(this.fontSize * Math.min(1, room.cols / cols, room.rows / rows) * 2) / 2)
+    let fits: TerminalSize | undefined
+    // A character's size is rounded, so the first guess may be too large.
+    do {
+      terminal.options.fontSize = font
+      fits = this.fits()
+      font -= 0.5
+    } while (font >= 1 && fits && (fits.cols < cols || fits.rows < rows))
     this.placeSelection()
-    this.later('resized', RESIZE_MS, () => this.options.resized(this.terminal.cols, this.terminal.rows))
   }
 
   private pinch(scale: number): void {
@@ -311,7 +360,6 @@ export class PhoneTerminal {
     const size = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Math.round(this.pinchFrom * scale * 2) / 2))
     if (size === this.fontSize) return
     this.fontSize = size
-    this.terminal.options.fontSize = size
     this.fit()
   }
 
