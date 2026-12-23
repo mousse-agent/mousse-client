@@ -289,7 +289,7 @@ export class ComputerStore {
   private current: ComputerView
   /** What screens see: `current`, with `held` over it while the link is connecting. */
   private shown: ComputerView
-  /** The failure screens were told of. It stays while the phone dials again, until the link is open. */
+  /** The failed try screens were told of. It stays while the phone dials again, until the link is open. */
   private held?: Pick<ComputerView, 'link' | 'error' | 'reconnecting'>
   private holdFrom = 0
   private readonly listeners = new Set<() => void>()
@@ -979,6 +979,8 @@ export class ComputerStore {
     // flapping stays reported instead of starting a fresh quiet window on its next short open.
     const hold = this.holdForQuota(code)
     this.set({ link: 'closed', session: undefined, error: message, unreachable: reason === 'lost' ? true : undefined })
+    // A drop may heal at once: it stays on screen only when a try fails after it.
+    if (reason === 'lost') this.held = undefined
     this.scheduleRetry(hold)
   }
 

@@ -198,6 +198,21 @@ describe('a failure on screen while the engine dials', () => {
     store.dispose()
   })
 
+  it('is not kept for a link that drops again soon after it came back, until a try fails', async () => {
+    const { store } = await opened()
+    const drop = () => (store.view().session as unknown as Session).close('lost')
+    drop()
+    await say(down('connecting'), QUIET_RECONNECT_MS)
+    await say({ ...up, generation: 'g2' }, 5_000)
+    drop()
+    await say(down('connecting'), 2_000)
+    expect(store.view().link).toBe('connecting')
+    await say(down('offline'), 1_000)
+    await say(down('connecting'), 2_000)
+    expect(store.view().link).toBe('closed')
+    store.dispose()
+  })
+
   it('is over when the app comes back, also when the engine only then tells of the drop, but not on a network change', async () => {
     const { store, network } = await opened()
     await goAway()

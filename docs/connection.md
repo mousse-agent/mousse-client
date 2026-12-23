@@ -53,7 +53,7 @@ then only what changed. The desktop's `docs/plans/live-views.md` says how it wor
 Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instead of building it themselves:
 
 - **Link state.** `ComputerView.link` stays `connecting` through the quiet window: `closed` and `error` mean a real
-  failure. `ComputerView.reconnecting` is the debounced hint. After a failure, `link` and `error` keep it while the
+  failure. `ComputerView.reconnecting` is the debounced hint. After a failed try, `link` and `error` keep it while the
   phone dials again, until the link is open. A tap on Retry shows `reconnecting` instead until that try fails, and a
   return to the app starts over quietly.
 - **Parts that outlive a session.** `store.bots()` is the same object across reconnects (`liveApi`,
