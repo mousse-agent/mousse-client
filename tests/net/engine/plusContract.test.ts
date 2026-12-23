@@ -45,7 +45,7 @@ describe('the Mousse Plus plugin contract', () => {
   // The JSON the Android plugin sends (MousseNetUniffiBackend), as the page reads it.
   const status: PlusStatus = {
     url: 'https://api.mousse.work',
-    linked: true,
+    state: 'connected',
     linkResult: 'approved',
     linkedAccount: 'ana@example.com',
     plan: 'active',
@@ -76,7 +76,7 @@ describe('the Mousse Plus plugin contract', () => {
       | 'accountDevices'
       | 'accountRefresh'
     > = {
-      plusOpen: async ({ url }) => { calls.push(`open ${url}`); return { ...status, linked: false, linkResult: undefined } },
+      plusOpen: async ({ url }) => { calls.push(`open ${url}`); return { ...status, state: 'unlinked', linkResult: undefined } },
       plusStatus: async () => status,
       plusLinkStart: async () => start,
       plusLinkCode: async ({ code }) => { calls.push(`code ${code}`) },
@@ -95,7 +95,7 @@ describe('the Mousse Plus plugin contract', () => {
     on('plusChanged', (event: PlusChangedEvent) => { approved = event })
     on('plusReturn', (event: PlusReturnEvent) => { returned = event })
 
-    expect((await plugin.plusOpen!({ url: 'https://api.mousse.work' })).linked).toBe(false)
+    expect((await plugin.plusOpen!({ url: 'https://api.mousse.work' })).state).toBe('unlinked')
     const link = await plugin.plusLinkStart!()
     expect(link.browserUrl).toContain('#v=')
     const code = plusReturnCode(`${PLUS_RETURN_LINK}?code=BCDF-GHJK`)!

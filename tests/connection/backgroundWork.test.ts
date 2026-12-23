@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { backgroundJobs, backgroundMessage, SessionBackground, STREAM_OPENED, subagentIdentities, subagentReader, type BackgroundJob, type SubagentIdentity, type ThreadNote } from '../../src/connection/backgroundWork'
+import { backgroundJobs, backgroundMessage, SessionBackground, subagentIdentities, subagentReader, type BackgroundJob, type SubagentIdentity } from '../../src/connection/backgroundWork'
+import { VIEW_LIVE } from '../../src/connection/liveViews'
+import type { LiveChange } from '../../src/net/live'
 
 type Handler = (params: Record<string, unknown>) => unknown
 
@@ -18,16 +20,16 @@ function fakeLink(handlers: Record<string, Handler>) {
   return { link, calls }
 }
 
-/** A thread's notes, pushed by the test as the stream would. */
+/** A thread's notices, sent by the test as its live view would. */
 function notes() {
-  const listeners = new Map<string, Set<(note: ThreadNote) => void>>()
+  const listeners = new Map<string, Set<(note: LiveChange) => void>>()
   return {
-    notes: (threadId: string, listener: (note: ThreadNote) => void) => {
+    notes: (threadId: string, listener: (note: LiveChange) => void) => {
       if (!listeners.has(threadId)) listeners.set(threadId, new Set())
       listeners.get(threadId)!.add(listener)
       return () => listeners.get(threadId)!.delete(listener)
     },
-    push: (threadId: string, note: ThreadNote) => { for (const listener of listeners.get(threadId) ?? []) listener(note) },
+    push: (threadId: string, note: LiveChange) => { for (const listener of listeners.get(threadId) ?? []) listener(note) },
     count: (threadId: string) => listeners.get(threadId)?.size ?? 0,
   }
 }
@@ -88,6 +90,10 @@ describe('a thread’s background work', () => {
     // Its thread there, once that computer has made it.
     const [far] = backgroundJobs({ subagents: [{ childThreadId: 'c9', title: 'Far', state: 'working', createdAt: T0, tasks: [], computer: { node: 'node-pc', name: 'Studio PC', ref: 'node-pc:t9' } }] }, undefined)
     expect(far!.computer).toEqual({ node: 'node-pc', name: 'Studio PC', ref: 'node-pc:t9' })
+    // The id that computer proves, where the list names one; anything else is not one.
+    const named = (computer: unknown) => subagentIdentities({ subagents: [{ childThreadId: 'c9', computer: { node: 'nod_x', name: 'Studio PC', computer } }] })[0]!.computer
+    expect(named('cmp_0123456789abcdefghjkmnpqrs')).toEqual({ node: 'nod_x', name: 'Studio PC', computer: 'cmp_0123456789abcdefghjkmnpqrs' })
+    expect(named('Studio PC')).toEqual({ node: 'nod_x', name: 'Studio PC' })
     expect(byKey.b1).toMatchObject({ command: 'npm test', latest: 'ok done', since: Date.parse(T0), stopId: 'b1' })
     expect(byKey.m1).toMatchObject({ detail: 'wss://x' })
     // A wake-up on an event says what it waits for; one at a time counts down.
@@ -111,7 +117,7 @@ describe('a thread’s background work', () => {
     // The watch gives them with the jobs, though the rail lists only the running ones.
     const { link } = fakeLink({ 'routed.threads.backgroundWork': () => WORK, 'routed.subagents.list': () => listed })
     const seen: SubagentIdentity[][] = []
-    const stop = new SessionBackground(link, { pollMs: 60_000 }).watch('t1', (_jobs, subagents) => seen.push(subagents))
+    const stop = new SessionBackground(link, notes().notes).watch('t1', (_jobs, subagents) => seen.push(subagents))
     await flush()
     expect(seen.at(-1)!.map((subagent) => subagent.childThreadId)).toEqual(['c1', 'c2', 'c3', 'c4'])
     stop()
@@ -134,7 +140,7 @@ describe('a thread’s background work', () => {
     const stream = notes()
     const { link } = fakeLink({ 'routed.threads.backgroundWork': () => WORK, 'routed.subagents.list': () => SUBAGENTS })
     const seen: SubagentIdentity[][] = []
-    const stop = new SessionBackground(link, { notes: stream.notes, live: true }).watch('t1', (_jobs, subagents) => seen.push(subagents))
+    const stop = new SessionBackground(link, stream.notes).watch('t1', (_jobs, subagents) => seen.push(subagents))
     await flush()
     const shown = seen.length
     const stringify = vi.spyOn(JSON, 'stringify')
@@ -171,22 +177,22 @@ describe('a thread’s background work', () => {
 
   it('is offered when the computer lists the rows, and Stop when this phone may work on its threads', async () => {
     const rows = { 'threads.backgroundWork': 1, 'subagents.list': 1, 'threads.stopBackground': 1 }
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: { 'subagents.list': 1 } }) }).link).access()).toBeUndefined()
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: { 'threads.backgroundWork': 1 } }) }).link).access()).toEqual({ act: false })
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }), 'bridge.access.mine': () => ({ v: 1, work: false }) }).link).access()).toEqual({ act: false })
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }), 'bridge.access.mine': () => ({ v: 1, work: true }) }).link).access()).toEqual({ act: true })
+    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: { 'subagents.list': 1 } }) }).link, notes().notes).access()).toBeUndefined()
+    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: { 'threads.backgroundWork': 1 } }) }).link, notes().notes).access()).toEqual({ act: false })
+    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }), 'bridge.access.mine': () => ({ v: 1, work: false }) }).link, notes().notes).access()).toEqual({ act: false })
+    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }), 'bridge.access.mine': () => ({ v: 1, work: true }) }).link, notes().notes).access()).toEqual({ act: true })
     // A computer that does not say lets the phone try.
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }) }).link).access()).toEqual({ act: true })
+    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }) }).link, notes().notes).access()).toEqual({ act: true })
   })
 
-  it('reads it when the thread opens and follows what the stream pushes, without polling', async () => {
+  it('reads it when the thread opens and follows its notices, without polling', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     const stream = notes()
     const { link, calls } = fakeLink({
       'routed.threads.backgroundWork': () => WORK,
       'routed.subagents.list': () => SUBAGENTS,
     })
-    const background = new SessionBackground(link, { notes: stream.notes, live: true })
+    const background = new SessionBackground(link, stream.notes)
     const seen: BackgroundJob[][] = []
     const stop = background.watch('t1', (jobs) => seen.push(jobs))
     await flush()
@@ -201,8 +207,8 @@ describe('a thread’s background work', () => {
     await flush()
     expect(calls.filter((call) => call.method === 'routed.threads.backgroundWork')).toHaveLength(2)
     expect(calls.filter((call) => call.method === 'routed.subagents.list')).toHaveLength(2)
-    // The stream opening again reads both: anything pushed meanwhile was missed.
-    stream.push('t1', { type: STREAM_OPENED })
+    // The view catching up after a gap reads both: notices sent meanwhile were missed.
+    stream.push('t1', { type: VIEW_LIVE, data: undefined })
     await flush()
     expect(calls.filter((call) => call.method === 'routed.subagents.list')).toHaveLength(3)
 
@@ -221,7 +227,7 @@ describe('a thread’s background work', () => {
       'routed.subagents.list': () => ({ subagents: [] }),
     })
     const seen: BackgroundJob[][] = []
-    new SessionBackground(link, { notes: stream.notes, live: true }).watch('t1', (jobs) => seen.push(jobs))
+    new SessionBackground(link, stream.notes).watch('t1', (jobs) => seen.push(jobs))
     await flush()
     stream.push('t1', { type: 'thread.backgroundWork', data: { threadId: 't1', providerWork: false, items: [WORK.items[0]] } })
     answer(WORK)
@@ -229,26 +235,12 @@ describe('a thread’s background work', () => {
     expect(seen.at(-1)!.map((job) => job.key)).toEqual(['b1'])
   })
 
-  it('reads it again every few seconds where the computer pushes no changes', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    const { link, calls } = fakeLink({ 'routed.threads.backgroundWork': () => WORK, 'routed.subagents.list': () => SUBAGENTS })
-    const stop = new SessionBackground(link, { pollMs: 5000 }).watch('t1', () => undefined)
-    await flush()
-    expect(calls).toHaveLength(2)
-    vi.advanceTimersByTime(5000)
-    await flush()
-    expect(calls).toHaveLength(4)
-    stop()
-    vi.advanceTimersByTime(20_000)
-    expect(calls).toHaveLength(4)
-  })
-
   it('stops work with threads.stopBackground, cancels a wake-up the same way, and stops a subagent’s run', async () => {
     const { link, calls } = fakeLink({
       'routed.threads.stopBackground': () => ({ ok: true }),
       'routed.orchestrator.abort': () => ({ ok: true }),
     })
-    const background = new SessionBackground(link)
+    const background = new SessionBackground(link, notes().notes)
     const [subagent] = backgroundJobs(SUBAGENTS, undefined)
     const work = backgroundJobs(undefined, WORK)
     await background.stop('t1', work.find((job) => job.key === 'b1')!)

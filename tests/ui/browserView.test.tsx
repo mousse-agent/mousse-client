@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import type { BrowserPicture, BrowserState } from '../../src/connection/threadPanels'
 import { BrowserView, imageStyle, type BrowserPageHandle } from '../../src/ui/browser/BrowserView'
@@ -146,5 +146,157 @@ describe('the Browser screen’s view', () => {
     const view = pinched(box, page, fitted(box, page), { x: 200, y: 200 }, { x: 200, y: 200 }, 2)
     expect(imageStyle(box, page, view)).toEqual({ width: '400px', height: '400px', transform: 'translate(-200px, -200px) scale(2)', transformOrigin: '0 0' })
     expect(pageAt({ left: 0, top: 0, ...box }, page, view, 300, 200)).toEqual({ x: 250, y: 200 })
+  })
+
+  it('says control notes in one toast over the page, with the Keyboard in the dock and who uses the page on the switch', async () => {
+    bitmapsAndCanvas()
+    const current = { phase: 'held' as const, health: 'unreachable' as const, usable: true, typable: true, focus: { kind: 'text' as const, generation: 1 } }
+    const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, release: vi.fn(), current } as never
+    const view = render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live picture={pictureOf(1)} control={{ state: current, control, focusChecks: true }} />)
+    await act(async () => { await Promise.resolve() })
+    // Over the page, beside it rather than in it: the page keeps its box whatever the toast says.
+    const line = screen.getByText('Can’t reach the page')
+    expect(line.closest('.m-browser__toast')).toHaveAttribute('role', 'status')
+    expect(frame().contains(line)).toBe(false)
+    expect(document.querySelector('.m-browser__notes')).toBeNull()
+    // No words for what an icon says: the switch's person side is pressed, in the accent.
+    expect(screen.getByRole('button', { name: 'You have control' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Hand back to the agent' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByText('You have control')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Keyboard' }).closest('.m-browser__dock')).not.toBeNull()
+    expect(document.querySelector('.m-browser__keyboard')).toBeNull()
+    // The agent's page: the bot side is pressed, and no Keyboard.
+    const agent = { ...current, phase: 'view' as const, health: 'ok' as const, usable: false, typable: false }
+    view.rerender(<BrowserView state={state} live picture={pictureOf(1)} control={{ state: agent, control, focusChecks: true }} />)
+    expect(screen.getByRole('button', { name: 'The agent has control' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Take control' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByRole('button', { name: 'Keyboard' })).toBeNull()
+  })
+})
+
+describe('a tap the page can’t take', () => {
+  const tap = (x = 200, y = 200) => {
+    const stage = frame()
+    for (const type of ['pointerdown', 'pointerup']) act(() => {
+      stage.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { pointerId: 1, clientX: x, clientY: y, button: 0, pointerType: 'touch' }))
+    })
+  }
+  const heldControl = () => {
+    const sent: unknown[] = []
+    // Held, but no picture ready for input: nothing a finger does may go to the page.
+    const current = { phase: 'held' as const, health: 'ok' as const, usable: false, typable: true }
+    const control = { send: (input: unknown) => { sent.push(input); return { seq: 1, done: new Promise(() => undefined) } }, setInputReady: () => undefined, release: vi.fn(), current } as never
+    return { sent, handle: { state: current, control, focusChecks: true } }
+  }
+
+  it('says the page is updating while this phone holds it, never to take control', async () => {
+    const { frames } = bitmapsAndCanvas()
+    const { sent, handle } = heldControl()
+    // The picture on screen came before the view opened again: not ready for input until a new one comes.
+    render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live picture={pictureOf(1)} stale control={handle} />)
+    await act(async () => { await Promise.resolve() })
+    frames.run()
+    expect(frame()).not.toHaveAttribute('data-input-ready')
+    tap()
+    expect(sent).toEqual([])
+    expect(screen.getByText('The page is updating. Tap again.').closest('.m-browser__toast')).toHaveAttribute('role', 'status')
+    expect(document.querySelector('.m-browser__dock[data-nudge]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Take control')
+  })
+
+  it('says so with no picture on screen yet too', () => {
+    const { sent, handle } = heldControl()
+    render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live control={handle} />)
+    tap()
+    expect(sent).toEqual([])
+    expect(screen.getByText('The page is updating. Tap again.')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('Take control')
+  })
+
+  it('still points to the switch while the agent has the page', async () => {
+    const { frames } = bitmapsAndCanvas()
+    const current = { phase: 'view' as const, health: 'ok' as const, usable: false, typable: false }
+    const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, take: () => Promise.resolve(), current } as never
+    render(<BrowserView state={state} live picture={pictureOf(1)} control={{ state: current, control }} />)
+    await act(async () => { await Promise.resolve() })
+    frames.run()
+    tap()
+    expect(document.querySelector('.m-browser__dock[data-nudge]')).not.toBeNull()
+    expect(screen.queryByText('The page is updating. Tap again.')).toBeNull()
+  })
+})
+
+describe('the bot | person switch', () => {
+  const VIEW = { phase: 'view' as const, health: 'ok' as const, usable: false, typable: false }
+  const HELD = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true }
+  function controlOf() {
+    const calls: string[] = []
+    const control = {
+      send: () => ({ seq: 1, done: new Promise(() => undefined) }),
+      setInputReady: () => undefined,
+      take: (options: { keep?: boolean }) => { calls.push(`take${options.keep ? ' kept' : ''}`); return Promise.resolve() },
+      takeOver: (options: { keep?: boolean }) => { calls.push(`take over${options.keep ? ' kept' : ''}`); return Promise.resolve() },
+      release: () => { calls.push('release') },
+      current: VIEW,
+    }
+    return { calls, control: control as never }
+  }
+
+  it('takes control kept from the person side, and hands back from the bot side', () => {
+    const { calls, control } = controlOf()
+    const view = render(<BrowserView state={state} live control={{ state: VIEW, control }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'The agent has control' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Take control' }))
+    expect(calls).toEqual(['take kept'])
+    view.rerender(<BrowserView state={state} live control={{ state: { ...VIEW, phase: 'taking' }, control }} />)
+    const taking = screen.getByRole('button', { name: 'Taking control…' })
+    expect(taking).toBeDisabled()
+    expect(taking).toHaveAttribute('aria-busy', 'true')
+    view.rerender(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live control={{ state: HELD, control }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'You have control' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hand back to the agent' }))
+    expect(calls).toEqual(['take kept', 'release'])
+  })
+
+  it('shows a monitor while the page is in use on another device, where the person side takes it over', () => {
+    const { calls, control } = controlOf()
+    render(<BrowserView state={{ ...state, control: 'owner', holder: 'another-view' }} live control={{ state: { ...VIEW, phase: 'elsewhere' }, control }} />)
+    expect(screen.getByRole('button', { name: 'In use on another device' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('In use on another device', { selector: '.m-browser__toast span' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Take over' }))
+    expect(calls).toEqual(['take over kept'])
+  })
+
+  it('answers the agent’s ask from the bot side (Resume), with an accent dot on it', () => {
+    const { calls, control } = controlOf()
+    const resume = { busy: false, run: vi.fn() }
+    const view = render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view', asks: 'Sign in' }} live control={{ state: HELD, control }} resume={resume} />)
+    const bot = screen.getByRole('button', { name: 'Resume agent' })
+    expect(bot.querySelector('.m-browser__side-dot')).not.toBeNull()
+    fireEvent.click(bot)
+    expect(resume.run).toHaveBeenCalledOnce()
+    expect(calls).toEqual([])
+    view.rerender(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view', asks: 'Sign in' }} live control={{ state: HELD, control }} resume={{ busy: true, run: vi.fn() }} />)
+    expect(screen.getByRole('button', { name: 'Resume agent' })).toBeDisabled()
+  })
+
+  it('shows the agent’s ask as one card over the dock that takes control, and rings the person side', () => {
+    const { calls, control } = controlOf()
+    render(<BrowserView state={{ ...state, asks: 'Sign in to GitHub so I can open the pull request.' }} live control={{ state: VIEW, control }} />)
+    const card = screen.getByRole('button', { name: 'The agent needs a person: Sign in to GitHub so I can open the pull request.. Take control' })
+    expect(card.closest('.m-browser__foot')).not.toBeNull()
+    expect(card).toHaveTextContent('Sign in to GitHub so I can open the pull request.')
+    expect(screen.getByRole('button', { name: 'Take control' })).toHaveAttribute('data-ring')
+    fireEvent.click(card)
+    expect(calls).toEqual(['take kept'])
+  })
+
+  it('has no switch where the page can only be watched, and only Leave full screen in the dock then', () => {
+    const view = render(<BrowserView state={state} live viewOnly="This computer lets this phone view the page only." onFullscreen={() => undefined} />)
+    expect(screen.queryByRole('group', { name: 'Who uses the page' })).toBeNull()
+    expect(document.querySelector('.m-browser__dock')).toBeNull()
+    view.rerender(<BrowserView state={state} live viewOnly="This computer lets this phone view the page only." fullscreen onFullscreen={() => undefined} />)
+    const dock = document.querySelector('.m-browser__dock')!
+    expect(within(dock as HTMLElement).getAllByRole('button').map((button) => button.getAttribute('aria-label'))).toEqual(['Leave full screen'])
   })
 })

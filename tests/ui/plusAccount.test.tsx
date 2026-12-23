@@ -11,6 +11,8 @@ import { resetPlusAddressCache, setPlusAddress } from '../../src/plus/plusAddres
 import * as native from '../../src/ui/groups/native'
 import { groupCreationPreview } from './groupCreationPreview'
 import { installMatchMedia, renderApp } from './helpers'
+import { plusLinked } from '../../src/net/engine/contract'
+import { pairLinks } from '../../src/ui/links/pairLinks'
 
 const browser = vi.hoisted(() => ({ open: vi.fn(async (_options: { url: string }) => undefined), close: vi.fn(async () => undefined) }))
 vi.mock('@capacitor/browser', () => ({ Browser: browser }))
@@ -58,7 +60,7 @@ function engineApp(plusStatus: (() => Promise<PlusStatus>) | 'none') {
 }
 
 describe('the first screen', () => {
-  it('signs in with Mousse ID, shows Linked to the email until Continue, then opens the app', async () => {
+  it('signs in with Mousse ID, shows Signed in until Continue, then opens the app', async () => {
     const plus = createFakePlus()
     renderApp({ plus })
     expect(await screen.findByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
@@ -67,7 +69,7 @@ describe('the first screen', () => {
     await screen.findByRole('heading', { name: 'Finish in your browser' })
     expect(browser.open).toHaveBeenCalledWith({ url: 'https://dash.mousse.work/link/r/demo#v=demo' })
     act(() => plus.finish('approved'))
-    expect(await screen.findByRole('heading', { name: 'Linked to alex.morgan@example.com' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Signed in to Mousse ID' })).toBeInTheDocument()
     // The status now says linked; the screen stays until Continue.
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
@@ -81,12 +83,21 @@ describe('the first screen', () => {
   })
 
   it('on the engine, offers pairing with a code instead, and Back returns to sign-in', async () => {
-    engineApp(async () => ({ linked: false, fetchedAt: 0 }))
+    engineApp(async () => ({ state: 'unlinked', fetchedAt: 0 }))
     fireEvent.click(await screen.findByRole('button', { name: 'Pair with a code instead' }))
     expect(await screen.findByRole('heading', { name: 'Pair a computer' })).toBeInTheDocument()
     expect(screen.queryByText(/Mousse Plus/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('button', { name: 'Sign in with Mousse ID' })).toBeInTheDocument()
+  })
+
+  it('a pairing link that opened the app goes to pairing, not sign-in', async () => {
+    pairLinks.open('mousse://pair#code1')
+    const plugin = engineApp(async () => ({ state: 'unlinked', fetchedAt: 0 }))
+    plugin.parsePairingInput.mockResolvedValue({ kind: 'link', requiresCode: true })
+    expect(await screen.findByLabelText('Pairing code')).toBeInTheDocument()
+    expect(plugin.parsePairingInput).toHaveBeenCalledWith({ raw: 'mousse://pair#code1' })
+    expect(screen.queryByRole('button', { name: 'Sign in with Mousse ID' })).not.toBeInTheDocument()
   })
 
   it('offers Groups beside idle pairing when Plus is unavailable and keeps pairing exclusive once started', async () => {
@@ -121,6 +132,45 @@ describe('the first screen', () => {
   })
 })
 
+describe('the account email in Settings › Account', () => {
+  it('is scrambled and blurred until the eye is tapped, and hidden again on the way out of the app', async () => {
+    const plus = createFakePlus({ linked: true })
+    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    const email = await screen.findByTestId('account-email')
+    expect(email).toHaveTextContent('al•••@e•••.com')
+    expect(email).toHaveClass('m-email__text--hidden')
+    expect(email).toHaveAccessibleName('Email hidden')
+    expect(document.body).not.toHaveTextContent('alex.morgan@example.com')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show email' }))
+    expect(screen.getByTestId('account-email')).toHaveTextContent('alex.morgan@example.com')
+    expect(screen.getByTestId('account-email')).not.toHaveClass('m-email__text--hidden')
+    expect(screen.getByRole('button', { name: 'Hide email' })).toHaveAttribute('aria-pressed', 'true')
+
+    // The app goes to the background: hidden again.
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    visibility.mockRestore()
+    expect(screen.getByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
+
+    // Shown, then Hide email.
+    fireEvent.click(screen.getByRole('button', { name: 'Show email' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hide email' }))
+    expect(screen.getByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
+  })
+
+  it('is hidden again after leaving Settings and coming back', async () => {
+    const plus = createFakePlus({ linked: true })
+    renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
+    fireEvent.click(await screen.findByRole('button', { name: 'Show email' }))
+    expect(screen.getByTestId('account-email')).toHaveTextContent('alex.morgan@example.com')
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
+    expect(await screen.findByTestId('account-email')).toHaveTextContent('al•••@e•••.com')
+    expect(document.body).not.toHaveTextContent('alex.morgan@example.com')
+  })
+})
+
 describe('Settings › Account with Mousse ID', () => {
   it('shows the email, plan and dashboard, and Sign out unlinks the phone', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
@@ -128,8 +178,11 @@ describe('Settings › Account with Mousse ID', () => {
     renderApp({ signedIn: true, plus, routes: [{ name: 'home' }, { name: 'settings' }] })
     await screen.findByTestId('plus-account')
     const account = screen.getByRole('heading', { name: 'Account' }).closest('section')!
-    expect(within(account).getByText('Mousse ID')).toBeInTheDocument()
-    expect(within(account).getByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+    // The account by its Mousse ID and picture; the email shows here, in Settings › Account, only.
+    expect(await within(account).findByText('alex')).toBeInTheDocument()
+    expect(within(account).getByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
+    expect(within(account).queryByText('alex.morgan@example.com')).not.toBeInTheDocument()
+    expect(within(account).getByTestId('plus-profile')).toHaveTextContent('Mousse ID and picture')
     expect(within(account).getByTestId('plus-plan')).toHaveTextContent(/^Active · renews/)
     expect(within(account).queryByText('Mousse Plus')).not.toBeInTheDocument()
     fireEvent.click(within(account).getByRole('button', { name: /Manage in dashboard/ }))
@@ -157,7 +210,7 @@ describe('Settings › Account with Mousse ID', () => {
     await plus.open('https://plus.example.test')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByText(/switched to another address/)).toBeInTheDocument()
-    expect((await plus.status()).linked).toBe(true)
+    expect((await plus.status()).state).toBe('connected')
   })
 
   it('says when Sign out failed and stays signed in', async () => {
@@ -167,7 +220,7 @@ describe('Settings › Account with Mousse ID', () => {
     await screen.findByTestId('plus-account')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByText(/Couldn’t sign out/)).toBeInTheDocument()
-    expect(screen.getByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+    expect(screen.getByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
   })
 
   it('a phone that came in by pairing signs in from Settings', async () => {
@@ -179,7 +232,7 @@ describe('Settings › Account with Mousse ID', () => {
     expect(plus.calls).toContain('linkStart')
     act(() => plus.finish('approved'))
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
   })
 
   it('after a sign-in from Settings that sent no event, shows the account on return', async () => {
@@ -191,7 +244,7 @@ describe('Settings › Account with Mousse ID', () => {
     plus.finish('approved')
     // No event: the screen finds out by reading the status.
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }, { timeout: 4000 }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
   })
 
   it('Advanced sets the Mousse ID address, with no old Mousse ID server field', async () => {
@@ -214,7 +267,7 @@ describe('the ?plus demo route', () => {
     act(() => plus.finish('approved'))
     fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }))
-    expect(await screen.findByTestId('plus-account')).toHaveTextContent('alex.morgan@example.com')
+    expect(await screen.findByTestId('plus-account')).toHaveTextContent('al•••@e•••.com')
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     expect(await screen.findByRole('heading', { name: 'Your computers, anywhere.' })).toBeInTheDocument()
   })
@@ -229,15 +282,15 @@ describe('the Plus status', () => {
     function Probe() {
       const state = usePlus()
       refresh = state.refresh
-      return <p data-testid="linked">{state.status === undefined ? 'reading' : String(state.status?.linked)}</p>
+      return <p data-testid="linked">{state.status === undefined ? 'reading' : String(plusLinked(state.status))}</p>
     }
     render(<PlusProvider api={api}><Probe /></PlusProvider>)
     await waitFor(() => expect(pending).toHaveLength(1))
     act(() => void refresh())
     await waitFor(() => expect(pending).toHaveLength(2))
     // The newer read (after a sign-out) lands first; the older one (still linked) lands after it.
-    await act(async () => pending[1]({ linked: false, fetchedAt: 0 }))
-    await act(async () => pending[0]({ linked: true, fetchedAt: 0 }))
+    await act(async () => pending[1]({ state: 'unlinked', fetchedAt: 0 }))
+    await act(async () => pending[0]({ state: 'connected', fetchedAt: 0 }))
     expect(screen.getByTestId('linked')).toHaveTextContent('false')
   })
 })

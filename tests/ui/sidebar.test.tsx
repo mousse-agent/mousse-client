@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, afterEach, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within, act } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
-import { chatPreview, matchesThreadShow, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
-import { Sidebar } from '../../src/ui/sidebar/Sidebar'
+import { chatPreview, hiddenLabel, matchesThreadShow, mergedKey, mergeLists, projectHue, projectInitials, sidebarModel, splitKey, threadAge } from '../../src/ui/sidebar/model'
+import { ARCHIVED_REFRESH_MS, Sidebar } from '../../src/ui/sidebar/Sidebar'
 import type { ComputerLists } from '../../src/connection/types'
 
 describe('sidebar', () => {
@@ -229,26 +229,23 @@ describe('sidebarPaging', () => {
   })
 })
 
-describe('hidden and bot threads', () => {
+describe('bot threads', () => {
   const row = { createdAt: 0, updatedAt: 0, pinned: false, settled: false, started: true }
   const bot = (id: string, name: string) => ({ id, name, description: '', look: {}, state: 'idle', stateText: 'Idle', unread: 0, createdAt: '' }) as unknown as ComputerLists['bots'][number]
   const one: ComputerLists = {
     projects: [{ id: 'p', name: 'proj', order: 0, pinned: false }],
     threads: [
       { id: 'mine', title: 'Mine thread', projectId: 'p', order: 0, ...row },
-      { id: 'hb', title: 'Hidden bot thread', projectId: 'p', order: 1, hidden: true, startedByBot: { botId: 'b1', name: 'Scout' }, ...row },
-      { id: 'vb', title: 'Visible bot thread', projectId: 'p', order: 2, startedByBot: { botId: 'b1', name: 'Scout' }, ...row },
-      { id: 'ho', title: 'Hidden other thread', projectId: 'p', order: 3, hidden: true, ...row },
-      { id: 'am', title: 'Manager thread', projectId: 'p', order: 4, automationManager: true, ...row },
-      { id: 'as', title: 'Answered thread', order: 5, hidden: true, answeredAs: { botId: 'b2', name: 'Helper' }, ...row },
-      { id: 'w', title: 'Hidden working thread', order: 6, hidden: true, ...row },
+      { id: 'vb', title: 'Bot thread', projectId: 'p', order: 1, startedByBot: { botId: 'b1', name: 'Scout' }, ...row },
+      { id: 'am', title: 'Manager thread', projectId: 'p', order: 2, automationManager: true, ...row },
+      { id: 'as', title: 'Answered thread', order: 3, answeredAs: { botId: 'b2', name: 'Helper' }, ...row },
     ],
     chats: [],
     bots: [bot('b1', 'Scout'), bot('b2', 'Helper')],
-    status: { w: { state: 'processing' }, ho: { state: 'awaiting_input' } },
+    status: {},
     receivedAt: 0,
   }
-  const titles = ['Mine thread', 'Hidden bot thread', 'Visible bot thread', 'Hidden other thread', 'Manager thread', 'Answered thread', 'Hidden working thread']
+  const titles = ['Mine thread', 'Bot thread', 'Manager thread', 'Answered thread']
   const shown = () => titles.filter((title) => screen.queryByText(title))
   const pick = (section: string, name: string) => {
     fireEvent.click(screen.getByRole('button', { name: /^Filter threads/ }))
@@ -256,51 +253,121 @@ describe('hidden and bot threads', () => {
   }
 
   it('matches the desktop filter rules', () => {
-    const hidden = one.threads[1]
-    expect(matchesThreadShow(hidden)).toBe(false)
-    expect(matchesThreadShow({ ...hidden, settled: true })).toBe(true)
-    expect(matchesThreadShow(hidden, 'bots')).toBe(true)
-    expect(matchesThreadShow(one.threads[3], 'bots')).toBe(false)
-    expect(matchesThreadShow(one.threads[3], 'all')).toBe(true)
-    expect(matchesThreadShow(one.threads[5], 'mine', 'b2')).toBe(true)
+    expect(one.threads.map((thread) => matchesThreadShow(thread))).toEqual([true, true, true, true])
+    expect(one.threads.map((thread) => matchesThreadShow(thread, 'bots'))).toEqual([false, true, false, false])
+    expect(one.threads.map((thread) => matchesThreadShow(thread, 'mine', 'b2'))).toEqual([false, false, false, true])
   })
 
-  it('leaves hidden and Automation manager threads out by default, and shows them when picked', () => {
+  it('leaves the Automation manager thread out, and picks bot threads or one bot', () => {
     render(<Sidebar lists={one} tab="threads" onOpenThread={() => {}} onOpenChat={() => {}} />)
-    expect(shown()).toEqual(['Mine thread', 'Visible bot thread'])
-    // Not counted in the triage chips, nor in the Working section.
-    expect(screen.queryByRole('button', { name: /^Working · / })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Needs you/ })?.textContent ?? '').not.toMatch(/1/)
+    expect(shown()).toEqual(['Mine thread', 'Bot thread', 'Answered thread'])
 
     pick('Show', 'Bot threads')
-    expect(shown()).toEqual(['Hidden bot thread', 'Visible bot thread'])
+    expect(shown()).toEqual(['Bot thread'])
     fireEvent.click(screen.getByRole('button', { name: 'Clear filter: Bot threads' }))
-    expect(shown()).toEqual(['Mine thread', 'Visible bot thread'])
-
-    pick('Show', 'All')
-    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
-    expect(shown()).toEqual(titles.filter((title) => title !== 'Manager thread'))
-    fireEvent.click(screen.getByRole('button', { name: 'Clear filter: All threads' }))
-    expect(shown()).toEqual(['Mine thread', 'Visible bot thread'])
+    expect(shown()).toEqual(['Mine thread', 'Bot thread', 'Answered thread'])
 
     pick('Bot', 'Helper')
     expect(shown()).toEqual(['Answered thread'])
     expect(screen.getByRole('button', { name: 'Clear filter: Helper' })).toBeInTheDocument()
   })
 
-  it('leaves hidden threads out of the Projects view too', () => {
-    render(<Sidebar lists={one} tab="projects" onOpenThread={() => {}} onOpenChat={() => {}} />)
-    const project = screen.getByRole('button', { name: /^proj/ })
-    if (project.getAttribute('aria-expanded') === 'false') fireEvent.click(project)
-    expect(shown()).toEqual(['Mine thread', 'Visible bot thread'])
-  })
-
   it('matches a picked bot across merged computers', () => {
-    const merged = mergeLists([{ nodeId: 'n1', lists: one }, { nodeId: 'n2', lists: { ...one, projects: [], threads: [{ id: 'x', title: 'Other computer thread', order: 0, hidden: true, startedByBot: { botId: 'b1', name: 'Scout' }, ...row }], bots: [] } }])
-    expect(merged.threads.find((thread) => thread.id === mergedKey('n1', 'hb'))!.startedByBot!.botId).toBe(mergedKey('n1', 'b1'))
+    const merged = mergeLists([{ nodeId: 'n1', lists: one }, { nodeId: 'n2', lists: { ...one, projects: [], threads: [{ id: 'x', title: 'Other computer thread', order: 0, startedByBot: { botId: 'b1', name: 'Scout' }, ...row }], bots: [] } }])
+    expect(merged.threads.find((thread) => thread.id === mergedKey('n1', 'vb'))!.startedByBot!.botId).toBe(mergedKey('n1', 'b1'))
     render(<Sidebar lists={merged} tab="threads" onOpenThread={() => {}} onOpenChat={() => {}} />)
     pick('Bot', 'Scout')
-    expect(shown()).toEqual(['Hidden bot thread', 'Visible bot thread'])
+    expect(shown()).toEqual(['Bot thread'])
     expect(screen.queryByText('Other computer thread')).not.toBeInTheDocument()
+  })
+})
+
+describe('threads archived long ago', () => {
+  it('are read again while Archived or a search shows them, so one deleted on its computer goes', () => {
+    vi.useFakeTimers()
+    const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      const lists: ComputerLists = { projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: 0 }
+      const read = vi.fn()
+      render(<Sidebar lists={lists} tab="threads" onOpenThread={() => {}} onOpenChat={() => {}} onArchived={read} />)
+      const wait = () => act(() => vi.advanceTimersByTime(ARCHIVED_REFRESH_MS))
+      wait()
+      expect(read).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
+      expect(read).toHaveBeenCalledTimes(1)
+      wait()
+      expect(read).toHaveBeenCalledTimes(2)
+      // Not while the app is in the background.
+      visible.mockReturnValue('hidden')
+      wait()
+      expect(read).toHaveBeenCalledTimes(2)
+      visible.mockReturnValue('visible')
+      fireEvent.click(screen.getByRole('button', { name: /Archived/ }))
+      wait()
+      expect(read).toHaveBeenCalledTimes(2)
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'relay' } })
+      wait()
+      expect(read).toHaveBeenCalledTimes(4)
+    } finally {
+      visible.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('user-muted and user-hidden threads', () => {
+  const now = Date.parse('2026-12-20T12:00:00.000Z')
+  const base = { createdAt: now, updatedAt: now, pinned: false, settled: false, started: true }
+  const lists: ComputerLists = {
+    projects: [{ id: 'p', name: 'proj', order: 0, pinned: false }],
+    threads: [
+      { id: 'normal', title: 'Normal thread', projectId: 'p', order: 0, ...base },
+      { id: 'muted', title: 'Muted thread', projectId: 'p', order: 1, muted: true, ...base },
+      { id: 'h-until', title: 'Snoozed thread', projectId: 'p', order: 2, hide: { mode: 'until', until: '2026-12-20T15:00:00.000Z' }, ...base },
+      { id: 'h-expired', title: 'Returned thread', projectId: 'p', order: 3, hide: { mode: 'until', until: '2026-12-20T11:00:00.000Z' }, ...base },
+      { id: 'h-reply', title: 'Reply hidden thread', projectId: 'p', order: 4, hide: { mode: 'until_reply' }, ...base },
+      { id: 'h-forever', title: 'Forever hidden thread', projectId: 'p', order: 5, hide: { mode: 'forever' }, ...base },
+    ],
+    chats: [],
+    bots: [],
+    status: {},
+    receivedAt: now,
+  }
+
+  it('excludes user-hidden threads from default Threads and Projects lists while expired hides reappear', () => {
+    const model = sidebarModel(lists, '', 'desktop', now)
+    expect(model.threads.map((thread) => thread.id)).toEqual(['normal', 'muted', 'h-expired'])
+    expect(model.byProject.get('p')!.map((thread) => thread.id)).toEqual(['normal', 'muted', 'h-expired'])
+    expect(model.hidden.map((thread) => thread.id)).toEqual(['h-until', 'h-reply', 'h-forever'])
+    expect(hiddenLabel({ hide: { mode: 'until', until: '2026-12-20T15:00:00.000Z' } }, 'short', now)).toBe('Hidden for 3h')
+    expect(hiddenLabel({ hide: { mode: 'until', until: '2026-12-20T15:00:00.000Z' } }, 'long', now)).toBe('Hidden for 3 hours')
+    expect(hiddenLabel({ hide: { mode: 'until_reply' } }, 'short', now)).toBe('Hidden until reply')
+    expect(hiddenLabel({ hide: { mode: 'forever' } }, 'short', now)).toBe('Hidden')
+  })
+
+  it('shows muted icon, toggles Hidden section with labels, and finds hidden threads when searching', () => {
+    vi.setSystemTime(now)
+    try {
+      render(<Sidebar lists={lists} tab="threads" onOpenThread={() => {}} onOpenChat={() => {}} />)
+      // Muted row has BellOff icon.
+      expect(within(screen.getByText('Muted thread').closest('button')!).getByLabelText('Muted')).toBeInTheDocument()
+      // Hidden threads are not in the main list.
+      expect(screen.queryByText('Snoozed thread')).not.toBeInTheDocument()
+      expect(screen.queryByText('Reply hidden thread')).not.toBeInTheDocument()
+      expect(screen.queryByText('Forever hidden thread')).not.toBeInTheDocument()
+
+      // Expand Hidden toggle.
+      fireEvent.click(screen.getByRole('button', { name: /^Hidden\s*3$/ }))
+      expect(within(screen.getByText('Snoozed thread').closest('button')!).getByText('Hidden for 3h')).toBeInTheDocument()
+      expect(within(screen.getByText('Reply hidden thread').closest('button')!).getByText('Hidden until reply')).toBeInTheDocument()
+      expect(within(screen.getByText('Forever hidden thread').closest('button')!).getByText('Hidden')).toBeInTheDocument()
+
+      // Collapse Hidden, then search reveals matching hidden thread.
+      fireEvent.click(screen.getByRole('button', { name: /^Hidden\s*3$/ }))
+      fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Snoozed' } })
+      expect(screen.getByText('Snoozed thread')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

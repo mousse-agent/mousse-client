@@ -7,11 +7,11 @@
 import { createContext, createElement, useContext, useMemo, type ReactNode } from 'react'
 import type { ChatItem, LlmProviderOption } from '../../connection/types'
 import type { SubagentIdentity } from '../../connection/backgroundWork'
-import { listingFor } from './providerListings'
+import { accountOf } from './providerListings'
 import { mousseToolOf } from '../timeline/mousseTools'
 
 export interface SubagentProviders {
-  /** The provider the thread runs on (its model's, else the computer's default), for subagents that inherited it. */
+  /** The account (instance id) the thread runs on (its model's, else the computer's default), for subagents that inherited it. */
   inherited?: string
   /** The computer's providers, to name the provider an account (`claude:work`) belongs to. */
   providers?: readonly Pick<LlmProviderOption, 'id' | 'instanceId'>[]
@@ -45,7 +45,7 @@ export function subagentProviderId(provider: string | undefined, { inherited, pr
   if (elsewhere) return own && SELF_NAMED.test(own) ? own : ''
   const id = own || inherited?.trim()
   if (!id) return ''
-  return listingFor(providers ?? [], undefined, id)?.id ?? id
+  return accountOf(providers ?? [], id)?.id ?? id
 }
 
 /** `subagentProviderId` with the thread's providers; without `provider`, the thread's own (a runtime's own subagent). */

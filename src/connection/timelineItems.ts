@@ -2,9 +2,11 @@
 // renderer adapter does (mousse/src/renderer/chat/adapters/mousseToUI.ts): tool names are
 // normalized, composer markers are lifted out of user text, consecutive thoughts merge and
 // repeated assistant text folds. Everything here reads untrusted JSON from the computer.
-import { agentMessageWords, agentOriginOf, noticeOf, parseAgentMessage } from './mousseNotices'
+import { noticeOf, sentByAgent } from './mousseNotices'
 import { publishedAppletParts, streamingAppletParts } from './applets'
+import { replyWords } from './chatOnly'
 import type {
+  AnsweredQuestion,
   ChatImage,
   ChatItem,
   ChatItemKind,
@@ -12,6 +14,7 @@ import type {
   ChatReference,
   ChatResponseMeta,
   ChatToolCall,
+  PendingApprovalInfo,
   PendingQuestion,
   PendingQuestions,
   TurnEnd,
@@ -530,6 +533,23 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   // agent's own reply names what it did. A line with an error, or the names of secrets the person shared, still shows.
   if (message.role === 'system' && !error && !isObject(message.secretShare) && !isObject(message.ownerRelay)) return undefined
 
+  // What the person answered is a step of the agent's turn, not a message of theirs (mousseToUI.ts). An older computer
+  // sends only the `Q:`/`A:` text, which stays a message: typed text can look the same, so it is not parsed.
+  const answered = message.role === 'user' ? answeredQuestionsOf(message.questionAnswers) : []
+  if (answered.length) {
+    const sent = imagesOf(message.images)
+    return {
+      ...base,
+      role: 'tool',
+      kind: 'tool',
+      text: message.content,
+      toolName: 'QuestionAnswers',
+      tool: { name: 'QuestionAnswers', title: 'Answered', summary: '', details: [], input: { questions: answered } },
+      status: 'done',
+      ...(sent.length ? { images: sent } : {}),
+    }
+  }
+
   // Mousse's notices to the agent show as rows drawn from what they carry (mousse/src/renderer/chat/adapters/mousseToUI.ts).
   const notice = message.role === 'user' ? noticeOf(message) : undefined
   if (notice === 'answers') return undefined
@@ -539,9 +559,9 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   // Plain user / assistant / system text.
   if (message.role === 'assistant' && streaming && !message.content.trim() && !error) return undefined
   // Another thread's agent's message: its words, without the header and closing line Mousse wrote for the model.
-  const legacyAgent = message.role === 'user' && !isObject(message.origin) ? parseAgentMessage(message.content) : undefined
-  const agent = message.role === 'user' ? (agentOriginOf(message.origin) ?? legacyAgent?.origin) : undefined
-  let text = legacyAgent ? legacyAgent.words : agent ? agentMessageWords(message.content, message.origin) : message.content
+  const sent = message.role === 'user' ? sentByAgent(message.content, message.origin) : undefined
+  const agent = sent?.origin
+  let text = sent ? sent.words : message.content
   let files: AttachedFileEntry[] = []
   let references: ChatReference[] = []
   const images = imagesOf(message.images)
@@ -553,12 +573,20 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     references = parsed.references
   }
   let parts: ChatPart[] | undefined
+  let voiceText: string | undefined
   if (message.role === 'assistant') {
     text = text.replace(/(?:[ \t]*\r?\n)*[ \t]*\(Stopped\)\s*$/u, '')
     // Like the desktop: applets run only once the reply is finished and the computer published them.
     parts = streaming ? (text.includes('mousse-applet') ? streamingAppletParts(text) : undefined) : publishedAppletParts(message.content, message.presentationParts)
     if (parts && !parts.some((part) => part.type !== 'text')) parts = undefined
-    if (parts) text = parts.map((part) => (part.type === 'text' ? part.text : '')).join('').replace(/\n{3,}/g, '\n\n').trim()
+    // Chat-only blocks are shown as the rest of the reply, and kept out of what voice chat says.
+    const words = (parts ?? [{ type: 'text' as const, text }]).map((part) => (part.type === 'text' ? replyWords(part.text, streaming) : { text: '' }))
+    const joined = (pieces: string[]) => (parts ? pieces.join('').replace(/\n{3,}/g, '\n\n').trim() : pieces.join(''))
+    text = joined(words.map((piece) => piece.text))
+    // Not tidied as the shown text is: voice chat goes on only from the exact words it has begun to read.
+    const said = words.map((piece) => piece.voiceText ?? piece.text).join('')
+    if (words.some((piece) => piece.voiceText !== undefined) || said.trimEnd() !== text.trimEnd()) voiceText = said
+    parts = parts?.map((part, index) => (part.type === 'text' ? { ...part, text: words[index]!.text } : part))
   }
   const handedFiles = message.role === 'assistant' ? handedFilesOf(message.handedFiles) : []
   if (!text.trim() && !parts && !images.length && !files.length && !references.length && !handedFiles.length && !error) return undefined
@@ -568,6 +596,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     role: message.role,
     kind: 'message',
     text,
+    ...(voiceText !== undefined ? { voiceText } : {}),
     status: error ? 'error' : streaming ? 'streaming' : 'done',
     ...(images.length ? { images } : {}),
     ...(handedFiles.length ? { handedFiles } : {}),
@@ -577,6 +606,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
     ...(meta ? { meta } : {}),
     ...(parts ? { parts } : {}),
     ...(message.role === 'user' && message.steered === true ? { steered: true, ...steerItemOf(message) } : {}),
+    ...(message.role === 'user' && typeof message.queueItemId === 'string' && message.queueItemId ? { queueItemId: message.queueItemId } : {}),
     ...(agent ? { agent } : {}),
   }
 }
@@ -624,9 +654,34 @@ function questionOf(value: unknown): PendingQuestion | undefined {
   if (!isObject(value) || !str(value.id) || !Array.isArray(value.options)) return undefined
   const options = value.options
     .filter(isObject)
-    .map((option) => ({ id: str(option.id), label: str(option.label) || str(option.id) }))
+    .map((option) => ({
+      id: str(option.id),
+      label: str(option.label) || str(option.id),
+      ...(option.decision === 'allow' || option.decision === 'reject' ? { decision: option.decision as 'allow' | 'reject' } : {}),
+    }))
     .filter((option) => option.id)
   return { id: str(value.id), prompt: str(value.prompt), options, ...(value.allowMultiple === true ? { allowMultiple: true } : {}) }
+}
+
+/** Reads the desktop's `AnsweredQuestion[]`: what the person chose or typed for each question. */
+function answeredQuestionsOf(value: unknown): AnsweredQuestion[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(isObject).map((entry) => {
+    const reply = str(entry.reply).trim()
+    const chosen = Array.isArray(entry.chosen) ? entry.chosen.filter((label): label is string => typeof label === 'string' && !!label.trim()) : []
+    return { prompt: str(entry.prompt), chosen, ...(reply ? { reply } : {}) }
+  })
+}
+
+function approvalInfoOf(value: unknown): PendingApprovalInfo | undefined {
+  if (!isObject(value)) return undefined
+  const reason = str(value.reason).trim()
+  const tools = value.uncertain === true && Array.isArray(value.uncertainTools) ? value.uncertainTools.filter((tool): tool is string => typeof tool === 'string' && !!tool) : []
+  return {
+    ...(reason ? { reason } : {}),
+    ...(value.answerPath === 'continue' ? { continues: true } : {}),
+    ...(value.uncertain === true ? { uncertainTools: tools } : {}),
+  }
 }
 
 /** Reads the desktop's `PendingUserQuestions[]` for one thread. */
@@ -637,7 +692,8 @@ export function pendingQuestionsOf(value: unknown, threadId: string): PendingQue
     if (!isObject(entry) || !str(entry.requestId) || !Array.isArray(entry.questions)) continue
     if (entry.threadId !== undefined && entry.threadId !== threadId) continue
     const questions = entry.questions.map(questionOf).filter((question): question is PendingQuestion => !!question)
-    if (questions.length) out.push({ requestId: str(entry.requestId), questions })
+    const approval = approvalInfoOf(entry.approval)
+    if (questions.length) out.push({ requestId: str(entry.requestId), questions, ...(approval ? { approval } : {}), ...(entry.wait === false ? { wait: false as const } : {}) })
   }
   return out
 }

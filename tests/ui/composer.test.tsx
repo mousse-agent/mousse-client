@@ -5,6 +5,7 @@ import { dragConversation, installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { takeBack } from '../../src/ui/state/router'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { APPROVAL_SETTLE_MS } from '../../src/ui/timeline/ApprovalDock'
 import { LinkDownError, SteerNotReadyError, type PendingQuestions } from '../../src/connection/types'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
@@ -86,21 +87,21 @@ describe('composer controls', () => {
 
     // The level carries over when the new model has it.
     expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, High effort/ })).toBeInTheDocument()
-    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }))
 
     // The picker's reasoning levels are the selected model's.
     openModelSheet()
     const levels = await screen.findByRole('radiogroup', { name: 'Reasoning for GPT 5.5' })
     fireEvent.click(within(levels).getByRole('radio', { name: 'Extra high' }))
     expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, Extra high effort/ })).toBeInTheDocument()
-    await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toBe('gpt-5.5:xhigh'))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'xhigh' }))
   })
 
   it('saves a model picked under the second account of a provider on that account, and marks it there alone', async () => {
     const { session } = await open()
     openModelSheet()
     fireEvent.click(within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' }))
-    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:high' }))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', model: 'claude-opus-4-8', effort: 'high' }))
 
     openModelSheet()
     const models = await screen.findByRole('menu', { name: 'Models' })
@@ -108,7 +109,7 @@ describe('composer controls', () => {
     expect(within(models).getAllByRole('menuitemradio', { checked: true }).map((row) => row.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
     // Another reasoning level keeps the account.
     fireEvent.click(within(screen.getByRole('radiogroup', { name: 'Reasoning for Opus 4.8' })).getByRole('radio', { name: 'Low' }))
-    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:low' }))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', model: 'claude-opus-4-8', effort: 'low' }))
   })
 
   it('keeps a pick on screen when a read that started during its save answers from before it', async () => {
@@ -126,27 +127,23 @@ describe('composer controls', () => {
     const models = await screen.findByRole('menu', { name: 'Models' })
     await waitFor(() => expect(within(models).getByRole('menuitemradio', { name: 'Claude Opus 4.8, Claude Code 2' })).toBeEnabled())
     expect(within(models).getAllByRole('menuitemradio', { checked: true }).map((entry) => entry.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
-    // Meanwhile another device gives the thread Full access: the skipped read is made again once the save is in.
-    await session().setThreadPermissionMode!('t-voices', 'full')
-    const reads = vi.spyOn(session(), 'getThread')
     release()
-    await waitFor(async () => expect((await session().getThread('t-voices')).model?.instanceId).toBe('claude:work'))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'claude:work', model: 'claude-opus-4-8', effort: 'high' }))
     expect(within(screen.getByRole('menu', { name: 'Models' })).getAllByRole('menuitemradio', { checked: true }).map((entry) => entry.getAttribute('aria-label'))).toEqual(['Claude Opus 4.8, Claude Code 2'])
-    await waitFor(() => expect(reads).toHaveBeenCalled())
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, High effort, Full access/ })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, High effort/ })).toBeInTheDocument()
   })
 
-  it('reads the thread again when a picked model cannot be saved', async () => {
+  it('puts back what the thread had and says why when the computer refuses a picked model', async () => {
     const { session } = await open()
     vi.spyOn(session(), 'setThreadModel').mockRejectedValue(new Error('That model is no longer offered.'))
     openModelSheet()
     const row = within(await screen.findByRole('menu', { name: 'Models' })).getByRole('menuitemradio', { name: 'GPT 5.5, OpenAI' })
     await waitFor(() => expect(row).toBeEnabled())
-    const reads = vi.spyOn(session(), 'getThread')
     fireEvent.click(row)
-    await waitFor(() => expect(reads).toHaveBeenCalledWith('t-voices'))
     expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+    expect(within(await screen.findByRole('dialog', { name: 'Thread' })).getByRole('alert')).toHaveTextContent('That model is no longer offered.')
   })
 
   it('reads the models and the thread again when the model sheet opens, and takes no pick until they are in', async () => {
@@ -182,7 +179,7 @@ describe('composer controls', () => {
     openModelSheet()
     await waitFor(() => expect(held).toHaveLength(1))
     fireEvent.keyDown(document, { key: 'Escape' })
-    await session().setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    await session().setThreadModel('t-voices', { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
     openModelSheet()
     await waitFor(() => expect(held).toHaveLength(2))
     held[1]()
@@ -218,7 +215,7 @@ describe('composer controls', () => {
   it('keeps the thread read when the model list cannot be read again', async () => {
     const { session } = await open()
     // Another device picks a model; then the computer's model list fails to load.
-    await session().setThreadModel('t-voices', { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    await session().setThreadModel('t-voices', { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
     vi.spyOn(session(), 'composerOptions').mockRejectedValue(new Error('offline'))
     openModelSheet()
     expect(await screen.findByRole('button', { name: /^Thread settings: GPT 5\.5, High effort/ })).toBeInTheDocument()
@@ -258,7 +255,11 @@ describe('composer controls', () => {
     // Many attachments stay in one row that scrolls sideways, so they never push the text box off a short screen.
     const css = readFileSync('src/ui/theme/app.css', 'utf8')
     expect(css).toMatch(/\.m-composer__attachments:has\(\.m-tile\) \{[^}]*flex-wrap: nowrap;[^}]*overflow-x: auto;/)
+    // A picture alone leaves the box empty: the microphone stays beside Send, which can send it.
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     type('What is wrong here?')
+    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
     expect(session().sent[0]).toMatchObject({
@@ -314,7 +315,7 @@ describe('composer controls', () => {
     expect(session().sent[0].options).toEqual({ mode: { type: 'skill', skillId: 'skill-review' } })
   })
 
-  it('queues a message while a turn runs and runs it after, with no send mode button and the microphone still there', async () => {
+  it('queues a message while a turn runs and runs it after, with no send mode button and the microphone there while the box is empty', async () => {
     // The phone once kept Steer per thread: such a choice is no longer read.
     localStorage.setItem('mousse.composer.steerThreads.v1', JSON.stringify(['node-studio.t-voices']))
     // A clock that runs on its own but can be pushed on, so the reply streams out at once instead of tick by tick.
@@ -329,7 +330,8 @@ describe('composer controls', () => {
     expect(within(form).queryByRole('button', { name: /^Send mode/ })).not.toBeInTheDocument()
     expect(within(form).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     type('Second')
-    expect(within(form).getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    // Words in the box: the microphone steps aside for them.
+    expect(within(form).queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     expect(within(queue).getByText('Second')).toBeInTheDocument()
@@ -485,10 +487,13 @@ describe('composer controls', () => {
       fake.questions.set('t-voices', [{ requestId: 'ask-1', questions: [{ id: 'approval', prompt: 'Run a command on the computer?', options: [{ id: 'approve', label: 'Approve' }] }] }])
       fake.emit('t-voices')
     })
-    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }))
+    const approve = await screen.findByRole('button', { name: 'Approve' })
+    await new Promise((resolve) => setTimeout(resolve, APPROVAL_SETTLE_MS + 20))
+    fireEvent.click(approve)
     await screen.findByText('Sending…')
     await waitFor(() => expect(answering).toHaveBeenCalled())
 
+    fireEvent.click(screen.getByRole('button', { name: 'Write a message instead' }))
     type('Never mind, skip the release')
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     await waitFor(() => expect(screen.queryByText('Sending…')).not.toBeInTheDocument())
@@ -732,7 +737,7 @@ describe('composer controls', () => {
     await waitFor(() => expect(within(reasoning).getByRole('radio', { name: 'Medium' })).toBeEnabled())
     fireEvent.click(within(reasoning).getByRole('radio', { name: 'Medium' }))
     expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, Medium effort/ })).toBeInTheDocument()
-    await waitFor(async () => expect((await session().getThread('t-voices')).model?.model).toMatch(/:medium$/))
+    await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'medium' }))
 
     fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Access, / }))

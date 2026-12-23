@@ -1,13 +1,8 @@
-// A scripted computer at the far end of a LeafSession, and signed thread-stream records.
 import { appletSourceHash, validateAppletSubmission } from '../../src/connection/applets'
-import { b64url, utf8 } from '../../src/net/bytes'
-import { canonicalJson, newId } from '../../src/net/canonical'
-import { sha256, signBytes, type Signed } from '../../src/net/crypto'
-import { StreamMux } from '../../src/net/mux'
-import type { MuxMessage, WireMessage } from '../../src/net/codec'
-import type { StreamEndpoint } from '../../src/net/stream'
-import type { SecureChannel } from '../../src/net/tls13/client'
-import type { TestComputer, TestUser } from '../net/fixtures'
+import { EngineClient } from '../../src/net/engine/client'
+import { RoutedSessionLink } from '../../src/net/engine/routedSession'
+import { liveParts, type LiveChange, type LiveKind, type LivePosition, type LiveSubject } from '../../src/net/live'
+import { FakeConnection, type ServerStream } from '../net/engine/harness'
 
 export const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -16,134 +11,122 @@ export async function until(check: () => boolean, rounds = 50): Promise<void> {
   if (!check()) throw new Error('Condition not reached.')
 }
 
-export function channelOf(stream: StreamEndpoint, peerSpki: Uint8Array): SecureChannel {
-  return Object.assign(stream, { peerSpki, exportKeyingMaterial: () => new Uint8Array(32) }) as unknown as SecureChannel
+type Request = { id: string; method: string; params: unknown; idem?: string; deadlineMs?: number }
+type Reply = { t: 'rpc.result'; id: string; result?: unknown; error?: unknown }
+
+/** One view the phone opened, from the computer's side. */
+export interface OpenView {
+  subject: LiveSubject
+  /** Where the phone goes on from; undefined when it has nothing yet. */
+  after?: LivePosition
+  /** Sends the whole state, as the first batch of a run. */
+  full(state: unknown, run?: string): void
+  /** Sends one batch of changes. */
+  send(...changes: LiveChange[]): void
+  notice(type: string, data: unknown): void
+  /** Ends it with an error, or as a stream lost on the way. */
+  end(error: { code: string; message?: string }): void
+  lose(): void
+  /** The phone closed it. */
+  closed(): boolean
 }
 
-export interface Record {
-  seq: number
-  envelope: Uint8Array
-  signature: Uint8Array
-}
-
-/** The computer end: answers the handshake, then lets the test answer RPCs and stream requests. */
-export function fakeComputer(stream: StreamEndpoint, user: TestUser, computer: TestComputer, signedRoster: Signed) {
-  const mux = new StreamMux(stream)
-  const inbox: WireMessage[] = []
+/** Scripted desktop for session tests, using the engine's real frames. */
+export function fakeComputer() {
+  const inbox: Request[] = []
+  const opened: OpenView[] = []
   const waiters: Array<() => void> = []
-  mux.onMessage((_lane, message: MuxMessage) => {
-    inbox.push(message.header)
-    waiters.splice(0).forEach((wake) => wake())
-  })
-  const send = (header: WireMessage, parts: Uint8Array[] = []) => mux.send({ header, parts })
-  async function next<T extends WireMessage['t']>(t: T): Promise<Extract<WireMessage, { t: T }>> {
-    for (;;) {
-      const index = inbox.findIndex((message) => message.t === t)
-      if (index >= 0) return inbox.splice(index, 1)[0] as Extract<WireMessage, { t: T }>
-      await new Promise<void>((resolve) => waiters.push(resolve))
+  const calls = new Map<string, { stream: ServerStream; routed: boolean }>()
+
+  const wake = () => waiters.splice(0).forEach((resolve) => resolve())
+  const woken = () => new Promise<void>((resolve) => waiters.push(resolve))
+
+  function openView(stream: ServerStream, { t: _, after, ...subject }: Record<string, unknown>): OpenView {
+    let at: LivePosition = (after as LivePosition | undefined) ?? { run: 'run-1', seq: 0 }
+    const parts = (header: Record<string, unknown>, value: unknown) => {
+      const pieces = liveParts(JSON.stringify(value))
+      pieces.forEach((piece, index) => stream.send({ ...header, ...(index < pieces.length - 1 ? { more: true } : {}) } as { t: string }, [piece]))
     }
-  }
-  let seq = 0
-  let epoch = 1
-  function record(streamId: string, type: string, body: unknown): Record {
-    seq++
-    const envelope = canonicalJson({
-      v: 1,
-      minor: 0,
-      id: newId('event'),
-      stream: streamId,
-      type,
-      crit: false,
-      author: { user: user.user, node: computer.node, keyEpoch: 1 },
-      ts: Date.now(),
-      body,
-    })
-    return { seq, envelope, signature: signBytes(envelope, computer.keys.signSecret) }
-  }
-  function batch(records: Record[]) {
     return {
-      headers: records.map((entry) => ({ seq: entry.seq, epoch, recvTs: entry.seq })),
-      parts: records.flatMap((entry) => [entry.envelope, entry.signature]),
-      lengths: records.flatMap((entry) => [entry.envelope.length, 64]),
+      subject: subject as unknown as LiveSubject,
+      after: after as LivePosition | undefined,
+      full(state, run = at.run) {
+        at = { run, seq: run === at.run ? at.seq : 0 }
+        parts({ t: 'batch', ...at, full: true }, state)
+      },
+      send(...changes) {
+        at = { run: at.run, seq: at.seq + changes.length }
+        parts({ t: 'batch', ...at }, changes)
+      },
+      notice: (type, data) => parts({ t: 'notice', type }, data),
+      end(error) {
+        stream.send({ t: 'end', error })
+        stream.fin()
+      },
+      lose: () => stream.reset('internal'),
+      closed: () => stream.ended || stream.resetReason !== undefined,
     }
   }
+
+  const connection = new FakeConnection((stream, { header }) => {
+    if (header.t === 'call') {
+      const id = String(header.id)
+      const routedMethod = String(header.method)
+      const routed = routedMethod.startsWith('routed.')
+      let method = routedMethod.replace(/^routed\./, '')
+      if (method === 'page') method = 'reply.page'
+      else if (method === 'subagents.list' || method === 'threads.backgroundWork') method = routedMethod
+      calls.set(id, { stream, routed })
+      inbox.push({ id, method, params: header.params, idem: header.idem as string | undefined, deadlineMs: header.deadline as number })
+      wake()
+    } else if (header.t === 'view') {
+      opened.push(openView(stream, header))
+      wake()
+    }
+  })
+
+  const link = new RoutedSessionLink(new EngineClient(connection))
+
+  async function next(): Promise<Request> {
+    while (!inbox.length) await woken()
+    return inbox.shift()!
+  }
+
+  async function send(reply: Reply) {
+    const call = calls.get(reply.id)
+    if (!call) throw new Error(`No pending call ${reply.id}`)
+    calls.delete(reply.id)
+    if (call.routed) call.stream.send({ t: 'result', result: reply.error ? { ok: false, error: reply.error } : { ok: true, result: reply.result } })
+    else if (reply.error) call.stream.send({ t: 'error', error: reply.error })
+    else call.stream.send({ t: 'result', result: reply.result })
+  }
+
   return {
-    mux,
+    link,
     send,
+    /** The next call the phone makes. */
     next,
-    record,
-    get seq() {
-      return seq
+    /** The next view of `kind` the phone opens. */
+    async view(kind: LiveKind): Promise<OpenView> {
+      for (;;) {
+        const index = opened.findIndex((view) => view.subject.kind === kind)
+        if (index >= 0) return opened.splice(index, 1)[0]!
+        await woken()
+      }
     },
-    get epoch() {
-      return epoch
-    },
-    /** Moves the stream to a position: a later epoch is a new generation, as after a desktop restart. */
-    position(nextEpoch: number, nextSeq: number) {
-      epoch = nextEpoch
-      seq = nextSeq
-    },
-    /** Whether the phone sent a message of this type that no test has taken yet. */
-    has(t: WireMessage['t']) {
-      return inbox.some((message) => message.t === t)
-    },
-    async handshake() {
-      await next('hello')
-      await send({
-        t: 'hello',
-        protoMajor: 1,
-        protoMinor: 0,
-        caps: ['streams.v1', 'blobs.v1', 'rpc.v1', 'presence.v1'],
-        node: computer.node,
-        delegation: computer.delegation,
-        roster: signedRoster,
-        now: Date.now(),
-      })
-      // The phone acknowledges what it shares with the computer; the computer echoes that set.
-      const ack = await next('helloAck')
-      await send({ t: 'helloAck', protoMinor: 0, caps: ack.caps, now: Date.now() })
-    },
+    /** Whether the phone made a call, or opened a view, nothing took yet. */
+    asked: () => inbox.length > 0,
+    viewed: () => opened.length > 0,
+    cancelled(id: string) { return Boolean(calls.get(id)?.stream.resetReason || calls.get(id)?.stream.ended) },
+    /** The connection to it goes away. */
+    drop: () => connection.drop('offline'),
     async answer(method: string, result: unknown) {
-      const request = await next('rpc.request')
+      const request = await next()
       if (request.method !== method) throw new Error(`Expected ${method}, got ${request.method}`)
       await send({ t: 'rpc.result', id: request.id, result })
       return request
     },
-    async snapshotChunk(streamId: string, records: Record[], done = true) {
-      const { headers, parts, lengths } = batch(records)
-      await send({ t: 'snapshot.chunk', stream: streamId, epoch, throughSeq: seq, records: headers, done, parts: lengths }, parts)
-    },
-    async delta(streamId: string, data: unknown) {
-      await send({ t: 'ephemeral', stream: streamId, kind: 'delta', data })
-    },
-    async presence(streamId: string) {
-      await send({ t: 'presence', stream: streamId } as WireMessage)
-    },
-    async events(streamId: string, records: Record[], replay = false) {
-      const { headers, parts, lengths } = batch(records)
-      await send({ t: 'events', stream: streamId, records: headers, replay, parts: lengths }, parts)
-    },
-    async snapshotRequired(streamId: string, reason: string) {
-      await send({ t: 'snapshotRequired', stream: streamId, reason, head: { epoch, seq } } as WireMessage)
-    },
   }
-}
-
-/** The desktop's snapshot records for one thread's JSON snapshot, in 32 KiB chunks like the desktop's. */
-export function snapshotBodies(threadId: string, snapshot: unknown): Array<{ type: string; body: unknown }> {
-  const bytes = utf8(JSON.stringify(snapshot))
-  const id = crypto.randomUUID()
-  const hash = b64url(sha256(bytes))
-  const size = 32 * 1024
-  const chunks = Math.ceil(bytes.length / size)
-  return [
-    { type: 'thread.snapshot.begin', body: { threadId, snapshot: id, totalBytes: bytes.length, chunks, sha256: hash } },
-    ...Array.from({ length: chunks }, (_, index) => ({
-      type: 'thread.snapshot.chunk',
-      body: { threadId, snapshot: id, index, data: b64url(bytes.subarray(index * size, (index + 1) * size)) },
-    })),
-    { type: 'thread.snapshot.end', body: { threadId, snapshot: id, sha256: hash } },
-  ]
 }
 
 /** A reply carrying an in-response applet the way the desktop stores it: the fence in the text, plus its presentation parts. */

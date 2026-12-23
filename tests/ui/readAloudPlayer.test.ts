@@ -74,6 +74,138 @@ describe('the computer voice when paused', () => {
   })
 })
 
+describe('the clip player between clips', () => {
+  const clip = (): SpeechClip => ({ index: 0, bytes: new Uint8Array(4), mimeType: 'audio/wav', rate: 1.25 })
+  /** Audio elements by the clip URL they were made for, and the ones play() was called on, in order. */
+  function stubAudio() {
+    let made = 0
+    URL.createObjectURL = vi.fn(() => `blob:clip-${++made}`)
+    URL.revokeObjectURL = vi.fn()
+    const played: Array<{ audio: HTMLAudioElement; src: string; preload: string; rate: number }> = []
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
+      played.push({ audio: this as HTMLAudioElement, src: this.src, preload: this.preload, rate: this.playbackRate })
+      return Promise.resolve()
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    return { played, ended: (index: number) => played[index]!.audio.onended!(new Event('ended')) }
+  }
+
+  it('loads the next clip while one plays, and plays that same element next', async () => {
+    vi.useFakeTimers()
+    const { played, ended } = stubAudio()
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn() })
+    player.push(clip())
+    player.push(clip())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(played.map((entry) => entry.src)).toEqual(['blob:clip-1'])
+    // The second clip's element is already made and loading, at its rate.
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(2)
+    ended(0)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(played.map((entry) => entry.src)).toEqual(['blob:clip-1', 'blob:clip-2'])
+    expect(played[1]).toMatchObject({ preload: 'auto', rate: 1.25 })
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(2)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:clip-1')
+  })
+
+  it('waits the asked pause after the clip before ends, less the time the clip came late', async () => {
+    vi.useFakeTimers()
+    const { played, ended } = stubAudio()
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn() })
+    player.push(clip())
+    player.push(clip(), 450)
+    await vi.advanceTimersByTimeAsync(0)
+    ended(0)
+    await vi.advanceTimersByTimeAsync(449)
+    expect(played).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(played).toHaveLength(2)
+
+    // A clip that comes 300 ms after the one before ended waits only the rest of its pause.
+    ended(1)
+    await vi.advanceTimersByTimeAsync(300)
+    player.push(clip(), 450)
+    await vi.advanceTimersByTimeAsync(149)
+    expect(played).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(played).toHaveLength(3)
+  })
+
+  it('drops the loading clip and its pause on stop', async () => {
+    vi.useFakeTimers()
+    const { played, ended } = stubAudio()
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn() })
+    player.push(clip())
+    player.push(clip(), 450)
+    await vi.advanceTimersByTimeAsync(0)
+    ended(0)
+    player.stop()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(played).toHaveLength(1)
+    expect(vi.mocked(URL.revokeObjectURL).mock.calls.map(([url]) => url).sort()).toEqual(['blob:clip-1', 'blob:clip-2'])
+  })
+})
+
+describe('a clip the phone pauses (a call, another app that plays)', () => {
+  const clip = (): SpeechClip => ({ index: 0, bytes: new Uint8Array(4), mimeType: 'audio/wav', rate: 1 })
+  /** One clip playing, as the phone's audio element: `phone` pauses it or lets it go on. */
+  async function playing(events: { playing(): void; done(): void; held?(): void }) {
+    vi.useFakeTimers()
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    const state = { paused: true, ended: false }
+    let audio!: HTMLMediaElement
+    vi.spyOn(HTMLMediaElement.prototype, 'paused', 'get').mockImplementation(() => state.paused)
+    vi.spyOn(HTMLMediaElement.prototype, 'ended', 'get').mockImplementation(() => state.ended)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (this: HTMLMediaElement) {
+      audio = this
+      state.paused = false
+      return Promise.resolve()
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => { state.paused = true })
+    const player = new ClipPlayer(events)
+    player.push(clip())
+    await vi.advanceTimersByTimeAsync(0)
+    const phone = {
+      pauses(ended = false) { state.paused = true; state.ended = ended; audio.onpause?.(new Event('pause')) },
+      letsGoOn() { state.paused = false; audio.onplay?.(new Event('play')) },
+    }
+    return { player, phone, play }
+  }
+
+  it('says it is held, and playing again once the phone lets it go on', async () => {
+    const events = { playing: vi.fn(), done: vi.fn(), held: vi.fn() }
+    const { phone } = await playing(events)
+    events.playing.mockClear()
+    phone.pauses()
+    expect(events.held).toHaveBeenCalledTimes(1)
+    phone.letsGoOn()
+    expect(events.playing).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes on when the person resumes it first', async () => {
+    const { phone, player, play } = await playing({ playing: vi.fn(), done: vi.fn(), held: vi.fn() })
+    phone.pauses()
+    player.resume()
+    expect(play).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes neither the person’s own pause nor the pause at a clip’s end for the phone’s', async () => {
+    const events = { playing: vi.fn(), done: vi.fn(), held: vi.fn() }
+    const { phone, player } = await playing(events)
+    phone.pauses(true)
+    expect(events.held).not.toHaveBeenCalled()
+    phone.letsGoOn()
+    player.pause()
+    phone.pauses()
+    events.playing.mockClear()
+    // The phone's audio coming back never undoes the person's pause.
+    phone.letsGoOn()
+    expect(events.held).not.toHaveBeenCalled()
+    expect(events.playing).not.toHaveBeenCalled()
+  })
+})
+
 describe('read aloud during voice chat', () => {
   it('stops what is being read and ignores taps until voice chat ends', () => {
     const spoken: string[] = []

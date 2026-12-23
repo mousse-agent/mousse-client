@@ -11,16 +11,18 @@ import { startWhatsNew } from './ui/lib/changelog'
 import { startUploadKeepAlive } from './connection/uploadKeepAlive'
 import type { Route } from './ui/state/router'
 import type { PlusApi } from './plus/plusApi'
+import type { Reports } from './reports/filedReports'
 
-async function loadConnection(): Promise<{ connection: MousseConnection; routes?: Route[]; plus?: PlusApi }> {
+async function loadConnection(): Promise<{ connection: MousseConnection; routes?: Route[]; plus?: PlusApi; reports?: Reports }> {
   if (import.meta.env.VITE_FAKE_CONNECTION === '1') {
-    const [{ createFakeConnection }, { demoRoutesFromQuery }, { fakePlusFromQuery }, { fakeAccountsFromQuery }] = await Promise.all([import('./ui/dev/fakeConnection'), import('./ui/dev/demoRoutes'), import('./ui/dev/fakePlus'), import('./ui/dev/fakeAccounts')])
+    const [{ createFakeConnection }, { demoRoutesFromQuery }, { fakePlusFromQuery, fakeReportsFromQuery }, { fakeAccountsFromQuery }, { createAppReports }] = await Promise.all([import('./ui/dev/fakeConnection'), import('./ui/dev/demoRoutes'), import('./ui/dev/fakePlus'), import('./ui/dev/fakeAccounts'), import('./ui/reports/reportsContext')])
     const accounts = fakeAccountsFromQuery(location.search)
     if (new URLSearchParams(location.search).has('secretShots')) (await import('./ui/lib/privateScreen')).allowScreenshotsForDemo()
     return {
-      connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn'), uploadMs: Number(new URLSearchParams(location.search).get('uploadMs')) || 0, usageDemo: new URLSearchParams(location.search).has('usageDemo'), ...(accounts ? { accounts } : {}) }),
+      connection: createFakeConnection({ signedIn: new URLSearchParams(location.search).has('signedIn'), uploadMs: Number(new URLSearchParams(location.search).get('uploadMs')) || 0, ...(Number(new URLSearchParams(location.search).get('sendMs')) ? { sendMs: Number(new URLSearchParams(location.search).get('sendMs')) } : {}), startMs: Number(new URLSearchParams(location.search).get('startMs')) || 0, ...(new URLSearchParams(location.search).has('latencyMs') ? { latencyMs: Number(new URLSearchParams(location.search).get('latencyMs')) || 0 } : {}), speakMsPerChar: Number(new URLSearchParams(location.search).get('speakMsPerChar')) || 0, usageDemo: new URLSearchParams(location.search).has('usageDemo'), lostBotAnswers: new URLSearchParams(location.search).has('lostBotAnswers'), botSendMs: Number(new URLSearchParams(location.search).get('botSendMs')) || 0, botSendDownMs: Number(new URLSearchParams(location.search).get('botSendDownMs')) || 0, ...(accounts ? { accounts } : {}) }),
       routes: demoRoutesFromQuery(location.search),
       plus: fakePlusFromQuery(location.search),
+      reports: createAppReports(fakeReportsFromQuery(location.search).http),
     }
   }
   return { connection: await createMousseConnection() }
@@ -44,6 +46,6 @@ watchEditingFocus()
 startUploadKeepAlive()
 const root = createRoot(document.getElementById('root')!)
 loadConnection().then(
-  ({ connection, routes, plus }) => root.render(<StrictMode><App connection={connection} initialRoutes={routes} plus={plus} /></StrictMode>),
+  ({ connection, routes, plus, reports }) => root.render(<StrictMode><App connection={connection} initialRoutes={routes} plus={plus} reports={reports} /></StrictMode>),
   (error: unknown) => root.render(<StartupError message={error instanceof Error ? error.message : String(error)} />)
 )

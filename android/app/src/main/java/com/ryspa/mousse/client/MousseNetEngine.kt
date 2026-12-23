@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * What the plugin needs from the native engine. The implementation, [MousseNetUniffiBackend], lives in
@@ -31,13 +32,67 @@ internal interface MousseNetEvents {
     fun pairingUpdate(json: String)
     fun plusChanged(json: String)
     fun accountChanged()
+    fun groupsChanged(json: String)
+}
+
+/**
+ * Forwards engine events to one listener: the plugin of the newest MainActivity. Two activities can overlap, as when
+ * the installer's Open starts one while Android is still restoring the last: the older one is destroyed after the newer
+ * one loaded, and its [release] must leave the newer one listening, or the page hears no engine event again.
+ */
+internal class MousseNetEventSlot : MousseNetEvents {
+    private val listener = AtomicReference<MousseNetEvents?>()
+
+    /** [events] hears engine events from now on, in place of any earlier listener. */
+    fun take(events: MousseNetEvents) {
+        listener.set(events)
+    }
+
+    /** [events] stops hearing engine events, unless a newer listener has already taken its place. */
+    fun release(events: MousseNetEvents) {
+        listener.compareAndSet(events, null)
+    }
+
+    override fun computersChanged(json: String) {
+        listener.get()?.computersChanged(json)
+    }
+
+    override fun pairingUpdate(json: String) {
+        listener.get()?.pairingUpdate(json)
+    }
+
+    override fun plusChanged(json: String) {
+        listener.get()?.plusChanged(json)
+    }
+
+    override fun accountChanged() {
+        listener.get()?.accountChanged()
+    }
+
+    override fun groupsChanged(json: String) {
+        listener.get()?.groupsChanged(json)
+    }
 }
 
 /**
  * A failed engine call with the contract's error code (a `PlusErrorCode` for the Mousse Plus calls), so the
  * plugin rejects with that code rather than an exception class name.
  */
-internal class MousseNetFailure(val code: String, message: String) : Exception(message)
+internal class MousseNetFailure @JvmOverloads constructor(
+    val code: String,
+    message: String,
+    /** The seconds Plus asked to wait (`rate_limited`, `unavailable`), when it gave them. */
+    val retryAfter: Long? = null,
+) : Exception(message)
+
+/** The largest picture a Mousse ID profile takes (5 MB), as Plus checks it. */
+internal const val AVATAR_MAX_BYTES = 5 * 1024 * 1024
+
+/** That size as the base64 the page sends: a longer picture is refused before it is decoded. */
+internal const val AVATAR_BASE64_MAX = ((AVATAR_MAX_BYTES + 2) / 3) * 4
+
+/** Whether a picture sent as base64 (`plusUploadAvatar`'s `data`) can be at most 5 MB. */
+internal fun avatarBase64Fits(data: String): Boolean = data.length <= AVATAR_BASE64_MAX
 
 /** The app's return link for sign-in through the browser (`PLUS_RETURN_LINK` in the contract). */
 internal const val PLUS_RETURN_LINK = "com.ryspa.mousse:/plus/return"
@@ -97,26 +152,8 @@ internal object MousseNetEngine {
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile
-    var listener: MousseNetEvents? = null
-
-    private val events = object : MousseNetEvents {
-        override fun computersChanged(json: String) {
-            listener?.computersChanged(json)
-        }
-
-        override fun pairingUpdate(json: String) {
-            listener?.pairingUpdate(json)
-        }
-
-        override fun plusChanged(json: String) {
-            listener?.plusChanged(json)
-        }
-
-        override fun accountChanged() {
-            listener?.accountChanged()
-        }
-    }
+    /** Engine events go to the plugin of the newest activity (MousseNetPlugin.load). */
+    val events = MousseNetEventSlot()
 
     /** The last return link handed to the engine, so a re-delivered launch intent does not send its code twice. */
     private var lastReturn: String? = null
@@ -187,9 +224,10 @@ internal object MousseNetEngine {
      */
     fun lifecycle(engine: MousseNetBackend, method: String, done: (Result<String?>) -> Unit = {}) {
         synchronized(this) {
-            if (method == "onBackground" && held) {
-                // Sends with files are on their way (MousseUploadService): connections stay as in the foreground,
-                // and the app goes to the background only once they are done.
+            if (method == "onBackground" && holders.isNotEmpty()) {
+                // Sends with files are on their way (MousseUploadService), or voice chat or read aloud goes on
+                // (MousseVoiceService): connections stay as in the foreground, and the app goes to the background
+                // only once they are done.
                 deferredBackground = engine
                 done(Result.success(null))
                 return
@@ -205,24 +243,25 @@ internal object MousseNetEngine {
     private var lastSent = "onForeground"
     private var lastEngine: MousseNetBackend? = null
 
-    /** Whether MousseUploadService holds the engine in the foreground. */
-    private var held = false
+    /** The services that hold the engine in the foreground now, by name. */
+    private val holders = mutableSetOf<String>()
 
     /** The background the app went to while held, sent once the hold ends. */
     private var deferredBackground: MousseNetBackend? = null
 
     /**
-     * While sends with files go up in the background, the engine keeps its connections and direct path as in the
-     * foreground: its background grace would otherwise close them midway (after 20 s). A background that
-     * arrived meanwhile is sent when the hold ends.
+     * While [holder] works in the background (sends with files, voice chat, read aloud), the engine keeps its
+     * connections and direct path as in the foreground: its background grace would otherwise close them midway (after
+     * 20 s). A background that arrived meanwhile is sent when the last hold ends.
      */
     @Synchronized
-    fun holdForeground(hold: Boolean) {
-        if (held == hold) return
-        held = hold
+    fun holdForeground(holder: String, hold: Boolean) {
+        val before = holders.isNotEmpty()
+        if (hold) holders.add(holder) else holders.remove(holder)
+        if (holders.isNotEmpty() == before) return
         if (hold) {
             // The app went to the background just before the hold began: bring the engine back to the foreground
-            // now, so its grace does not close the send's connections, and go to the background once the hold ends.
+            // now, so its grace does not close the connections in use, and go to the background once the hold ends.
             val engine = lastEngine
             if (lastSent == "onBackground" && engine != null) {
                 deferredBackground = engine

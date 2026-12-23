@@ -5,6 +5,7 @@
 import { useEffect, useId, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Browser } from '@capacitor/browser'
 import type { PlusStatus } from '../../net/engine/contract'
+import { plusLinked } from '../../net/engine/contract'
 import { plusUrl } from '../../plus/plusAddress'
 import { plusErrorText, type PlusApi } from '../../plus/plusApi'
 import { cleanCode, codeReady, initialSignIn, signInReducer, type SignInStep } from '../../plus/signIn'
@@ -57,7 +58,7 @@ function shortUrl(url: string): string {
 
 export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, groupsEntry, autoStart = false, onClose, openBrowser = systemBrowser, closeBrowser = closeSystemBrowser }: PlusSignInScreenProps) {
   // A sign-in still pending resumes; opened from Settings, the screen starts on its way to the browser.
-  const resuming = !!(status?.link && !status.linked)
+  const resuming = !!(status?.link && !plusLinked(status))
   const [state, dispatch] = useReducer(signInReducer, status ?? undefined, (current): SignInStep =>
     autoStart && !resuming ? { step: 'starting' } : initialSignIn(current))
   const [code, setCode] = useState('')
@@ -94,7 +95,7 @@ export function PlusSignInScreen({ api, status, onDone, onBusy, onPair, groupsEn
       if (document.visibilityState !== 'visible') return
       void api.status().then((current) => {
         if (!live) return
-        if (current.linked) dispatch({ type: 'link', state: 'approved', ...(current.linkedAccount ? { email: current.linkedAccount } : {}) })
+        if (plusLinked(current)) dispatch({ type: 'link', state: 'approved', ...(current.linkedAccount ? { email: current.linkedAccount } : {}) })
         else if (!current.link && current.linkResult && current.linkResult !== 'approved') dispatch({ type: 'link', state: current.linkResult })
       }, () => undefined)
     }
@@ -390,7 +391,8 @@ function StepView({ state, code, browserError, onCode, onSendCode, onEnterCode, 
       return (
         <>
           <div className="m-plus__done" aria-hidden="true"><CircleCheck size={44} /></div>
-          <Heading title={state.email ? `Linked to ${state.email}` : 'Signed in to Mousse ID'} text="This phone is on your Mousse ID account." />
+          {/* The email shows only in Settings › Account; the account appears by its Mousse ID once one is chosen. */}
+          <Heading title="Signed in to Mousse ID" text="This phone is on your Mousse ID account." />
           <Button variant="primary" block onClick={onDone}>Continue</Button>
         </>
       )

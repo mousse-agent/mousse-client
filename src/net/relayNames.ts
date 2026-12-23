@@ -67,3 +67,16 @@ export function withoutRelayAddresses(text: string, reaches: readonly EngineReac
   }
   return out
 }
+
+/** Free-form diagnostics can mention a relay absent from the saved reaches. */
+export function redactConnectionDiagnostics(text: string, reaches: readonly EngineReach[]): string {
+  const visibleHosts = new Set(reaches.filter((reach) => reach.kind !== 'relay' || isOwnRelay(reach)).map((reach) => bareHost(reach.host)))
+  const ipv4 = String.raw`(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?`
+  const ipv6 = String.raw`(?:[\da-f]{0,4}:){2,}[\da-f:.]*(?:%[\w-]+)?`
+  const bracketedIp = String.raw`\[[\da-f.]*:[\da-f:.]+(?:%[\w-]+)?\](?::\d+)?`
+  const address = new RegExp(String.raw`(?<![\w.:])(?:${bracketedIp}|${ipv6}|${ipv4})(?![\w:]|\.\w)`, 'gi')
+  return withoutRelayAddresses(text, reaches).replace(address, (match) =>
+    // A time of day (`8:02:44`) has the look of an IPv6 address and is none: that has eight groups, or a `::`.
+    /^\d{1,2}:\d\d:\d\d$/.test(match) || visibleHosts.has(bareHost(match)) ? match : 'Address hidden',
+  )
+}

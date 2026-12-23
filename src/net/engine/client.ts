@@ -1,6 +1,6 @@
-// The phone's side of an engine connection: calls, subscriptions, blob reads and staged writes to one paired
+// The phone's side of an engine connection: calls, live views, blob reads and staged writes to one paired
 // computer, on the labels desktop's `EngineClient` (`src/mms/netEngine/session/client.ts`) uses.
-import { b64url, fromB64url, fromUtf8 } from '../bytes'
+import { b64url, fromB64url } from '../bytes'
 import { newId } from '../canonical'
 import {
   checkProof,
@@ -15,11 +15,13 @@ import {
 } from '../computerProof'
 import { NetError } from '../errors'
 import type { ComputerId } from '../ref'
-import type { Envelope, StreamHead, StreamRecord, StreamSnapshot, SubscriptionHandlers } from '../session'
+import { isBotLiveKind, LiveMessages, type LiveSubject } from '../live'
+import type { LiveOpened, LiveReaderOptions } from '../liveReader'
 import { PIPE_PRIORITY, type EngineConnection, type EngineLabel, type EngineStream, type PipePriority } from './contract'
 import { encodeMessage, MessageReader, type EngineMessage } from './frame'
 
-export const ENGINE_FEATURES = ['one-way'] as const
+export const ACCESS_CHANGES_FEATURE = 'access-changes'
+export const ENGINE_FEATURES = ['one-way', ACCESS_CHANGES_FEATURE] as const
 
 /**
  * What this app says of itself in its hello: the phone app's version and the platform it runs on, so the computer
@@ -66,8 +68,13 @@ export const ENGINE_LIMITS = {
   /** The largest blob read, as the computer serves them (desktop's `DEFAULT_MAX_BLOB_BYTES`). */
   maxBlobBytes: 25 * 1024 * 1024,
   uploadIdleMs: 60_000,
-  snapshotIdleMs: 60_000,
   blobChunkBytes: 48 * 1024,
+  /**
+   * How much an upload writes before it waits for the native side to read it (`Channel.drained`). The native side reads
+   * a stream's bytes only as fast as they go out; without the wait the phone read a large file and queued it in the
+   * WebView all at once (over 20 MB of a 44 MB file), in long bursts that held up the page.
+   */
+  sendAheadBytes: 1024 * 1024,
   /**
    * A stream the computer refused unread (no room there for another yet) opens again after this wait, doubled at each
    * further refusal up to `refusedRetryMaxMs`, as the desktop's own client does (`refusedStreamRetryFirstMs`).
@@ -83,7 +90,7 @@ export const ENGINE_LIMITS = {
 
 /** A bot call rides on the bot label (its own places and credit); every other on the thread one. */
 export function isBotMethod(method: string | undefined): boolean {
-  return method !== undefined && (method.startsWith('bots.') || method === 'bridge.bots.open' || method === 'bridge.bot.open')
+  return method?.startsWith('bots.') === true
 }
 
 const rpcLabel = (method: string | undefined): EngineLabel => (isBotMethod(method) ? 'mousse.botrpc' : 'mousse.rpc')
@@ -110,6 +117,8 @@ export function fromEngineError(error: unknown): NetError {
  * A stream the other side refused before reading it (all its places for streams are taken): the phone's pipe says
  * `refused`, and the engine's `RefusedStream` reset comes through the native pipe by its name.
  */
+/** How long forgetting a computer waits until the computer heard it. */
+const FORGOTTEN_HEARD_MS = 1_500
 const REFUSED = new Set(['refused', 'refused_stream', 'RefusedStream'])
 
 function linkLost(reason: string | undefined): NetError {
@@ -130,6 +139,8 @@ export class Channel {
   private readonly endListeners = new Set<(reason?: string) => void>()
   private ended = false
   private writable = true
+  /** Bytes written since the native side last read all this stream wrote (`drained`). */
+  private ahead = 0
   constructor(readonly stream: EngineStream) {
     stream.onData((bytes) => {
       for (const listener of [...this.byteListeners]) listener()
@@ -151,10 +162,19 @@ export class Channel {
   }
   send(header: EngineMessage['header'], parts: readonly Uint8Array[] = []): void {
     if (!this.writable) throw new NetError('peer_offline')
-    this.stream.write(encodeMessage(header, parts))
+    const bytes = encodeMessage(header, parts)
+    this.ahead += bytes.byteLength
+    this.stream.write(bytes)
   }
+  /**
+   * Waits until the stream is open and, after every `sendAheadBytes` written, until the native side has read them: a
+   * large upload is read from the file only as fast as it goes out, and the page gets a turn between.
+   */
   async drained(): Promise<void> {
     await this.stream.ready?.()
+    if (this.ahead < ENGINE_LIMITS.sendAheadBytes || !this.stream.drained) return
+    this.ahead = 0
+    await this.stream.drained()
   }
   onMessage(listener: (message: EngineMessage) => void): void {
     this.listeners.add(listener)
@@ -188,12 +208,8 @@ export interface EngineRpcOptions {
   onProgress?: (data: unknown) => void
 }
 
-export interface EngineSubscribeOptions {
-  /** A bot stream (the bots feed, a bot's chat) rides on `mousse.botsub`. */
-  lane?: 'bot'
-  /** The stream's epoch, as its open reply gave it. A read starts there; without it, at the first epoch (1). */
-  epoch?: number
-}
+/** What a live view needs of the one that reads it (`LiveReader`). */
+export type LiveViewHandlers = Parameters<LiveReaderOptions['open']>[0]
 
 export interface StagedBytes {
   byteLength: number
@@ -229,33 +245,17 @@ interface ExchangeOptions {
   after?: (channel: Channel) => void | Promise<void>
 }
 
-/** Parses an engine record: the pinned channel is the proof, so no signature check here. */
-function recordsOf(stream: string, message: EngineMessage): StreamRecord[] {
-  const rows = message.header.records
-  if (!Array.isArray(rows) || message.parts.length !== rows.length * 2) throw new NetError('bad_request')
-  return rows.map((row: { epoch: number; seq: number; recvTs: number }, index) => {
-    const bytes = message.parts[index * 2]!
-    let envelope: Envelope
-    try {
-      envelope = JSON.parse(fromUtf8(bytes)) as Envelope
-    } catch {
-      throw new NetError('bad_request', 'Unreadable stream envelope.')
-    }
-    if (!envelope || envelope.stream !== stream) throw new NetError('bad_request', 'Envelope does not belong to this stream.')
-    return { epoch: Number(row.epoch), seq: Number(row.seq), recvTs: Number(row.recvTs), bytes, envelope }
-  })
-}
-
 export class EngineClient {
   private readonly closedListeners = new Set<(error?: Error) => void>()
   private readonly running = new Set<(reason: string) => void>()
-  private readonly subscriptions = new Set<LiveSubscription>()
+  private readonly views = new Set<LinkView>()
   private closed = false
   private closeError?: Error
 
   constructor(readonly connection: EngineConnection) {
     connection.onClose((reason) => {
       for (const fail of [...this.running]) fail(reason)
+      for (const view of [...this.views]) view.fail(linkLost(reason))
       this.markClosed(linkLost(reason))
     })
   }
@@ -278,7 +278,7 @@ export class EngineClient {
   }
 
   close(reason = 'closed'): void {
-    for (const subscription of [...this.subscriptions]) subscription.close()
+    for (const view of [...this.views]) view.close()
     this.connection.close(reason)
     this.markClosed(new NetError('cancelled', 'Session closed.'))
   }
@@ -298,10 +298,10 @@ export class EngineClient {
     try {
       prepared = proof ? await this.bounded(proof.prepare(peer), left()) : undefined
     } catch (error) {
-      // Nothing to prove with (an engine without enrollments, a store that can't be read): a plain hello. A hello
-      // that ran out of time or lost its link ends here.
-      if (error instanceof NetError && (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'revoked')) throw error
-      prepared = undefined
+      // Only an explicit undefined opts into a legacy hello. A failed local read must never look like a
+      // downgrade by a pinned peer, or allow a candidate to become ready without checking its proof.
+      if (error instanceof NetError) throw error
+      throw new NetError('route_unreachable', 'This phone could not prepare its computer proof.')
     }
     const proving = prepared ? { ...prepared, challenge: newChallenge() } : undefined
     let channel: Channel | undefined
@@ -381,7 +381,56 @@ export class EngineClient {
       ? reply.header.features.filter((feature): feature is string => typeof feature === 'string')
       : []
     const role = typeof reply.header.role === 'string' && /^[a-z0-9-]{1,32}$/.test(reply.header.role) ? reply.header.role : undefined
+    this.connection.markAppReady?.()
     return { name: String(reply.header.name ?? ''), features, ...(role ? { role } : {}), ...(computer ? { computer } : {}) }
+  }
+
+  /**
+   * Says this phone forgot the computer, so that it takes the phone off its list, and waits at most `ms` until it was
+   * heard. Never throws: a computer that didn't hear it lists the phone as offline until it is removed there.
+   */
+  async sayForgotten(ms = FORGOTTEN_HEARD_MS): Promise<void> {
+    if (this.state() !== 'open') return
+    let channel: Channel | undefined
+    try {
+      channel = new Channel(this.connection.open('mousse.hello'))
+      const said = channel
+      const heard = new Promise<void>((resolve) => {
+        said.onMessage(({ header }) => { if (header.t === 'access.heard') resolve() })
+        said.onEnd(() => resolve())
+      })
+      said.send({ t: 'access.state', granted: false, uses: false })
+      await this.bounded(heard, ms)
+    } catch {
+      // The connection went, or no answer came in time.
+    } finally {
+      channel?.end()
+    }
+  }
+
+  watchAccessChanges(changed: () => void, ended: () => void): () => void {
+    const channel = new Channel(this.connection.open('mousse.hello'))
+    let live = true
+    channel.onMessage(({ header }) => {
+      if (live && header.t === 'access.changed') changed()
+    })
+    channel.onEnd(() => {
+      if (!live) return
+      live = false
+      channel.end()
+      ended()
+    })
+    try {
+      channel.send({ t: 'access.watch' })
+    } catch (error) {
+      live = false
+      channel.reset('cancelled')
+      throw error
+    }
+    return () => {
+      live = false
+      channel.end()
+    }
   }
 
   /** `work`, or `deadline_exceeded` after `ms`, or the link's loss if the connection closes first. */
@@ -617,90 +666,15 @@ export class EngineClient {
     return received
   }
 
-  /** Follows `stream` after `after`; returns the unsubscribe. */
-  subscribe(stream: string, after: StreamHead, handlers: SubscriptionHandlers, options: EngineSubscribeOptions = {}): () => void {
+  /** Follows `subject` from what `handlers.after` says the reader has, until it is closed or `handlers.ended`. */
+  view(subject: LiveSubject, handlers: LiveViewHandlers): LiveOpened {
     if (this.state() !== 'open') throw this.closeError ?? new NetError('peer_offline')
-    const subscription = new LiveSubscription(this, stream, after, handlers, options.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub', () =>
-      this.subscriptions.delete(subscription),
-    )
-    this.subscriptions.add(subscription)
-    subscription.start()
-    return () => subscription.close()
-  }
-
-  /**
-   * Reads a stream's whole current state on a sub stream. A computer accepts only `subscribe` first there, so this
-   * subscribes from the start: the replay up to `caughtUp` is the state. When the computer no longer keeps the full
-   * history it answers `snapshotRequired`, and `snapshot.get` on the same stream reads its snapshot instead.
-   */
-  snapshot(stream: string, options: EngineSubscribeOptions = {}): Promise<StreamSnapshot> {
-    let target: StreamHead | undefined
-    let records: StreamRecord[] = []
-    let mode: 'replay' | 'snapshot' = 'replay'
-    let channel: Channel | undefined
-    const head = (value: unknown): StreamHead => {
-      const h = value as StreamHead | undefined
-      if (!h || typeof h.epoch !== 'number' || typeof h.seq !== 'number') throw new NetError('bad_request')
-      return { epoch: h.epoch, seq: h.seq }
-    }
-    const finish = (): never => {
-      try {
-        channel?.send({ t: 'unsubscribe' })
-      } catch {
-        /* The stream ends next anyway. */
-      }
-      throw new SnapshotDone()
-    }
-    return this.exchange(
-      options.lane === 'bot' ? 'mousse.botsub' : 'mousse.sub',
-      // Epochs start at 1 and a computer refuses 0. A stream on a later epoch answers `snapshotRequired`.
-      { t: 'subscribe', stream, after: { epoch: Number.isSafeInteger(options.epoch) && options.epoch! >= 1 ? options.epoch! : 1, seq: 0 } },
-      [],
-      {
-        deadlineMs: ENGINE_LIMITS.snapshotIdleMs,
-        idle: true,
-        until: 'snapshot.done',
-        after: (opened) => {
-          channel = opened
-        },
-        onMessage: (message) => {
-          const h = message.header
-          switch (h.t) {
-            case 'subscribed':
-              if (mode !== 'replay') return
-              target = head(h.head)
-              if (target.seq === 0) finish()
-              return
-            case 'records':
-              if (mode === 'replay') records.push(...recordsOf(stream, message))
-              return
-            case 'caughtUp':
-              if (mode === 'replay' && target) finish()
-              return
-            case 'snapshotRequired':
-              mode = 'snapshot'
-              target = undefined
-              records = []
-              channel?.send({ t: 'snapshot.get', stream })
-              return
-            case 'snapshot': {
-              const at = head(h.target)
-              if (target && (target.epoch !== at.epoch || target.seq !== at.seq))
-                throw new NetError('bad_request', 'Snapshot target changed mid-transfer.')
-              target = at
-              records.push(...recordsOf(stream, message))
-              if (h.done === true) finish()
-              return
-            }
-            default:
-              return
-          }
-        },
-      },
-    ).then(() => {
-      if (!target) throw new NetError('bad_request', 'A snapshot without a target.')
-      return { target, records }
-    })
+    const channel = this.open(isBotLiveKind(subject.kind) ? 'mousse.botsub' : 'mousse.sub')
+    const view = new LinkView(channel, handlers, () => this.views.delete(view))
+    this.views.add(view)
+    const after = handlers.after()
+    channel.send({ t: 'view', ...subject, ...(after ? { after } : {}) })
+    return view
   }
 
   /** @internal */
@@ -807,8 +781,6 @@ export class EngineClient {
           }
           const t = message.header.t
           if (t === 'error') return finish(fromEngineError(message.header.error))
-          // A sub stream that the computer ends with an error (a refused read) says why before it closes.
-          if (t === 'end' && message.header.error) return finish(fromEngineError(message.header.error))
           if (t === 'progress') {
             try {
               options.onProgress?.(message.header.data)
@@ -821,7 +793,6 @@ export class EngineClient {
           try {
             options.onMessage?.(message)
           } catch (error) {
-            if (error instanceof SnapshotDone) return finish(undefined, message)
             failed(error)
           }
         })
@@ -840,95 +811,43 @@ export class EngineClient {
   }
 }
 
-/** Ends a snapshot read at its last chunk without an extra message. */
-class SnapshotDone extends Error {}
-
-class LiveSubscription {
-  private channel?: Channel
+/** One live view on this connection's stream for it. It ends once: closed here, ended by the computer, or lost. */
+class LinkView implements LiveOpened {
+  private readonly messages = new LiveMessages()
   private stopped = false
-  private readonly offClosed: () => void
+
   constructor(
-    private readonly client: EngineClient,
-    readonly stream: string,
-    private after: StreamHead,
-    private readonly handlers: SubscriptionHandlers,
-    private readonly label: EngineLabel,
+    private readonly channel: Channel,
+    private readonly handlers: LiveViewHandlers,
     private readonly gone: () => void,
   ) {
-    this.offClosed = client.onClosed((error) => this.fail(error ?? new NetError('peer_offline')))
-  }
-
-  start(): void {
-    const channel = this.client.open(this.label)
-    this.channel = channel
-    channel.onEnd((reason) => {
-      if (this.channel !== channel) return
-      this.fail(
-        reason === undefined
-          ? new NetError('cancelled')
-          : REFUSED.has(reason)
-            ? new NetError('rate_limited')
-            : linkLost(reason),
-      )
-    })
-    channel.onMessage((message) => this.handle(message))
-    channel.send({ t: 'subscribe', stream: this.stream, after: this.after })
+    channel.onMessage((message) => this.take(message))
+    channel.onEnd((reason) => this.fail(reason !== undefined && REFUSED.has(reason) ? new NetError('rate_limited') : linkLost(reason)))
   }
 
   close(): void {
     if (this.stopped) return
     this.stopped = true
-    this.offClosed()
     this.gone()
-    const channel = this.channel
-    if (!channel?.isOpen()) return
-    try {
-      channel.send({ t: 'unsubscribe' })
-      channel.end()
-    } catch {
-      channel.reset('cancelled')
-    }
+    this.channel.end()
   }
 
-  private fail(error: Error): void {
+  fail(error: NetError): void {
     if (this.stopped) return
-    this.stopped = true
-    this.offClosed()
-    this.gone()
-    if (this.channel?.isOpen()) this.channel.reset(error instanceof NetError ? error.code : 'internal')
-    this.handlers.ended?.(error)
+    this.close()
+    this.handlers.ended(error)
   }
 
-  private handle(message: EngineMessage): void {
+  private take({ header, parts }: EngineMessage): void {
     if (this.stopped) return
-    const h = message.header
     try {
-      switch (h.t) {
-        case 'subscribed':
-          return this.handlers.subscribed?.(h.head as StreamHead)
-        case 'records': {
-          const records = recordsOf(this.stream, message)
-          const last = records.at(-1)
-          if (last) this.after = { epoch: last.epoch, seq: last.seq }
-          return this.handlers.records(records, h.replay === true)
-        }
-        case 'caughtUp':
-          return this.handlers.caughtUp?.()
-        case 'snapshotRequired': {
-          const handler = this.handlers.snapshotRequired
-          this.close()
-          return handler?.(typeof h.reason === 'string' ? h.reason : 'snapshot_required', h.head as StreamHead)
-        }
-        case 'delta':
-          return this.handlers.delta?.(h.data)
-        case 'end':
-        case 'error':
-          return this.fail(fromEngineError(h.error))
-        default:
-          throw new NetError('bad_request', `Unexpected ${h.t} on a subscription.`)
-      }
+      if (header.t === 'end') return this.fail(fromEngineError(header.error))
+      const whole = this.messages.read(header, parts)
+      if (!whole) return
+      if ('batch' in whole) this.handlers.batch(whole.batch)
+      else this.handlers.notice(whole.notice)
     } catch (error) {
-      this.fail(error instanceof Error ? error : new NetError('internal'))
+      this.fail(error instanceof NetError ? error : new NetError('internal'))
     }
   }
 }

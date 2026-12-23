@@ -2,16 +2,21 @@
 // card. The name opens the applet large, over the whole screen, where Restart and Stop live (the
 // desktop's side panel). The applet runs in a sandboxed frame. The frame gets `sandbox="allow-scripts"` only, so it has an opaque origin:
 // no access to this app's pages, storage, keys or connections, and the document's CSP blocks every
-// network request. On a phone the applet runs only after a tap, so a broken applet cannot stall the
-// thread on opening. Its saved state stays on this phone for as long as the app runs; the computer's
+// network request. Its saved state stays on this phone for as long as the app runs; the computer's
 // saved state is not available here.
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+//
+// An applet starts by itself a screen before it scrolls into view, so it is ready when it arrives, and stops again once
+// it is well out of view; what it saved comes back when it starts again. On a phone the frame runs on the app's own
+// thread, so an applet stuck in a loop freezes the whole app, and nothing here can stop it. So an applet that was
+// still starting when the app last closed (the person closed a frozen app) waits for a tap from then on.
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useBackLayer } from '../state/backLayers'
 import { createPortal } from 'react-dom'
 import { APPLET_STATE_LIMIT } from '../../connection/applets'
 import type { ChatApplet } from '../../connection/types'
 import { APPLET_APPEARANCE, APPLET_EVENT, appletDocument } from '../applets/appletDocument'
 import { readAppletAppearance } from '../applets/appearance'
+import { scrollerOf } from '../lib/scrollerOf'
 import { useTimelineActions } from './context'
 import { X } from './icons'
 
@@ -21,12 +26,86 @@ export const APPLET_HEIGHT = { initial: 320, min: 180, max: 540 } as const
 const EVENTS_PER_SECOND = 30
 const EVENT_MAX_CHARS = 65_536
 
-/** Applets started in this app run, and the state they saved: both survive the card re-rendering. */
-const running = new Set<string>()
+/** An applet starts this far (a share of the screen) before it scrolls into view, so it is drawn when it arrives. */
+const START_MARGIN = '100% 0px'
+/** And stops once this far out of view, so a long thread does not keep every applet it passed running. */
+const STOP_MARGIN = '300% 0px'
+
+/**
+ * Applets the person stopped in this app run, the state they saved, and the height each last asked for: all survive
+ * the card re-rendering or scrolling away. A stopped applet starts again only on a tap.
+ */
+const stopped = new Set<string>()
 const savedStates = new Map<string, unknown>()
+const heights = new Map<string, number>()
 const SAVED_STATES_MAX = 32
 
-/** Sources read from a computer on the first Run; a revision never changes. */
+function remember<T>(map: Map<string, T>, key: string, value: T): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > SAVED_STATES_MAX) map.delete(map.keys().next().value!)
+}
+
+/** How long an applet must leave the app running after it starts before it counts as safe. */
+export const APPLET_SETTLE_MS = 3_000
+/** Applets starting now, kept across app starts: one still here at the next start may have frozen the app. */
+const STARTING_KEY = 'mousse.applets.starting'
+/** Applets that may have frozen the app: they wait for a tap. */
+const HELD_KEY = 'mousse.applets.held'
+const HELD_MAX = 64
+
+function readList(name: string): string[] {
+  try {
+    const value: unknown = JSON.parse(globalThis.localStorage?.getItem(name) ?? '[]')
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function writeList(name: string, list: Iterable<string>): void {
+  const items = [...list].slice(-HELD_MAX)
+  try {
+    if (items.length) globalThis.localStorage?.setItem(name, JSON.stringify(items))
+    else globalThis.localStorage?.removeItem(name)
+  } catch {
+    // Storage full or unavailable: the guard is best effort.
+  }
+}
+
+let guard: { starting: Set<string>; held: Set<string> } | undefined
+/** The freeze guard, read once per app start: applets left starting last time are held from now on. */
+function freezeGuard() {
+  if (guard) return guard
+  const held = new Set(readList(HELD_KEY))
+  for (const key of readList(STARTING_KEY)) held.add(key)
+  guard = { starting: new Set(), held }
+  writeList(HELD_KEY, held)
+  writeList(STARTING_KEY, [])
+  return guard
+}
+
+/** Forgets the guard read at this app start (tests start the app again). */
+export function resetAppletFreezeGuard(): void {
+  guard = undefined
+}
+
+/** Notes that `key` is starting. Returns what notes it started safely, which also lets it start by itself again. */
+function markStarting(key: string): (safe: boolean) => void {
+  const { starting, held } = freezeGuard()
+  starting.add(key)
+  writeList(STARTING_KEY, starting)
+  let done = false
+  return (safe) => {
+    if (done) return
+    done = true
+    starting.delete(key)
+    writeList(STARTING_KEY, starting)
+    if (safe && held.delete(key)) writeList(HELD_KEY, held)
+  }
+}
+
+/** Sources read from a computer when the applet first starts; a revision never changes. */
 const loadedSources = new Map<string, NonNullable<ChatApplet['source']>>()
 const UNREADABLE = 'This applet could not be read on the phone. Open the thread on the computer to use it.'
 
@@ -88,13 +167,27 @@ function AppletFrame({ applet, source, generation, sized, onError, onRequest }: 
   const key = keyOf(applet)
   const frame = useRef<HTMLIFrameElement>(null)
   const loads = useRef(0)
-  const [height, setHeight] = useState<number>(APPLET_HEIGHT.initial)
+  // The height it last asked for, so starting again moves nothing.
+  const [height, setHeight] = useState<number>(() => heights.get(key) ?? APPLET_HEIGHT.initial)
   // Built once per start: a new document would restart the applet.
   const html = useMemo(() => appletDocument(source, savedStates.get(key), readAppletAppearance()), [source, key, generation])
   const handlers = useRef({ onError, onRequest })
   handlers.current = { onError, onRequest }
 
+  // Noted before the frame's document runs: if it freezes the app, the note is still there at the next start. The
+  // app's own timer firing later shows it did not.
+  useLayoutEffect(() => {
+    const done = markStarting(key)
+    const timer = setTimeout(() => done(true), APPLET_SETTLE_MS)
+    return () => {
+      clearTimeout(timer)
+      done(false)
+    }
+  }, [html, key])
+
   useEffect(() => {
+    // The first height it asks for applies at once; later ones settle first, so a burst moves the frame once.
+    let first = !heights.has(key)
     let count = 0
     const reset = setInterval(() => (count = 0), 1_000)
     let resize: ReturnType<typeof setTimeout> | undefined
@@ -104,14 +197,21 @@ function AppletFrame({ applet, source, generation, sized, onError, onRequest }: 
       const message = readAppletEvent(event.data)
       if (!message) return
       switch (message.type) {
-        case 'resize':
+        case 'resize': {
+          // Full screen the page fills the view (its body is at least the frame's height), so what it reports there
+          // is the view's height, not its own: only the card in the chat keeps a height.
+          if (!sized) return
+          const next = clampHeight(message.height)
+          remember(heights, key, next)
           clearTimeout(resize)
-          resize = setTimeout(() => setHeight(clampHeight(message.height)), 80)
+          if (first) {
+            first = false
+            setHeight(next)
+          } else resize = setTimeout(() => setHeight(next), 80)
           return
+        }
         case 'state':
-          savedStates.delete(key)
-          savedStates.set(key, message.state)
-          while (savedStates.size > SAVED_STATES_MAX) savedStates.delete(savedStates.keys().next().value!)
+          remember(savedStates, key, message.state)
           return
         case 'error':
           handlers.current.onError(message.message)
@@ -135,7 +235,7 @@ function AppletFrame({ applet, source, generation, sized, onError, onRequest }: 
       clearInterval(reset)
       clearTimeout(resize)
     }
-  }, [html, key])
+  }, [html, key, sized])
 
   return (
     <iframe
@@ -199,11 +299,12 @@ function AppletView({ applet, children, onRestart, onStop, onClose }: {
 
 /**
  * An applet in the transcript: its content at its own height under a quiet name, with no card. The
- * name opens it over the whole screen. On a phone an applet runs only after a tap.
+ * name opens it over the whole screen. It starts by itself as it nears the screen, unless the person stopped it or it
+ * may have frozen the app before; then it waits for a tap.
  */
 export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceKey, unreadable = UNREADABLE }: {
   applet: ChatApplet
-  /** Reads the source on the first Run when `applet` has none (a bot's applet is read from its computer). */
+  /** Reads the source when the applet first starts and `applet` has none (a bot's applet is read from its computer). */
   loadSource?: () => Promise<NonNullable<ChatApplet['source']>>
   /**
    * Names the source `loadSource` reads, for the copy kept after the first read: it must change whenever the source
@@ -215,7 +316,12 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
 }) {
   const key = keyOf(applet)
   const { addToDraft } = useTimelineActions()
-  const [active, setActive] = useState(() => running.has(key))
+  const section = useRef<HTMLElement>(null)
+  // Runs whenever it is near the screen or open large; off after a Stop, an error, or when it may have frozen the app.
+  const [on, setOn] = useState(() => !stopped.has(key) && !freezeGuard().held.has(key))
+  const held = freezeGuard().held.has(key)
+  // Without IntersectionObserver (an old webview, tests) every applet is near.
+  const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined')
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string>()
   const [request, setRequest] = useState<string>()
@@ -224,60 +330,82 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
   const [loading, setLoading] = useState(false)
   const source = applet.source ?? loaded
   const runnable = !!source || !!loadSource
+  const wanted = on && !error && (near || open)
+
+  // Near the screen: a screen ahead of it to start, three screens away to stop, so a reader scrolling back and forth
+  // a little does not restart it.
+  useEffect(() => {
+    const node = section.current
+    if (!node || typeof IntersectionObserver === 'undefined') return undefined
+    const root = scrollerOf(node)
+    const start = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setNear(true)
+    }, { root, rootMargin: START_MARGIN })
+    const stop = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) setNear(false)
+    }, { root, rootMargin: STOP_MARGIN })
+    start.observe(node)
+    stop.observe(node)
+    return () => {
+      start.disconnect()
+      stop.disconnect()
+    }
+  }, [])
+
+  // A source read from a computer is read when the applet first starts.
+  const reading = useRef(false)
+  useEffect(() => {
+    if (!wanted || source || !loadSource || reading.current) return
+    reading.current = true
+    setLoading(true)
+    loadSource().then(
+      (read) => {
+        reading.current = false
+        if (sourceKey) remember(loadedSources, sourceKey, read)
+        setLoaded(read)
+        setLoading(false)
+      },
+      (failure: unknown) => {
+        reading.current = false
+        setLoading(false)
+        setError(failure instanceof Error && failure.message ? failure.message : unreadable)
+      },
+    )
+  }, [wanted, source, loadSource, sourceKey, unreadable])
 
   function start() {
-    if (!source && loadSource) {
-      if (loading) return
-      setLoading(true)
-      setError(undefined)
-      loadSource().then(
-        (read) => {
-          if (sourceKey) loadedSources.set(sourceKey, read)
-          while (loadedSources.size > SAVED_STATES_MAX) loadedSources.delete(loadedSources.keys().next().value!)
-          setLoaded(read)
-          setLoading(false)
-          running.add(key)
-          setGeneration((value) => value + 1)
-          setActive(true)
-        },
-        (failure: unknown) => {
-          setLoading(false)
-          setError(failure instanceof Error && failure.message ? failure.message : unreadable)
-        },
-      )
-      return
-    }
-    if (!source) return
-    running.add(key)
+    stopped.delete(key)
     setError(undefined)
     setGeneration((value) => value + 1)
-    setActive(true)
+    setOn(true)
   }
 
   function stop() {
-    running.delete(key)
-    setActive(false)
+    stopped.add(key)
+    setOn(false)
   }
 
   function openLarge() {
     // Opening the applet is a tap on it, so it runs.
-    if (runnable && !active) start()
+    if (runnable && !on) start()
     setOpen(true)
   }
 
   const fail = (message: string) => {
     setError(message)
-    stop()
+    setOn(false)
   }
+  const height = heights.get(key) ?? APPLET_HEIGHT.initial
   // One frame at a time: while the applet is open large, the inline copy waits.
   const frame = (sized: boolean) =>
-    source && active ? (
-      <AppletFrame applet={applet} source={source} generation={generation} sized={sized} onError={fail} onRequest={setRequest} />
+    source && wanted ? (
+      // A new frame on every start: Restart's first page load is not the applet leaving its page.
+      <AppletFrame key={generation} applet={applet} source={source} generation={generation} sized={sized} onError={fail} onRequest={setRequest} />
     ) : undefined
   const describe = applet.description ? `${applet.description}\nOpen full screen` : 'Open full screen'
 
   return (
-    <section className="m-applet" aria-label={`Applet: ${applet.title}`} data-testid="applet">
+    <section ref={section} className="m-applet" aria-label={`Applet: ${applet.title}`} data-testid="applet">
       <button type="button" className="m-applet__name" title={describe} onClick={openLarge}>
         {applet.title}
       </button>
@@ -302,20 +430,19 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
         <div className="m-applet__idle">Open full screen</div>
       ) : (
         frame(true) ?? (
-          // A stopped applet keeps no empty space; its error says what happened.
+          // A failed applet keeps no empty space; its error says what happened.
           !error && (
-            <div className="m-applet__idle">
-              {runnable ? (
-                <>
-                  {applet.description && <span>{applet.description}</span>}
-                  <button type="button" className="m-applet__button m-applet__button--primary" onClick={start} disabled={loading}>
-                    {loading ? 'Opening…' : 'Run'}
-                  </button>
-                </>
-              ) : (
-                unreadable
-              )}
-            </div>
+            !runnable ? (
+              <div className="m-applet__idle">{unreadable}</div>
+            ) : on ? (
+              // Starting, or out of view: the space it will take, so nothing moves when it starts.
+              <div className="m-applet__idle m-applet__idle--waiting" style={{ height }} aria-busy="true" />
+            ) : (
+              <div className="m-applet__idle">
+                <span>{held ? 'This applet may have frozen the app last time, so it waits for a tap.' : applet.description}</span>
+                <button type="button" className="m-applet__button m-applet__button--primary" onClick={start}>Run</button>
+              </div>
+            )
           )
         )
       )}
@@ -341,7 +468,7 @@ export const AppletCard = memo(function AppletCard({ applet, loadSource, sourceK
         <AppletView
           applet={applet}
           onRestart={runnable ? start : undefined}
-          onStop={active ? stop : undefined}
+          onStop={wanted ? stop : undefined}
           onClose={() => setOpen(false)}
         >
           {frame(false) ?? (

@@ -6,26 +6,80 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Your account's computers show their own names once connected, not just Mac, Windows PC or Linux computer.
-- The phone now tells your computers its model name instead of Phone, when you pair or connect through Mousse ID.
+- Your computers now list this phone by its model, like Pixel 8, instead of Phone.
+- A subagent that runs on another of your computers opens its thread there when you tap it.
+- A message another agent sends to a thread is now one small line you can tap to read, not a big message in your chat.
+- You can dictate a reply again: the microphone stays until you type, then slides away.
+- A message you steer into a running reply shows once, not also as a queued message, and stays in view until it is read.
+- A message that may not have arrived stays in view, so you can send it again or remove it.
+- Forgetting a computer now also takes the phone off that computer's list, so it no longer stays there as offline.
+- When a computer has removed this phone, the app says so and how to fix it, instead of calling the computer offline.
+- Threads, bot chats and terminals update faster, and catch up without reloading after a lost connection.
+- Connection and speed shows since when it is connected again, instead of "Address hidden" where the time belongs.
+- Pairing steps and bot messages now use the same button and access names as Mousse on the computer.
+- Opening the app no longer sometimes says "Lost the connection" to a computer that is there until you tap Try again.
+- In voice chat, a reply can put an email or other long text in the chat without reading it aloud.
+- When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.
+- Applets no longer stop with "Unknown Mousse icon", and they draw the same icons as on the computer.
+- On Android, read aloud keeps going when you leave the app or lock the phone, with pause and stop on the lock screen.
+- On Android, voice chat keeps going when you leave the app or lock the phone, with a notification to mute or end it.
+- On Android, a small pill can show voice chat over your other apps. Turn it on or off in Settings under Voice.
+- Voice chat ends by itself after 10 minutes with nothing said and no reply on its way.
+- Pasting a pairing link, or tapping one in another app, now pairs the phone. The Pair button stays above the keyboard.
+- Settings says your connections are end-to-end encrypted, and an info button explains what Direct QUIC means.
+- Opening the app right after an update no longer leaves it waiting forever to connect.
+- The phone reaches your computers through Mousse Plus again when they run an older Mousse build.
+- Connection and speed shows when your phone uses a Mousse relay through your Mousse ID.
+- Changing a thread's model or reasoning level from the phone works again, and a refused change says why.
+- A computer on your Mousse ID that has not said its name shows as Windows PC or Mac, not as Windows x64.
+- Choose your Mousse ID: a username and a picture, shown instead of your email. Change both in Settings.
+- On the same Wi-Fi as your computer, the phone finds the direct local route again after you return to the app.
+- Your phone can try another way through Mousse Plus when a network blocks the usual connection.
+- A file you send keeps its connection until it is done, unless that connection is slow and a faster one is ready.
+- Voice chat hears short replies like "yes" or "stop".
+- Talking over a spoken reply always pauses it, and noise or one stray word lets it carry on.
+- Voice chat says a short "One moment" while a slow reply is on its way.
+- Voice chat reads a reply from its first sentence, with natural pauses, and bots answer in a spoken style.
+- Archived threads show under Archived again with newer Mousse on your computer, not with the open ones.
+- The Browser screen has one slim bar, a ⋮ menu, a tab grid, and a switch for control that stays yours until you tap it.
+- In the Browser screen, a tap while the page is updating says so, and refused typing says why.
+- Bot chats keep messages on screen during reconnects and show recent messages right away when reopened.
+- Uploads show a moving ring while a file is prepared, then progress from the first part the computer gets.
+- Animations such as the upload ring and Working… no longer stutter while a large file goes up.
+
+- The phone moves to the cheapest working route, from local Wi-Fi to relay.
+- Connection and speed lets you add, switch off, or remove routes and forget a computer.
+
+- iPhones with an enrolled profile can now open Groups.
+- A message on its way shows a small clock by its time instead of Sending…, and a failed one says Not sent with Retry.
 - Signed in to Mousse ID, the phone now connects to your computers by itself once you choose Allow on each.
+- Applets start by themselves just before you scroll to them, with no Run button to tap.
 - Settings › Devices lists your account's computers this phone isn't connected to, with Connect.
 - Connection settings show your own relay's address. Mousse's relays still only say Mousse relay.
+- Flinging up a long thread no longer jumps back as older messages load, and the end of a fling stretches softly.
 - Sign-in is now called Mousse ID, as on the desktop and in the dashboard. Plus is only the paid plan.
 - The Browser screen can switch, open and close tabs on computers that share pages.
+- Your Mousse ID email is scrambled and blurred until you tap its eye, and hides again when you leave.
+- A message you send in a thread shows at once, with Thinking under it, not under the reply before.
 - Closing a tab with unsaved changes asks Stay or Leave on the phone, and says when a tab didn’t close.
 - A phone that may only view a computer’s threads sees its browser without Take control or page buttons.
+- A message to a bot no longer stays on Sending… when the computer is slow to answer.
 - Resume lets the agent go on from the page it asked you about; tabs where it waits for you are marked.
 - A phone unlinked in the Mousse Plus dashboard signs out by itself, and Sign out always works.
+- A reply's quote is one short line above your words. Tap it to go to that message, or see "Original not found".
 - A computer you can't reach for a while says it may be offline or may have declined, with Stop trying.
 - Connect to your Mousse Plus computers without pairing: tap Connect, then choose Allow on the computer.
+- The Browser screen keeps the page still while you tap and type, types each letter once, and shows icons, not words.
 - After signing in to create a Group, check its status from Home if the reply was interrupted.
 - On supported phones, open Groups from the welcome screen and use your own server without signing in.
+- A new thread opens at once with your message, and says Starting… or Creating worktree… while it gets ready.
 - On supported phones, create a Group from the Bots tab even without a paired computer.
 - On phones with Groups support, expand a Group in Chats to see channels and choose who can read them.
+- Restart on a full-screen applet runs it again instead of stopping it with an error.
 - Mousse Plus sign-in says when the browser sent back too many codes, and finishes on the Plus address it started on.
 - Mousse ID sign-in is gone: sign in with Mousse Plus, or pair a computer with a code.
 - Pair with IP takes the 12-character code the computer shows, like GRSW-XB1Z-218M.
+- Report a problem from Settings or an error. You see the cleaned draft first, and it is sent anonymously.
 - Pairing again with a computer that removed this phone now connects right away, without restarting the app.
 - Sign in with Mousse Plus: the sign-in page opens in your browser and brings you back to the app when you approve.
 - Settings shows your Mousse Plus account and plan, with Manage in dashboard and Sign out.

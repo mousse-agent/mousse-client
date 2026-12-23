@@ -15,6 +15,11 @@ export const PIPE_OP = {
   CONN_STATE: 0x06,
   PING: 0x07,
   PONG: 0x08,
+  PEER_SNAPSHOT: 0x09,
+  CONTROL: 0x0a,
+  CONTROL_RESULT: 0x0b,
+  OPEN_STREAM_AT: 0x0c,
+  WATCH_PEERS: 0x0d,
 } as const
 
 export type PipeOp = (typeof PIPE_OP)[keyof typeof PIPE_OP]
@@ -81,6 +86,39 @@ export interface EngineComputerStatus {
   reason?: EngineComputerReason
 }
 
+export interface AlternateRoute {
+  readonly id: string
+  readonly kind: 'network' | 'lan' | 'tailnet' | 'public' | 'tunnel' | 'ssh' | 'relay' | 'quic'
+  readonly host: string
+  readonly enabled: boolean
+  readonly cost?: number
+  readonly automatic?: boolean
+  readonly active?: boolean
+  readonly failure?: string
+}
+
+export type AddRouteKind = 'address' | 'tunnel' | 'tailscale' | 'relay' | 'quic'
+export type RouteEdit = 'enable' | 'disable' | 'remove'
+
+export interface PeerConnectionState {
+  readonly identity: string
+  readonly name: string
+  readonly generation: string | null
+  readonly state: EngineComputerStatusKind
+  readonly reason: EngineComputerReason | null
+  readonly path: EngineDirectKind | 'relay' | null
+  readonly routes: readonly AlternateRoute[]
+  readonly appReady: boolean
+  readonly deadline: number | null
+  readonly candidate: string | null
+  readonly companion: string | null
+}
+
+export interface PeerSnapshot {
+  readonly revision: number
+  readonly computers: readonly PeerConnectionState[]
+}
+
 export type EngineConnectionPath = 'direct' | 'relay'
 /** `quic`: a punched UDP path from the relay (direct QUIC). */
 export type EngineDirectKind = 'lan' | 'tailnet' | 'public' | 'tunnel' | 'quic'
@@ -90,6 +128,8 @@ export interface EngineConnectionInfo {
   identity: string
   kind: EngineComputerStatusKind
   path?: EngineConnectionPath
+  /** `mousse`: the computer's signed manifest lists the active relay as a Mousse relay. */
+  relayKind?: 'mousse'
   connectMs?: number
   directFailed: boolean
   directKind?: EngineDirectKind
@@ -119,6 +159,11 @@ export interface ParsedPairingInput {
   host?: string
   port?: number
   error?: string
+  /**
+   * An in-person code's computer: its short device id (16 hex digits). Pasted or opened as a link, it pairs only once
+   * the person compared this with the computer's screen; `startPairing` then sends it as `confirmed`.
+   */
+  hostDevice?: string
 }
 
 export type PairingPhase =
@@ -158,11 +203,22 @@ export interface EngineComputersChangedEvent {
 /** The phone app's return link for sign-in through the browser (mousse-net `APP_RETURN_TARGET`). */
 export const PLUS_RETURN_LINK = 'com.ryspa.mousse:/plus/return' as const
 
+/**
+ * Where this phone stands with Mousse Plus: not linked, a sign-in waiting for the browser, or linked and
+ * answering (`connected`), answering with no hosted relay live (`degraded`), or not answering (`offline`).
+ */
+export type PlusState = 'unlinked' | 'linking' | 'connected' | 'degraded' | 'offline'
+
+/** Whether a phone in this Plus state is linked, whether Plus answers now or not. */
+export function plusLinked(status: { state: PlusState } | null | undefined): boolean {
+  return status?.state === 'connected' || status?.state === 'degraded' || status?.state === 'offline'
+}
+
 /** Mousse Plus as the engine last saw it: its cache, no network. */
 export interface PlusStatus {
   /** The Plus URL; absent until `plusOpen`. */
   url?: string
-  linked: boolean
+  state: PlusState
   /** A sign-in waiting for the browser. */
   link?: PlusPendingLink
   /** The last sign-in result. */
@@ -174,9 +230,62 @@ export interface PlusStatus {
   periodEndsAt?: number
   /** When account and usage were last fetched (Unix seconds, 0 never). */
   fetchedAt: number
-  /** Plus has not answered since then (Unix seconds). */
-  unreachableSince?: number
+  /** `offline`: Plus has not answered since then (Unix seconds). */
+  since?: number
 }
+
+/**
+ * The Mousse ID profile: what the phone shows wherever the account appears instead of the email (which shows only in
+ * Settings › Account, and over Your computers while there is no profile). mousse-plus-client `profile()`.
+ */
+export interface PlusProfile {
+  /** Null until one is chosen. */
+  username: string | null
+  /** The picture's URL; null for none. */
+  avatarUrl: string | null
+  revision: number
+}
+
+/** One picture of the designed set (`avatar_defaults()`). */
+export interface AvatarDefault {
+  id: string
+  url: string
+}
+
+/**
+ * Why a profile call failed: Plus's refusals (`taken`, `invalid`, `reserved`, `rate_limited`, `too_large`, `forbidden`
+ * while the account is closing, and `unavailable` while Plus is busy with other pictures: the error's
+ * `data.retryAfter` says how many seconds to wait), the engine's own checks before sending (`username_invalid`,
+ * `avatar_type`, `avatar_too_large`), a call meant for another Plus URL (`plus_switched`), and a Plus with no profiles
+ * yet, which answers 404 (`profile_unavailable`; the app then shows no profile, as without these calls).
+ */
+export type ProfileErrorCode =
+  | 'taken'
+  | 'invalid'
+  | 'reserved'
+  | 'rate_limited'
+  | 'too_large'
+  | 'forbidden'
+  | 'unavailable'
+  | 'username_invalid'
+  | 'avatar_type'
+  | 'avatar_too_large'
+  | 'plus_switched'
+  | 'profile_unavailable'
+
+/** Why a username can't be had (mousse-net `check_username`: `Unavailable(reason, suggestion?)`). */
+export type UsernameRefusal = 'taken' | 'invalid' | 'reserved'
+
+/** A username as Plus would take it now (`check_username`: `Available`, or `Unavailable` with a reason). */
+export type UsernameCheck =
+  | { available: true }
+  | {
+    available: false
+    /** Why, when Plus says (the plugin leaves it out otherwise). */
+    reason?: UsernameRefusal
+    /** A free one close to it, when Plus offers one. */
+    suggestion?: string
+  }
 
 export interface PlusPendingLink {
   userCode: string
@@ -237,8 +346,8 @@ export type PlusChangedEvent =
   | { kind: 'link'; state: PlusLinkState; linkedAccount?: string; alreadyUnlinked?: boolean }
   /** Account and usage were refreshed: read `plusStatus` again. */
   | { kind: 'status' }
-  /** Plus answers again, or has not answered since `since` (Unix seconds). */
-  | { kind: 'reach'; reachable: boolean; since?: number }
+  /** Where this phone stands with Plus changed; `offline` since `since` (Unix seconds). */
+  | { kind: 'state'; state: PlusState; since?: number }
 
 /**
  * The browser came back to the app link and its code went to the engine. `accepted` says the engine
@@ -278,6 +387,9 @@ export interface AccountStatus {
 
 /** Another device on the account, as the last verified device list named it. */
 export interface AccountDevice {
+  declaredName?: string | null
+  nameSource?: 'label' | 'platform'
+
   /** Identity key (hex, SEC1). */
   identity: string
   /** Plus endpoint id (hex). */
@@ -314,7 +426,7 @@ export interface MousseNetListenerHandle {
  * Never changes when desktop adds new RPCs — all app traffic rides the loopback binary WebSocket.
  */
 export interface MousseNetPluginInterface {
-  /** `deviceName`: this device's name as the engine has it (`Build.MODEL` on Android), when the plugin says it. */
+  /** `deviceName`: this phone's model (`Build.MODEL` on Android) or, on iOS, its name. */
   start(): Promise<{ protocol: string; minor: number; bytePath: BytePathEndpoint; deviceName?: string }>
   stop(): Promise<void>
   engineProtocol(): Promise<{ protocol: string; minor: number }>
@@ -330,7 +442,7 @@ export interface MousseNetPluginInterface {
   proofContext?(options: { identity: string }): Promise<{ endpoint: string; enrollment: string }>
   probeDirectNow(options: { identity: string }): Promise<void>
   parsePairingInput(options: { raw: string }): Promise<ParsedPairingInput>
-  startPairing(options: { raw: string; code?: string; deviceName?: string; /** True when the link came from the in-app QR scanner; required for in-person codes. */ scanned?: boolean }): Promise<{ attemptId: string }>
+  startPairing(options: { raw: string; code?: string; deviceName?: string; /** True when the link came from the in-app QR scanner; required for in-person codes. */ scanned?: boolean; /** An in-person link's `hostDevice`, once the person compared it with the computer's screen. */ confirmed?: string }): Promise<{ attemptId: string }>
   pairWithIp(options: { host: string; port?: number; code: string; deviceName?: string }): Promise<{ attemptId: string }>
   cancelPairing(options: { attemptId: string }): Promise<void>
   onForeground(): Promise<void>
@@ -358,6 +470,23 @@ export interface MousseNetPluginInterface {
   /** Unlink this phone from its Plus account. */
   plusUnlink?(options?: PlusTarget): Promise<void>
   accountStatus?(): Promise<AccountStatus>
+  /**
+   * The Mousse ID profile (mousse-plus-client `profile`, `set_profile`, `upload_avatar`, `avatar_defaults`). Optional
+   * until the engine pins the mousse-net release with them; a build without them answers unimplemented and the app
+   * shows no profile. Refusals reject with a `ProfileErrorCode`. `url`: the Plus URL the read means, as on the writes;
+   * another one open fails with `plus_switched`.
+   */
+  plusProfile?(options?: PlusTarget): Promise<PlusProfile>
+  /**
+   * Sets the username, the picture to one of the defaults, or both, in one write. `url`: the Plus URL the write means;
+   * another one open fails with `plus_switched` and changes nothing.
+   */
+  plusSetProfile?(options: { username?: string; defaultId?: string } & PlusTarget): Promise<PlusProfile>
+  /** A picture of this person's own (PNG, JPEG or WebP, at most 5 MB), as base64; answers its URL. `url` as above. */
+  plusUploadAvatar?(options: { data: string; type: string } & PlusTarget): Promise<{ url: string }>
+  plusAvatarDefaults?(): Promise<{ defaults: AvatarDefault[] }>
+  /** Whether `username` is free now, for the live check while it is typed. */
+  plusCheckUsername?(options: { username: string }): Promise<UsernameCheck>
   accountDevices?(): Promise<{ devices: AccountDevice[] }>
   /** Fetch the account's device list again now. */
   accountRefresh?(): Promise<void>
@@ -399,6 +528,8 @@ export interface EngineStream {
   end(): void
   reset(reason?: string): void
   ready?(): Promise<void>
+  /** Resolves once the native side has read every byte written so far (at once when the pipe is gone). */
+  drained?(): Promise<void>
   onData(listener: (bytes: Uint8Array) => void): void
   onEnd(listener: (reason?: string) => void): void
 }
@@ -411,4 +542,5 @@ export interface EngineConnection {
   onClose(listener: (reason: string) => void): void
   close(reason: string): void
   isOpen(): boolean
+  markAppReady?(): void
 }

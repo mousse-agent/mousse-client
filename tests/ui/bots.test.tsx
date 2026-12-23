@@ -4,8 +4,10 @@ import { isBotsUnsupported, parseAttachmentPart, plainBotError, parseBot, parseB
 import { parseLists } from '../../src/connection/lists'
 import { uploadProgress, type UploadProgress } from '../../src/connection/uploadProgress'
 import { fromWireError } from '../../src/net/errors'
+import { upsertMessages } from '../../src/connection/botChatCache'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { mergeLists } from '../../src/ui/sidebar/model'
-import { botMessageTime, pinnedOf, quoteOf, upsertMessages, workElapsed, BotChat } from '../../src/ui/bots/BotChat'
+import { botMessageTime, pinnedOf, quoteOf, workElapsed, BotChat } from '../../src/ui/bots/BotChat'
 import { botMessageLabel, placeMessages } from '../../src/ui/bots/messageGroups'
 import { botImageSource } from '../../src/ui/bots/BotImages'
 import { installMatchMedia, renderApp } from './helpers'
@@ -177,12 +179,12 @@ describe('bots', () => {
       const refusal = (code: string, reason?: string) => Object.assign(new Error('Not permitted.'), { code, ...(reason ? { reason } : {}) })
       const failure = await new SessionBots(async () => { throw refusal('forbidden') }).memory('b1').catch((error: unknown) => error)
       expect(isBotsUnsupported(failure)).toBe(true)
-      expect(String(plainBotError('bots.chat.list', refusal('forbidden', 'setting_off')))).toContain('doesn’t share its bots')
+      expect(String(plainBotError('bots.chat.list', refusal('forbidden', 'setting_off')))).toContain('doesn’t let this phone use its bots')
       expect(isBotsUnsupported(plainBotError('bots.chat.list', refusal('forbidden', 'setting_off')))).toBe(false)
       // Only a computer that still answers this ask itself says so; Allow on a full-access grant and a phone at Use keep their words.
       expect((plainBotError('bots.asks.answer', refusal('forbidden', 'answer_on_computer')) as Error).message).toBe('Answer this on the computer.')
       expect((plainBotError('bots.asks.answer', refusal('forbidden', 'full_access_needed')) as Error).message).toBe('Allow this on the computer.')
-      expect((plainBotError('bots.asks.answer', refusal('forbidden', 'bots_full_needed')) as Error).message).toBe('Give this phone Full access to bots on the computer to change this.')
+      expect((plainBotError('bots.asks.answer', refusal('forbidden', 'bots_full_needed')) as Error).message).toBe('Give this phone Full control on the computer to change this.')
       expect(isBotsUnsupported(plainBotError('bots.asks.answer', refusal('forbidden')))).toBe(true)
       expect((plainBotError('bots.reminders.cancel', refusal('stream_unknown')) as Error).message).toBe('This reminder is gone.')
       expect((plainBotError('bots.get', refusal('stream_unknown')) as Error).message).toBe('This bot is gone.')
@@ -369,11 +371,16 @@ describe('bots', () => {
       expect(screen.getByRole('group', { name: 'logo.svg' })).toHaveTextContent('logo.svg')
       expect(screen.getByRole('button', { name: 'Remove logo.svg' })).toBeInTheDocument()
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      // Files without words leave the box empty: the microphone stays, and Send can send them.
+      expect(within(field as HTMLElement).getByRole('button', { name: 'Voice input' })).toBeEnabled()
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
 
       // Removing one gives its thumbnail back; the other files go with the message.
       fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }))
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:thumb')
       fireEvent.change(input, { target: { value: 'Summarize this' } })
+      // Words: the microphone steps aside, as in a thread.
+      expect(within(field as HTMLElement).queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       const session = await waitFor(() => {
         const value = (connection as unknown as { lastSession?: { bots: { sent: Array<{ text: string; files?: string[] }> } } }).lastSession
@@ -383,6 +390,7 @@ describe('bots', () => {
       expect(session.bots.sent).toHaveLength(1)
       expect(screen.queryByRole('button', { name: 'Remove notes.pdf' })).not.toBeInTheDocument()
       await waitFor(() => expect([...document.querySelectorAll('.bot-file-pill')].map((pill) => pill.textContent)).toEqual(expect.arrayContaining(['notes.pdf', 'logo.svg'])))
+      expect(within(field as HTMLElement).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     })
 
     it('leaves out a file over the computer’s limit in the bot composer, with that limit, and takes a large video below it', async () => {
@@ -403,7 +411,7 @@ describe('bots', () => {
       const bot: ListBot = { id: 'b1', name: 'Pip', description: '', look: { kind: 'blob', colour: 'amber', eyes: 'round', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z' }
       // An older computer first (25 MB), then the same computer updated while the chat stayed open (2 GB).
       const fileLimit = vi.fn(async () => 25 * 1024 * 1024)
-      const bots = { chat: vi.fn(async () => ({ messages: [] })), markRead: vi.fn(async () => undefined), fileLimit } as unknown as ComputerBots
+      const bots = { ...fakeFollow, chat: vi.fn(async () => ({ messages: [] })), markRead: vi.fn(async () => undefined), fileLimit } as unknown as ComputerBots
       const { rerender } = render(<BotChat bot={bot} bots={bots} live />)
       await waitFor(() => expect(fileLimit).toHaveBeenCalledTimes(1))
       rerender(<BotChat bot={bot} bots={bots} live={false} />)
@@ -524,7 +532,7 @@ describe('botChatFind', () => {
         message({ seq: 2, id: 'm2', author: 'owner', text: 'Pay the invoice' }),
         message({ seq: 3, id: 'm3', text: 'Paid the invoice' }),
       ]
-      const bots = { chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
+      const bots = { ...fakeFollow, chat: vi.fn(async () => ({ messages })), markRead: vi.fn(async () => undefined) } as unknown as ComputerBots
       const { container, rerender } = render(<BotChat bot={bot} bots={bots} findSignal={0} />)
       await screen.findByText('Paid the invoice')
       rerender(<BotChat bot={bot} bots={bots} findSignal={1} />)

@@ -1,4 +1,3 @@
-import { withRelease } from '../../src/connection/threadOpening'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -90,13 +89,14 @@ describe('a quote tapped on an old reply', () => {
    * The phone holds turns `first`..59 and a message quoting `quoted`; each read brings `step` turns before what it holds,
    * down to turn `floor`. Rows are 100 tall, one under another, in a view 500 tall.
    */
-  async function open({ first, quoted, step = 4, floor = 0, hold = false, fail }: { first: number; quoted: string; step?: number; floor?: number; hold?: boolean; fail?: string }) {
-    registerQuote({ text: 'That answer', sourceId: quoted })
+  async function open({ first, quoted, step = 4, floor = 0, hold = false, fail, words }: { first: number; quoted: string; step?: number; floor?: number; hold?: boolean; fail?: string; words?: string }) {
+    // `words`: the message quotes them as the desktop sends a reply, a Markdown quote with no message id.
+    if (!words) registerQuote({ text: 'That answer', sourceId: quoted })
     const scrolledTo: string[] = []
     Element.prototype.scrollIntoView = vi.fn(function (this: Element) { scrolledTo.push(this.getAttribute('data-item-id') ?? '') })
     const connection = createFakeConnection({ signedIn: true, latencyMs: 0 })
     const session = await connection.openComputer('node-studio')
-    const question: ChatItem = { id: 'quote', role: 'user', kind: 'message', text: '"That answer"\n\nWhy?', createdAt: 1000, status: 'done' }
+    const question: ChatItem = { id: 'quote', role: 'user', kind: 'message', text: words ? `> ${words}\n\nWhy?` : '"That answer"\n\nWhy?', createdAt: 1000, status: 'done' }
     let notify: ((items: ChatItem[], state?: ThreadDisplayState) => void) | undefined
     let loadable = false
     const publish = () => notify?.(
@@ -106,7 +106,7 @@ describe('a quote tapped on an old reply', () => {
     session.openThread = (_threadId, onItems) => {
       notify = onItems
       publish()
-      return withRelease(Promise.resolve(() => undefined), () => undefined)
+      return () => undefined
     }
     // Frames drawn while reading: none may come between two reads.
     let frames = 0
@@ -150,7 +150,7 @@ describe('a quote tapped on an old reply', () => {
     await act(async () => publish())
     const tap = async () => {
       if (quiet === Number.POSITIVE_INFINITY) quiet = reads.length
-      const pill = host!.querySelector<HTMLElement>('button[aria-label="Replying to: That answer. Show the quoted message"]')!
+      const pill = host!.querySelector<HTMLElement>(`button[aria-label="Replying to: ${words ?? 'That answer'}. Show the quoted message"]`)!
       await act(async () => { fireEvent.click(pill) })
     }
     const shown = (id: string) => !!host!.querySelector(`[data-item-id="${id}"]`)
@@ -178,7 +178,28 @@ describe('a quote tapped on an old reply', () => {
     await waitFor(() => expect(view.scrolledTo).toContain('a29'))
     expect(new Set(view.reads.map((read) => read.frames)).size).toBe(1)
     expect(view.shown('a29')).toBe(true)
-    expect(document.querySelector('[data-item-id="a29"]')!.classList.contains('is-shown')).toBe(true)
+    expect(document.querySelector('[data-item-id="a29"]')!.hasAttribute('data-quote-shown')).toBe(true)
+  })
+
+  it('finds a quote sent with no message id by its words, reading older pages, and lights the nearest message holding them', async () => {
+    const view = await open({ first: 40, quoted: '', words: 'Answer 29' })
+    // A reply: the quote is one line over the bubble, the bubble holds the words alone.
+    const chip = document.querySelector('button[aria-label="Replying to: Answer 29. Show the quoted message"]')!
+    const row = chip.closest('[data-item-id="quote"]')!
+    expect(row.querySelector('.m-tl-user__bubble')).toHaveTextContent(/^Why\?$/)
+    await view.tap()
+    await waitFor(() => expect(view.scrolledTo).toContain('a29'))
+    expect(document.querySelector('[data-item-id="a29"]')!.hasAttribute('data-quote-shown')).toBe(true)
+    expect(view.reads.length).toBeGreaterThan(0)
+    expect(currentToasts().some((toast) => toast.message === 'Original not found')).toBe(false)
+  })
+
+  it('says "Original not found" when no message has a quote’s words, once the thread’s start is read', async () => {
+    const view = await open({ first: 40, floor: 36, quoted: '', words: 'A socket kept open for voice' })
+    await view.tap()
+    await waitFor(() => expect(currentToasts()[0]?.message).toBe('Original not found'))
+    expect(view.scrolledTo).toEqual([])
+    expect(view.back()).toBeNull()
   })
 
   it('draws the turn of a message the phone holds in one step, with the turn before it', async () => {
@@ -194,7 +215,7 @@ describe('a quote tapped on an old reply', () => {
   it('says calmly when the message cannot be found, at the end of the thread or after the cap, and stays put', async () => {
     const atEnd = await open({ first: 40, floor: 36, quoted: 'gone' })
     await atEnd.tap()
-    await waitFor(() => expect(currentToasts()[0]?.message).toBe("Couldn't find that message. It may be too far back or deleted."))
+    await waitFor(() => expect(currentToasts()[0]?.message).toBe('Original not found'))
     expect(atEnd.reads.filter((read) => read.limit === 500).length).toBeLessThanOrEqual(1)
     expect(atEnd.back()).toBeNull()
     await act(async () => root?.unmount())
@@ -203,7 +224,7 @@ describe('a quote tapped on an old reply', () => {
     const capped = await open({ first: 59, step: 1, quoted: 'gone' })
     const before = capped.reads.length
     await capped.tap()
-    await waitFor(() => expect(currentToasts()[0]?.message).toMatch(/Couldn't find that message/))
+    await waitFor(() => expect(currentToasts()[0]?.message).toBe('Original not found'))
     expect(capped.reads.length - before).toBe(10)
   })
 
@@ -246,7 +267,7 @@ describe('a quote tapped on an old reply', () => {
     await waitFor(() => expect(view.scrolledTo).toContain('a5'))
     await view.release()
     await act(async () => { await new Promise((done) => setTimeout(done, 50)) })
-    expect(currentToasts().some((toast) => /Couldn't find/.test(toast.message))).toBe(false)
+    expect(currentToasts().some((toast) => toast.message === 'Original not found')).toBe(false)
   })
 
   it('gives up a search when a message is sent: no Back, and the view stays at the latest', async () => {
@@ -268,7 +289,7 @@ describe('a quote tapped on an old reply', () => {
     const view = await open({ first: 40, quoted: 'a29', fail: 'This computer cannot send older messages to the phone yet.' })
     await view.tap()
     await waitFor(() => expect(currentToasts()[0]?.message).toBe('This computer cannot send older messages to the phone yet.'))
-    expect(currentToasts().some((toast) => /Couldn't find/.test(toast.message))).toBe(false)
+    expect(currentToasts().some((toast) => toast.message === 'Original not found')).toBe(false)
   })
 
   it("goes back to the saved row's turn when the row itself is no longer drawn", async () => {
@@ -293,8 +314,18 @@ describe('a quote tapped on an old reply', () => {
     await view.tap()
     await waitFor(() => expect(view.scrolledTo).toContain('mid5'))
     expect(view.shown('mid5')).toBe(true)
-    expect(document.querySelector('[data-item-id="mid5"]')!.classList.contains('is-shown')).toBe(true)
-    expect(currentToasts().some((toast) => /Couldn't find/.test(toast.message))).toBe(false)
+    expect(document.querySelector('[data-item-id="mid5"]')!.hasAttribute('data-quote-shown')).toBe(true)
+    expect(currentToasts().some((toast) => toast.message === 'Original not found')).toBe(false)
+  })
+
+  it('leaves the Worked line closed when the quoted message is the turn’s answer, so the answer does not move while lit', async () => {
+    foldedTurn = true
+    const view = await open({ first: 0, quoted: 'a5' })
+    await view.tap()
+    await waitFor(() => expect(view.scrolledTo).toContain('a5'))
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+    expect(view.shown('mid5')).toBe(false)
+    expect(document.querySelector('[data-item-id="a5"]')!.hasAttribute('data-quote-shown')).toBe(true)
   })
 
   it('lets a send made while Back waits for its row keep the view at the latest', async () => {

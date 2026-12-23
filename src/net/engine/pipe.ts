@@ -7,6 +7,7 @@ import {
   PIPE_PATH_KIND,
   PIPE_PRIORITY,
   PIPE_PROTOCOL_VERSION,
+  type AccountDevice,
   type BytePathEndpoint,
   type EngineConnection,
   type EngineLabel,
@@ -14,10 +15,18 @@ import {
   type PipeConnState,
   type PipePathKind,
   type PipePriority,
+  type PeerSnapshot,
+  type RouteEdit,
+  type AddRouteKind,
 } from './contract'
 
 export type PipeFrame =
   | { op: typeof PIPE_OP.OPEN_STREAM; streamId: number; priority: PipePriority; peer: string; label: string }
+  | { op: typeof PIPE_OP.OPEN_STREAM_AT; streamId: number; priority: PipePriority; peer: string; label: string; generation: string }
+  | { op: typeof PIPE_OP.WATCH_PEERS }
+  | { op: typeof PIPE_OP.PEER_SNAPSHOT; snapshot: PeerSnapshot }
+  | { op: typeof PIPE_OP.CONTROL; command: string }
+  | { op: typeof PIPE_OP.CONTROL_RESULT; request: number; ok: boolean; data: Uint8Array }
   | { op: typeof PIPE_OP.STREAM_DATA; streamId: number; data: Uint8Array }
   | { op: typeof PIPE_OP.STREAM_FIN; streamId: number }
   | { op: typeof PIPE_OP.STREAM_RESET; streamId: number; reason: string }
@@ -128,6 +137,16 @@ export function encodePipeFrame(frame: PipeFrame): Uint8Array {
   switch (frame.op) {
     case PIPE_OP.OPEN_STREAM:
       return w.u32(frame.streamId).u8(frame.priority).str16(frame.peer).str16(frame.label).done()
+    case PIPE_OP.OPEN_STREAM_AT:
+      return w.u32(frame.streamId).u8(frame.priority).str16(frame.peer).str16(frame.label).str16(frame.generation).done()
+    case PIPE_OP.WATCH_PEERS:
+      return w.done()
+    case PIPE_OP.PEER_SNAPSHOT:
+      return w.raw(encoder.encode(JSON.stringify(frame.snapshot))).done()
+    case PIPE_OP.CONTROL:
+      return w.str16(frame.command).done()
+    case PIPE_OP.CONTROL_RESULT:
+      return w.u32(frame.request).u8(frame.ok ? 1 : 0).raw(frame.data).done()
     case PIPE_OP.STREAM_DATA:
       return w.u32(frame.streamId).raw(frame.data).done()
     case PIPE_OP.STREAM_FIN:
@@ -175,6 +194,25 @@ export function decodePipeFrame(bytes: Uint8Array): PipeFrame {
       frame = { op, state: state as PipeConnState, path: path as PipePathKind, peer: r.str16(), connId: r.str16() }
       break
     }
+    case PIPE_OP.OPEN_STREAM_AT: {
+      const streamId = r.u32()
+      const priority = r.u8()
+      if (priority > PIPE_PRIORITY.BULK) throw new NetError('bad_request')
+      frame = { op, streamId, priority: priority as PipePriority, peer: r.str16(), label: r.str16(), generation: r.str16() }
+      break
+    }
+    case PIPE_OP.WATCH_PEERS:
+      frame = { op }
+      break
+    case PIPE_OP.PEER_SNAPSHOT:
+      frame = { op, snapshot: JSON.parse(decoder.decode(r.rest())) as PeerSnapshot }
+      break
+    case PIPE_OP.CONTROL:
+      frame = { op, command: r.str16() }
+      break
+    case PIPE_OP.CONTROL_RESULT:
+      frame = { op, request: r.u32(), ok: r.u8() === 1, data: r.rest() }
+      break
     case PIPE_OP.PING:
     case PIPE_OP.PONG:
       frame = { op, seq: r.u64() }
@@ -208,6 +246,7 @@ export interface ConnStateEvent {
 }
 
 export interface LoopbackPipeOptions {
+  supervise?: boolean
   webSocketFactory?: PipeSocketFactory
   /** How long the socket may take to open; 3 s by default. */
   connectTimeoutMs?: number
@@ -229,6 +268,12 @@ export class LoopbackPipeClient {
   private readonly stateListeners = new Set<(event: ConnStateEvent) => void>()
   private readonly closeListeners = new Set<(reason: string) => void>()
   private readonly pings = new Map<bigint, () => void>()
+  /** Pings sent by `drained`, by their seq. */
+  private readonly drains = new Map<bigint, () => void>()
+  private snapshot?: PeerSnapshot
+  private readonly snapshotListeners = new Set<(state: PeerSnapshot) => void>()
+  private readonly controls = new Map<number, (ok: boolean, data?: Uint8Array) => void>()
+  private nextControl = 1
   private nextStream = 1
   private nextPing = 1n
   private closed = false
@@ -238,7 +283,7 @@ export class LoopbackPipeClient {
     private readonly options: LoopbackPipeOptions = {},
   ) {}
 
-  /** Opens the loopback socket; resolves once it is open. */
+  /** Opens the loopback socket; resolves once it is open, and when supervised once the engine's first list is here. */
   connect(): Promise<void> {
     if (this.socket) return Promise.reject(new NetError('conflict', 'Already connected.'))
     const factory = this.options.webSocketFactory ?? ((url: string) => new WebSocket(url) as unknown as PipeSocket)
@@ -247,25 +292,30 @@ export class LoopbackPipeClient {
     socket.binaryType = 'arraybuffer'
     this.socket = socket
     return new Promise<void>((resolve, reject) => {
-      let opened = false
+      let ready = false
       // A socket that never opens (a frozen WebView, an engine that is not up) must not hang its caller.
       const timer = setTimeout(() => {
-        if (opened) return
+        if (ready) return
         reject(new NetError('route_unreachable', 'The loopback pipe did not open in time.'))
         this.close('connect_timeout')
       }, this.options.connectTimeoutMs ?? PIPE_CONNECT_MS)
-      socket.onopen = () => {
+      const done = () => {
         clearTimeout(timer)
-        opened = true
+        ready = true
         resolve()
+      }
+      socket.onopen = () => {
+        if (!this.options.supervise) return done()
+        this.onPeerSnapshot(done)
+        this.send({ op: PIPE_OP.WATCH_PEERS })
       }
       socket.onerror = () => {
         clearTimeout(timer)
-        if (!opened) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
+        if (!ready) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
       }
       socket.onclose = (event) => {
         clearTimeout(timer)
-        if (!opened) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
+        if (!ready) reject(new NetError('route_unreachable', 'The loopback pipe did not open.'))
         this.teardown(event.reason || 'pipe_closed')
       }
       socket.onmessage = (event) => {
@@ -308,6 +358,71 @@ export class LoopbackPipeClient {
     return () => this.stateListeners.delete(listener)
   }
 
+  onPeerSnapshot(listener: (state: PeerSnapshot) => void): () => void {
+    this.snapshotListeners.add(listener)
+    if (this.snapshot) listener(this.snapshot)
+    return () => this.snapshotListeners.delete(listener)
+  }
+
+  /** A session whose streams stay bound to the published generation. */
+  connectionAt(identity: string, generation: string): EngineConnection {
+    const active = this.snapshot?.computers.find((peer) => peer.identity === identity)
+    const conn = this.connection(identity)
+    if (!conn?.isOpen() || conn.id !== generation || active?.generation !== generation) {
+      throw new NetError('peer_offline', 'The computer changed connection while opening.')
+    }
+    return conn
+  }
+
+  candidate(identity: string, generation: string): EngineConnection {
+    return new PipeConnection(this, identity, generation)
+  }
+
+  async editRoute(identity: string, id: string, edit: RouteEdit): Promise<void> {
+    await this.controlRequest({ op: 'route', identity, id, edit })
+  }
+
+  async addRoute(identity: string, kind: AddRouteKind, address: string): Promise<void> {
+    await this.controlRequest({ op: 'route_add', identity, kind, address })
+  }
+
+  async accountDescriptors(): Promise<AccountDevice[]> {
+    const data = await this.controlRequest({ op: 'descriptors' })
+    return JSON.parse(decoder.decode(data)) as AccountDevice[]
+  }
+
+  private controlRequest(command: Record<string, string>): Promise<Uint8Array> {
+    if (!this.snapshot) return Promise.reject(new NetError('route_unreachable', 'The local engine is unavailable.'))
+    const request = this.nextControl++
+    return new Promise((resolve, reject) => {
+      const settle = (ok: boolean, data?: Uint8Array) => {
+        clearTimeout(timer)
+        this.controls.delete(request)
+        if (ok) resolve(data ?? new Uint8Array())
+        else reject(new NetError('route_unreachable', data?.length ? decoder.decode(data) : 'The local engine did not accept the request.'))
+      }
+      const timer = setTimeout(() => settle(false), PIPE_CONNECT_MS)
+      this.controls.set(request, settle)
+      try {
+        this.send({ op: PIPE_OP.CONTROL, command: JSON.stringify({ ...command, request }) })
+      } catch {
+        settle(false)
+      }
+    })
+  }
+
+  retryPeer(identity: string): void {
+    if (this.snapshot && this.isOpen()) {
+      this.send({ op: PIPE_OP.CONTROL, command: JSON.stringify({ op: 'retry', identity }) })
+    }
+  }
+
+  appReady(identity: string, generation: string): void {
+    if (this.snapshot && this.isOpen()) {
+      this.send({ op: PIPE_OP.CONTROL, command: JSON.stringify({ op: 'ready', identity, generation }) })
+    }
+  }
+
   onClose(listener: (reason: string) => void): () => void {
     this.closeListeners.add(listener)
     return () => this.closeListeners.delete(listener)
@@ -327,6 +442,20 @@ export class LoopbackPipeClient {
         clearTimeout(timer)
         resolve(performance.now() - started)
       })
+      this.send({ op: PIPE_OP.PING, seq })
+    })
+  }
+
+  /**
+   * Resolves once the native side has read everything written to the socket before this call: it answers a ping only
+   * after reading what came before it, and it reads a stream's bytes only as fast as they go out. No timer: an upload
+   * goes on with the app in the background, where timers wait. At once when the pipe is closed, or when it closes.
+   */
+  drained(): Promise<void> {
+    if (!this.isOpen()) return Promise.resolve()
+    const seq = this.nextPing++
+    return new Promise<void>((resolve) => {
+      this.drains.set(seq, resolve)
       this.send({ op: PIPE_OP.PING, seq })
     })
   }
@@ -354,7 +483,10 @@ export class LoopbackPipeClient {
     this.nextStream = this.nextStream >= 0xffffffff ? 1 : this.nextStream + 1
     const stream = new PipeStream(this, connection, id, label)
     this.streams.set(id, stream)
-    this.send({ op: PIPE_OP.OPEN_STREAM, streamId: id, priority, peer: connection.peer, label })
+    const frame = { streamId: id, priority, peer: connection.peer, label }
+    this.send(this.snapshot
+      ? { ...frame, op: PIPE_OP.OPEN_STREAM_AT, generation: connection.id }
+      : { ...frame, op: PIPE_OP.OPEN_STREAM })
     return stream
   }
 
@@ -374,17 +506,47 @@ export class LoopbackPipeClient {
       case PIPE_OP.STREAM_OPENED:
         return this.streams.get(frame.streamId)?.opened(frame.ok, frame.error)
       case PIPE_OP.CONN_STATE:
-        return this.connState_(frame)
+        if (!this.snapshot) this.connState_(frame)
+        return
+      case PIPE_OP.PEER_SNAPSHOT:
+        this.snapshot = frame.snapshot
+        this.applyPeerConnections(frame.snapshot)
+        for (const listener of this.snapshotListeners) listener(frame.snapshot)
+        return
+      case PIPE_OP.CONTROL_RESULT:
+        return this.controls.get(frame.request)?.(frame.ok, frame.data)
+      case PIPE_OP.CONTROL:
+      case PIPE_OP.WATCH_PEERS:
+        return
       case PIPE_OP.PING:
         return this.send({ op: PIPE_OP.PONG, seq: frame.seq })
       case PIPE_OP.PONG: {
-        const done = this.pings.get(frame.seq)
+        const done = this.pings.get(frame.seq) ?? this.drains.get(frame.seq)
         this.pings.delete(frame.seq)
+        this.drains.delete(frame.seq)
         return done?.()
       }
       case PIPE_OP.OPEN_STREAM:
+      case PIPE_OP.OPEN_STREAM_AT:
         // The phone serves no streams; refuse one the engine opens toward it.
         return this.send({ op: PIPE_OP.STREAM_RESET, streamId: frame.streamId, reason: 'refused' })
+    }
+  }
+
+  private applyPeerConnections(snapshot: PeerSnapshot): void {
+    const removed = new Set(this.states.keys())
+    for (const peer of snapshot.computers) {
+      removed.delete(peer.identity)
+      const state = peer.state === 'connected' ? PIPE_CONN_STATE.CONNECTED
+        : peer.state === 'connecting' ? PIPE_CONN_STATE.CONNECTING : PIPE_CONN_STATE.OFFLINE
+      const path = peer.path === 'relay' ? PIPE_PATH_KIND.RELAY : peer.path ? PIPE_PATH_KIND.DIRECT : PIPE_PATH_KIND.NONE
+      const before = this.states.get(peer.identity)
+      const connId = peer.generation ?? ''
+      if (before?.state === state && before.path === path && before.connId === connId) continue
+      this.connState_({ op: PIPE_OP.CONN_STATE, peer: peer.identity, connId, state, path })
+    }
+    for (const peer of removed) {
+      this.connState_({ op: PIPE_OP.CONN_STATE, peer, connId: '', state: PIPE_CONN_STATE.REMOVED, path: PIPE_PATH_KIND.NONE })
     }
   }
 
@@ -392,14 +554,11 @@ export class LoopbackPipeClient {
     const event: ConnStateEvent = { peer: frame.peer, connId: frame.connId, state: frame.state, path: frame.path }
     const existing = this.connections.get(frame.peer)
     if (frame.state === PIPE_CONN_STATE.CONNECTED) {
-      if (existing?.isOpen()) {
-        // A path switch (relay to direct, or a new direct path) keeps the app's connection: streams
-        // already open finish on the old path, which the engine keeps until they are done, and new
-        // streams go to the new one. Sessions and the screens on them carry on.
+      if (existing?.isOpen() && !this.snapshot) {
         if (existing.id !== frame.connId) existing.switchedTo(frame.connId)
-      } else {
-        if (existing) this.connections.delete(frame.peer)
+      } else if (!existing?.isOpen() || existing.id !== frame.connId) {
         this.connections.set(frame.peer, new PipeConnection(this, frame.peer, frame.connId))
+        existing?.closeWith('path_replaced')
       }
     } else if (existing) {
       this.connections.delete(frame.peer)
@@ -424,6 +583,9 @@ export class LoopbackPipeClient {
     for (const stream of [...this.streams.values()]) stream.remoteEnd(reason)
     this.streams.clear()
     this.pings.clear()
+    for (const done of this.drains.values()) done()
+    this.drains.clear()
+    for (const settle of this.controls.values()) settle(false)
     for (const listener of [...this.closeListeners]) listener(reason)
   }
 }
@@ -445,6 +607,10 @@ export class PipeConnection implements EngineConnection {
   /** The engine's id for the computer's current path; it changes on a path switch. */
   get id(): string {
     return this.currentId
+  }
+
+  markAppReady(): void {
+    this.pipe.appReady(this.peer, this.id)
   }
 
   /** @internal The engine moved the computer to another path (`CONN_STATE` connected with a new `connId`). */
@@ -525,6 +691,10 @@ export class PipeStream implements EngineStream {
 
   ready(): Promise<void> {
     return this.readyPromise
+  }
+
+  drained(): Promise<void> {
+    return this.pipe.drained()
   }
 
   write(bytes: Uint8Array): void {

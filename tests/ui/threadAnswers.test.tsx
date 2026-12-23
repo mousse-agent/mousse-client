@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AnswerSender, ANSWER_QUIET_MS } from '../../src/connection/answerSender'
-import { withRelease } from '../../src/connection/threadOpening'
 import { LinkDownError, type ChatItem, type ComputerSession, type PendingQuestions, type QuestionAnswerOutcome, type ThreadDisplayState } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
 import { useThread } from '../../src/ui/hooks/useThread'
+import { APPROVAL_SETTLE_MS, ApprovalDock } from '../../src/ui/timeline/ApprovalDock'
 import { QuestionPrompt } from '../../src/ui/timeline/QuestionPrompt'
 import { currentToasts, resetToasts } from '../../src/ui/toast/toastStore'
 
@@ -14,7 +14,7 @@ function sessionWith(display: ThreadDisplayState, answerQuestions = vi.fn(async 
   const session = {
     openThread: (_threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void) => {
       onItems([], display)
-      return withRelease(Promise.resolve(() => undefined), () => undefined)
+      return () => undefined
     },
     isTurnActive: async () => false,
     send: vi.fn(async () => undefined),
@@ -129,15 +129,16 @@ describe('the approval card', () => {
     let reject: (error: unknown) => void = () => undefined
     const sender = new AnswerSender({ attempt: () => new Promise((_resolve, fail) => { reject = fail }) })
     const onAnswer = async (requestId: string, answers: Record<string, string | string[]>) => { await sender.send({ threadId: 't1', requestId, answers }) }
-    const view = () => <QuestionPrompt pending={approval} onAnswer={onAnswer} onDismiss={async (id) => sender.cancel(id)} status={sender.snapshot().r1} computerName="animatrix-k" />
+    const view = () => <ApprovalDock count={1} pending={approval} onAnswer={onAnswer} onWrite={() => undefined} status={sender.snapshot().r1} computerName="animatrix-k" />
     const { rerender } = render(view())
     sender.subscribe(() => rerender(view()))
+    vi.advanceTimersByTime(APPROVAL_SETTLE_MS)
 
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }))
     expect(screen.getByRole('status')).toHaveTextContent('Sending…')
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled()
-    // Dismiss stays available: it stops the answer still being sent.
-    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeEnabled()
+    // The way to a message stays open: sending one stops the answer still being sent.
+    expect(screen.getByRole('button', { name: 'Write a message instead' })).toBeEnabled()
 
     await act(async () => { reject(new LinkDownError()) })
     await act(async () => { await vi.advanceTimersByTimeAsync(ANSWER_QUIET_MS) })

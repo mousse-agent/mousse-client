@@ -1,5 +1,6 @@
 //! Native-only access to an already enrolled Spaces profile. These records
 //! come from trusted platform storage, never a WebView request.
+use crate::PhoneNetEngine;
 use mousse_spaces_client::{
     Endpoint, Enrollment, Id, Operation, Profile, PublicKey, Purpose, RawSignature, SignerError,
     SpaceRecord, SpaceSigner,
@@ -30,6 +31,7 @@ pub struct SpacesProfileConfig {
 pub enum SpacesPurpose {
     Open,
     Message,
+    Command,
 }
 
 /// Resolve the enrolled key for this Group and verify its public key before
@@ -65,6 +67,7 @@ impl SpaceSigner for Device {
         let purpose = match record.purpose() {
             Purpose::Open => SpacesPurpose::Open,
             Purpose::Message => SpacesPurpose::Message,
+            Purpose::Command => SpacesPurpose::Command,
         };
         let der = self
             .platform
@@ -105,39 +108,16 @@ impl From<mousse_spaces_client::Failure> for SpacesError {
     }
 }
 
-#[derive(Clone, Copy, uniffi::Enum)]
-pub enum SpacesOperation {
-    List,
-    Info,
-    ChannelInfo,
-    Open,
-    Send,
-}
-
-impl From<SpacesOperation> for Operation {
-    fn from(value: SpacesOperation) -> Self {
-        match value {
-            SpacesOperation::List => Self::List,
-            SpacesOperation::Info => Self::Info,
-            SpacesOperation::ChannelInfo => Self::ChannelInfo,
-            SpacesOperation::Open => Self::Open,
-            SpacesOperation::Send => Self::Send,
-        }
-    }
-}
-
 #[derive(uniffi::Object)]
 pub struct PhoneSpacesProfile {
     profile: Mutex<Option<Profile>>,
 }
 
-impl PhoneSpacesProfile {
-    fn acquire(&self) -> Result<MutexGuard<'_, Option<Profile>>, SpacesError> {
-        self.profile.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => failure("busy"),
-            TryLockError::Poisoned(_) => failure("unavailable"),
-        })
-    }
+fn acquire<T>(slot: &Mutex<T>) -> Result<MutexGuard<'_, T>, SpacesError> {
+    slot.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => failure("busy"),
+        TryLockError::Poisoned(_) => failure("unavailable"),
+    })
 }
 
 #[uniffi::export]
@@ -148,15 +128,19 @@ impl PhoneSpacesProfile {
         signer: Box<dyn PlatformSpacesSigner>,
     ) -> Result<Arc<Self>, SpacesError> {
         let invalid = || failure("invalid_request");
-        if !(1..=16).contains(&config.enrollments.len()) {
+        // A fresh phone has no Group yet and joins its first one.
+        if config.enrollments.len() > 16 {
             return Err(invalid());
         }
-        let endpoint = Endpoint {
-            address: config.address.parse().map_err(|_| invalid())?,
-            ca: config.ca_der,
-            spki: config.spki_sha256.try_into().map_err(|_| invalid())?,
-            server: PublicKey::from_sec1(&config.server_public_key_sec1).map_err(|_| invalid())?,
-        };
+        let endpoint = Endpoint::pinned(
+            config
+                .address
+                .parse::<std::net::SocketAddr>()
+                .map_err(|_| invalid())?,
+            config.ca_der,
+            config.spki_sha256.try_into().map_err(|_| invalid())?,
+            PublicKey::from_sec1(&config.server_public_key_sec1).map_err(|_| invalid())?,
+        );
         let platform: Arc<dyn PlatformSpacesSigner> = Arc::from(signer);
         let mut bindings = Vec::with_capacity(config.enrollments.len());
         for entry in config.enrollments {
@@ -185,24 +169,45 @@ impl PhoneSpacesProfile {
 
     /// Call from a native worker. A concurrent or reentrant call fails fast.
     /// Only the embedded library parses the original JSON object.
-    pub fn request(
-        &self,
-        operation: SpacesOperation,
-        input_json: String,
-    ) -> Result<String, SpacesError> {
-        let mut guard = self.acquire()?;
+    pub fn request(&self, operation: String, input_json: String) -> Result<String, SpacesError> {
+        let mut guard = acquire(&self.profile)?;
         let profile = guard.as_mut().ok_or_else(|| failure("closed"))?;
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(failure("busy"));
         }
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
-        let result = runtime.block_on(profile.request(operation.into(), &input_json))?;
+        let op: Operation = serde_json::from_value(serde_json::Value::String(operation))
+            .map_err(|_| failure("unsupported"))?;
+        if !matches!(
+            op,
+            Operation::List
+                | Operation::Info
+                | Operation::ChannelInfo
+                | Operation::Open
+                | Operation::Send
+                | Operation::JoinPreview
+                | Operation::Join
+                | Operation::JoinStatus
+                | Operation::PendingList
+                | Operation::PendingDecide
+                | Operation::Leave
+                | Operation::Delete
+                | Operation::CommandStatus
+                | Operation::Protect
+                | Operation::Connect
+                | Operation::Confirm
+                | Operation::Create
+                | Operation::Status
+        ) {
+            return Err(failure("unsupported"));
+        }
+        let result = runtime.block_on(profile.request(op, &input_json))?;
         serde_json::to_string(&result).map_err(|_| failure("unavailable"))
     }
 
     /// Release the exclusive database and callback. Retry after any active call.
     pub fn shutdown(&self) -> Result<(), SpacesError> {
-        let profile = self.acquire()?.take();
+        let profile = acquire(&self.profile)?.take();
         drop(profile);
         Ok(())
     }
@@ -210,3 +215,665 @@ impl PhoneSpacesProfile {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) struct Hosted {
+    link: Arc<mousse_plus_client::Plus>,
+    endpoint: Id,
+    root: std::path::PathBuf,
+    session: String,
+    generation: u64,
+    profile: Arc<tokio::sync::Mutex<Profile>>,
+    watches: Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>,
+}
+
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        self.abort_watches();
+    }
+}
+
+impl Hosted {
+    fn abort_watches(&self) {
+        if let Ok(mut map) = self.watches.lock() {
+            for (_, task) in map.drain() {
+                task.abort();
+            }
+        }
+    }
+
+    fn is_current(&self, engine: &PhoneNetEngine) -> bool {
+        engine.hosted_generation.load(std::sync::atomic::Ordering::SeqCst) == self.generation
+            && engine
+                .plus
+                .group_link()
+                .is_some_and(|(link, id, _)| id == self.endpoint && Arc::ptr_eq(&link, &self.link))
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct HostedKeyCreated {
+    pub alias: String,
+    pub public_key_sec1: Vec<u8>,
+}
+
+/// Platform keystore for NEW hosted Group device keys only. Existing software
+/// keys in `discovered_hosted.secret` and private-server keys stay untouched.
+#[uniffi::export(callback_interface)]
+pub trait PlatformHostedKeyStore: Send + Sync {
+    fn create_key(&self, space_id: Vec<u8>) -> Result<HostedKeyCreated, SpacesError>;
+    fn public_key_sec1(&self, alias: String) -> Result<Vec<u8>, SpacesError>;
+    fn sign_der(&self, alias: String, record: Vec<u8>) -> Result<Vec<u8>, SpacesError>;
+    fn delete_key(&self, alias: String);
+}
+
+#[uniffi::export(callback_interface)]
+pub trait GroupsEvents: Send + Sync {
+    fn groups_changed(&self, event_json: String);
+}
+
+struct HostedKeySigner {
+    alias: String,
+    public: PublicKey,
+    store: Arc<dyn PlatformHostedKeyStore>,
+}
+
+impl SpaceSigner for HostedKeySigner {
+    fn public_key(&self) -> PublicKey {
+        self.public
+    }
+
+    fn sign(&self, record: &SpaceRecord) -> Result<RawSignature, SignerError> {
+        let der = self
+            .store
+            .sign_der(self.alias.clone(), record.as_bytes().to_vec())
+            .map_err(|_| SignerError("signing failed".into()))?;
+        RawSignature::from_der(&der).map_err(|_| SignerError("invalid signature".into()))
+    }
+}
+
+struct HostedKeyAdapter(Arc<dyn PlatformHostedKeyStore>);
+
+impl mousse_spaces_client::HostedKeyStore for HostedKeyAdapter {
+    fn create(
+        &self,
+        space: Id,
+    ) -> Result<(String, Box<dyn SpaceSigner>), SignerError> {
+        let created = self
+            .0
+            .create_key(space.to_vec())
+            .map_err(|_| SignerError("create failed".into()))?;
+        let public = match PublicKey::from_sec1(&created.public_key_sec1) {
+            Ok(key) => key,
+            Err(_) => {
+                self.0.delete_key(created.alias);
+                return Err(SignerError("invalid public key".into()));
+            }
+        };
+        Ok((
+            created.alias.clone(),
+            Box::new(HostedKeySigner {
+                alias: created.alias,
+                public,
+                store: self.0.clone(),
+            }),
+        ))
+    }
+
+    fn open(&self, alias: &str) -> Result<Box<dyn SpaceSigner>, SignerError> {
+        let sec1 = self
+            .0
+            .public_key_sec1(alias.to_owned())
+            .map_err(|_| SignerError("open failed".into()))?;
+        let public =
+            PublicKey::from_sec1(&sec1).map_err(|_| SignerError("invalid public key".into()))?;
+        Ok(Box::new(HostedKeySigner {
+            alias: alias.to_owned(),
+            public,
+            store: self.0.clone(),
+        }))
+    }
+
+    fn delete(&self, alias: &str) {
+        self.0.delete_key(alias.to_owned());
+    }
+}
+
+const DISCOVERY_PAGE_LIMIT: u64 = 64;
+const MAX_DISCOVERY_PAGES: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiscoveredSpaceRow {
+    pub(crate) space_id: Id,
+    pub(crate) state: String,
+    pub(crate) owned: bool,
+}
+
+fn encode_spaces_list_request(after: Option<Id>) -> Vec<u8> {
+    use mousse_net_core::cbor::{encode, Value};
+    let mut fields = Vec::with_capacity(2);
+    if let Some(cursor) = after {
+        fields.push((1, Value::Bytes(cursor.to_vec())));
+    }
+    fields.push((2, Value::Uint(DISCOVERY_PAGE_LIMIT)));
+    encode(&Value::Map(fields))
+}
+
+fn decode_spaces_list_page(
+    body: &[u8],
+) -> Result<(Vec<DiscoveredSpaceRow>, Option<Id>, bool), SpacesError> {
+    use mousse_net_core::cbor::{Fields, Value};
+    let mut f = Fields::decode(body).map_err(|_| failure("unavailable"))?;
+    let mut rows = Vec::new();
+    for entry in f.array(1).map_err(|_| failure("unavailable"))? {
+        let mut item = Fields::from_value(entry).map_err(|_| failure("unavailable"))?;
+        let space_id: Id = item.fixed(1).map_err(|_| failure("unavailable"))?;
+        let state = item.text(2).map_err(|_| failure("unavailable"))?;
+        let owned = match item.optional(3) {
+            Some(Value::Text(role)) => role == "owner",
+            _ => false,
+        };
+        rows.push(DiscoveredSpaceRow {
+            space_id,
+            state,
+            owned,
+        });
+    }
+    let next = match f.optional(2) {
+        None => None,
+        Some(Value::Bytes(bytes)) => {
+            Some(bytes.try_into().map_err(|_| failure("unavailable"))?)
+        }
+        Some(_) => return Err(failure("unavailable")),
+    };
+    // Plus sets top-level key 3 to uint 1 only when new-device enrollment is on.
+    let enrollment_enabled = matches!(f.optional(3), Some(Value::Uint(1)));
+    Ok((rows, next, enrollment_enabled))
+}
+
+async fn fetch_discovered_spaces<F, Fut>(
+    mut post: F,
+    mut still_current: impl FnMut() -> bool,
+) -> Option<(Vec<DiscoveredSpaceRow>, bool)>
+where
+    F: FnMut(Vec<u8>) -> Fut,
+    Fut: std::future::Future<Output = Option<(u16, Vec<u8>)>>,
+{
+    let mut after: Option<Id> = None;
+    let mut seen_cursors = std::collections::HashSet::<Id>::new();
+    let mut collected = Vec::new();
+    let mut complete = false;
+    let mut first_page = true;
+    for _ in 0..MAX_DISCOVERY_PAGES {
+        if !still_current() {
+            return None;
+        }
+        let body = encode_spaces_list_request(after);
+        let (status, reply) = post(body).await?;
+        if !still_current() {
+            return None;
+        }
+        if status != 200 {
+            return None;
+        }
+        let (page, next, enrollment_enabled) = decode_spaces_list_page(&reply).ok()?;
+        if first_page {
+            if !enrollment_enabled {
+                return Some((Vec::new(), true));
+            }
+            first_page = false;
+        }
+        collected.extend(page);
+        match next {
+            None => {
+                complete = true;
+                break;
+            }
+            Some(cursor) => {
+                if !seen_cursors.insert(cursor) {
+                    complete = false;
+                    break;
+                }
+                after = Some(cursor);
+            }
+        }
+    }
+    Some((collected, complete))
+}
+
+fn discovery_sync_payload(spaces: &[DiscoveredSpaceRow], complete: bool) -> String {
+    let entries: Vec<serde_json::Value> = spaces
+        .iter()
+        .filter(|s| s.state == "active")
+        .map(|s| {
+            serde_json::json!({
+                "spaceId": mousse_net_io::store::hex(&s.space_id),
+                "state": s.state,
+                "epoch": 0u64,
+                "owned": s.owned,
+            })
+        })
+        .collect();
+    serde_json::json!({ "spaces": entries, "complete": complete }).to_string()
+}
+
+fn is_first_list_page(input_json: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(input_json) else {
+        return false;
+    };
+    value
+        .as_object()
+        .is_some_and(|map| map.get("cursor").is_none_or(|v| v.is_null()))
+}
+
+fn run_local_clear(profile: Arc<tokio::sync::Mutex<Profile>>) {
+    let clear = async move {
+        let mut guard = profile.lock().await;
+        let _ = guard.request(Operation::HostedClear, "{}").await;
+    };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        let _ = std::thread::spawn(move || {
+            if let Ok(runtime) = crate::pairing::runtime() {
+                runtime.block_on(clear);
+            }
+        })
+        .join();
+    } else if let Ok(runtime) = crate::pairing::runtime() {
+        runtime.block_on(clear);
+    }
+}
+
+impl PhoneNetEngine {
+    fn hosted_adapter(&self) -> Option<Arc<dyn mousse_spaces_client::HostedKeyStore>> {
+        let store = self.hosted_key_store.lock().ok()?.clone()?;
+        Some(Arc::new(HostedKeyAdapter(store)))
+    }
+
+    pub(crate) fn hosted_clear_all(&self, fallback: Option<(Id, std::path::PathBuf)>) {
+        self.hosted_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let old = self.hosted.lock().unwrap().take();
+        if let Some(hosted) = old {
+            hosted.abort_watches();
+            let root = hosted.root.clone();
+            let profile = hosted.profile.clone();
+            drop(hosted);
+            run_local_clear(profile);
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        if let Some((endpoint, root)) = fallback {
+            if root.exists() {
+                if let Ok(mut profile) = Profile::open_hosted(&root, endpoint) {
+                    let _ = profile.set_hosted_key_store(self.hosted_adapter());
+                    let clear = async move {
+                        let _ = profile.request(Operation::HostedClear, "{}").await;
+                    };
+                    if tokio::runtime::Handle::try_current().is_ok() {
+                        let _ = std::thread::spawn(move || {
+                            if let Ok(runtime) = crate::pairing::runtime() {
+                                runtime.block_on(clear);
+                            }
+                        })
+                        .join();
+                    } else if let Ok(runtime) = crate::pairing::runtime() {
+                        runtime.block_on(clear);
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            }
+        }
+    }
+
+    fn hosted_snapshot(&self, session_id: &str) -> Result<Arc<Hosted>, SpacesError> {
+        let slot = self.hosted.lock().map_err(|_| failure("unavailable"))?;
+        let hosted = slot
+            .as_ref()
+            .filter(|h| h.session == session_id)
+            .cloned()
+            .ok_or_else(|| failure("closed"))?;
+        drop(slot);
+        if !hosted.is_current(self) {
+            self.drop_if_session(&hosted);
+            return Err(failure("closed"));
+        }
+        Ok(hosted)
+    }
+
+    fn drop_if_session(&self, target: &Arc<Hosted>) {
+        let removed = {
+            let mut slot = match self.hosted.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            if slot
+                .as_ref()
+                .is_some_and(|h| Arc::ptr_eq(h, target))
+            {
+                self.hosted_generation
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some(h) = removed {
+            h.abort_watches();
+        }
+    }
+
+    pub(crate) fn spawn_hosted_discovery(&self) {
+        let Some(hosted) = self.hosted.lock().ok().and_then(|g| g.clone()) else {
+            return;
+        };
+        if !hosted.is_current(self) {
+            return;
+        }
+        let Ok(runtime) = crate::pairing::runtime() else {
+            return;
+        };
+        let plus = self.plus.clone();
+        let gen = self.hosted_generation.load(std::sync::atomic::Ordering::SeqCst);
+        let gen_ref = self.hosted_generation_arc();
+        let listener = self.groups_listener.lock().ok().and_then(|g| g.clone());
+        runtime.spawn(async move {
+            let still_current = || {
+                gen_ref.load(std::sync::atomic::Ordering::SeqCst) == gen
+                    && plus.group_link().is_some_and(|(link, id, _)| {
+                        id == hosted.endpoint && Arc::ptr_eq(&link, &hosted.link)
+                    })
+            };
+            let Some((spaces, complete)) = fetch_discovered_spaces(
+                |body| {
+                    let link = hosted.link.clone();
+                    async move { link.post_bearer_raw("/v1/spaces/list", &body, 2).await.ok() }
+                },
+                still_current,
+            )
+            .await
+            else {
+                return;
+            };
+            if !still_current() {
+                return;
+            }
+            let payload = discovery_sync_payload(&spaces, complete);
+            let changed = {
+                let mut profile = hosted.profile.lock().await;
+                if !still_current() {
+                    return;
+                }
+                profile
+                    .request(Operation::HostedSync, &payload)
+                    .await
+                    .ok()
+                    .is_some_and(|v| {
+                        v["active"].as_u64().unwrap_or(0) > 0
+                            || v["pruned"].as_u64().unwrap_or(0) > 0
+                    })
+            };
+            if changed && still_current() {
+                if let Some(listener) = listener {
+                    listener.groups_changed(
+                        serde_json::json!({
+                            "ev": "groups.changed",
+                            "groupId": "",
+                            "reason": "discovery",
+                            "state": "changed",
+                            "revision": "0",
+                            "unread": 0
+                        })
+                        .to_string(),
+                    );
+                }
+            }
+        });
+    }
+
+    fn hosted_generation_arc(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.hosted_generation.clone()
+    }
+
+    async fn sync_discovery_for(&self, hosted: &Arc<Hosted>) {
+        let still_current = || hosted.is_current(self);
+        let Some((spaces, complete)) = fetch_discovered_spaces(
+            |body| {
+                let link = hosted.link.clone();
+                async move { link.post_bearer_raw("/v1/spaces/list", &body, 2).await.ok() }
+            },
+            still_current,
+        )
+        .await
+        else {
+            return;
+        };
+        if !still_current() {
+            return;
+        }
+        let payload = discovery_sync_payload(&spaces, complete);
+        let mut profile = hosted.profile.lock().await;
+        if still_current() {
+            if let Err(error) = profile.request(Operation::HostedSync, &payload).await {
+                crate::perf::log(&format!("hosted discovery sync failed: {error}"));
+            }
+        }
+    }
+}
+
+#[uniffi::export]
+impl PhoneNetEngine {
+    /// Register the platform keystore used for NEW hosted Group enrollments.
+    pub fn set_hosted_key_store(&self, store: Box<dyn PlatformHostedKeyStore>) {
+        let store: Arc<dyn PlatformHostedKeyStore> = Arc::from(store);
+        if let Ok(mut slot) = self.hosted_key_store.lock() {
+            *slot = Some(store.clone());
+        }
+        let hosted = self.hosted.lock().ok().and_then(|g| g.clone());
+        if let Some(hosted) = hosted {
+            let adapter: Arc<dyn mousse_spaces_client::HostedKeyStore> =
+                Arc::new(HostedKeyAdapter(store));
+            let attach = async move {
+                let mut profile = hosted.profile.lock().await;
+                let _ = profile.set_hosted_key_store(Some(adapter));
+            };
+            if tokio::runtime::Handle::try_current().is_ok() {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(attach);
+                }
+            } else if let Ok(runtime) = crate::pairing::runtime() {
+                runtime.block_on(attach);
+            }
+        }
+    }
+
+    /// Register the listener receiving live `groups.changed` events.
+    pub fn set_groups_listener(&self, listener: Box<dyn GroupsEvents>) {
+        if let Ok(mut slot) = self.groups_listener.lock() {
+            *slot = Some(Arc::from(listener));
+        }
+    }
+
+    /// The linked endpoint owns this database. No bearer, pass, server
+    /// address, device key or filesystem path is supplied by the WebView.
+    pub fn hosted_session(&self) -> Result<String, SpacesError> {
+        let Some((link, endpoint, root)) = self.plus.group_link() else {
+            self.hosted_clear_all(None);
+            return Err(failure("closed"));
+        };
+        let existing = self.hosted.lock().map_err(|_| failure("unavailable"))?.clone();
+        let needs_open = !existing
+            .as_ref()
+            .is_some_and(|h| h.endpoint == endpoint && Arc::ptr_eq(&h.link, &link));
+        let hosted = if needs_open {
+            self.hosted_clear_all(existing.as_ref().map(|h| (h.endpoint, h.root.clone())));
+            let mut dir = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                dir.mode(0o700);
+            }
+            dir.recursive(true)
+                .create(&root)
+                .map_err(|_| failure("storage_unavailable"))?;
+            let mut profile = Profile::open_hosted(&root, endpoint)?;
+            profile.set_hosted_key_store(self.hosted_adapter())?;
+            let generation = self
+                .hosted_generation
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            let made = Arc::new(Hosted {
+                profile: Arc::new(tokio::sync::Mutex::new(profile)),
+                link,
+                endpoint,
+                root,
+                session: crate::attempt_id(),
+                generation,
+                watches: Mutex::new(std::collections::HashMap::new()),
+            });
+            *self.hosted.lock().map_err(|_| failure("unavailable"))? = Some(made.clone());
+            made
+        } else {
+            existing.ok_or_else(|| failure("closed"))?
+        };
+        let pending = if tokio::runtime::Handle::try_current().is_ok() {
+            None
+        } else {
+            let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
+            runtime.block_on(async {
+                let profile = hosted.profile.lock().await;
+                profile.pending_hosted()
+            })?
+        };
+        self.spawn_hosted_discovery();
+        Ok(serde_json::json!({
+            "sessionId": hosted.session,
+            "profileId": mousse_net_io::store::hex(&endpoint),
+            "pending": pending
+        })
+        .to_string())
+    }
+
+    pub fn hosted_request(
+        &self,
+        session_id: String,
+        method: String,
+        input_json: String,
+    ) -> Result<String, SpacesError> {
+        if input_json.len() >= mousse_spaces_client::LIMIT {
+            return Err(failure("invalid_request"));
+        }
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(failure("busy"));
+        }
+        let hosted = self.hosted_snapshot(&session_id)?;
+        let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
+        let current = || hosted.is_current(self);
+        if method == "groups.list" && is_first_list_page(&input_json) {
+            runtime.block_on(self.sync_discovery_for(&hosted));
+            if !current() {
+                self.drop_if_session(&hosted);
+                return Err(failure("closed"));
+            }
+        }
+        let link = &hosted.link;
+        let result = runtime.block_on(async {
+            let mut profile = hosted.profile.lock().await;
+            if !current() {
+                return Err(failure("closed"));
+            }
+            profile
+                .plus_request(&method, &input_json, |path, body| async move {
+                    if !current() {
+                        return None;
+                    }
+                    link.post_bearer_raw(path, &body, 2).await.ok()
+                })
+                .await
+                .map_err(Into::into)
+        });
+        if !current() {
+            self.drop_if_session(&hosted);
+            return Err(failure("closed"));
+        }
+        Ok(result?.to_string())
+    }
+
+    /// Start a non-blocking live watch for `group_id` with `readSync: true`.
+    /// Never holds `PhoneNetEngine.hosted` across `watch.next().await`.
+    pub fn hosted_watch(
+        &self,
+        session_id: String,
+        group_id: String,
+        channel_ids: Vec<String>,
+    ) -> Result<String, SpacesError> {
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(failure("busy"));
+        }
+        let hosted = self.hosted_snapshot(&session_id)?;
+        let mut unique = Vec::new();
+        for ch in channel_ids {
+            if unique.len() >= 8 {
+                break;
+            }
+            if !ch.is_empty() && !unique.contains(&ch) {
+                unique.push(ch);
+            }
+        }
+        if unique.is_empty() {
+            return Err(failure("invalid_request"));
+        }
+        let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
+        let input = serde_json::json!({
+            "groupId": group_id,
+            "channelIds": unique,
+            "readSync": true,
+        })
+        .to_string();
+        let (ack, mut watch) = runtime.block_on(async {
+            let mut profile = hosted.profile.lock().await;
+            profile.watch(&input).await
+        })?;
+        if !hosted.is_current(self) {
+            self.drop_if_session(&hosted);
+            return Err(failure("closed"));
+        }
+        let listener = self.groups_listener.lock().ok().and_then(|g| g.clone());
+        let plus = self.plus.clone();
+        let gen_ref = self.hosted_generation_arc();
+        let watch_hosted = hosted.clone();
+        let task = runtime.spawn(async move {
+            loop {
+                let Ok(event) = watch.next().await else {
+                    break;
+                };
+                if gen_ref.load(std::sync::atomic::Ordering::SeqCst) != watch_hosted.generation
+                    || !plus.group_link().is_some_and(|(link, id, _)| {
+                        id == watch_hosted.endpoint && Arc::ptr_eq(&link, &watch_hosted.link)
+                    })
+                {
+                    break;
+                }
+                if let Some(listener) = &listener {
+                    listener.groups_changed(event.to_string());
+                }
+            }
+        });
+        if let Ok(mut map) = hosted.watches.lock() {
+            if let Some(prev) = map.insert(group_id, task) {
+                prev.abort();
+            }
+        } else {
+            task.abort();
+        }
+        Ok(ack.to_string())
+    }
+
+    pub fn hosted_unwatch(&self, session_id: String, group_id: String) {
+        let Ok(hosted) = self.hosted_snapshot(&session_id) else {
+            return;
+        };
+        let prev = hosted.watches.lock().ok().and_then(|mut map| map.remove(&group_id));
+        if let Some(task) = prev {
+            task.abort();
+        }
+    }
+}

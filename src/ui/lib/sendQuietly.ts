@@ -10,6 +10,8 @@ export interface QuietOptions {
   longAttemptMs?: number
   sleep?: (ms: number) => Promise<void>
   now?: () => number
+  signal?: AbortSignal
+  gateFirst?: boolean
 }
 
 /** Whether a send failed only because the computer could not be reached just then (no link, or it dropped). */
@@ -27,17 +29,35 @@ export async function sendQuietly<T = undefined>(
   attempt: (first: boolean, opened: T | undefined) => Promise<true | { failure: unknown }>,
   options: QuietOptions & { gate?: () => Promise<T> } = {},
 ): Promise<boolean> {
+  const signal = options.signal
+  if (!signal) return trySends(attempt, options)
+  if (signal.aborted) return false
+  let stop!: () => void
+  const cancelled = new Promise<false>((resolve) => { stop = () => resolve(false) })
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    return await Promise.race([trySends(attempt, options), cancelled])
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+async function trySends<T>(
+  attempt: (first: boolean, opened: T | undefined) => Promise<true | { failure: unknown }>,
+  options: QuietOptions & { gate?: () => Promise<T> },
+): Promise<boolean> {
+  const { signal } = options
   const delays = options.delaysMs ?? OUTBOX_RETRY_DELAYS_MS
   const window = options.giveUpAfterMs ?? OUTBOX_GIVE_UP_MS
   const long = options.longAttemptMs ?? OUTBOX_LONG_ATTEMPT_MS
   const now = options.now ?? Date.now
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
   let until = now() + window
-  for (let tries = 0; ; tries++) {
+  for (let tries = 0; !signal?.aborted; tries++) {
     let result: true | { failure: unknown }
     let opened: T | undefined
     let gated = true
-    if (tries > 0 && options.gate) {
+    if ((tries > 0 || options.gateFirst) && options.gate) {
       try {
         opened = await options.gate()
       } catch (failure) {
@@ -45,9 +65,11 @@ export async function sendQuietly<T = undefined>(
         gated = false
       }
     }
+    if (signal?.aborted) return false
     if (gated) {
       const started = now()
       result = await attempt(tries === 0, opened)
+      if (signal?.aborted) return false
       if (result === true) return true
       if (now() - started >= long) {
         until = now() + window
@@ -59,4 +81,5 @@ export async function sendQuietly<T = undefined>(
     if (!triesAgain(failure) || now() + wait > until) return false
     await sleep(wait)
   }
+  return false
 }

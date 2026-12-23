@@ -35,7 +35,7 @@ describe('a bot’s browser on the phone', () => {
     expect([...bots.browserFixture.watches].map((watch) => watch.threadId)).toEqual(['bot-inbox'])
     fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
     await waitFor(() => expect(bots.browserFixture.holds.at(-1)).toMatchObject({ op: 'take' }))
-    expect(await screen.findByRole('button', { name: 'Hand back' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Hand back to the agent' })).toBeInTheDocument()
   })
 
   it('says calmly when the computer doesn’t offer a bot’s browser', async () => {
@@ -57,7 +57,7 @@ describe('a bot’s browser on the phone', () => {
     const b = bots.list().find((entry) => entry.id !== 'bot-inbox')!
     const view = render(<BotBrowserPage bot={a} bots={bots} computerName="Studio Mac" view={OPEN} onRetry={() => undefined} onClose={() => undefined} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Hand back' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Hand back to the agent' })).toBeInTheDocument())
     const takes = () => bots.browserFixture.holds.filter((request) => request.op === 'take').length
     expect(takes()).toBe(1)
     // A wide screen shows another bot in the same place.

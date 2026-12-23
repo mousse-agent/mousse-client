@@ -31,7 +31,7 @@ class ComputersResource {
   reload = (): void => {
     const id = ++this.run
     this.set({ ...this.view, loading: true })
-    this.load().then(
+    Promise.resolve().then(this.load).then(
       (data) => { if (id === this.run) this.set({ data, loading: false }) },
       (cause) => { if (id === this.run) this.set({ ...this.view, error: errorMessage(cause), loading: false }) }
     )
@@ -75,6 +75,16 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
   }, [])
 
   useEffect(() => closeAll, [closeAll])
+  useEffect(() => connection.onComputerAccessChange?.((nodeId, state) => {
+    const store = stores.current.get(nodeId)
+    if (state === 'available') store?.paired()
+    else if (store) store.endAccess()
+    else {
+      const pending = sessions.current.get(nodeId)
+      sessions.current.delete(nodeId)
+      void pending?.then((session) => session.close(), () => undefined)
+    }
+  }), [connection])
   // A new pairing with a computer that removed this phone is a new grant: its store connects again, without a restart.
   useEffect(() => connection.onComputerPaired?.((nodeId) => {
     for (const store of stores.current.values()) {
@@ -196,7 +206,7 @@ export function speechComputerIn(picked: string | null, computers: Computer[] | 
 /**
  * The speech for a thread on `nodeId`: the computer picked in Settings › Voice first, with the
  * thread's computer (`speech`) when the picked one cannot help. Reuses the picked computer's shared
- * session; it opens no thread streams.
+ * session; it follows no thread.
  */
 export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | undefined): ComputerSpeech | undefined {
   // Outside a ConnectionProvider (some tests and previews) there is no other computer to pick.

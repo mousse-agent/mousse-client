@@ -1,11 +1,11 @@
-import type { ChatItem, SendOptions } from '../../connection/types'
+import type { ChatItem, ComputerSession, SendOptions } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
 
 /**
- * A thread's message with pictures, videos or files that this phone is sending: shown at the end of the thread at once,
- * with its real thumbnails in the tiles the sent message will have, until the thread shows the computer's copy. One
- * that was not sent stays, with Retry and Delete. Kept by thread (`<nodeId>.<threadId>`) in memory for this run of the
- * app, so leaving the thread and coming back still shows it.
+ * A thread's message with pictures, videos or files that this phone is sending, or a new thread's first message: shown
+ * at the end of the thread at once, with its real thumbnails in the tiles the sent message will have, until the thread
+ * shows the computer's copy. One that was not sent stays, with Retry and Delete. Kept by thread (`<nodeId>.<threadId>`)
+ * in memory for this run of the app, so leaving the thread and coming back still shows it.
  */
 export interface OutgoingTile {
   kind: 'picture' | 'video' | 'file'
@@ -32,25 +32,32 @@ export interface OutgoingMessage {
   after?: string
   /** The run the computer started for it, once it says: the person's message of that run is its copy. */
   runId?: string
+  /**
+   * The first message of a thread this phone just made (New thread): the thread had no rows, so the person's first
+   * message in it is its copy, whatever run the computer gives it.
+   */
+  first?: boolean
   /** Sends it again, the same way. */
   retry?: () => void
 }
 
 /** Sends a thread's message: the thread's own send of the screen open now. */
 export type ThreadSend = (text: string, options: SendOptions, handled: (cause: unknown) => boolean) => Promise<boolean>
-const senders = new Map<string, ThreadSend>()
+const senders = new Map<string, { session: ComputerSession; send: ThreadSend }>()
 
 /**
  * The thread's send as it is now, by thread: Retry reads it when pressed, so a message goes through the link open
  * then, not the one it was first sent on (the connection may have opened a new one, or the thread's screen opened again).
  */
-export function setThreadSender(scope: string, send: ThreadSend | undefined): void {
-  if (send) senders.set(scope, send)
-  else senders.delete(scope)
+export function setThreadSender(scope: string, session: ComputerSession, send: ThreadSend): () => void {
+  const entry = { session, send }
+  senders.set(scope, entry)
+  return () => { if (senders.get(scope) === entry) senders.delete(scope) }
 }
 
-export function threadSender(scope: string): ThreadSend | undefined {
-  return senders.get(scope)
+export function threadSender(scope: string, session: ComputerSession): ThreadSend | undefined {
+  const entry = senders.get(scope)
+  return entry?.session === session ? entry.send : undefined
 }
 
 const rowReaders = new Map<string, () => readonly ChatItem[]>()
@@ -67,11 +74,17 @@ export function threadRows(scope: string): (() => readonly ChatItem[]) | undefin
 
 /** How long a message the computer took waits for the thread to show it before it goes anyway. */
 export const OUTGOING_SHOWN_WITHIN_MS = 30_000
+/**
+ * The same for a new thread's first message: the computer shows it only once the thread is set up (its worktree made,
+ * which can take a while on a large project), and until then it is all the thread has.
+ */
+export const FIRST_SHOWN_WITHIN_MS = 10 * 60_000
 
 const byScope = new Map<string, OutgoingMessage[]>()
 const listeners = new Set<() => void>()
 const NONE: OutgoingMessage[] = []
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
+const removeGrantListeners = new Map<string, () => void>()
 
 const changed = () => { for (const listener of [...listeners]) listener() }
 
@@ -85,7 +98,13 @@ export function outgoingMessages(scope: string): readonly OutgoingMessage[] {
   return byScope.get(scope) ?? NONE
 }
 
-export function addOutgoing(scope: string, message: OutgoingMessage): void {
+export function addOutgoing(scope: string, message: OutgoingMessage, signal?: AbortSignal): void {
+  if (signal?.aborted) return
+  if (signal) {
+    const discard = () => removeOutgoing(scope, message.id)
+    signal.addEventListener('abort', discard, { once: true })
+    removeGrantListeners.set(message.id, () => signal.removeEventListener('abort', discard))
+  }
   set(scope, [...outgoingMessages(scope).filter((entry) => entry.id !== message.id), message])
 }
 
@@ -99,14 +118,20 @@ export function updateOutgoing(scope: string, id: string, patch: Partial<Omit<Ou
   clearTimeout(timers.get(id))
   timers.delete(id)
   // Taken by the computer: gone once the thread shows it, or after a while in any case.
-  if (entry.state === 'sent') timers.set(id, setTimeout(() => removeOutgoing(scope, id), OUTGOING_SHOWN_WITHIN_MS))
+  if (entry.state === 'sent') timers.set(id, setTimeout(() => removeOutgoing(scope, id), entry.first ? FIRST_SHOWN_WITHIN_MS : OUTGOING_SHOWN_WITHIN_MS))
 }
 
 export function removeOutgoing(scope: string, id: string): void {
-  clearTimeout(timers.get(id))
-  timers.delete(id)
+  releaseOutgoing(id)
   const now = outgoingMessages(scope)
   if (now.some((entry) => entry.id === id)) set(scope, now.filter((entry) => entry.id !== id))
+}
+
+function releaseOutgoing(id: string): void {
+  clearTimeout(timers.get(id))
+  timers.delete(id)
+  removeGrantListeners.get(id)?.()
+  removeGrantListeners.delete(id)
 }
 
 /** A row of the thread, as far as finding a message's copy goes. */
@@ -135,7 +160,9 @@ export function unshownOutgoing(messages: readonly OutgoingMessage[], rows: read
   for (const entry of messages) {
     if (entry.state === 'failed') continue
     const start = entry.after === undefined ? 0 : rows.findIndex((row) => row.id === entry.after) + 1
-    const copy = entry.runId
+    const copy = entry.first
+      ? rows.find((row) => row.role === 'user' && !row.agent && !claimed.has(row.id))
+      : entry.runId
       ? rows.find((row) => row.role === 'user' && !row.agent && row.turnId === entry.runId && !claimed.has(row.id))
       // Sent before the thread showed any row (it was still loading), or its last row is gone from the window: history
       // arriving now could be taken for it, so only the run can tell its copy. Taken without one, it goes in a while.
@@ -163,10 +190,7 @@ export function settleOutgoing(scope: string, rows: readonly ThreadRow[]): void 
   if (left === now) return
   const gone = now.filter((entry) => !left.includes(entry) && (entry.state === 'sent' || entry.runId !== undefined))
   if (!gone.length) return
-  for (const entry of gone) {
-    clearTimeout(timers.get(entry.id))
-    timers.delete(entry.id)
-  }
+  for (const entry of gone) releaseOutgoing(entry.id)
   set(scope, now.filter((entry) => !gone.includes(entry)))
 }
 
@@ -181,5 +205,7 @@ export function useOutgoingMessages(scope: string): readonly OutgoingMessage[] {
 export function resetOutgoing(): void {
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
+  for (const remove of removeGrantListeners.values()) remove()
+  removeGrantListeners.clear()
   byScope.clear()
 }

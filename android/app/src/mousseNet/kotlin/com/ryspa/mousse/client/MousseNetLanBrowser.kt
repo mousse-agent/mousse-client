@@ -35,11 +35,14 @@ internal class MousseNetLanBrowser(context: Context) : LocalNetworkBrowser {
         main.post { start(waitMs.toLong(), results) }
     }
 
-    private fun onLocalNetwork(): Boolean {
-        val network = connectivity.activeNetwork ?: return false
-        val capabilities = connectivity.getNetworkCapabilities(network) ?: return false
-        return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    private fun localNetwork(): LocalNetworkCheck {
+        val capabilities = connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it) }
+        return localNetworkCheck(
+            capabilities?.let {
+                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            },
+        )
     }
 
     private fun start(waitMs: Long, results: LocalNetworkBrowse) {
@@ -49,11 +52,12 @@ internal class MousseNetLanBrowser(context: Context) : LocalNetworkBrowser {
             results.finish(LocalNetworkOutcome.DONE)
             return
         }
-        if (!onLocalNetwork()) {
-            results.finish(LocalNetworkOutcome.NO_LOCAL_NETWORK)
-            return
+        when (localNetwork()) {
+            LocalNetworkCheck.LOCAL -> Browse(waitMs, results).start()
+            LocalNetworkCheck.OTHER -> results.finish(LocalNetworkOutcome.NO_LOCAL_NETWORK)
+            // "Off Wi-Fi" would keep LAN paths off; a failed browse leaves them to be tried.
+            LocalNetworkCheck.UNKNOWN -> results.finish(LocalNetworkOutcome.FAILED)
         }
-        Browse(waitMs, results).start()
     }
 
     /** One browse: discover, resolve each service in turn, and stop after the wait. */

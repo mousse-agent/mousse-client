@@ -90,7 +90,6 @@ describe('timeline', () => {
     const display: ThreadDisplayState = {
       questions: [
         { requestId: 'q1', questions: [{ id: 'color', prompt: 'Which colour?', options: [{ id: 'red', label: 'Red' }, { id: 'blue', label: 'Blue' }] }] },
-        { requestId: 'q2', questions: [{ id: 'approval', prompt: 'Create quick action "Deploy"?', options: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }] }] },
       ],
     }
     render(<Timeline items={items} display={display} active={false} onApprovePlan={approve} onAnswer={answer} onDismiss={dismiss} />)
@@ -99,36 +98,15 @@ describe('timeline', () => {
     expect(approve).toHaveBeenCalledWith('1. Step')
     expect(await screen.findByText('Approved')).toBeInTheDocument()
 
-    const [question, approval] = screen.getAllByTestId('question-prompt')
+    const question = screen.getByTestId('question-prompt')
     const send = within(question).getByRole('button', { name: 'Send' })
     expect(send).toBeDisabled()
     fireEvent.click(within(question).getByRole('radio', { name: /Blue/ }))
     fireEvent.click(send)
     expect(answer).toHaveBeenCalledWith('q1', { color: 'blue' })
 
-    fireEvent.click(within(approval).getByRole('button', { name: 'Dismiss' }))
-    expect(dismiss).toHaveBeenCalledWith('q2')
-    fireEvent.click(within(approval).getByRole('button', { name: 'Reject' }))
-    expect(answer).toHaveBeenCalledWith('q2', { approval: 'reject' })
-  })
-
-  it('shows what an approval would run apart, with equal choices, and sends one answer for a double tap', async () => {
-    let release: () => void = () => undefined
-    const answer = vi.fn(() => new Promise<void>((resolve) => { release = resolve }))
-    const display: ThreadDisplayState = {
-      questions: [{ requestId: 'q3', questions: [{ id: 'approval', prompt: 'Run a command?\nrm -rf build\nnpm run build', options: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }] }] }],
-    }
-    render(<Timeline items={[]} display={display} active={false} onAnswer={answer} />)
-    const card = screen.getByTestId('question-prompt')
-    expect(within(card).getByText('Run a command?')).toBeInTheDocument()
-    expect(within(card).getByLabelText('Details').textContent).toBe('rm -rf build\nnpm run build')
-    const approve = within(card).getByRole('button', { name: 'Approve' })
-    expect(approve.className).toBe(within(card).getByRole('button', { name: 'Reject' }).className)
-    fireEvent.click(approve)
-    fireEvent.click(approve)
-    expect(answer).toHaveBeenCalledTimes(1)
-    release()
-    await waitFor(() => expect(approve).toBeEnabled())
+    fireEvent.click(within(question).getByRole('button', { name: 'Dismiss' }))
+    expect(dismiss).toHaveBeenCalledWith('q1')
   })
 
   it('shows live and end states', () => {
@@ -413,6 +391,73 @@ describe('timeline', () => {
     expect(screen.queryByText('git status')).not.toBeInTheDocument()
     fireEvent.click(within(row).getByRole('button', { name: "Show this run's steps" }))
     expect(within(row).getAllByTestId('tool-bash')).toHaveLength(2)
+  })
+
+  it('keeps the live thought headline mounted when a new empty or markdown-only thought arrives', () => {
+    const firstThought: ChatItem = { id: 't1', role: 'assistant', kind: 'thinking', text: 'Checking the store', createdAt: at + 1000, status: 'done' }
+    const { rerender } = render(<Timeline items={[items[0], firstThought]} display={{ questions: [], phase: 'streaming' }} active />)
+    const live = screen.getByTestId('turn-live')
+    const line = live.querySelector('.m-tl-live__thought')!
+    expect(line).toHaveTextContent('Checking the store')
+
+    // A second thought starts empty: the line stays mounted with the previous headline.
+    rerender(
+      <Timeline
+        items={[items[0], firstThought, { id: 't2', role: 'assistant', kind: 'thinking', text: '', createdAt: at + 1100, status: 'streaming' }]}
+        display={{ questions: [], phase: 'streaming' }}
+        active
+      />,
+    )
+    expect(live.querySelector('.m-tl-live__thought')).toBe(line)
+    expect(line).toHaveTextContent('Checking the store')
+
+    // Transient markdown-only stub on the new thought keeps the previous headline too.
+    rerender(
+      <Timeline
+        items={[items[0], firstThought, { id: 't2', role: 'assistant', kind: 'thinking', text: '** **', createdAt: at + 1100, status: 'streaming' }]}
+        display={{ questions: [], phase: 'streaming' }}
+        active
+      />,
+    )
+    expect(live.querySelector('.m-tl-live__thought')).toBe(line)
+    expect(line).toHaveTextContent('Checking the store')
+
+    // Once real text lands, the same mounted element swaps to the new headline.
+    rerender(
+      <Timeline
+        items={[items[0], firstThought, { id: 't2', role: 'assistant', kind: 'thinking', text: 'Reading the tests', createdAt: at + 1100, status: 'streaming' }]}
+        display={{ questions: [], phase: 'streaming' }}
+        active
+      />,
+    )
+    expect(live.querySelector('.m-tl-live__thought')).toBe(line)
+    expect(line).toHaveTextContent('Reading the tests')
+
+    // Even if that single active thought transiently becomes empty, the ref keeps the line mounted mid-run.
+    rerender(
+      <Timeline
+        items={[items[0], { id: 't1', role: 'assistant', kind: 'thinking', text: '** **', createdAt: at + 1000, status: 'streaming' }]}
+        display={{ questions: [], phase: 'streaming' }}
+        active
+      />,
+    )
+    expect(live.querySelector('.m-tl-live__thought')).toBe(line)
+    expect(line).toHaveTextContent('Reading the tests')
+
+    // When a new run begins with no thinking items, the remembered headline is cleared.
+    rerender(
+      <Timeline
+        items={[
+          items[0],
+          firstThought,
+          { id: 'm1', role: 'assistant', kind: 'message', text: 'Done.', createdAt: at + 1200, status: 'done' },
+          { id: 'c1', role: 'tool', kind: 'tool', text: '', createdAt: at + 1300, status: 'streaming', tool: { name: 'Bash', title: '', summary: '', details: [], input: { command: 'npm test' }, output: '' } },
+        ]}
+        display={{ questions: [], phase: 'tool_running' }}
+        active
+      />,
+    )
+    expect(screen.getByTestId('turn-live').querySelector('.m-tl-live__thought')).toBeNull()
   })
 
   it('keeps the work before an approval as a group line while the turn waits on the person', () => {
@@ -951,6 +996,8 @@ describe('timeline', () => {
     expect(toChatItem({ id: 'p', role: 'user', content: 'Plain', timestamp: '2026-10-21T10:00:30Z' })?.steered).toBeUndefined()
     // The queue item a steered copy names: a steer sent from the phone knows its copy by it.
     expect(toChatItem({ id: 's9', role: 'user', content: 'Go on', timestamp: '2026-10-21T10:00:30Z', steered: true, steerItemId: 'q9' })?.steerItemId).toBe('q9')
+    // The queued message a turn started from.
+    expect(toChatItem({ id: 'p9', role: 'user', content: 'Go on', timestamp: '2026-10-21T10:00:30Z', queueItemId: 'q9' })?.queueItemId).toBe('q9')
     const turn: ChatItem[] = [
       items[0],
       { ...items[2], id: 'b1', createdAt: at + 2000 },
@@ -1013,7 +1060,32 @@ describe('timeline', () => {
       steer('s3', 'From the release thread', 13_000, { agent: { threadId: 't-release', title: 'Release' } }),
     ]} display={idle} active={false} />)
     expect(screen.queryByRole('group', { name: 'Steered messages' })).not.toBeInTheDocument()
-    expect(screen.getAllByRole('group', { name: 'Steered message' })).toHaveLength(3)
+    expect(screen.getAllByRole('group', { name: 'Steered message' })).toHaveLength(2)
+    expect(screen.getByRole('note', { name: 'Message from an agent' })).toHaveTextContent('Agent “Release” From the release thread')
+  })
+
+  it("shows another agent's message as one closed line, not a bubble, that opens on the whole message", async () => {
+    const sent: ChatItem = { id: 'u9', role: 'user', kind: 'message', text: 'Use the **new** port.\n\nThe old one closes on Friday.', createdAt: at, status: 'done', agent: { threadId: 't-release', title: 'Release' } }
+    const { container } = render(<Timeline items={[sent]} display={idle} active={false} />)
+    expect(container.querySelector('.m-tl-user__bubble')).toBeNull()
+    const line = within(screen.getByRole('note', { name: 'Message from an agent' })).getByRole('button', { expanded: false })
+    expect(line).toHaveTextContent('Agent “Release” Use the new port.')
+    expect(container.querySelector('.m-notice__words')).toBeNull()
+    fireEvent.click(line)
+    expect(line).toHaveAttribute('aria-expanded', 'true')
+    expect(container.querySelector('.m-notice__words strong')).toHaveTextContent('new')
+    expect(container.querySelector('.m-notice__words')).toHaveTextContent('The old one closes on Friday.')
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
+  })
+
+  it("keeps agents' messages that joined the reply in a row behind one line", () => {
+    const joined = (id: string, text: string, title: string, offset: number): ChatItem =>
+      ({ id, role: 'user', kind: 'message', text, createdAt: at + offset, status: 'done', steered: true, agent: { threadId: `t-${title}`, title } })
+    const { container } = render(<Timeline items={[items[0], joined('j1', 'First', 'Release', 1000), joined('j2', 'Second', 'Review', 2000), joined('j3', 'Third', 'Release', 3000)]} display={idle} active />)
+    expect(container.querySelector('.m-tl-steer')).toBeNull()
+    expect(screen.queryByRole('note', { name: 'Message from an agent' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '3 messages from 2 senders' }))
+    expect(screen.getAllByRole('note', { name: 'Message from an agent' }).map((row) => row.textContent)).toEqual(['Agent “Release” First', 'Agent “Review” Second', 'Agent “Release” Third'])
   })
 
   it("shows Mousse's own tools with its logo and in words, and a web search's sites", () => {

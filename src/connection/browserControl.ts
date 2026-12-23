@@ -5,8 +5,9 @@
 // - Take control asks once, never with `force`. Another view's hold is told (`elsewhere`), and only the person's own
 //   Take over sends `force`.
 // - Held: renewed every `HOLD_BEAT_MS`. The phone gives it back after `IDLE_GIVE_BACK_MS` without input (the computer
-//   does not), except while the agent asks for a person. Hand back, the app going to the background, and the screen
-//   closing give it back at once.
+//   does not), except while the agent asks for a person, and except a hold taken with the take-over switch (`keep`, the
+//   desktop's `kept`): that one stays until the person hands it back. Hand back, the app going to the background, and
+//   the screen closing give it back at once.
 // - Why it ended is told apart: handed back, idle, taken by someone else, the lease expired, the tab or browser closed.
 // - A dropped link or view stream (`disconnected`) bumps the generation at once: timers stop, inputs waiting are
 //   dropped, and answers of the old generation are ignored. Once it is back (`reconnected`), a person who still wanted
@@ -14,6 +15,9 @@
 //   is view only. Input waits for a fresh picture (`setInputReady`).
 import { NetError } from '../net/errors'
 import { BrowserInputSender, NOT_CONFIRMED_TEXT, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
+
+/** A refusal made here while the page is held but can't take the input yet (`send`): it is updating, not someone else's. */
+export const NOT_READY = 'not-ready'
 
 /** How often a hold is renewed (the desktop's `WATCHED_BROWSER_HOLD_BEAT_MS`). */
 export const HOLD_BEAT_MS = 5_000
@@ -56,6 +60,11 @@ export interface ControlState {
   tabEpoch?: number
   /** The latest focus report an answer to this hold's input carried; dropped with the hold or the link. */
   focus?: BrowserFocus
+  /**
+   * Taken (or being taken) with the take-over switch: no idle time runs out on it, and it goes back only when the person
+   * hands it back, the app goes to the background, the screen closes, or the computer ends it.
+   */
+  kept?: true
 }
 
 export interface ControlTransport {
@@ -133,6 +142,8 @@ export class BrowserControl {
   private readyOnce = false
   /** The person wants control: kept through a dropped link, so it is taken again once back. */
   private wanted = false
+  /** The hold wanted or held was taken with the take-over switch: no idle give-back (the desktop's `kept`). */
+  private kept = false
   private disposed = false
   private readonly setTimer: (fn: () => void, ms: number) => { clear(): void }
 
@@ -149,19 +160,24 @@ export class BrowserControl {
     return this.hold?.id
   }
 
-  /** The person's Take control: one take, never forced. */
-  take(): Promise<void> {
-    return this.ask(false)
+  /**
+   * The person's Take control: one take, never forced. `keep`: taken with the take-over switch, so it stays until they
+   * hand it back, with no idle give-back.
+   */
+  take(options: { keep?: boolean } = {}): Promise<void> {
+    return this.ask(false, options.keep === true)
   }
 
-  /** The person's own Take over of another view's hold: the only `force`. */
-  takeOver(): Promise<void> {
-    return this.ask(true)
+  /** The person's own Take over of another view's hold: the only `force`. `keep` as for `take`. */
+  takeOver(options: { keep?: boolean } = {}): Promise<void> {
+    return this.ask(true, options.keep === true)
   }
 
   /**
    * A tab operation gave this view a hold (the new tab it opened is the person's): held as if Take control was answered.
    * A hold this view already has is kept as it is; another one replaces it without a release (the computer moved it).
+   * One that replaces a hold taken with the switch stays without idle give-back; a hold given to a view that had none
+   * goes back after the idle time, as on the desktop.
    */
   adoptHold(hold: BrowserHold): void {
     if (this.disposed || this.hold?.id === hold.id) return
@@ -352,6 +368,7 @@ export class BrowserControl {
     // Shared pages: a reconnect watches only. Control is taken again by the person, never by itself.
     if (this.passiveReconnect) {
       this.wanted = false
+      this.kept = false
       // The computer may still hold the page for this view: given back, so the agent is not kept waiting on nobody.
       const dropped = this.dropped
       this.dropped = undefined
@@ -363,10 +380,12 @@ export class BrowserControl {
     this.dropped = undefined
     if (holder === 'another-view') {
       this.wanted = false
+      this.kept = false
       this.publish({ phase: 'elsewhere' })
       return
     }
-    void this.ask(false)
+    // Taken again as it was taken before: a hold taken with the switch stays kept.
+    void this.ask(false, this.kept)
   }
 
   /**
@@ -386,6 +405,9 @@ export class BrowserControl {
     const releaseOnly = input.kind === 'pointer' && input.type === 'up'
     const allowed = this.switching && !releaseOnly ? false : holdOnly || navigation ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
     if (!this.sender || !allowed) {
+      // Held, but the page can't take this yet (no fresh picture this hold, or a tab change on its way): it says so, and
+      // never tells the person to take control they already have.
+      if (this.sender && this.state.phase === 'held') return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: NOT_READY, text: 'The page is updating' }) }
       return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take control to use the page' }) }
     }
     const sent = this.sender.push(input, pictureId, focus)
@@ -409,9 +431,10 @@ export class BrowserControl {
     return sent
   }
 
-  private async ask(force: boolean): Promise<void> {
+  private async ask(force: boolean, keep: boolean): Promise<void> {
     if (this.disposed || this.hold || this.state.phase === 'taking') return
     this.wanted = true
+    this.kept = keep
     const generation = ++this.generation
     this.publish({ phase: 'taking', ended: undefined, note: undefined })
     let hold: BrowserHold | undefined
@@ -425,6 +448,7 @@ export class BrowserControl {
     } catch (error) {
       if (generation !== this.generation) return
       this.wanted = false
+      this.kept = false
       if (isHeldElsewhere(error)) return this.publish({ phase: 'elsewhere' })
       if (isOutdated(error)) return this.publish({ phase: 'unsupported', note: CONTROL_UPDATE_TEXT })
       if (isForbidden(error)) return this.publish({ phase: 'unsupported', note: CONTROL_VIEW_ONLY_TEXT })
@@ -437,6 +461,7 @@ export class BrowserControl {
     }
     if (!hold) {
       this.wanted = false
+      this.kept = false
       return this.publish({ phase: 'view', note: 'Couldn’t take control. Try again.' })
     }
     this.adopt(hold, generation)
@@ -495,11 +520,14 @@ export class BrowserControl {
     }, HOLD_BEAT_MS)
   }
 
-  /** The person's last input was now: the browser goes back `IDLE_GIVE_BACK_MS` from now, unless the agent asks for them. */
+  /**
+   * The person's last input was now: the browser goes back `IDLE_GIVE_BACK_MS` from now, unless the agent asks for them
+   * or the hold was taken with the take-over switch (`kept`).
+   */
   private armIdle(): void {
     this.idle?.clear()
     this.idle = undefined
-    if (!this.hold || this.asks) return
+    if (!this.hold || this.asks || this.kept) return
     const generation = this.generation
     this.idle = this.setTimer(() => {
       if (generation !== this.generation || !this.hold) return
@@ -511,6 +539,7 @@ export class BrowserControl {
   /** Control ends: the sender closes, timers stop, and (`tell`) the computer is told the hold is given back. */
   private end(reason: ControlEnd | undefined, tell: boolean): void {
     const hold = this.hold
+    this.kept = false
     this.readyOnce = false
     this.pressesOut = 0
     this.focusUnknown = false
@@ -539,6 +568,8 @@ export class BrowserControl {
     next.typable = next.phase === 'held' && this.readyOnce && !this.switching
     if (this.pressesOut || this.focusUnknown) next.focusPending = true
     else delete next.focusPending
+    if (this.kept && (next.phase === 'held' || next.phase === 'taking')) next.kept = true
+    else delete next.kept
     this.state = next as ControlState
     this.options.listener(this.state)
   }

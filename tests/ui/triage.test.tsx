@@ -53,7 +53,7 @@ const renderFake = () => renderApp({ signedIn: true }).connection as FakeMousseC
 /** Studio Mac with the `settings` grant, which routed mark seen needs; a phone does not have it by default. */
 function renderGranted(): FakeMousseConnection {
   const connection = renderFake()
-  connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: true, archiveGuard: true })
+  connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: true, archiveGuard: true, mute: true, hide: true })
   return connection
 }
 
@@ -119,7 +119,7 @@ describe('triage filters', () => {
   it('Waiting keeps a thread blocked on something that is not the person, and it folds into Working too', async () => {
     const at = Date.now() - 60_000
     // A computer that reports Waiting (its lists as this phone saved them while it is offline).
-    localStorage.setItem('mousse.lists.v1::node-laptop', JSON.stringify({
+    localStorage.setItem('mousse.lists.v2::node-laptop', JSON.stringify({
       projects: [], chats: [], bots: [], receivedAt: at,
       threads: [{ id: 't-watch', title: 'Watch the deploy', createdAt: at, updatedAt: at, order: 0, pinned: false, settled: false, started: true }],
       status: { 't-watch': { state: 'waiting' } },
@@ -148,7 +148,7 @@ describe('triage filters', () => {
 
   it('does not mark seen without the computer’s settings grant (a phone’s default)', async () => {
     const connection = renderFake()
-    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true })
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true })
     await screen.findByText('Relay reconnect backoff')
     const session = await studio(connection)
     fireEvent.click(card('Relay reconnect backoff'))
@@ -461,7 +461,7 @@ describe('new thread, project first', () => {
   it('lists every computer’s projects and moves to the computer that has the one picked', async () => {
     const at = Date.now() - 60_000
     // What this phone saved from Travel laptop (offline): a project Studio Mac does not have, and one it does.
-    localStorage.setItem('mousse.lists.v1::node-laptop', JSON.stringify({
+    localStorage.setItem('mousse.lists.v2::node-laptop', JSON.stringify({
       projects: [{ id: 'p-notes', name: 'notes', order: 0, pinned: false }, { id: 'p-m', name: 'Mousse', order: 1, pinned: false }],
       threads: [], chats: [], bots: [], status: {}, receivedAt: at,
     }))
@@ -509,7 +509,7 @@ describe('archive safeguards and results', () => {
 
   it('on an older computer asks before archiving even an idle thread, then archives with its say-so', async () => {
     const connection = renderFake()
-    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: false })
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: false, mute: true, hide: true })
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
     fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
@@ -617,7 +617,7 @@ describe('archive safeguards and results', () => {
 
   it('hides Mark read when no picked thread’s computer offers it', async () => {
     const connection = renderFake()
-    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true })
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true })
     await screen.findByText('Relay reconnect backoff')
     await studio(connection)
     await holdCard('Relay reconnect backoff')

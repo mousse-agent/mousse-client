@@ -62,11 +62,13 @@ const CLIENT_APP: u64 = 0;
 
 /// Why a Plus call failed, as the plugin reports it: `code` is the shared
 /// client's error word, or for a local failure its reason code
-/// (`plus_key_create`, `state_file`, ...).
+/// (`plus_key_create`, `state_file`, ...). `retry_after`: the seconds Plus
+/// asked to wait, when it gave them (`rate_limited`, `unavailable`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlusFailure {
     pub code: String,
     pub detail: String,
+    pub retry_after: Option<u64>,
 }
 
 impl From<Failure> for PlusFailure {
@@ -78,6 +80,7 @@ impl From<Failure> for PlusFailure {
         Self {
             code,
             detail: failure.to_string(),
+            retry_after: failure.retry_after().map(|wait| wait.as_secs()),
         }
     }
 }
@@ -87,6 +90,7 @@ impl PlusFailure {
         Self {
             code: code.into(),
             detail: detail.into(),
+            retry_after: None,
         }
     }
 }
@@ -95,16 +99,15 @@ impl PlusFailure {
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct PlusEvent {
     /// `link` (a sign-in ended or the phone was unlinked), `status` (account
-    /// and usage refreshed) or `reach` (Plus reachable again, or not).
+    /// and usage refreshed) or `state` (where the phone stands with Plus
+    /// changed).
     pub kind: String,
     /// `link`: `approved`, `denied`, `expired`, `gone`, `unlinked` or
-    /// `code_rejected`.
+    /// `code_rejected`. `state`: as [`PlusStatus::state`].
     pub state: Option<String>,
     /// `link` approved: the account it was approved in (its email).
     pub linked_account: Option<String>,
-    /// `reach`: whether Plus answers.
-    pub reachable: Option<bool>,
-    /// `reach` false: since when (Unix seconds).
+    /// `state` offline: since when Plus has not answered (Unix seconds).
     pub since: Option<u64>,
     /// `link` unlinked: Plus had already unlinked this phone (it answered
     /// 401 or not_found), so the sign-out was done here only.
@@ -146,7 +149,9 @@ pub struct PlusPendingLink {
 pub struct PlusStatus {
     /// The Plus URL, or None when the app has not opened Plus.
     pub url: Option<String>,
-    pub linked: bool,
+    /// `unlinked`, `linking` (a sign-in waits for the browser), `connected`,
+    /// `degraded` or `offline` (linked, and Plus has not answered since `since`).
+    pub state: String,
     pub link: Option<PlusPendingLink>,
     /// The last sign-in result: `approved`, `denied`, `expired` or `gone`.
     pub link_result: Option<String>,
@@ -158,22 +163,27 @@ pub struct PlusStatus {
     pub period_ends_at: Option<u64>,
     /// When account and usage were last fetched (Unix seconds, 0 never).
     pub fetched_at: u64,
-    /// Plus has not answered since then (Unix seconds).
-    pub unreachable_since: Option<u64>,
+    /// `offline`: Plus has not answered since then (Unix seconds).
+    pub since: Option<u64>,
 }
 
 impl PlusStatus {
+    /// Linked to Plus, whether it answers now or not.
+    pub fn linked(&self) -> bool {
+        matches!(self.state.as_str(), "connected" | "degraded" | "offline")
+    }
+
     pub(crate) fn off() -> Self {
         Self {
             url: None,
-            linked: false,
+            state: "unlinked".into(),
             link: None,
             link_result: None,
             linked_account: None,
             plan: None,
             period_ends_at: None,
             fetched_at: 0,
-            unreachable_since: None,
+            since: None,
         }
     }
 
@@ -191,40 +201,112 @@ impl PlusStatus {
             });
         Self {
             url: text(&status["url"]),
-            linked: status["linked"].as_bool().unwrap_or(false),
+            state: text(&status["state"]).unwrap_or_else(|| "unlinked".into()),
             link,
             link_result: text(&status["link_result"]),
             linked_account: text(&status["linked_account"]),
             plan: text(&status["account"]["plan"]),
             period_ends_at: status["account"]["period_ends_at"].as_u64(),
             fetched_at: status["fetched_at"].as_u64().unwrap_or(0),
-            unreachable_since: status["unreachable_since"].as_u64(),
+            since: status["since"].as_u64(),
         }
     }
 }
 
-/// A shared-client event (`plus.link`, `plus.status`, `plus.reach`) as a
+/// A shared-client event (`plus.link`, `plus.status`, `plus.state`) as a
 /// plugin event; None for one the app does not need.
 pub(crate) fn event_of(event: &Json) -> Option<PlusEvent> {
     let text = |key: &str| event[key].as_str().map(str::to_owned);
     let kind = match event["ev"].as_str()? {
         "plus.link" => "link",
         "plus.status" => "status",
-        "plus.reach" => "reach",
+        "plus.state" => "state",
         _ => return None,
     };
     Some(PlusEvent {
         kind: kind.into(),
-        state: if kind == "link" { text("state") } else { None },
+        state: if kind == "status" {
+            None
+        } else {
+            text("state")
+        },
         linked_account: if kind == "link" {
             text("linked_account")
         } else {
             None
         },
-        reachable: event["reachable"].as_bool(),
-        since: event["since"].as_u64(),
-        already_unlinked: event["already_unlinked"].as_bool().filter(|_| kind == "link"),
+        since: event["since"].as_u64().filter(|_| kind == "state"),
+        already_unlinked: event["already_unlinked"]
+            .as_bool()
+            .filter(|_| kind == "link"),
     })
+}
+
+/// The Mousse ID profile: a username and a picture (mousse-plus-client
+/// `profile()`). The app shows it wherever the account appears.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusProfile {
+    /// None until one is chosen.
+    pub username: Option<String>,
+    /// None for no picture.
+    pub avatar_url: Option<String>,
+    /// Changes whenever the profile does.
+    pub revision: u64,
+}
+
+impl From<mousse_plus_client::proto::Profile> for PlusProfile {
+    fn from(profile: mousse_plus_client::proto::Profile) -> Self {
+        Self {
+            username: profile.username,
+            avatar_url: profile.avatar_url,
+            revision: profile.revision,
+        }
+    }
+}
+
+/// One picture of the designed set (`avatar_defaults()`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusAvatarDefault {
+    pub id: String,
+    pub url: String,
+}
+
+/// Whether a username is free now (`check_username()`): if not, why
+/// (`taken`, `invalid`, `reserved`) and a name Plus suggests.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PlusUsernameCheck {
+    pub available: bool,
+    pub reason: Option<String>,
+    pub suggestion: Option<String>,
+}
+
+impl From<mousse_plus_client::proto::UsernameCheck> for PlusUsernameCheck {
+    fn from(check: mousse_plus_client::proto::UsernameCheck) -> Self {
+        match check {
+            mousse_plus_client::proto::UsernameCheck::Available => Self {
+                available: true,
+                reason: None,
+                suggestion: None,
+            },
+            mousse_plus_client::proto::UsernameCheck::Unavailable { reason, suggestion } => Self {
+                available: false,
+                reason: (!reason.is_empty()).then_some(reason),
+                suggestion,
+            },
+        }
+    }
+}
+
+/// A profile call's failure. A Plus that answers 404 has no profiles yet
+/// (the server side isn't there): `profile_unavailable`, which the app
+/// takes as "no profiles", as for an engine without these calls.
+fn profile_failure(failure: Failure) -> PlusFailure {
+    match &failure {
+        Failure::Plus(e) if e.status == 404 => {
+            PlusFailure::new("profile_unavailable", failure.to_string())
+        }
+        _ => PlusFailure::from(failure),
+    }
 }
 
 /// The Plus key in an owner-only file.
@@ -305,7 +387,10 @@ fn forget_link_in(dir: &Path) -> Result<(), PlusFailure> {
         map.remove("linked_account");
         map.insert("fetched_at".into(), Json::from(0));
         map.insert("lease_requests".into(), Json::Object(Default::default()));
-        map.insert("admission_requests".into(), Json::Object(Default::default()));
+        map.insert(
+            "admission_requests".into(),
+            Json::Object(Default::default()),
+        );
     }
     let bytes = serde_json::to_vec(&file).map_err(|e| failed(e.to_string()))?;
     write_atomic_checked(&path, &bytes).map_err(|f| failed(f.error.to_string()))?;
@@ -349,6 +434,8 @@ pub(crate) struct PhonePlus {
     /// from finding its URL to handing the code in, so an `open` from the
     /// app can't switch URLs in between.
     selecting: Mutex<()>,
+    /// Looks the Plus host up: every address it has is raced.
+    resolver: Arc<dyn mousse_plus_client::Resolver>,
 }
 
 fn log() -> mousse_plus_client::Log {
@@ -369,6 +456,7 @@ impl PhonePlus {
             opened: Mutex::new(None),
             foreground: AtomicBool::new(true),
             selecting: Mutex::new(()),
+            resolver: mousse_plus_client::system_resolver(),
         }
     }
 
@@ -430,7 +518,6 @@ impl PhonePlus {
                 kind: "status".into(),
                 state: None,
                 linked_account: None,
-                reachable: None,
                 since: None,
                 already_unlinked: None,
             });
@@ -513,6 +600,7 @@ impl PhonePlus {
             Settings::default(),
             log(),
             tx,
+            self.resolver.clone(),
         )
         .map_err(|e| PlusFailure::new("bad_url", e))?
         .ok_or_else(|| PlusFailure::from(Failure::NotConfigured))?;
@@ -679,6 +767,80 @@ impl PhonePlus {
         Ok(plus.link_cancel()?)
     }
 
+    /// The account's Mousse ID profile, read from Plus at `expected` (as on
+    /// `unlink`): a read meant for a Plus URL no longer open fails as
+    /// `plus_switched`.
+    pub(crate) fn profile(&self, expected: Option<&str>) -> Result<PlusProfile, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime
+            .block_on(plus.profile())
+            .map(PlusProfile::from)
+            .map_err(profile_failure)
+    }
+
+    /// Set the username, the picture to one of the defaults, or both, in one
+    /// write, on the Plus URL `expected` (as on `unlink`).
+    pub(crate) fn set_profile(
+        &self,
+        username: Option<&str>,
+        default_id: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<PlusProfile, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime
+            .block_on(plus.set_profile(username, default_id))
+            .map(PlusProfile::from)
+            .map_err(profile_failure)
+    }
+
+    /// A picture of the person's own (PNG, JPEG or WebP, at most 5 MB) as the
+    /// account's picture, on the Plus URL `expected`. Answers its URL.
+    pub(crate) fn upload_avatar(
+        &self,
+        image: &[u8],
+        expected: Option<&str>,
+    ) -> Result<String, PlusFailure> {
+        let (plus, _) = self.current_for(expected)?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime
+            .block_on(plus.upload_avatar(image))
+            .map_err(profile_failure)
+    }
+
+    /// The pictures a profile may pick by id.
+    pub(crate) fn avatar_defaults(&self) -> Result<Vec<PlusAvatarDefault>, PlusFailure> {
+        let (plus, _) = self.current()?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        let defaults = runtime
+            .block_on(plus.avatar_defaults())
+            .map_err(profile_failure)?;
+        Ok(defaults
+            .into_iter()
+            .map(|d| PlusAvatarDefault {
+                id: d.id,
+                url: d.url,
+            })
+            .collect())
+    }
+
+    /// Whether `username` is free now (a name outside the rule is
+    /// `invalid` without asking Plus).
+    pub(crate) fn check_username(&self, username: &str) -> Result<PlusUsernameCheck, PlusFailure> {
+        let (plus, _) = self.current()?;
+        let runtime =
+            crate::pairing::runtime().map_err(|_| PlusFailure::new("local", "no runtime"))?;
+        runtime
+            .block_on(plus.check_username(username))
+            .map(PlusUsernameCheck::from)
+            .map_err(profile_failure)
+    }
+
     /// Unlink this phone: Plus stops serving it, and its account state goes
     /// (unless a sign-in approved meanwhile linked it again).
     pub(crate) fn unlink(&self, expected: Option<&str>) -> Result<(), PlusFailure> {
@@ -740,7 +902,6 @@ impl PhonePlus {
                 kind: "link".into(),
                 state: Some("unlinked".into()),
                 linked_account: None,
-                reachable: None,
                 since: None,
                 already_unlinked: None,
             });
@@ -808,11 +969,58 @@ impl PhonePlus {
             }
         }
     }
+
+    pub(crate) fn group_link(&self) -> Option<(Arc<Plus>, [u8; 16], PathBuf)> {
+        let (plus, _) = self.current().ok()?;
+        let endpoint = plus.endpoint_id()?;
+        let url = PlusStatus::of(&plus.status()).url?;
+        let root = self
+            .dir
+            .join(url_folder(&url))
+            .join(format!("groups-{}", hex(&endpoint)));
+        Some((plus, endpoint, root))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plus on two addresses, the first one dead: the phone's requests go
+    /// to the other at once, with no wait on the dead one.
+    #[test]
+    fn plus_answers_from_its_other_address_when_one_is_dead() {
+        use mousse_plus_client::{standin::PlusStandIn, ResolveFuture, Resolver};
+        use std::net::SocketAddr;
+
+        struct Names(Vec<SocketAddr>);
+        impl Resolver for Names {
+            fn resolve<'a>(&'a self, _name: &'a str, _port: u16) -> ResolveFuture<'a> {
+                Box::pin(async move { Ok(self.0.clone()) })
+            }
+        }
+
+        let standin = PlusStandIn::start();
+        let port: u16 = standin.url().rsplit_once(':').unwrap().1.parse().unwrap();
+        // An address nothing listens on any more: connecting is refused.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let live = SocketAddr::from(([127, 0, 0, 1], port));
+        let sandbox = crate::identity::tests::Sandbox::new();
+        let key = SoftwareKey::generate(&mut os_rng());
+        let identity = sandbox.open(key.public_key(), key);
+        let mut phone = PhonePlus::new(identity, &sandbox.0);
+        phone.resolver = Arc::new(Names(vec![dead, live]));
+        phone.open(&format!("http://localhost:{port}")).unwrap();
+        let started = std::time::Instant::now();
+        let link = phone.link_start(None).unwrap();
+        assert!(!link.user_code.is_empty());
+        let took = started.elapsed();
+        assert!(took < mousse_net_io::pool::STAGGER, "{took:?}");
+        drop(phone);
+    }
 
     #[test]
     fn local_failures_report_their_reason_code() {
@@ -832,13 +1040,17 @@ mod tests {
         assert_eq!(approved.kind, "link");
         assert_eq!(approved.state.as_deref(), Some("approved"));
         assert_eq!(approved.linked_account.as_deref(), Some("a@b.c"));
-        let reach = event_of(&serde_json::json!({
-            "ev": "plus.reach", "reachable": false, "since": 7
+        let offline = event_of(&serde_json::json!({
+            "ev": "plus.state", "state": "offline", "since": 7, "url": "https://api.mousse.work"
         }))
         .unwrap();
         assert_eq!(
-            (reach.kind.as_str(), reach.reachable, reach.since),
-            ("reach", Some(false), Some(7))
+            (
+                offline.kind.as_str(),
+                offline.state.as_deref(),
+                offline.since
+            ),
+            ("state", Some("offline"), Some(7))
         );
         assert!(event_of(&serde_json::json!({"ev": "account"})).is_none());
     }
@@ -847,16 +1059,16 @@ mod tests {
     fn a_status_reads_the_shared_client_cache() {
         let status = PlusStatus::of(&serde_json::json!({
             "url": "https://api.mousse.work",
-            "linked": true,
+            "state": "offline",
+            "since": 7,
             "link": null,
             "link_result": "approved",
             "linked_account": "a@b.c",
             "account": {"plan": "active", "period_ends_at": 99},
             "usage": null,
             "fetched_at": 5,
-            "unreachable_since": null,
         }));
-        assert!(status.linked);
+        assert_eq!((status.state.as_str(), status.since), ("offline", Some(7)));
         assert_eq!(status.linked_account.as_deref(), Some("a@b.c"));
         assert_eq!(status.plan.as_deref(), Some("active"));
         assert_eq!(status.period_ends_at, Some(99));

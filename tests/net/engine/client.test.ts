@@ -2,11 +2,22 @@ import { describe, expect, it, vi } from 'vitest'
 import { EngineClient, ENGINE_LIMITS } from '../../../src/net/engine/client'
 import { encodeMessage } from '../../../src/net/engine/frame'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
-import { FakeConnection, flush, record, type Handler, type ServerStream } from './harness'
+import type { LiveBatch, LiveChange, LivePosition } from '../../../src/net/live'
+import { FakeConnection, flush, type Handler, type ServerStream } from './harness'
 
 const make = (handler: Handler) => {
   const connection = new FakeConnection(handler)
   return { connection, client: new EngineClient(connection) }
+}
+
+const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+
+/** What the reader of a live view is told. */
+function reader(after?: LivePosition) {
+  const batches: LiveBatch[] = []
+  const notices: LiveChange[] = []
+  const ended = vi.fn()
+  return { batches, notices, ended, after: () => after, batch: (batch: LiveBatch) => batches.push(batch), notice: (change: LiveChange) => notices.push(change) }
 }
 
 describe('EngineClient', () => {
@@ -16,7 +27,7 @@ describe('EngineClient', () => {
     })
     expect(await client.hello('Phone')).toEqual({ name: 'Desk', features: ['one-way'], role: 'owner' })
     expect(connection.opened[0]!.label).toBe('mousse.hello')
-    expect(connection.opened[0]!.server.received[0]!.header).toEqual({ t: 'hello', proto: 1, name: 'Phone', deviceKind: 'phone', features: ['one-way'] })
+    expect(connection.opened[0]!.server.received[0]!.header).toEqual({ t: 'hello', proto: 1, name: 'Phone', deviceKind: 'phone', features: ['one-way', 'access-changes'] })
   })
 
   it('says the app version and platform in its hello, so the computer can show what the phone runs', async () => {
@@ -25,6 +36,29 @@ describe('EngineClient', () => {
     })
     await client.hello('Phone', undefined, { version: '0.4.8', platform: 'android' })
     expect(connection.opened[0]!.server.received[0]!.header).toMatchObject({ t: 'hello', deviceKind: 'phone', version: '0.4.8', platform: 'android' })
+  })
+
+  it('says once that this phone forgot the computer, and waits for it to be heard, but not for ever', async () => {
+    let answer = () => {}
+    const heard = make((stream, message) => { if (message.header.t === 'access.state') answer = () => stream.send({ t: 'access.heard' }) })
+    let done = false
+    const saying = heard.client.sayForgotten().then(() => { done = true })
+    await flush()
+    // Not over before the computer heard it.
+    expect([done, heard.connection.opened[0]!.server.ended]).toEqual([false, false])
+    answer()
+    await saying
+    expect(heard.connection.opened.map((open) => open.label)).toEqual(['mousse.hello'])
+    expect(heard.connection.opened[0]!.server.received.map((message) => message.header)).toEqual([{ t: 'access.state', granted: false, uses: false }])
+    // The computer ends the pairing once this phone read its answer.
+    expect(heard.connection.opened[0]!.server.ended).toBe(true)
+
+    const silent = make(() => {})
+    await silent.client.sayForgotten(5)
+    expect(silent.connection.opened[0]!.server.ended).toBe(true)
+    silent.connection.drop('unresponsive')
+    await silent.client.sayForgotten()
+    expect(silent.connection.opened).toHaveLength(1)
   })
 
   it('routes thread calls to mousse.rpc and bot calls to mousse.botrpc', async () => {
@@ -38,9 +72,7 @@ describe('EngineClient', () => {
     expect(await client.rpc('routed.threads.list', {}, { id: 'r1', idem: 'i1', onProgress: progress })).toEqual({ method: 'routed.threads.list' })
     expect(progress).toHaveBeenCalledWith(1)
     await client.rpc('bots.chat.send', {})
-    await client.rpc('bridge.bot.open', {})
-    await client.rpc('bridge.bots.open', {})
-    expect(connection.opened.map((open) => open.label)).toEqual(['mousse.rpc', 'mousse.botrpc', 'mousse.botrpc', 'mousse.botrpc'])
+    expect(connection.opened.map((open) => open.label)).toEqual(['mousse.rpc', 'mousse.botrpc'])
     expect(connection.opened[0]!.server.received[0]!.header).toMatchObject({ t: 'call', id: 'r1', idem: 'i1', method: 'routed.threads.list', params: {} })
     expect(connection.opened[0]!.server.ended).toBe(true)
   })
@@ -78,97 +110,62 @@ describe('EngineClient', () => {
     await expect(client.rpc('x', {})).rejects.toMatchObject({ code: 'peer_offline' })
   })
 
-  it('subscribes on mousse.sub and mousse.botsub with every message kind', async () => {
-    const { connection, client } = make((stream, message) => {
-      if (message.header.t !== 'subscribe') return
-      const one = record('s1', 2)
-      stream.send({ t: 'subscribed', head: { epoch: 1, seq: 3 } })
-      stream.send({ t: 'records', records: [one.row], replay: true }, one.parts)
-      stream.send({ t: 'caughtUp' })
-      stream.send({ t: 'delta', data: { text: 'hi' } })
-      stream.send({ t: 'snapshotRequired', reason: 'gap', head: { epoch: 2, seq: 1 } })
+  it('opens a view on mousse.sub, and a bot’s on mousse.botsub, from the last whole batch', async () => {
+    const { connection, client } = make(() => {})
+    client.view({ kind: 'thread', threadId: 't1' }, reader())
+    client.view({ kind: 'bot', botId: 'b1' }, reader({ run: 'r1', seq: 7 }))
+    expect(connection.opened.map((open) => [open.label, open.server.received[0]!.header])).toEqual([
+      ['mousse.sub', { t: 'view', kind: 'thread', threadId: 't1' }],
+      ['mousse.botsub', { t: 'view', kind: 'bot', botId: 'b1', after: { run: 'r1', seq: 7 } }],
+    ])
+  })
+
+  it('hands a batch over once its last part is in, and a notice sent between two parts at once', async () => {
+    const { client } = make((stream) => {
+      const whole = json({ threads: ['one', 'two'] })
+      stream.send({ t: 'batch', run: 'r1', seq: 3, full: true, more: true }, [whole.subarray(0, 9)])
+      stream.send({ t: 'notice', type: 'thread.tasks' }, [json({ count: 1 })])
+      stream.send({ t: 'batch', run: 'r1', seq: 3, full: true }, [whole.subarray(9)])
+      stream.send({ t: 'batch', run: 'r1', seq: 4 }, [json([{ type: 'lists.models', data: [] }])])
     })
-    const handlers = {
-      subscribed: vi.fn(),
-      records: vi.fn(),
-      caughtUp: vi.fn(),
-      delta: vi.fn(),
-      snapshotRequired: vi.fn(),
-      ended: vi.fn(),
-    }
-    client.subscribe('s1', { epoch: 1, seq: 1 }, handlers)
+    const view = reader()
+    client.view({ kind: 'lists' }, view)
     await flush()
-    expect(connection.opened[0]!.label).toBe('mousse.sub')
-    expect(connection.opened[0]!.server.received[0]!.header).toEqual({ t: 'subscribe', stream: 's1', after: { epoch: 1, seq: 1 } })
-    expect(handlers.subscribed).toHaveBeenCalledWith({ epoch: 1, seq: 3 })
-    const [records, replay] = handlers.records.mock.calls[0]!
-    expect(replay).toBe(true)
-    expect(records[0]).toMatchObject({ epoch: 1, seq: 2, recvTs: 1002, envelope: { stream: 's1', body: { seq: 2 } } })
-    expect(handlers.caughtUp).toHaveBeenCalled()
-    expect(handlers.delta).toHaveBeenCalledWith({ text: 'hi' })
-    expect(handlers.snapshotRequired).toHaveBeenCalledWith('gap', { epoch: 2, seq: 1 })
-    expect(handlers.ended).not.toHaveBeenCalled()
-    expect(connection.opened[0]!.server.received.at(-1)!.header.t).toBe('unsubscribe')
-
-    client.subscribe('b1', { epoch: 0, seq: 0 }, { records: () => {} }, { lane: 'bot' })
-    expect(connection.opened[1]!.label).toBe('mousse.botsub')
+    expect(view.notices).toEqual([{ type: 'thread.tasks', data: { count: 1 } }])
+    expect(view.batches).toEqual([
+      { at: { run: 'r1', seq: 3 }, full: { threads: ['one', 'two'] } },
+      { at: { run: 'r1', seq: 4 }, changes: [{ type: 'lists.models', data: [] }] },
+    ])
+    expect(view.ended).not.toHaveBeenCalled()
   })
 
-  it('ends a subscription on an error message', async () => {
-    const { client } = make((stream) => stream.send({ t: 'error', error: { code: 'stream_unknown' } }))
-    const ended = vi.fn()
-    client.subscribe('s1', { epoch: 0, seq: 0 }, { records: () => {}, ended })
+  it.each([
+    ['the computer’s own reason', (stream: ServerStream) => stream.send({ t: 'end', error: { code: 'forbidden', reason: 'setting_off' } }), { code: 'forbidden', reason: 'setting_off' }],
+    ['busy, when the stream was refused for room', (stream: ServerStream) => stream.reset('refused'), { code: 'rate_limited' }],
+    ['a lost link', (stream: ServerStream) => stream.reset('internal'), { code: 'peer_offline' }],
+    ['a removal, which is final', (stream: ServerStream) => stream.reset('removed'), { code: 'revoked' }],
+    ['unreadable, for a batch that is not JSON', (stream: ServerStream) => stream.send({ t: 'batch', run: 'r1', seq: 1, full: true }, [new Uint8Array([1])]), { code: 'bad_request' }],
+  ] as const)('ends a view once with %s', async (_, end, error) => {
+    const { connection, client } = make((stream) => end(stream))
+    const view = reader()
+    client.view({ kind: 'lists' }, view)
     await flush()
-    expect(ended.mock.calls[0]![0]).toMatchObject({ code: 'stream_unknown' })
+    connection.drop('offline')
+    expect(view.ended).toHaveBeenCalledTimes(1)
+    expect(view.ended.mock.calls[0]![0]).toMatchObject(error)
   })
 
-  it('reads a snapshot by subscribing first, then snapshot.get when the computer asks for it', async () => {
-    const seen: string[] = []
-    const { client } = make((stream, message) => {
-      seen.push(message.header.t as string)
-      // The desktop's EngineHost refuses anything but `subscribe` first on mousse.sub.
-      if (seen.length === 1 && message.header.t !== 'subscribe') throw new Error('bad_request')
-      if (message.header.t === 'subscribe') {
-        expect(message.header).toMatchObject({ stream: 's1', after: { epoch: 1, seq: 0 } })
-        stream.send({ t: 'snapshotRequired', head: { epoch: 1, seq: 2 } })
-      }
-      if (message.header.t !== 'snapshot.get') return
-      const a = record('s1', 1)
-      const b = record('s1', 2)
-      stream.send({ t: 'snapshot', target: { epoch: 1, seq: 2 }, done: false, records: [a.row] }, a.parts)
-      stream.send({ t: 'snapshot', target: { epoch: 1, seq: 2 }, records: [b.row], done: true }, b.parts)
-    })
-    const snapshot = await client.snapshot('s1')
-    expect(seen.slice(0, 2)).toEqual(['subscribe', 'snapshot.get'])
-    expect(snapshot.target).toEqual({ epoch: 1, seq: 2 })
-    expect(snapshot.records.map((r) => r.seq)).toEqual([1, 2])
-  })
-
-  it('reads a snapshot from the replay when the computer keeps the whole stream', async () => {
-    const seen: string[] = []
-    const { client } = make((stream, message) => {
-      seen.push(message.header.t as string)
-      if (message.header.t !== 'subscribe') return
-      const a = record('s1', 1)
-      const b = record('s1', 2)
-      stream.send({ t: 'subscribed', head: { epoch: 1, seq: 2 }, replayThrough: 2 })
-      stream.send({ t: 'records', records: [a.row] }, a.parts)
-      stream.send({ t: 'records', records: [b.row] }, b.parts)
-      stream.send({ t: 'caughtUp' })
-    })
-    const snapshot = await client.snapshot('s1')
-    expect(seen).not.toContain('snapshot.get')
-    expect(snapshot.target).toEqual({ epoch: 1, seq: 2 })
-    expect(snapshot.records.map((r) => r.seq)).toEqual([1, 2])
-  })
-
-  it('fails a snapshot with the reason the computer ends the sub stream with', async () => {
-    const { client } = make((stream, message) => {
-      if (message.header.t !== 'subscribe') return
-      stream.send({ t: 'end', error: { code: 'forbidden', reason: 'setting_off' } })
-      stream.fin()
-    })
-    await expect(client.snapshot('s1')).rejects.toMatchObject({ code: 'forbidden', reason: 'setting_off', message: 'forbidden (setting_off)' })
+  it('tells nothing more to a reader that closed its view', async () => {
+    let server!: ServerStream
+    const { connection, client } = make((stream) => (server = stream))
+    const view = reader()
+    client.view({ kind: 'lists' }, view).close()
+    expect(server.ended).toBe(true)
+    server.send({ t: 'batch', run: 'r1', seq: 1, full: true }, [json({})])
+    await flush()
+    connection.drop('offline')
+    expect(view.batches).toEqual([])
+    expect(view.ended).not.toHaveBeenCalled()
   })
 
   it('names the reset reason when a stream ends without an answer', async () => {
@@ -287,13 +284,6 @@ describe('EngineClient', () => {
     expect(connection.opened).toHaveLength(1)
   })
 
-  it('reads an empty stream as an empty snapshot', async () => {
-    const { client } = make((stream, message) => {
-      if (message.header.t === 'subscribe') stream.send({ t: 'subscribed', head: { epoch: 1, seq: 0 }, replayThrough: 0 })
-    })
-    expect(await client.snapshot('s1')).toEqual({ target: { epoch: 1, seq: 0 }, records: [] })
-  })
-
   it('puts staged bytes on the bulk lane in chunks and commits', async () => {
     const { connection, client } = make((stream, message) => {
       if (message.header.t === 'stage.put') stream.send({ t: 'held', received: 10 })
@@ -312,6 +302,40 @@ describe('EngineClient', () => {
     const sent = opened.server.received.filter((m) => m.header.t === 'bytes').reduce((n, m) => n + m.parts[0]!.byteLength, 0)
     expect(sent).toBe(100_000)
     expect(held).toHaveBeenCalledWith(10)
+  })
+
+  it('reads an upload on only as fast as the native side takes it, waiting after each sendAheadBytes', async () => {
+    const bytes = new Uint8Array(3 * ENGINE_LIMITS.sendAheadBytes + 1000).fill(7)
+    const { connection, client } = make((stream, message) => {
+      if (message.header.t === 'commit') stream.send({ t: 'stored', received: bytes.byteLength })
+    })
+    // The native side says it has read what was written only when the test lets it.
+    const waits: Array<() => void> = []
+    const open = connection.open.bind(connection)
+    connection.open = (label, options) => Object.assign(open(label, options), { drained: () => new Promise<void>((go) => waits.push(go)) })
+    const sent = () =>
+      connection.opened[0]!.server.received.filter((m) => m.header.t === 'bytes').reduce((n, m) => n + m.parts[0]!.byteLength, 0)
+    const turn = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+    let done = false
+    const put = client.putStaged('stg1', 0, bytes).finally(() => (done = true))
+    await turn()
+    expect(waits).toHaveLength(1)
+    const first = sent()
+    expect(first).toBeGreaterThan(0)
+    expect(first).toBeLessThanOrEqual(ENGINE_LIMITS.sendAheadBytes + ENGINE_LIMITS.blobChunkBytes)
+    // Nothing more is written while the native side has not read it.
+    await turn()
+    expect(sent()).toBe(first)
+    expect(done).toBe(false)
+
+    while (!done) {
+      waits.at(-1)!()
+      await turn()
+    }
+    expect(await put).toBe(bytes.byteLength)
+    expect(sent()).toBe(bytes.byteLength)
+    expect(waits.length).toBeGreaterThanOrEqual(2)
   })
 
   it('keeps reading a blob while bytes keep coming, and gives up after a minute with none', async () => {

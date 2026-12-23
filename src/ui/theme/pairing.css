@@ -3,10 +3,44 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   position: relative;
-  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
-  overflow-y: auto;
+  padding: 0 20px;
+  overflow: hidden;
 }
+/* A scroll area over a footer with the form's buttons: the footer always shows in full and the scroll area takes
+   what is left, so the keyboard, a turn of the phone or a short window can't put Pair under it or over a field. */
+.m-pair__scroll {
+  flex: 0 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: max(24px, env(safe-area-inset-top));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.m-pair__scroll:last-child { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+.m-pair__footer {
+  flex: none;
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0 max(24px, env(safe-area-inset-bottom));
+}
+/* Little height left (the keyboard up on a phone turned sideways, on Android or iOS): the screen marks itself
+   compact from its own height (PairComputerScreen), the space around the footer shrinks and its buttons share one
+   row, so the field typed in keeps its room. */
+.m-pair[data-compact] .m-pair__footer { flex-direction: row; flex-wrap: wrap; padding-block: 8px; }
+.m-pair[data-compact] .m-pair__footer > .m-button { flex: 1 1 0; }
+.m-pair[data-compact] .m-pair__aside { flex-basis: 100%; }
+.m-pair[data-compact] .m-pair__scroll { padding-top: max(8px, env(safe-area-inset-top)); }
+.m-pair[data-compact] .m-pair__scroll:last-child { padding-bottom: 8px; }
+/* Open Groups steps aside while a field is being typed in (never for a tapped button), leaving the room to the field. */
+.m-pair:has(.m-pair__scroll :is(input, textarea):focus) .m-pair__aside { display: none; }
 .m-pair__back { position: absolute; top: calc(var(--safe-top) + 4px); left: 4px; z-index: 1; }
 .m-pair__panel { margin-block: auto; width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 18px; }
 .m-pair__brand { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
@@ -18,6 +52,10 @@
 .m-pair__progress { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; padding: 16px 0; }
 .m-pair__progress[data-phase='paired'] svg { color: var(--success, var(--accent)); }
 .m-pair__status { font-weight: 600; color: var(--text-primary); }
+/* A pasted or opened in-person link: the computer's id, to compare with that computer's screen. */
+.m-pair__confirm { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.m-pair__confirm-text { color: var(--text-secondary); max-width: 34ch; }
+.m-pair__device-id { font-family: var(--font-mono, ui-monospace, monospace); font-size: 22px; letter-spacing: 0.04em; color: var(--text-primary); user-select: text; }
 
 .m-conn { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; padding: 16px 16px max(24px, env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
 /* One raised surface per section, edged by light rather than a border (as Settings). */
@@ -39,3 +77,24 @@
   word-break: break-word;
   user-select: text;
 }
+
+.m-route-list { list-style: none; margin: 0; padding: 0; }
+.m-route-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; }
+.m-route-row + .m-route-row { border-top: 1px solid var(--ui-line); }
+.m-route-row__text { display: grid; gap: 2px; min-width: 0; }
+.m-route-row__title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; font-size: 15px; }
+.m-route-row__title strong { font-weight: 600; }
+.m-route-row__title span, .m-route-row__address, .m-route-row__state { font-size: 13px; color: var(--text-secondary); }
+.m-route-row__address { overflow-wrap: anywhere; }
+.m-route-row__state[data-state='In use'] { color: var(--success, var(--accent)); font-weight: 600; }
+.m-route-row__state[data-state='Failed'] { color: var(--danger); }
+.m-route-row__controls { flex: none; display: flex; align-items: center; gap: 4px; }
+.m-route-switch { display: grid; place-items: center; min-width: 44px; min-height: 44px; border: 0; border-radius: 10px; padding: 0; background: transparent; cursor: pointer; }
+.m-route-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.m-route-switch:disabled { opacity: .6; cursor: default; }
+.m-route-switch__track { display: block; position: relative; width: 36px; height: 20px; border-radius: 12px; background: var(--ui-line); }
+.m-route-switch__track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--text-primary); }
+.m-route-switch[aria-checked='true'] > .m-route-switch__track { background: var(--accent); }
+.m-route-switch[aria-checked='true'] > .m-route-switch__track::after { transform: translateX(16px); }
+.m-route-form { display: grid; gap: 14px; }
+.m-route-form__actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }

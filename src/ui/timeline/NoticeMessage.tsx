@@ -1,8 +1,8 @@
 // What Mousse told the agent (a subagent's result, a note, a wake-up, a monitor's report, a watched thread's end) and
-// who sent a message that another thread's agent wrote. Like the desktop (tools/SubagentNotice.tsx and the agent
-// header of user-message.tsx): a notice is quiet rows, never a bubble of yours; each row says what it is by its icon,
+// the messages other threads' agents wrote. Like the desktop (tools/SubagentNotice.tsx and agent-message-row.tsx):
+// both are quiet rows, never a bubble of yours; each row says what it is by its icon,
 // names who or what it is about, and opens in place on the quoted text, with the thread it is about one tap away.
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ChatAgentOrigin } from '../../connection/mousseNotices'
 import type { ChatItem } from '../../connection/types'
 import { parseMousseLink } from '../lib/mousseLinks'
@@ -98,24 +98,41 @@ function NoticeMark({ row }: { row: NoticeRow }) {
   )
 }
 
+/** The quiet row that opens in place on what it stands for (`children`): a notice, an agent's message, several of them. */
+function OpenableRow({ mark, text, label, open, onToggle, children }: { mark: ReactNode; text: ReactNode; label?: string; open: boolean; onToggle?: () => void; children: ReactNode }) {
+  return (
+    <div className="m-notice__item" data-open={open || undefined}>
+      <button type="button" className="m-notice__row" aria-expanded={onToggle ? open : undefined} aria-label={label} disabled={!onToggle} onClick={onToggle}>
+        {mark}
+        <span className="m-notice__text">{text}</span>
+        {onToggle && <ChevronDown size={14} className="m-notice__chevron" aria-hidden />}
+      </button>
+      <Collapse open={open}>{children}</Collapse>
+    </div>
+  )
+}
+
 function NoticeRowView({ row }: { row: NoticeRow }) {
   const [open, setOpen] = useState(false)
   const opens = row.body.length > 0 || !!row.output || !!row.threadId
   const label = [row.kindLabel, row.name, row.detail, row.partial ? 'partial' : '', row.repeats ? `${row.repeats} times` : ''].filter(Boolean).join(', ')
   return (
-    <div className="m-notice__item" data-open={open || undefined}>
-      <button type="button" className="m-notice__row" aria-expanded={opens ? open : undefined} aria-label={label} disabled={!opens} onClick={() => setOpen((value) => !value)}>
-        <NoticeMark row={row} />
-        <span className="m-notice__text">
+    <OpenableRow
+      mark={<NoticeMark row={row} />}
+      text={(
+        <>
           <span className="m-notice__name">{row.name}</span>
           {row.detail && <span className="m-notice__detail"> {row.detail}</span>}
           {row.partial && <span className="m-notice__detail"> · partial</span>}
           {row.repeats && row.repeats > 1 && <span className="m-notice__detail"> ×{row.repeats}</span>}
-        </span>
-        {opens && <ChevronDown size={14} className="m-notice__chevron" aria-hidden />}
-      </button>
-      <Collapse open={open}><NoticeBody row={row} /></Collapse>
-    </div>
+        </>
+      )}
+      label={label}
+      open={open}
+      onToggle={opens ? () => setOpen((value) => !value) : undefined}
+    >
+      <NoticeBody row={row} />
+    </OpenableRow>
   )
 }
 
@@ -144,18 +161,54 @@ export function isNoticeItem(item: ChatItem): boolean {
   return !!item.notice || /^\s*<mousse_notice(?![\w-])/i.test(item.text)
 }
 
+/** Who sent an agent's message: the bot, or `Agent “<its thread>”`, as on the desktop. */
+function senderName(agent: ChatAgentOrigin): string {
+  return agent.bot ?? (agent.title ? `Agent “${agent.title}”` : 'Agent')
+}
+
+const AGENT_MARK = <span className="m-notice__icon" aria-hidden><MessageSquare size={16} /></span>
+
 /**
- * The top of a message another thread's agent sent: the robot, then its thread as a chip that opens it. A bot's
- * message names the bot. The robot says "agent"; no word repeats it.
+ * A message another thread's agent or a bot sent into this one (the desktop's agent-message-row.tsx): one line, who sent
+ * it and the start of its words, that opens in place on the whole message (`children`) and its thread. `reveal` opens it
+ * too: the view was sent to it, or its words are being picked. `after`: what stands at the line's end.
  */
-export function AgentSender({ agent }: { agent: ChatAgentOrigin }) {
-  const name = agent.bot ?? agent.title
+export function AgentMessageRow({ agent, preview, reveal, after, children }: { agent: ChatAgentOrigin; preview: string; reveal?: unknown; after?: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  useEffect(() => { if (reveal) setOpen(true) }, [reveal])
   return (
-    <div className="m-agent-sender">
-      <span className="m-agent-sender__mark" role="img" aria-label={agent.bot ? 'Bot' : 'Agent'}>
-        <Bot size={14} />
-      </span>
-      {agent.threadId ? <ThreadChip threadId={agent.threadId} label={name} /> : name && <span className="m-agent-sender__name">{name}</span>}
+    <div className="m-tl-notice m-agent-message" role="note" aria-label="Message from an agent">
+      <OpenableRow
+        mark={AGENT_MARK}
+        text={<><span className="m-notice__name">{senderName(agent)}</span> <span className="m-notice__detail">{preview}</span></>}
+        open={open}
+        onToggle={() => setOpen((value) => !value)}
+      >
+        <div className="m-notice__body">
+          {children}
+          {agent.threadId && <div className="m-notice__open"><ThreadChip threadId={agent.threadId} label={agent.title ?? agent.bot} /></div>}
+        </div>
+      </OpenableRow>
+      {after}
+    </div>
+  )
+}
+
+/** Several agents' messages in a row, behind one line that says how many and from whom; it opens on each one's own line. */
+export function AgentMessageGroup({ agents, reveal, children }: { agents: readonly ChatAgentOrigin[]; reveal?: unknown; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  useEffect(() => { if (reveal) setOpen(true) }, [reveal])
+  const senders = new Set(agents.map((agent) => agent.threadId ?? senderName(agent))).size
+  return (
+    <div className="m-tl-notice m-agent-message">
+      <OpenableRow
+        mark={AGENT_MARK}
+        text={<span className="m-notice__name">{agents.length} messages from {senders === 1 ? senderName(agents[0]!) : `${senders} senders`}</span>}
+        open={open}
+        onToggle={() => setOpen((value) => !value)}
+      >
+        <div className="m-agent-message__items">{children}</div>
+      </OpenableRow>
     </div>
   )
 }

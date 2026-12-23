@@ -11,7 +11,9 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "MousseNetPlugin"
     public let jsName = "MousseNet"
     public let pluginMethods: [CAPPluginMethod] = [
-        "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
+        "plusOpen", "plusStatus", "plusLinkStart", "plusLinkCode", "plusLinkCancel", "plusUnlink", "accountStatus",
+        "accountDevices", "accountRefresh", "accountConnect", "accountDisconnect", "accountShortId",
+        "hostedSession", "hostedRequest", "hostedWatch", "hostedUnwatch", "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
         "reaches", "forgetComputer", "proofContext", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
         "cancelPairing", "onForeground", "onBackground", "onNetworkChange", "perfSpans",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
@@ -71,7 +73,19 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
             } catch is CancellationError {
                 call.reject("cancelled", "cancelled")
             } catch {
-                call.reject(error.localizedDescription, String(describing: type(of: error)))
+                #if canImport(mousse_phone_netFFI)
+                switch error {
+                case EngineError.Plus(let code, let detail, _): call.reject(detail, code)
+                case EngineError.Pairing(let code), EngineError.Identity(let code), SpacesError.Failed(let code):
+                    call.reject(code, code)
+                case EngineError.NotFound: call.reject("not_found", "not_found")
+                case EngineError.NotRunning: call.reject("not_running", "not_running")
+                case EngineError.Io(let detail): call.reject(detail, "io")
+                default: call.reject("unavailable", "unavailable")
+                }
+                #else
+                call.reject("unavailable", "unavailable")
+                #endif
             }
             self?.finished(id)
         }
@@ -87,6 +101,22 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func start(_ call: CAPPluginCall) { run(call, "start") }
+    @objc func plusOpen(_ call: CAPPluginCall) { run(call, "plusOpen", needs: ["url"]) }
+    @objc func plusStatus(_ call: CAPPluginCall) { run(call, "plusStatus") }
+    @objc func plusLinkStart(_ call: CAPPluginCall) { run(call, "plusLinkStart") }
+    @objc func plusLinkCode(_ call: CAPPluginCall) { run(call, "plusLinkCode", needs: ["code"]) }
+    @objc func plusLinkCancel(_ call: CAPPluginCall) { run(call, "plusLinkCancel") }
+    @objc func plusUnlink(_ call: CAPPluginCall) { run(call, "plusUnlink") }
+    @objc func accountDevices(_ call: CAPPluginCall) { run(call, "accountDevices") }
+    @objc func accountRefresh(_ call: CAPPluginCall) { run(call, "accountRefresh") }
+    @objc func accountConnect(_ call: CAPPluginCall) { run(call, "accountConnect", needs: ["identity", "name"]) }
+    @objc func accountDisconnect(_ call: CAPPluginCall) { run(call, "accountDisconnect", needs: ["identity"]) }
+    @objc func accountShortId(_ call: CAPPluginCall) { run(call, "accountShortId") }
+    @objc func accountStatus(_ call: CAPPluginCall) { run(call, "accountStatus") }
+    @objc func hostedSession(_ call: CAPPluginCall) { run(call, "hostedSession") }
+    @objc func hostedRequest(_ call: CAPPluginCall) { run(call, "hostedRequest") }
+    @objc func hostedWatch(_ call: CAPPluginCall) { run(call, "hostedWatch", needs: ["sessionId", "groupId"]) }
+    @objc func hostedUnwatch(_ call: CAPPluginCall) { run(call, "hostedUnwatch", needs: ["sessionId", "groupId"]) }
     @objc func stop(_ call: CAPPluginCall) { run(call, "stop") }
     @objc func engineProtocol(_ call: CAPPluginCall) { run(call, "engineProtocol") }
     @objc func bytePathEndpoint(_ call: CAPPluginCall) { run(call, "bytePathEndpoint") }
@@ -128,7 +158,34 @@ final class MousseNetHost: @unchecked Sendable {
     /// This device's name, as the engine was made with it; `start` hands it to the WebView for its hello.
     private var deviceName = ""
 
-    private final class Events: PhoneNetEvents, @unchecked Sendable {
+    private final class Events: PhoneNetEvents, PlusEvents, GroupsEvents, @unchecked Sendable {
+        func groupsChanged(eventJson: String) {
+            MousseNetHost.shared.onEvent?("groups.changed", eventJson)
+        }
+        func plusChanged(event: PlusEvent) {
+            let fields: [String: Any?] = [
+                "kind": event.kind, "state": event.state, "linkedAccount": event.linkedAccount,
+                "since": event.since, "alreadyUnlinked": event.alreadyUnlinked,
+            ]
+            if let json = Self.encode(fields.compactMapValues { $0 }) {
+                MousseNetHost.shared.onEvent?("plusChanged", json)
+            }
+        }
+        func accountChanged() { MousseNetHost.shared.onEvent?("accountChanged", "{}") }
+        static func link(_ code: String, _ page: String, _ expires: UInt64, _ browser: String?) -> [String: Any] {
+            var result: [String: Any] = ["userCode": code, "verifyUrl": page, "expiresAt": expires]
+            result["browserUrl"] = browser
+            return result
+        }
+        static func status(_ status: PlusStatus) -> String? {
+            let fields: [String: Any?] = [
+                "url": status.url, "state": status.state, "linkedAccount": status.linkedAccount,
+                "link": status.link.map { link($0.userCode, $0.verifyUrl, $0.expiresAt, $0.browserUrl) },
+                "linkResult": status.linkResult, "plan": status.plan, "periodEndsAt": status.periodEndsAt,
+                "fetchedAt": status.fetchedAt, "since": status.since,
+            ]
+            return encode(fields.compactMapValues { $0 })
+        }
         func computersChanged(event: EngineComputersChanged) {
             if let json = Self.encode(Self.computersDict(event)) {
                 MousseNetHost.shared.onEvent?("computersChanged", json)
@@ -180,6 +237,10 @@ final class MousseNetHost: @unchecked Sendable {
             webviewOrigin: "capacitor://localhost",
             events: Events()
         )
+        let events = Events()
+        made.setPlusListener(listener: events)
+        made.setGroupsListener(listener: events)
+        made.setHostedKeyStore(store: try MousseHostedKeys(root: directory))
         made.setLocalNetworkBrowser(browser: MousseNetLanBrowser.shared)
         engine = made
         deviceName = name
@@ -209,6 +270,55 @@ final class MousseNetHost: @unchecked Sendable {
         func optional(_ key: String) -> String? { options[key] as? String }
         let work = Task<String?, Error> {
             switch method {
+            case "plusOpen":
+                return Events.status(try engine.plusOpen(url: text("url")))
+            case "plusStatus":
+                return Events.status(engine.plusStatus())
+            case "plusLinkStart":
+                let link = try engine.plusLinkStart(url: optional("url"))
+                return Events.encode(Events.link(link.userCode, link.verifyUrl, link.expiresAt, link.browserUrl))
+            case "plusLinkCode":
+                try engine.plusLinkCode(code: text("code"), url: optional("url"))
+                return nil
+            case "plusLinkReturned":
+                try engine.plusLinkReturned(code: text("code"))
+                return nil
+            case "plusLinkCancel":
+                try engine.plusLinkCancel(url: optional("url"))
+                return nil
+            case "plusUnlink":
+                try engine.plusUnlink(url: optional("url"))
+                return nil
+            case "accountDevices":
+                return Events.encode(["devices": engine.accountDevices().map {
+                    ["identity": $0.identity, "endpoint": $0.endpoint, "kind": $0.kind, "platform": $0.platform]
+                }])
+            case "accountRefresh":
+                try engine.accountRefresh()
+                return nil
+            case "accountConnect":
+                try engine.accountConnect(identity: text("identity"), name: text("name"))
+                return nil
+            case "accountDisconnect":
+                try engine.accountDisconnect(identity: text("identity"))
+                return nil
+            case "accountShortId":
+                return Events.encode(["shortId": engine.accountShortId()])
+            case "accountStatus":
+                let account = engine.accountStatus()
+                let fields: [String: Any?] = ["state": account.state, "why": account.why, "account": account.account,
+                    "epoch": account.epoch, "sequence": account.sequence, "notAfter": account.notAfter]
+                return Events.encode(fields.compactMapValues { $0 })
+            case "hostedSession":
+                return try engine.hostedSession()
+            case "hostedRequest":
+                return try engine.hostedRequest(sessionId: text("sessionId"), method: text("method"), inputJson: text("inputJson"))
+            case "hostedWatch":
+                let channels = (options["channelIds"] as? [String]) ?? []
+                return try engine.hostedWatch(sessionId: text("sessionId"), groupId: text("groupId"), channelIds: channels)
+            case "hostedUnwatch":
+                engine.hostedUnwatch(sessionId: text("sessionId"), groupId: text("groupId"))
+                return nil
             case "start":
                 let res = try engine.start()
                 return Events.encode([
@@ -235,6 +345,7 @@ final class MousseNetHost: @unchecked Sendable {
                     "directFailed": info.directFailed,
                 ]
                 if let v = info.path { d["path"] = v }
+                if info.relayKind == .mousse { d["relayKind"] = "mousse" }
                 if let v = info.connectMs { d["connectMs"] = Int(v) }
                 if let v = info.directKind { d["directKind"] = v }
                 if let v = info.changedAtMs { d["changedAtMs"] = Int(v) }
@@ -262,6 +373,7 @@ final class MousseNetHost: @unchecked Sendable {
                 if let v = p.host { d["host"] = v }
                 if let v = p.port { d["port"] = Int(v) }
                 if let v = p.error { d["error"] = v }
+                if let v = p.hostDevice { d["hostDevice"] = v }
                 return Events.encode(d)
             case "startPairing":
                 MousseNetLanBrowser.asked = true
@@ -270,7 +382,8 @@ final class MousseNetHost: @unchecked Sendable {
                     raw: text("raw"),
                     code: optional("code"),
                     deviceName: optional("deviceName"),
-                    scanned: scanned
+                    scanned: scanned,
+                    confirmed: optional("confirmed")
                 )
                 return Events.encode(["attemptId": id])
             case "pairWithIp":

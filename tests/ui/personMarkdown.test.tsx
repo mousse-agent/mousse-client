@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import type { ChatItem, QueuedMessage, ThreadDisplayState } from '../../src/connection/types'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import { escapeCasualMarkdown } from '../../src/ui/timeline/PersonText'
 import { LinksContext, type LinksValue } from '../../src/ui/links/MousseLinks'
@@ -92,7 +92,7 @@ describe('escapeCasualMarkdown', () => {
 })
 
 describe('a person message in the timeline', () => {
-  it('renders bold, italic, nested lists, code, headings, quotes and tables like a reply', () => {
+  it('renders bold, italic, nested lists, code, headings and tables like a reply, and a quote paragraph as a reply quote', () => {
     const { text } = renderPerson(person([
       '# Plan',
       '',
@@ -119,7 +119,9 @@ describe('a person message in the timeline', () => {
     expect(box.querySelector('em')).toHaveTextContent('calm')
     expect(box.querySelector('code.m-md-code')).toHaveTextContent('npm test')
     expect(box.querySelector('ol.m-md-ol > li > ul.m-md-ul > li')).toHaveTextContent('nested')
-    expect(box.querySelector('blockquote.m-md-quote')).toHaveTextContent('quoted')
+    // A paragraph of `>` lines is what the desktop and the phone send a reply's quote as: a quote pill, as on the desktop.
+    expect(box.querySelector('blockquote')).toBeNull()
+    expect(box.querySelector('.m-sent-quote')).toHaveTextContent('quoted')
     expect(box.querySelector('table.m-md-table td')).toHaveTextContent('1')
     expect(box.querySelector('.m-code')).toHaveTextContent('const x = 1')
     expect(box.textContent).not.toContain('**')
@@ -163,34 +165,56 @@ describe('a person message in the timeline', () => {
     expect(within(text()).getByRole('link', { name: 'the docs' })).toHaveAttribute('href', 'https://example.com/')
   })
 
-  it('keeps sent quotes as pills and copies the original Markdown', async () => {
+  it('shows the quote a message opens with as a reply chip over its words, and copies the original Markdown', async () => {
     registerQuote({ text: 'the old reply', sourceId: 'a1' })
     const message = '"the old reply"\n\nPlease **retry**'
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    const { text } = renderPerson(person(message))
-    expect(within(text()).getByText('the old reply')).toHaveClass('m-sent-quote__text')
+    const { text, container } = renderPerson(person(message))
+    expect(within(container.querySelector<HTMLElement>('[data-role="user"]')!).getByText('the old reply')).toHaveClass('m-reply-chip__text')
+    expect(text()).toHaveTextContent(/^Please retry$/)
     expect(text().querySelector('strong')).toHaveTextContent('retry')
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(message))
   })
 
-  it("draws an agent's message in a person's place the same way", () => {
+  it("draws an agent's message the same way once its line is open", () => {
     const { container } = renderPerson(person('Status: **green**', { agent: { threadId: 't9', title: 'Release' } }))
-    expect(container.querySelector('.m-tl-user__bubble--agent .m-tl-user__text strong')).toHaveTextContent('green')
+    fireEvent.click(screen.getByRole('button', { name: /Agent “Release”/ }))
+    expect(container.querySelector('.m-notice__words strong')).toHaveTextContent('green')
   })
 })
 
 describe('a queued message', () => {
+  const noop = () => undefined
+  const queueOf = (items: QueuedMessage[], extra: Partial<ThreadQueue> = {}) => ({
+    items,
+    busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop, enqueue: async () => true, steer: noop, remove: noop, move: noop,
+    steersOnTheWay: [], beginSteer: noop, endSteer: noop,
+    startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
+    ...extra,
+  } satisfies ThreadQueue)
+  const waiting = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, imageCount: 0, enqueuedAt: at, intent: 'queue', state: 'pending', ...extra })
+
+  it("keeps other agents' messages apart, behind one line above yours, with their own actions", () => {
+    const steer = vi.fn()
+    const remove = vi.fn()
+    const from = (id: string, words: string, title: string) => waiting(id, `[header]\n\n${words}`, { agent: { threadId: `t-${title}`, title }, agentWords: words })
+    const { container } = render(<QueuedMessages queue={queueOf([from('a1', 'Use the new port.', 'Release'), waiting('q1', 'Mine'), from('a2', 'Rename it too.', 'Release')], { steer, remove })} />)
+    expect([...container.querySelectorAll('.m-queued__bubble')].map((bubble) => bubble.textContent)).toEqual(['Mine'])
+    expect(screen.queryByText('Use the new port.')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '2 messages from Agent “Release”' }))
+    const rows = screen.getAllByRole('note', { name: 'Message from an agent' })
+    expect(rows.map((row) => row.textContent)).toEqual(['Agent “Release” Use the new port.', 'Agent “Release” Rename it too.'])
+    fireEvent.click(within(rows[1]!).getByRole('button', { name: 'Send now' }))
+    fireEvent.click(within(rows[0]!).getByRole('button', { name: 'Remove queued message' }))
+    expect(steer).toHaveBeenCalledWith('a2')
+    expect(remove).toHaveBeenCalledWith('a1')
+    expect(within(rows[0]!).queryByRole('button', { name: /edit/i })).toBeNull()
+  })
+
   it('shows its words as Markdown, with the same guard', () => {
-    const noop = () => undefined
-    const queue = {
-      items: [{ id: 'q1', content: 'Then **ship** it\n---\nsoon', imageCount: 0, enqueuedAt: at, intent: 'queue', state: 'pending' }],
-      busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop, enqueue: async () => true, steer: noop, remove: noop, move: noop,
-      steersOnTheWay: [], beginSteer: noop, endSteer: noop,
-      startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
-    } satisfies ThreadQueue
-    const { container } = render(<QueuedMessages queue={queue} />)
+    const { container } = render(<QueuedMessages queue={queueOf([waiting('q1', 'Then **ship** it\n---\nsoon')])} />)
     const bubble = container.querySelector('.m-queued__bubble')!
     expect(bubble.querySelector('strong')).toHaveTextContent('ship')
     expect(bubble.querySelector('h1, h2, hr')).toBeNull()

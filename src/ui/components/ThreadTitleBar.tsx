@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { PermissionMode, RunState } from '../../connection/types'
+import type { ContextUsage, PermissionMode, RunState } from '../../connection/types'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
-import { ContextRing, ContextSheet, ModelSheet, SelectionMark, SheetOption, effortsOf, isPlanless, modelLabel, modelWithEffort, reasoningLevelLabel, runSettingsOf, PERMISSION_META } from './ComposerSheets'
-import { AlertTriangle, ChevronDown, CircleAlert, Pencil, ShieldCheck, ShieldOff, SignalFull, SignalLow, SignalMedium, SignalNone, Sparkles, Wand2 } from './icons'
+import { describeChoice, type ChoiceView } from '../lib/modelChoice'
+import { ContextRing, ContextSheet, ModelSheet, SelectionMark, SheetOption, isPlanless, reasoningLevelLabel, PERMISSION_META } from './ComposerSheets'
+import { AlertTriangle, ChevronDown, CircleAlert, Pencil, ShieldCheck, ShieldOff, SignalFull, SignalLow, SignalMedium, SignalNone, Wand2 } from './icons'
 import { Sheet } from './Sheet'
 import { Spinner } from './primitives'
 
@@ -68,19 +69,18 @@ export const ACCESS_DETAIL: Record<PermissionMode, string> = {
  * the Thread sheet (ThreadSettings.kt): Model and Access rows, each showing its value. Model opens the model
  * sheet, whose Reasoning row sets the effort; Access opens its own choices. On a wide screen the context ring sits beside the button.
  */
-export function ThreadTitleBar({ header, settings, state, wide }: { header: ThreadHeader; settings: ThreadSettings; state?: ThreadLiveState; wide: boolean }) {
+export function ThreadTitleBar({ header, settings, usage, state, wide }: { header: ThreadHeader; settings: ThreadSettings; usage?: ContextUsage; state?: ThreadLiveState; wide: boolean }) {
   const [open, setOpen] = useState<Open>()
   const close = () => setOpen(undefined)
-  const { options, providerId, instanceId, modelId } = settings
+  const { options, choice } = settings
   const providers = options?.providers ?? []
-  const label = options ? modelLabel(providers, providerId, modelId, instanceId) : undefined
-  const modelName = label ? [label.title, label.context].filter(Boolean).join(' · ') : 'Default'
-  const efforts = effortsOf(providers, providerId, modelId, instanceId)
-  const effortName = efforts.current ? reasoningLevelLabel(efforts.current) : 'Default'
+  const view = describeChoice(providers, choice)
+  const modelName = choiceName(view)
+  const effortName = view.level ? reasoningLevelLabel(view.level) : 'Default'
   const access = settings.permission?.mode
   const accessName = access ? PERMISSION_META[access].label : 'Default'
   const full = access === 'full'
-  const ring = wide && settings.usage && !isPlanless(settings.providerId)
+  const ring = wide && usage && !isPlanless(view.account?.id)
   const disabled = !settings.ready
 
   // The bar floats over the conversation: the transcript scrolls under it, and starts below it by the height written
@@ -101,8 +101,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
     }
   }, [])
 
-  const fast = runSettingsOf(providers, providerId, modelId, instanceId).fast
-  const summary = [fast ? `${modelName} Fast` : modelName, efforts.current ? `${effortName} effort` : '', access ? accessName : ''].filter(Boolean).join(', ')
+  const summary = [view.fast ? `${modelName} Fast` : modelName, view.level ? `${effortName} effort` : '', access ? accessName : ''].filter(Boolean).join(', ')
   return (
     <>
       <div ref={top} className="m-thread-top">
@@ -120,7 +119,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
           <span className="m-sr-only" aria-live="polite">{state ? stateLabel(state) : ''}</span>
         </div>
         <div className="m-topbar__side m-topbar__side--end">
-          {ring && settings.usage && <ContextRing usage={settings.usage} onClick={() => setOpen('context')} />}
+          {ring && usage && <ContextRing usage={usage} onClick={() => setOpen('context')} />}
           {options && (
             <button
               type="button"
@@ -129,7 +128,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
               aria-haspopup="dialog"
               onClick={() => { setOpen('thread'); settings.refresh() }}
             >
-              {providerId ? <SelectionMark providers={providers} providerId={providerId} instanceId={instanceId} size={24} /> : <Sparkles size={24} />}
+              <SelectionMark providers={providers} instanceId={choice?.instanceId} size={24} />
               {full && <span className="m-thread-model__access" aria-hidden="true"><ShieldOff size={14} /></span>}
             </button>
           )}
@@ -142,7 +141,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
         <>
           <Sheet open={open === 'thread'} title="Thread" onClose={close}>
             <div className="m-thread-settings">
-              <SettingRow label="Model" value={modelName} icon={providerId ? <SelectionMark providers={providers} providerId={providerId} instanceId={instanceId} size={24} /> : <Sparkles size={24} />} onClick={() => setOpen('model')} />
+              <SettingRow label="Model" value={modelName} icon={<SelectionMark providers={providers} instanceId={choice?.instanceId} size={24} />} onClick={() => setOpen('model')} />
               <SettingRow label="Access" value={accessName} icon={<AccessIcon mode={access} />} warning={full} onClick={() => setOpen('access')} />
               {settings.error && <p className="m-settings__note m-settings__note--error" role="alert">{settings.error}</p>}
             </div>
@@ -151,9 +150,7 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
             open={open === 'model'}
             onClose={close}
             providers={providers}
-            providerId={providerId}
-            instanceId={instanceId}
-            modelId={modelId}
+            choice={choice}
             favorites={settings.favorites}
             onToggleFavorite={settings.toggleFavorite}
             onSelect={settings.selectModel}
@@ -178,11 +175,16 @@ export function ThreadTitleBar({ header, settings, state, wide }: { header: Thre
               <p className="m-settings__note">{settings.permission?.computer ? `Change access in Mousse on ${settings.permission.computer}.` : 'Change access in Mousse on the computer.'}</p>
             )}
           </Sheet>
-          {wide && <ContextSheet open={open === 'context'} onClose={close} usage={settings.usage} />}
+          {wide && <ContextSheet open={open === 'context'} onClose={close} usage={usage} />}
         </>
       )}
     </>
   )
+}
+
+/** A choice's name on the Model rows: "Opus 4.8 · 1M", or "Default" when there is none. */
+export function choiceName(view: ChoiceView): string {
+  return view.title ? [view.title, view.context].filter(Boolean).join(' · ') : 'Default'
 }
 
 /**

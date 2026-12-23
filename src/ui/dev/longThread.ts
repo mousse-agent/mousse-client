@@ -2,6 +2,7 @@
 // the replies, and more turns still on the computer, read a page at a time as the reader scrolls up. For checking how
 // the phone opens, scrolls and draws a long thread: ?signedIn&screen=thread:node-studio:t-long
 import type { ChatItem } from '../../connection/types'
+import { REPLY_DEMO_QUOTED_TURN, replyDemoOn, replyDemoThreadPlan } from './replyDemo'
 
 export const LONG_THREAD_ID = 't-long'
 /** Turns the thread has in all, and how many of the newest the opening snapshot carries. */
@@ -68,9 +69,11 @@ function turnItems(turn: number, at: number): ChatItem[] {
   if (turn === LONG_THREAD_TURNS - 1) items[0] = { ...items[0]!, text: `"${LONG_THREAD_QUOTE.text}"\n\nIs this still true after the last change?` }
   const link = turn % 20 === 19 ? ' The same fix went into [the relay thread](mousse://thread/t-relay).' : ''
   const code = turn % 4 === 0 ? `\n\n\`\`\`ts\n${lines(turn, 30, '// ')}\n\`\`\`` : ''
+  const reply = `${paragraph(turn + 2, 3)}${link}\n\n- ${sentence(turn, 8)}\n- ${sentence(turn + 1, 10)}\n- ${sentence(turn + 2, 7)}${code}\n\n${paragraph(turn + 3, 2)}`
   items.push({
     id: id('a'), role: 'assistant', kind: 'message', createdAt: time(6), status: 'done',
-    text: `${paragraph(turn + 2, 3)}${link}\n\n- ${sentence(turn, 8)}\n- ${sentence(turn + 1, 10)}\n- ${sentence(turn + 2, 7)}${code}\n\n${paragraph(turn + 3, 2)}`,
+    // `?replies`: the reply the demo replies quote opens with a plan (replyDemo.ts).
+    text: turn === REPLY_DEMO_QUOTED_TURN && replyDemoOn() ? replyDemoThreadPlan(reply) : reply,
   })
   return items
 }

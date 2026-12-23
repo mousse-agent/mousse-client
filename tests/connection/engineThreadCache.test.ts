@@ -1,15 +1,17 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EngineComputerStatus, EngineComputersChangedEvent, MousseNetPluginInterface } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
 import { ENGINE_CACHE_ACCOUNT, EngineMousseConnection } from '../../src/connection/engineConnection'
+import { botChatCache, type CachedBotChat } from '../../src/connection/botChatCache'
 import { memoryThreadCacheBackend, ThreadCache, type CachedThread } from '../../src/connection/threadCache'
 import { beginThreadOpen, markThreadOpen, resetThreadOpenTraces, threadOpenReport, threadOpenTraces } from '../../src/perf/threadOpen'
+import { fakeEngine, peer } from './fakeEngine'
 import { message } from './helpers'
 
 function plugin(computers: EngineComputerStatus[]) {
   const changed = new Set<(e: EngineComputersChangedEvent) => void>()
   const value = {
-    start: vi.fn(async () => ({})),
+    start: vi.fn(async () => ({ bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } })),
     stop: vi.fn(async () => undefined),
     listComputers: vi.fn(async () => ({ revision: 1, computers })),
     forgetComputer: vi.fn(async () => undefined),
@@ -23,20 +25,64 @@ function plugin(computers: EngineComputerStatus[]) {
 
 const link = () => ({
   path: 'direct', state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
-  rpc: async () => ({}), snapshot: async () => ({ records: [] }), subscribe: () => () => undefined,
+  rpc: async () => ({}), view: () => ({ close: () => undefined }),
 }) as unknown as SessionLink
 
 const saved = (texts: string[]): CachedThread => ({
-  stream: 'str_t1',
-  head: { epoch: 1, seq: 3 },
-  state: { messages: texts.map((text, i) => message(`m${i}`, i % 2 ? 'assistant' : 'user', text, 1_000 + i)), active: false },
+  state: { messages: texts.map((text, i) => message(`m${i}`, i % 2 ? 'assistant' : 'user', text, 1_000 + i)) },
   savedAt: 1,
 })
 
 const studio: EngineComputerStatus = { identity: 'studio', name: 'Studio', kind: 'connected' }
 const attic: EngineComputerStatus = { identity: 'attic', name: 'Attic', kind: 'connected' }
 
+beforeEach(() => void fakeEngine([peer('studio'), peer('attic')]))
+afterEach(() => void vi.unstubAllGlobals())
+
 describe('engine connection saved threads', () => {
+  it('keeps bot messages across sessions only for the paired computer and drops late saves after removal', async () => {
+    const chats = botChatCache(memoryThreadCacheBackend())
+    const page: CachedBotChat = {
+      messages: [{ id: 'm1', seq: 1, at: new Date(0).toISOString(), author: 'bot', kind: 'text', text: 'Already loaded', chips: [] }],
+      hasMore: false, savedAt: 1,
+    }
+    chats.scope(ENGINE_CACHE_ACCOUNT, 'gone').write('bot', page)
+    const { plugin: p, emit } = plugin([studio, attic])
+    let onAccess!: (mine: unknown) => void
+    const openSessionLink = async (): Promise<SessionLink> => {
+      const closed = new Set<() => void>()
+      return {
+        ...link(),
+        onClose(fn) { closed.add(fn as () => void); return () => { closed.delete(fn as () => void) } },
+        onAccessChange(fn) { onAccess = fn; return () => undefined },
+        close: () => { for (const fn of [...closed]) fn() },
+      }
+    }
+    const conn = new EngineMousseConnection({ plugin: p, openSessionLink, botChatCache: chats })
+    await conn.start()
+    const first = await conn.openComputer('studio')
+    const held = first.bots!.saved
+    expect(held).toBeDefined()
+    held!.write('bot', page)
+    first.close()
+    const next = await conn.openComputer('studio')
+    expect(next).not.toBe(first)
+    expect(next.bots!.saved!.peek('bot')).toEqual(page)
+    const other = (await conn.openComputer('attic')).bots!.saved!
+    expect(await other.read('bot')).toBeUndefined()
+    const request = other.begin()
+    other.write('bot', page)
+    onAccess({ bots: 'off' })
+    other.write('bot', page, undefined, request)
+    expect(await other.read('bot')).toBeUndefined()
+    expect(await chats.scope(ENGINE_CACHE_ACCOUNT, 'gone').read('bot')).toBeUndefined()
+    emit({ revision: 2, computers: [attic, { ...studio, kind: 'removed' }] })
+    held!.write('bot', page)
+    await chats.settle()
+    expect(held!.peek('bot')).toBeUndefined()
+    expect(await chats.scope(ENGINE_CACHE_ACCOUNT, 'studio').read('bot')).toBeUndefined()
+  })
+
   it('gives sessions a saved-thread scope and draws a saved copy before any session opens', async () => {
     const cache = new ThreadCache(memoryThreadCacheBackend())
     cache.scope(ENGINE_CACHE_ACCOUNT, 'studio').write('t1', saved(['Hi', 'Hello']))
@@ -105,9 +151,9 @@ describe('thread open timings', () => {
     markThreadOpen('t1', 'route')
     markThreadOpen('t1', 'saved', 'saved')
     markThreadOpen('t1', 'saved', 'computer')
-    markThreadOpen('t1', 'caughtUp')
+    markThreadOpen('t1', 'answered')
     const [trace] = threadOpenTraces()
-    expect(Object.keys(trace!.steps)).toEqual(['route', 'saved', 'caughtUp'])
+    expect(Object.keys(trace!.steps)).toEqual(['route', 'saved', 'answered'])
     expect(trace!.source).toBe('saved')
     expect(threadOpenReport()[0]).toMatch(/^js thread\.open t1 saved route=\d+ms/)
   })

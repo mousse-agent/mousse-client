@@ -1,6 +1,8 @@
 // A deterministic, in-memory MousseConnection for development, screenshots and
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
+import { replyWords } from '../../connection/chatOnly'
+import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoOn, replyDemoThreadItems } from './replyDemo'
 import type { AccountComputersApi } from '../../connection/accountComputers'
 import { registerQuote } from '../lib/composerQuotes'
 import { FakeUsageLimits, USAGE_DEMO_BOTLESS, usageDemoComputers } from './fakeUsageLimits'
@@ -9,11 +11,12 @@ import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } fro
 import type {
   ChatItem,
   ComposerOptions,
+  TurnSetupStep,
   Computer,
   ComputerLists,
   ComputerSession,
   ContextUsage,
-  ModelSelection,
+  ModelChoice,
   PermissionMode,
   QueuedMessage,
   QueueEditResult,
@@ -34,14 +37,16 @@ import type {
   QuestionAnswers,
   SessionState,
   ThreadDisplayState,
-  ThreadOpening,
+  ThreadHide,
   ThreadSummary
 } from '../../connection/types'
+import { isUncertain } from '../../connection/types'
 import { NOTICE_THREAD_ID, noticeThreadItems } from './noticeThread'
+import { AGENT_THREAD_ID, agentThreadItems, agentThreadQueue } from './agentThread'
 import { FakeSecretRequests, SECRET_THREAD_ID, secretThreadItems } from './secretDemo'
 import { LONG_MESSAGES_THREAD_ID, longMessageItems } from './longMessages'
 import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG_THREAD_QUOTE, longTurnSize, LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS, longThreadItems } from './longThread'
-import { SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
+import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, answeredItem, showcaseApprovalItems, showcaseApprovalQuestions, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
 import { foldItems } from '../../connection/timelineItems'
@@ -52,7 +57,6 @@ import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
 import { sentFilesDemoItems } from './sentFilesDemo'
-import { withRelease } from '../../connection/threadOpening'
 import { fakeSpeedEngine } from './fakeSpeed'
 
 export interface FakeConnectionOptions {
@@ -64,10 +68,31 @@ export interface FakeConnectionOptions {
   tickMs?: number
   /** Delay for network-ish calls such as listing, in ms. */
   latencyMs?: number
+  /** How long the computer takes to take a thread's message, in ms (default `latencyMs`), so a slow send can be seen. */
+  sendMs?: number
   /** Reference time for the demo timestamps; defaults to now. */
   now?: number
   /** How long a message's pictures and files take to go up, in ms (default 0), so the upload's progress can be seen. */
   uploadMs?: number
+  /**
+   * The computer keeps each message sent to a bot, but its answer never comes back: each send runs out of time after
+   * 30 seconds, as from a computer too busy to answer.
+   */
+  lostBotAnswers?: boolean
+  /** How long the computer takes to answer a message sent to a bot, in ms (default 0), so a slow send can be seen. */
+  botSendMs?: number
+  /**
+   * For this long after the first message sent to a bot, in ms, the computer can't be reached: each send fails on its
+   * way and nothing is kept, so a send that fails for real, and its Retry, can be seen.
+   */
+  botSendDownMs?: number
+  /**
+   * How long the computer takes to set up a new thread's first turn (making its worktree) before the message shows
+   * and the reply starts, in ms (default 0), as a real computer does on a large project.
+   */
+  startMs?: number
+  /** How long the read aloud voice takes for each character, in ms (default 0: a moment), so a read lasts as a real one. */
+  speakMsPerChar?: number
   /** The Usage tab's demo: more computers, one without bots and one from before `usage.limits` (`fakeUsageLimits.ts`). */
   usageDemo?: boolean
   /** The Plus account's computers (`fakeAccounts.ts`). */
@@ -78,6 +103,9 @@ export interface FakeConnectionOptions {
 let BASE_TIME = Date.now()
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/** As the computer: a setup step shows once it has taken this long (OrchestratorService `SETUP_STEP_SHOWN_MS`). */
+const SETUP_STEP_SHOWN_MS = 1_000
 
 function initialComputers(): Computer[] {
   return [
@@ -155,11 +183,15 @@ function initialItems(threadId: string, title: string): ChatItem[] {
     return pageAsk ? [...showcaseItems(BASE_TIME), { id: 'page-ask', role: 'tool', kind: 'tool', text: '', createdAt: BASE_TIME, status: 'done', tool: { name: 'Mcp', rawName: 'mcp__mousse__browser_request_human', title: 'Browser', summary: '', details: [], input: { reason: 'example.com: type the 6-digit code' } } }] : showcaseItems(BASE_TIME)
   }
   if (threadId === NOTICE_THREAD_ID) return noticeThreadItems(BASE_TIME)
+  if (threadId === AGENT_THREAD_ID) return agentThreadItems(BASE_TIME)
   if (threadId === SECRET_THREAD_ID) return secretThreadItems(BASE_TIME)
   if (threadId === LONG_MESSAGES_THREAD_ID) return longMessageItems(BASE_TIME)
   if (threadId === LONG_THREAD_ID) registerQuote(LONG_THREAD_QUOTE)
+  // `?replies`: its last messages quote a far-back reply as the desktop does, and words no message has (replyDemo.ts).
+  if (threadId === LONG_THREAD_ID && replyDemoOn()) return [...longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS), ...replyDemoThreadItems(BASE_TIME + 60_000)]
   if (threadId === LONG_THREAD_ID) return longThreadItems(BASE_TIME, LONG_THREAD_TURNS - LONG_THREAD_SNAPSHOT_TURNS, LONG_THREAD_TURNS)
   if (threadId === SHOWCASE_LIVE_THREAD_ID) return showcaseLiveItems(Date.now())
+  if (threadId === SHOWCASE_APPROVAL_THREAD_ID) return showcaseApprovalItems(Date.now())
   if (threadId === 't-redesign') {
     return [
       { id: 'i1', role: 'user', text: 'Make the phone app look like the desktop: same tokens, Geist, Hugeicons.', createdAt: BASE_TIME - 9 * 60_000, status: 'done' },
@@ -189,7 +221,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
         { id: 'claude-opus-4-8:fast', label: 'Claude Opus 4.8 (fast)', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], speed: 'fast' },
         { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6 @ 200K', efforts: ['low', 'medium', 'high'] },
         { id: 'claude-sonnet-4-6@1m', label: 'Claude Sonnet 4.6 @ 1M', efforts: ['low', 'medium', 'high'] },
-        { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }
+        { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: [] }
       ]
     },
     {
@@ -226,11 +258,11 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
       label: 'Antigravity',
       models: [
         { id: 'gemini-3-pro', label: 'Gemini 3 Pro', efforts: ['low', 'high'] },
-        { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)' }
+        { id: 'claude-sonnet-4-6-thinking', label: 'Claude Sonnet 4.6 (Thinking)', efforts: [] }
       ]
     }
   ],
-  defaultModel: { instanceId: 'pi:anthropic', llmProvider: 'anthropic', model: 'claude-opus-4-8:high' },
+  defaultModel: { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' },
   modes: ['plan', 'agent', 'build'],
   permission: { defaultMode: 'accept_edits' },
   skills: [
@@ -250,6 +282,7 @@ export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
 }
 
 function replyFor(text: string): string {
+  if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
   const { quotes, words } = demoQuotesOf(text)
   if (quotes.length) {
     const more = quotes.length > 1 ? ` and ${quotes.length - 1} more passage${quotes.length > 2 ? 's' : ''}` : ''
@@ -263,7 +296,7 @@ export class FakeSession implements ComputerSession {
   private stateListeners = new Set<(state: SessionState) => void>()
   private items = new Map<string, ChatItem[]>()
   private watchers = new Map<string, Set<(items: ChatItem[], state?: ThreadDisplayState) => void>>()
-  private questions = new Map<string, PendingQuestions[]>([[SHOWCASE_THREAD_ID, showcaseQuestions()]])
+  private questions = new Map<string, PendingQuestions[]>([[SHOWCASE_THREAD_ID, showcaseQuestions()], [SHOWCASE_APPROVAL_THREAD_ID, showcaseApprovalQuestions()]])
   private streams = new Map<string, ReturnType<typeof setInterval>>()
   private nextId = 1
   private endedWith?: string
@@ -274,10 +307,10 @@ export class FakeSession implements ComputerSession {
   /** Threads whose last turn finished and that show "Done" until their next turn. */
   private done = new Set<string>(['t-relay'])
   private waiting = new Set<string>(['t-voices'])
-  private models = new Map<string, ModelSelection>()
-  private queues = new Map<string, QueuedMessage[]>([[SHOWCASE_THREAD_ID, showcaseQueue()]])
+  private models = new Map<string, ModelChoice>()
+  private queues = new Map<string, QueuedMessage[]>([[SHOWCASE_THREAD_ID, showcaseQueue()], [AGENT_THREAD_ID, agentThreadQueue(BASE_TIME)]])
   /** The computer's speech models (dictation and read aloud). */
-  readonly speech = new FakeComputerSpeech()
+  readonly speech: FakeComputerSpeech
   /** The owner's bots on this computer. */
   readonly bots: FakeBots
   /** The computer's limits (`usage.limits`), in the Usage tab's demo. */
@@ -316,7 +349,8 @@ export class FakeSession implements ComputerSession {
   /** What `projectBranches` answers; null as a computer without the call. */
   branches: { current: string | null; branches: string[] } | null = { current: 'main', branches: ['main', 'feature/login'] }
 
-  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true }) {
+  constructor(readonly nodeId: string, private threads: ThreadSummary[], private opts: Required<Omit<FakeConnectionOptions, 'now' | 'email' | 'accounts'>>, menuSupport: ThreadActionSupport = { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true }) {
+    this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
     this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
@@ -326,6 +360,9 @@ export class FakeSession implements ComputerSession {
     this.background = new FakeBackground(opts.latencyMs)
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
     this.bots.uploadMs = opts.uploadMs
+    this.bots.lostAnswers = opts.lostBotAnswers
+    this.bots.sendMs = opts.botSendMs
+    this.bots.downMs = opts.botSendDownMs
   }
 
   watchLists(handlers: ListsHandlers): () => void {
@@ -362,6 +399,7 @@ export class FakeSession implements ComputerSession {
         settled: !!thread.settled,
         started: !this.unstarted.has(thread.id),
         ...this.threadMenu.expiryOf(thread.id),
+        ...this.threadMenu.muteHideOf(thread.id),
         ...(SECRET_WAITING.has(thread.id) ? { openSecretRequests: 1 } : {})
       })).concat(this.threads.some((thread) => thread.id === 't-redesign')
         // A side chat of the redesign thread: listed in its Side chats panel only.
@@ -396,14 +434,9 @@ export class FakeSession implements ComputerSession {
     return this.projects.map((project) => ({ ...project }))
   }
 
-  async listThreads(filter?: { projectId?: string; query?: string }): Promise<ThreadSummary[]> {
+  async archivedThreads(): Promise<ListThread[]> {
     await sleep(this.opts.latencyMs)
-    const query = filter?.query?.trim().toLowerCase()
-    return this.threads
-      .filter((thread) => !filter?.projectId || thread.projectId === filter.projectId)
-      .filter((thread) => !query || thread.title.toLowerCase().includes(query))
-      .map((thread) => ({ ...thread, active: this.isActive(thread.id) }))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
+    return this.lists().threads.filter((thread) => thread.settled)
   }
 
   async projectBranches(_projectId: string): Promise<{ current: string | null; branches: string[] } | null> {
@@ -411,7 +444,7 @@ export class FakeSession implements ComputerSession {
     return this.branches
   }
 
-  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }): Promise<ThreadSummary> {
+  async createThread({ clientRequestId: _key, ...input }: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary> {
     await sleep(this.opts.latencyMs)
     this.created.push({ ...input })
     const thread: ThreadSummary = {
@@ -422,6 +455,7 @@ export class FakeSession implements ComputerSession {
     }
     this.threads.unshift(thread)
     this.items.set(thread.id, [])
+    if (this.opts.startMs > 0) this.unset.add(thread.id)
     if (!input.title?.trim() || /^new (thread|chat)$/i.test(input.title.trim())) this.unstarted.add(thread.id)
     this.emitLists()
     return { ...thread }
@@ -440,41 +474,65 @@ export class FakeSession implements ComputerSession {
     return { ok: true, project: { ...project } }
   }
 
-  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): ThreadOpening {
-    let set: Set<(items: ChatItem[], state?: ThreadDisplayState) => void> | undefined
+  openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): () => void {
     let left = false
-    const release = () => { left = true; set?.delete(onItems) }
-    return withRelease(this.showThread(threadId, onItems, () => left, (watchers) => (set = watchers)).then(() => release), release)
+    void sleep(this.opts.latencyMs).then(() => { if (!left) this.showThread(threadId, onItems) })
+    return () => {
+      left = true
+      this.watchers.get(threadId)?.delete(onItems)
+    }
   }
 
-  private async showThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void, left: () => boolean, held: (set: Set<(items: ChatItem[], state?: ThreadDisplayState) => void>) => void): Promise<void> {
-    await sleep(this.opts.latencyMs)
-    if (left()) return
+  private showThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): void {
     const list = this.itemsFor(threadId)
     let set = this.watchers.get(threadId)
     if (!set) this.watchers.set(threadId, (set = new Set()))
     set.add(onItems)
-    held(set)
     onItems(list.map((item) => ({ ...item })), this.displayFor(threadId))
     // The demo thread is mid-turn when first opened.
     const last = list[list.length - 1]
-    if (last?.status === 'streaming' && !this.streams.has(threadId) && threadId !== SHOWCASE_LIVE_THREAD_ID && threadId !== SECRET_THREAD_ID) {
+    if (last?.status === 'streaming' && !this.streams.has(threadId) && threadId !== SHOWCASE_LIVE_THREAD_ID && threadId !== SHOWCASE_APPROVAL_THREAD_ID && threadId !== SECRET_THREAD_ID) {
       this.stream(threadId, last.id, `${last.text}. The thread list moves to the left at 768px and wider, and the open thread fills the rest.`)
     }
   }
 
   async send(threadId: string, text: string, options?: SendOptions): Promise<void> {
     if (options?.images?.length || options?.files?.length) await fakeUpload(this.opts.uploadMs, options.onProgress)
-    await sleep(this.opts.latencyMs)
+    await sleep(this.opts.sendMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
+    const runId = `run-${this.nextId++}`
+    // Like the computer, a new thread's first turn is set up first (its worktree made): the message is taken at once,
+    // and shows, with the reply, only once that is done. Its step shows after a moment.
+    if (this.unset.delete(threadId)) {
+      const entry: { runId: string; setup?: TurnSetupStep } = { runId }
+      this.settingUp.set(threadId, entry)
+      options?.accepted?.({ runId })
+      this.emit(threadId)
+      this.emitLists()
+      setTimeout(() => {
+        if (this.settingUp.get(threadId) !== entry) return
+        entry.setup = 'worktree'
+        this.emit(threadId)
+      }, Math.min(SETUP_STEP_SHOWN_MS, this.opts.startMs))
+      setTimeout(() => {
+        if (this.settingUp.get(threadId) !== entry) return
+        this.settingUp.delete(threadId)
+        this.beginTurn(threadId, text, options, runId)
+      }, this.opts.startMs)
+      return
+    }
+    this.beginTurn(threadId, text, options, runId)
+  }
+
+  /** The computer's turn for a message it took: the message shows, then the reply streams. */
+  private beginTurn(threadId: string, text: string, options: SendOptions | undefined, runId: string): void {
     const now = Date.now()
     const list = this.itemsFor(threadId)
     // As the computer keeps it: pictures beside the text, and other files named in the attached-files line.
     const files = (options?.files ?? []).map((file) => ({ name: file.name, path: fakeAttachmentPath(threadId, file.name) }))
     const images = (options?.images ?? []).map(({ name, mimeType, data }) => ({ name, mimeType, data }))
-    const runId = `run-${this.nextId++}`
     list.push({ id: `u${this.nextId++}`, role: 'user', text, turnId: runId, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), createdAt: now, status: 'done' })
     list.push({ id: `tool${this.nextId++}`, role: 'tool', toolName: 'search_files', text: `query: ${text.slice(0, 32)}\n3 matches`, createdAt: now + 1, status: 'done' })
     const assistantId = `a${this.nextId++}`
@@ -506,7 +564,7 @@ export class FakeSession implements ComputerSession {
     return this.isActive(threadId)
   }
 
-  async composerOptions(): Promise<ComposerOptions> {
+  async composerOptions(_scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions> {
     await sleep(this.opts.latencyMs)
     return structuredClone(FAKE_COMPOSER_OPTIONS)
   }
@@ -526,9 +584,13 @@ export class FakeSession implements ComputerSession {
     this.permissionModes.set(threadId, mode)
   }
 
-  async setThreadModel(threadId: string, selection: ModelSelection): Promise<void> {
+  /** As the computer does: only a model the account lists, with its level apart from the id and one the model takes. */
+  async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
     await sleep(this.opts.latencyMs)
-    this.models.set(threadId, { ...selection })
+    const model = FAKE_COMPOSER_OPTIONS.providers.find((provider) => provider.instanceId === choice.instanceId)?.models.find((entry) => entry.id === choice.model)
+    if (!model) throw new NetError('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
+    if (choice.effort && choice.effort !== 'off' && !model.efforts.includes(choice.effort)) throw new NetError('bad_request', `${model.label} doesn’t take ${choice.effort}.`)
+    this.models.set(threadId, { ...choice })
   }
 
   async steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued> {
@@ -548,14 +610,11 @@ export class FakeSession implements ComputerSession {
    */
   private steerIn(threadId: string, text: string, item?: QueuedMessage): void {
     const queue = this.queues.get(threadId) ?? []
-    const row: QueuedMessage = item ?? { id: `q${this.nextId++}`, content: text, imageCount: 0, enqueuedAt: Date.now(), intent: 'steer', state: 'steering' }
-    row.intent = 'steer'
-    row.state = 'steering'
-    if (!queue.includes(row)) queue.push(row)
-    this.queues.set(threadId, queue)
+    const row: QueuedMessage = { ...(item ?? { id: `q${this.nextId++}`, content: text, imageCount: 0, enqueuedAt: Date.now() }), intent: 'steer', state: 'steering' }
+    this.setQueue(threadId, item ? queue.map((entry) => (entry.id === row.id ? row : entry)) : [...queue, row])
     this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, steered: true, steerItemId: row.id, createdAt: Date.now(), status: 'done' })
     this.emit(threadId)
-    setTimeout(() => this.queues.set(threadId, (this.queues.get(threadId) ?? []).filter((entry) => entry.id !== row.id)), this.steerReadMs)
+    setTimeout(() => this.setQueue(threadId, (this.queues.get(threadId) ?? []).filter((entry) => entry.id !== row.id)), this.steerReadMs)
   }
 
   async threadFiles(): Promise<ThreadFilesSupport> {
@@ -570,7 +629,7 @@ export class FakeSession implements ComputerSession {
     const id = `q${this.nextId++}`
     const files = (options?.files ?? []).map((file) => `${file.name} (${fakeAttachmentPath(threadId, file.name)})`)
     const content = files.length ? `${text}\n\n[Attached files: ${files.join(', ')}]` : text
-    queue.push({
+    this.setQueue(threadId, [...queue, {
       id,
       content,
       ...(options?.mode ? { mode: options.mode } : {}),
@@ -578,10 +637,15 @@ export class FakeSession implements ComputerSession {
       enqueuedAt: Date.now(),
       intent: 'normal',
       state: 'pending'
-    })
-    this.queues.set(threadId, queue)
+    }])
     options?.accepted?.({ content })
     return id
+  }
+
+  /** Always a new list: what a watcher was given is never changed under it. */
+  private setQueue(threadId: string, queue: QueuedMessage[]): void {
+    this.queues.set(threadId, queue)
+    this.emit(threadId)
   }
 
   async listQueue(threadId: string): Promise<QueuedMessage[]> {
@@ -591,12 +655,12 @@ export class FakeSession implements ComputerSession {
   async removeQueued(threadId: string, itemId: string): Promise<void> {
     const queue = this.queues.get(threadId) ?? []
     if (!queue.some((item) => item.id === itemId)) throw new Error('This message already started or is no longer queued.')
-    this.queues.set(threadId, queue.filter((item) => item.id !== itemId))
+    this.setQueue(threadId, queue.filter((item) => item.id !== itemId))
   }
 
   async reorderQueue(threadId: string, orderedIds: string[]): Promise<void> {
     const queue = this.queues.get(threadId) ?? []
-    this.queues.set(threadId, orderedIds.map((id) => queue.find((item) => item.id === id)).filter((item): item is QueuedMessage => !!item))
+    this.setQueue(threadId, orderedIds.map((id) => queue.find((item) => item.id === id)).filter((item): item is QueuedMessage => !!item))
   }
 
   async editQueued(threadId: string, itemId: string, content: string, expectedContent?: string): Promise<QueueEditResult> {
@@ -604,8 +668,9 @@ export class FakeSession implements ComputerSession {
     const item = (this.queues.get(threadId) ?? []).find((entry) => entry.id === itemId)
     if (!item) throw new Error('This message already started or is no longer queued.')
     if (expectedContent !== undefined && item.content !== expectedContent) return { item: { ...item }, changed: true }
-    item.content = content.trim()
-    return { item: { ...item } }
+    const edited = { ...item, content: content.trim() }
+    this.setQueue(threadId, this.queues.get(threadId)!.map((entry) => (entry.id === itemId ? edited : entry)))
+    return { item: edited }
   }
 
   async steerQueued(threadId: string, itemId: string, expectedRunId?: string): Promise<void> {
@@ -617,7 +682,7 @@ export class FakeSession implements ComputerSession {
       throw new NetError('run_not_active', `Run ${expectedRunId} is not the thread's active run; nothing was changed.`)
     if (!this.isActive(threadId)) {
       // Like the computer: Send now with nothing running puts the message first and starts its turn.
-      this.queues.set(threadId, [item, ...queue.filter((entry) => entry !== item)])
+      this.setQueue(threadId, [item, ...queue.filter((entry) => entry !== item)])
       this.drain(threadId)
       return
     }
@@ -625,6 +690,15 @@ export class FakeSession implements ComputerSession {
     if (!this.isActive(threadId)) throw new Error('No active turn to steer on this thread.')
     this.sent.push({ kind: 'steer', threadId, text: item.content })
     this.steerIn(threadId, item.content, item)
+  }
+
+  async resolveUncertain(threadId: string, itemId: string, action: 'resend' | 'dismiss'): Promise<void> {
+    const item = (this.queues.get(threadId) ?? []).find((entry) => entry.id === itemId && isUncertain(entry))
+    if (!item) throw new Error('This message is not waiting for a decision.')
+    if (action === 'dismiss') return this.removeQueued(threadId, itemId)
+    item.intent = 'normal'
+    item.state = 'pending'
+    if (!this.isActive(threadId)) this.drain(threadId)
   }
 
   async contextUsage(threadId: string): Promise<ContextUsage | undefined> {
@@ -645,9 +719,10 @@ export class FakeSession implements ComputerSession {
 
   async answerQuestions(threadId: string, requestId: string, answers: QuestionAnswers): Promise<QuestionAnswerOutcome> {
     await sleep(this.opts.latencyMs)
-    if (!this.takeQuestions(threadId, requestId)) return { ok: false, reason: 'expired' }
-    const text = Object.entries(answers).map(([id, value]) => `${id}: ${Array.isArray(value) ? value.join(', ') : value}`).join('\n')
-    this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, createdAt: Date.now(), status: 'done' })
+    const pending = this.questions.get(threadId)?.find((entry) => entry.requestId === requestId)
+    if (!pending || !this.takeQuestions(threadId, requestId)) return { ok: false, reason: 'expired' }
+    const answered = answeredItem(`u${this.nextId++}`, pending, answers)
+    if (answered) this.itemsFor(threadId).push(answered)
     this.emit(threadId)
     return { ok: true }
   }
@@ -691,6 +766,12 @@ export class FakeSession implements ComputerSession {
   }
 
   private displayFor(threadId: string): ThreadDisplayState {
+    return { ...this.turnFor(threadId), queue: this.queues.get(threadId) ?? NO_QUEUE }
+  }
+
+  private turnFor(threadId: string): ThreadDisplayState {
+    const setting = this.settingUp.get(threadId)
+    if (setting) return { questions: [], phase: 'queued', runId: setting.runId, ...(setting.setup ? { setup: setting.setup } : {}) }
     const older = threadId === LONG_THREAD_ID ? this.longThreadOlder : 0
     const runId = this.isActive(threadId) ? this.runIds.get(threadId) : undefined
     const run = runId ? { runId } : {}
@@ -717,6 +798,10 @@ export class FakeSession implements ComputerSession {
 
   /** The run of each thread's running reply, as the computer names it. */
   private readonly runIds = new Map<string, string>()
+  /** Threads made here whose first turn the computer still has to set up (`startMs`). */
+  private readonly unset = new Set<string>()
+  /** Threads whose turn the computer is setting up now, with the step it shows once that takes a moment. */
+  private readonly settingUp = new Map<string, { runId: string; setup?: TurnSetupStep }>()
 
   /** For tests: the running reply ends and another starts at once (a queued message, say), without the phone's part. */
   switchRun(threadId: string): void {
@@ -733,13 +818,14 @@ export class FakeSession implements ComputerSession {
     for (const timer of this.streams.values()) clearInterval(timer)
     this.streams.clear()
     this.watchers.clear()
+    for (const watcher of this.listWatchers) watcher.state?.('catching_up')
     this.listWatchers.clear()
     this.sessionState = 'closed'
     for (const listener of this.stateListeners) listener('closed')
   }
 
   private isActive(threadId: string): boolean {
-    if (this.streams.has(threadId)) return true
+    if (this.streams.has(threadId) || this.settingUp.has(threadId)) return true
     const list = this.items.get(threadId)
     if (list) return list.some((item) => item.status === 'streaming')
     return this.threads.find((thread) => thread.id === threadId)?.active === true
@@ -749,8 +835,8 @@ export class FakeSession implements ComputerSession {
   private drain(threadId: string): void {
     // A steer the reply never read is not a turn of its own here.
     const queue = this.queues.get(threadId)?.filter((item) => item.state !== 'steering')
-    if (queue) this.queues.set(threadId, queue)
     const next = queue?.shift()
+    if (queue) this.setQueue(threadId, queue)
     if (!next) return
     void this.send(threadId, next.content, next.mode ? { mode: next.mode } : undefined)
   }
@@ -805,25 +891,27 @@ export class FakeSession implements ComputerSession {
         clearInterval(timer)
         this.streams.delete(threadId)
         this.runIds.delete(threadId)
-        item.text = fullText
+        Object.assign(item, replyWords(fullText))
         item.status = 'done'
         const thread = this.threads.find((entry) => entry.id === threadId)
         if (thread) thread.active = false
         this.done.add(threadId)
         const chat = this.chats.find((entry) => entry.threadId === threadId)
-        if (chat) Object.assign(chat, { preview: fullText, updatedAt: Date.now() })
+        if (chat) Object.assign(chat, { preview: item.text, updatedAt: Date.now() })
         this.emit(threadId)
         this.emitLists()
         this.drain(threadId)
         return
       }
       index += 2
-      item.text = words.slice(0, index).join('')
+      Object.assign(item, replyWords(words.slice(0, index).join(''), true))
       this.emit(threadId)
     }, this.opts.tickMs)
     this.streams.set(threadId, timer)
   }
 }
+
+const NO_QUEUE: QueuedMessage[] = []
 
 export class FakeMousseConnection implements MousseConnection {
   private computers = initialComputers()
@@ -842,8 +930,14 @@ export class FakeMousseConnection implements MousseConnection {
       stageDelayMs: options.stageDelayMs ?? 1200,
       tickMs: options.tickMs ?? 60,
       latencyMs: options.latencyMs ?? 250,
+      sendMs: options.sendMs ?? options.latencyMs ?? 250,
       uploadMs: options.uploadMs ?? 0,
-      usageDemo: options.usageDemo ?? false
+      startMs: options.startMs ?? 0,
+      speakMsPerChar: options.speakMsPerChar ?? 0,
+      usageDemo: options.usageDemo ?? false,
+      lostBotAnswers: options.lostBotAnswers ?? false,
+      botSendMs: options.botSendMs ?? 0,
+      botSendDownMs: options.botSendDownMs ?? 0
     }
     if (this.opts.usageDemo) this.computers.push(...usageDemoComputers(BASE_TIME))
   }
@@ -910,6 +1004,8 @@ export class FakeThreadMenu extends SessionThreadActions {
   /** The next change happens, but its answer is lost (`outcome_uncertain`), for tests. */
   uncertainNext = false
   private readonly expiry = new Map<string, { expiresAt: string; stopsRun: boolean }>()
+  private readonly muted = new Set<string>()
+  private readonly hidden = new Map<string, ThreadHide>()
   private titles = 0
 
   constructor(
@@ -929,12 +1025,22 @@ export class FakeThreadMenu extends SessionThreadActions {
     return entry ? { expiresAt: entry.expiresAt, ...(entry.stopsRun ? { expiryStopsRun: true } : {}) } : {}
   }
 
+  muteHideOf(threadId: string): { muted?: boolean; hide?: ThreadHide } {
+    const hide = this.hidden.get(threadId)
+    return {
+      ...(this.muted.has(threadId) ? { muted: true } : {}),
+      ...(hide ? { hide } : {}),
+    }
+  }
+
   /** net.info as the desktop answers it: the phone methods (`remote`) and the routed methods with their versions. */
   private info(): Record<string, unknown> {
     // `archiveGuard` off: a computer from before `threads.archive`, which takes only `threads.settle`.
     const remote = ['threads.rename', 'threads.pin', ...(this.offered.archiveGuard ? ['threads.archive'] : []), 'threads.settle']
     if (this.offered.regenerateTitle) remote.push('threads.regenerateTitle')
     if (this.offered.expiry) remote.push('threads.setExpiry')
+    if (this.offered.mute) remote.push('threads.setMute')
+    if (this.offered.hide) remote.push('threads.setHide')
     // A current desktop lists its routed methods to everyone, though a phone may call them only with `settings`.
     const routed: Record<string, number> = { 'threads.get': 1, 'threads.pin': 1, 'threads.markSeen': 1, 'threads.archive': 3 }
     return { v: 1, version: 'demo', remote, routed }
@@ -954,7 +1060,7 @@ export class FakeThreadMenu extends SessionThreadActions {
     // Every routed method needs the computer's `settings` grant; `markSeen` here stands for a phone given it.
     if (routed && !this.offered.markSeen) throw new NetError('forbidden')
     if (method === 'routed.threads.markSeen' && !this.threads.some((entry) => entry.id === threadId)) return { ok: true, result: { seen: false } }
-    const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : undefined
+    const value = 'pinned' in params ? params.pinned : 'archived' in params ? params.archived : 'settled' in params ? params.settled : 'name' in params ? params.name : 'expiresAt' in params ? params.expiresAt : 'muted' in params ? params.muted : 'hide' in params ? params.hide : undefined
     this.calls.push({ method, threadId, ...(value !== undefined ? { value } : {}), ...(params.force === true ? { force: true as const } : {}) })
     await sleep(method === 'threads.regenerateTitle' ? (this.latencyMs > 0 ? this.latencyMs + 900 : 0) : this.latencyMs)
     if (this.failNext) {
@@ -993,6 +1099,19 @@ export class FakeThreadMenu extends SessionThreadActions {
         const at = typeof params.expiresAt === 'string' ? params.expiresAt : null
         if (at) this.expiry.set(threadId, { expiresAt: at, stopsRun: params.stopsRun === true })
         else this.expiry.delete(threadId)
+        return done()
+      }
+      case 'threads.setMute': {
+        if (!this.offered.mute) throw new Error('unknown_method')
+        if (params.muted === true) this.muted.add(threadId)
+        else this.muted.delete(threadId)
+        return done()
+      }
+      case 'threads.setHide': {
+        if (!this.offered.hide) throw new Error('unknown_method')
+        const hide = params.hide as ThreadHide | null
+        if (hide) this.hidden.set(threadId, hide)
+        else this.hidden.delete(threadId)
         return done()
       }
     }

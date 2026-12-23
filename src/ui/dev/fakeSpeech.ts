@@ -31,14 +31,19 @@ const LOCAL: Record<SpeechKind, Omit<SpeechLocalModel, 'state'>[]> = {
 
 export const FAKE_TRANSCRIPT = 'Dictated on the phone'
 
-/** A short WAV of silence, so the player has something real to play. */
-function silentWav(samples = 2400, rate = 24_000): Uint8Array {
+/** A WAV so the player has something real to play: a moment of silence, or a soft hum in words for `ms`. */
+function demoWav(ms = 0, rate = 24_000): Uint8Array {
+  const samples = ms ? Math.round((ms * rate) / 1000) : 2400
   const bytes = new Uint8Array(44 + samples * 2)
   const view = new DataView(bytes.buffer)
   const ascii = (offset: number, text: string) => { for (let index = 0; index < text.length; index++) view.setUint8(offset + index, text.charCodeAt(index)) }
   ascii(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); ascii(8, 'WAVE'); ascii(12, 'fmt ')
   view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true)
   view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); ascii(36, 'data'); view.setUint32(40, samples * 2, true)
+  for (let at = 0; ms && at < samples; at++) {
+    const word = Math.max(0, Math.sin((at / rate) * Math.PI * 3.2))
+    view.setInt16(44 + at * 2, Math.sin((at / rate) * 2 * Math.PI * 170) * word * 9000, true)
+  }
   return bytes
 }
 
@@ -60,8 +65,11 @@ export class FakeComputerSpeech implements ComputerSpeech {
   readonly spoken: string[] = []
   /** Bytes of each recording transcribed, for tests. */
   readonly recordings: number[] = []
+  /** How many times voice chat asked to warm the models, for tests. */
+  warmed = 0
 
-  constructor(private readonly delayMs = 5) {}
+  /** `msPerChar`: how long the voice takes for each character read, so a demo sounds as long as a real one (0: a moment). */
+  constructor(private readonly delayMs = 5, private readonly msPerChar = 0) {}
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
     await wait(this.delayMs)
@@ -127,10 +135,16 @@ export class FakeComputerSpeech implements ComputerSpeech {
     }
   }
 
+  warm(): void {
+    this.warmed++
+  }
+
   async speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void> {
     await wait(this.delayMs, options.signal)
     if (!this.selections.readAloud) throw new SpeechError('no_model', 'No read aloud voice is chosen on this computer yet.')
     this.spoken.push(markdown)
-    options.onClip({ index: 0, bytes: silentWav(), mimeType: 'audio/wav', rate: 1 })
+    // With a real length, a clip for each sentence, as a computer sends them.
+    const pieces = this.msPerChar ? markdown.split(/(?<=[.!?])\s+/) : [markdown]
+    pieces.forEach((piece, index) => options.onClip({ index, bytes: demoWav(piece.length * this.msPerChar), mimeType: 'audio/wav', rate: 1 }))
   }
 }

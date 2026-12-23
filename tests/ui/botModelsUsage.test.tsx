@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { BotUsageRefusedError, parseModels, parseTalkUsage, SessionBots, talkUsageOf, type BotModelsRead, type BotTalkUsage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { BotUsageRefusedError, parseModels, parseTalkUsage, SessionBots, type BotModelsRead, type BotTalkUsage, type ComputerBots, type ListBot } from '../../src/connection/bots'
+import { LiveViews } from '../../src/connection/liveViews'
 import { NetError } from '../../src/net/errors'
-import type { StreamRecord } from '../../src/net/session'
 import { BotPage, type BotPageTab } from '../../src/ui/bots/BotPage'
 import { runsOnRows } from '../../src/ui/bots/BotRunsOn'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { forgetUsage, UsageTab } from '../../src/ui/usage/UsageTab'
 import { agoWords, botSource, untilWords, usageView, UsageStore, USAGE_BOTS_PER_COMPUTER, USAGE_FRESH_MS, type LimitSource, type UsageComputer, type UsageReading } from '../../src/ui/usage/usage'
-import { snapshotBodies } from '../connection/helpers'
+import { fakeComputer } from '../connection/helpers'
 
 afterEach(() => {
   cleanup()
@@ -19,9 +19,6 @@ afterEach(() => {
 const bot = (overrides: Partial<ListBot> = {}): ListBot => ({
   id: 'bot-1', name: 'Pip', description: '', look: { colour: 'teal', accessory: 'none' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', ...overrides,
 })
-
-const recordsOf = (subject: string, value: unknown) =>
-  snapshotBodies(subject, value).map(({ type, body }) => ({ envelope: { type, body } }) as unknown as StreamRecord)
 
 const refusal = (reason: string) => new NetError('forbidden', 'refused', { reason })
 
@@ -70,7 +67,7 @@ describe('bots.model.get', () => {
     expect(parseModels('nope')).toBeUndefined()
   })
 
-  it('says Full access is needed only for bots_full_needed; any other refusal fails', async () => {
+  it('says Full control is needed only for bots_full_needed; any other refusal fails', async () => {
     const refuse = (reason: string) => new SessionBots(async () => { throw refusal(reason) })
     await expect(refuse('bots_full_needed').models('b')).resolves.toEqual({ needsFull: true })
     await expect(refuse('bots_off').models('b')).rejects.toBeInstanceOf(Error)
@@ -89,7 +86,7 @@ describe('bots.model.get', () => {
     }, expect.objectContaining({ idem: expect.any(String) }))
     // A phone below Full access is told what to change on the computer.
     await expect(new SessionBots(async () => { throw refusal('bots_full_needed') }).setModelSlots('b', { talk: { instanceId: 'cc', model: 'm' } }))
-      .rejects.toThrow('Give this phone Full access to bots on the computer to change this.')
+      .rejects.toThrow('Give this phone Full control on the computer to change this.')
   })
 })
 
@@ -113,60 +110,54 @@ describe('talk.usage', () => {
     expect(parseTalkUsage({ state: 'mystery' })).toBeUndefined()
   })
 
-  it('opens the bot chat stream, reads its snapshot once and never subscribes', async () => {
-    const subject = 'mousse:bot:b1'
-    const snapshotValue = { kind: 'mousse.bot', version: 1, bot: { id: 'b1', talk: { usage: { state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] }, rows: 'r1' } }, page: { messages: [] } }
-    const records = snapshotBodies(subject, snapshotValue).map(({ type, body }) => ({ envelope: { type, body } }) as unknown as StreamRecord)
-    const rpc = vi.fn(async () => ({ descriptor: { id: 'stream-1' }, subject, head: { epoch: 1, seq: 4 } }))
-    const snapshot = vi.fn(async () => ({ records, target: { epoch: 1, seq: 4 } }))
-    await expect(new SessionBots(rpc, undefined, snapshot as never).talkUsage('b1')).resolves.toEqual({ state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] })
-    expect(rpc).toHaveBeenCalledWith('bridge.bot.open', { botId: 'b1' })
-    expect(snapshot).toHaveBeenCalledWith('stream-1')
-  })
-
-  it('throws a refusal when the computer refuses the bot, and tells nothing when it sends no usage', async () => {
-    const snapshot = vi.fn()
-    await expect(new SessionBots(async () => { throw refusal('bots_off') }, undefined, snapshot).talkUsage('b')).rejects.toBeInstanceOf(BotUsageRefusedError)
-    await expect(new SessionBots(async () => { throw new NetError('stream_unknown', 'gone') }, undefined, snapshot).talkUsage('b')).rejects.toBeInstanceOf(BotUsageRefusedError)
-    await expect(new SessionBots(async () => { throw new NetError('not_found', 'old') }, undefined, snapshot).talkUsage('b')).resolves.toBeUndefined()
-    expect(snapshot).not.toHaveBeenCalled()
-    const records = recordsOf('mousse:bot:b', { kind: 'mousse.bot', bot: { id: 'b' } })
-    await expect(new SessionBots(async () => ({ descriptor: { id: 's' }, subject: 'mousse:bot:b' }), undefined, async () => ({ records, target: { epoch: 1, seq: 1 } })).talkUsage('b')).resolves.toBeUndefined()
-    // A session without stream reads asks nothing.
+  /** The usage asked for over a bot's chat, and that chat's view on its computer. */
+  async function asking(botId = 'b1') {
+    const computer = fakeComputer()
+    const views = new LiveViews()
+    views.attach(computer.link)
     const rpc = vi.fn()
-    await expect(new SessionBots(rpc).talkUsage('b')).resolves.toBeUndefined()
+    const usage = new SessionBots(rpc, undefined, views).talkUsage(botId)
+    usage.catch(() => undefined)
+    const view = await computer.view('bot')
+    return { usage, view, rpc, row: (state?: object) => ({ id: botId, name: 'Pip', ...(state ? { talk: { usage: state } } : {}) }) }
+  }
+  const page = { messages: [] }
+  const shown = { state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] }
+
+  it('is what the bot’s chat says, read from its view once and then let go of', async () => {
+    const { usage, view, rpc, row } = await asking()
+    expect(view.subject).toEqual({ kind: 'bot', botId: 'b1' })
+    view.full({ bot: row(shown), page, replies: {} })
+    await expect(usage).resolves.toEqual(shown)
+    await waitFor(() => expect(view.closed()).toBe(true))
     expect(rpc).not.toHaveBeenCalled()
   })
 
-  it('brings the snapshot up to date with the bot’s bots.changed events after it', () => {
-    const subject = 'mousse:bot:b1'
-    const event = (type: string, data: unknown) => ({ envelope: { type: 'thread.event', body: { threadId: subject, type, data } } })
-    const records = [
-      event('bots.changed', { botId: 'b1', bot: { talk: { usage: { state: 'shown', provider: 'old', limits: [] } } } }),
-      ...recordsOf(subject, { kind: 'mousse.bot', bot: { id: 'b1', talk: { usage: { state: 'reading' } } } }),
-      event('bots.changed', { botId: 'b1', bot: { id: 'b1', talk: { usage: { state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] } } } }),
-      event('bots.changed', { botId: 'other', bot: { talk: { usage: { state: 'read_failed' } } } }),
-      event('bots.message', { botId: 'b1', message: {} }),
-    ]
-    expect(talkUsageOf(records, subject, 'b1')).toEqual({ state: 'shown', provider: 'codex', limits: [{ label: 'Weekly', left: 30 }] })
-    // An event before any complete snapshot tells nothing.
-    expect(talkUsageOf(records.slice(0, 1), subject, 'b1')).toBeUndefined()
+  it('throws a refusal when the computer refuses the bot, and tells nothing when it sends no usage', async () => {
+    for (const error of [refusal('bots_off'), new NetError('stream_unknown', 'gone')]) {
+      const { usage, view } = await asking()
+      view.end({ code: error.code, message: error.message })
+      await expect(usage).rejects.toBeInstanceOf(BotUsageRefusedError)
+    }
+    // A computer that does not know the view.
+    const old = await asking()
+    old.view.end({ code: 'not_supported', message: 'old' })
+    await expect(old.usage).resolves.toBeUndefined()
+    const none = await asking()
+    none.view.full({ bot: none.row(), page, replies: {} })
+    await expect(none.usage).resolves.toBeUndefined()
   })
 
-  it('reads a usage still being read again, a bounded number of times', async () => {
-    const subject = 'mousse:bot:b1'
-    const pending = recordsOf(subject, { kind: 'mousse.bot', bot: { id: 'b1', talk: { usage: { state: 'reading' } } } })
-    const done = recordsOf(subject, { kind: 'mousse.bot', bot: { id: 'b1', talk: { usage: { state: 'shown', provider: 'codex', limits: [] } } } })
-    const rpc = async () => ({ descriptor: { id: 's' }, subject })
-    const answers = [pending, pending, done]
-    const snapshot = vi.fn(async () => ({ records: answers.shift()!, target: { epoch: 1, seq: 1 } }))
-    const bots = new SessionBots(rpc, undefined, snapshot as never)
-    bots.usageRetryMs = [1, 1]
-    await expect(bots.talkUsage('b1')).resolves.toMatchObject({ state: 'shown', provider: 'codex' })
-    expect(snapshot).toHaveBeenCalledTimes(3)
-    const stuck = new SessionBots(rpc, undefined, (async () => ({ records: pending, target: { epoch: 1, seq: 1 } })) as never)
-    stuck.usageRetryMs = [1, 1]
-    await expect(stuck.talkUsage('b1')).resolves.toEqual({ state: 'reading', limits: [] })
+  it('waits a little for a usage the computer is still reading', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { usage, view, row } = await asking()
+    view.full({ bot: row({ state: 'reading' }), page, replies: {} })
+    view.send({ type: 'bots.message', data: { botId: 'b1', message: {} } }, { type: 'bots.changed', data: { botId: 'b1', bot: row(shown) } })
+    await expect(usage).resolves.toEqual(shown)
+    const stuck = await asking()
+    stuck.view.full({ bot: stuck.row({ state: 'reading' }), page, replies: {} })
+    await vi.advanceTimersByTimeAsync(10_000)
+    await expect(stuck.usage).resolves.toEqual({ state: 'reading', limits: [] })
   })
 })
 
@@ -408,7 +399,7 @@ describe('Bot page → Models and usage', () => {
 
   it('says Full access is needed below Full, and leaves out what the computer can’t say', async () => {
     const { unmount } = page(new FakeBots(() => undefined), 'bot-inbox')
-    expect(await screen.findByText(/Full access on the computer to see and change its models/)).toBeInTheDocument()
+    expect(await screen.findByText(/Full control on the computer to see and change its models/)).toBeInTheDocument()
     unmount()
     page(Object.assign(new FakeBots(() => undefined), { models: undefined, talkUsage: undefined }), 'bot-release')
     await screen.findByRole('tabpanel')
@@ -431,6 +422,6 @@ describe('Bot page → Models and usage', () => {
     expect(screen.queryByRole('region', { name: 'Runs on' })).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: /^Usage left/ })).not.toBeInTheDocument()
     await act(async () => releaseModels({ needsFull: true }))
-    expect(screen.getByRole('region', { name: 'Runs on' })).toHaveTextContent('Full access')
+    expect(screen.getByRole('region', { name: 'Runs on' })).toHaveTextContent('Full control')
   })
 })

@@ -6,8 +6,7 @@ import type { BrowserHold, HoldRequest } from '../../src/connection/browserContr
 import type { BrowserNeed, BrowserSource, BrowserState, BrowserTabAnswer, BrowserTabRequest, LiveBrowser } from '../../src/connection/threadPanels'
 import { BrowserPanel } from '../../src/ui/screens/ThreadPanelViews'
 import { BrowserView } from '../../src/ui/browser/BrowserView'
-import { BrowserTabs } from '../../src/ui/browser/BrowserTabs'
-import { TAB_NOT_LIVE_TEXT, TAB_VIEW_ONLY_TEXT } from '../../src/ui/browser/BrowserTabs'
+import { TabCountButton, TabGridSheet, TAB_NOT_LIVE_TEXT, TAB_VIEW_ONLY_TEXT } from '../../src/ui/browser/BrowserTabs'
 import { installMatchMedia } from './helpers'
 import { CONTROL_VIEW_ONLY_TEXT } from '../../src/connection/browserControl'
 import { browserStateOf, ThreadBrowserWatch } from '../../src/connection/threadPanels'
@@ -72,7 +71,21 @@ function source(options: { row?: boolean; control?: boolean | 'never'; withTabs?
 
 const bar = { leading: null, trailing: null }
 const mount = (panels: BrowserSource) => render(<BrowserPanel panels={panels} threadId="th1" threadTitle="Thread" computerName="Studio" bar={bar} />)
-const tabs = () => screen.getByRole('region', { name: 'Tabs' })
+/** The tab grid's sheet, opened from the tab count on the bar when it isn't open (or is on its way out). */
+const tabs = () => {
+  const open = () => document.querySelector('.m-sheet:not([data-closing]) .m-browser__grid')?.closest<HTMLElement>('.m-sheet__panel')
+  const sheet = open()
+  if (sheet) return sheet
+  fireEvent.click(screen.getByRole('button', { name: /^\d+ tabs?\b/ }))
+  return open()!
+}
+/** The cards of the tab grid. */
+const grid = () => within(tabs()).getByRole('list', { name: 'Tabs' })
+/** An item of the ⋮ menu, opened for it. */
+const menuItem = (name: string) => {
+  if (!screen.queryByRole('menu')) fireEvent.click(screen.getByRole('button', { name: 'More' }))
+  return screen.getByRole('menuitem', { name })
+}
 const answered = (state: BrowserState, extra: Partial<LiveBrowser> = {}): LiveBrowser => ({ live: true, connected: true, state, ...extra })
 
 beforeEach(() => {
@@ -116,7 +129,7 @@ describe('the Browser screen’s tab picker', () => {
     expect(fake.needs[0]!.page).toBeUndefined()
     fake.emit(answered(PILOT))
     fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-    await screen.findByRole('button', { name: 'Hand back' })
+    await screen.findByRole('button', { name: 'Hand back to the agent' })
     await waitFor(() => expect(fake.needs.at(-1)?.page).toBeDefined(), { timeout: 2000 })
   })
 
@@ -126,8 +139,9 @@ describe('the Browser screen’s tab picker', () => {
     await waitFor(() => expect(fake.needs).toHaveLength(1))
     const { tabOperations: _ops, ...older } = PILOT
     fake.emit(answered(older))
-    expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
-    expect(within(tabs()).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['Alpha', 'Beta'])
+    expect(within(grid()).queryAllByRole('button')).toHaveLength(0)
+    expect(within(tabs()).queryByRole('button', { name: 'Open a new tab' })).toBeNull()
+    expect(within(grid()).getAllByRole('listitem').map((item) => item.querySelector('.m-browser__card-title')?.textContent)).toEqual(['Alpha', 'Beta'])
     // Its answer named no operations: the page is laid out at this screen's size again, as an older computer expects.
     await waitFor(() => expect(fake.needs.at(-1)?.page).toBeDefined(), { timeout: 2000 })
   })
@@ -140,13 +154,13 @@ describe('the Browser screen’s tab picker', () => {
     expect(noRow.needs[0]!.page).toBeUndefined()
     await waitFor(() => expect(noRow.needs.at(-1)?.page).toBeDefined(), { timeout: 2000 })
     noRow.emit(answered(PILOT))
-    expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
+    expect(within(grid()).queryAllByRole('button')).toHaveLength(0)
     cleanup()
     const none = source({ withTabs: false })
     mount(none.panels)
     await waitFor(() => expect(none.needs).toHaveLength(1))
     none.emit(answered(PILOT))
-    expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
+    expect(within(grid()).queryAllByRole('button')).toHaveLength(0)
   })
 
   it('advertises only the operations the computer names', async () => {
@@ -155,10 +169,11 @@ describe('the Browser screen’s tab picker', () => {
     await waitFor(() => expect(fake.needs).toHaveLength(1))
     fake.emit(answered({ ...PILOT, tabOperations: ['show'] }))
     expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeInTheDocument()
-    expect(within(tabs()).queryByRole('button', { name: /Close|new tab/ })).toBeNull()
+    expect(within(grid()).queryByRole('button', { name: /Close/ })).toBeNull()
+    expect(within(tabs()).queryByRole('button', { name: 'Open a new tab' })).toBeNull()
   })
 
-  it('says a refusal calmly, and disables everything on a phone that may only view', async () => {
+  it('says a refusal calmly, and offers no Close, New or Show on a phone that may only view', async () => {
     const fake = source()
     mount(fake.panels)
     await waitFor(() => expect(fake.needs).toHaveLength(1))
@@ -172,8 +187,10 @@ describe('the Browser screen’s tab picker', () => {
     mount(viewer.panels)
     await waitFor(() => expect(viewer.needs).toHaveLength(1))
     viewer.emit(answered(PILOT))
-    await waitFor(() => expect(within(tabs()).getByRole('button', { name: 'Close Beta' })).toBeDisabled())
-    expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeDisabled()
+    await waitFor(() => expect(within(grid()).queryByRole('button', { name: 'Close Beta' })).toBeNull())
+    expect(within(grid()).queryByRole('button', { name: 'Show Beta' })).toBeNull()
+    expect(within(tabs()).queryByRole('button', { name: 'Open a new tab' })).toBeNull()
+    expect(within(grid()).getAllByRole('listitem')).toHaveLength(2)
   })
 
   it('fails at once while the link is down, then waits for the view to be back; nothing is asked again by itself', async () => {
@@ -187,7 +204,7 @@ describe('the Browser screen’s tab picker', () => {
     // The stream drops: the picker waits.
     fake.emit({ ...fake.current(), live: false, connected: undefined, lost: 1 })
     expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeDisabled()
-    expect(within(tabs()).getByRole('button', { name: 'Show Beta' }).closest('section')).toBeInTheDocument()
+    expect(within(tabs()).getByRole('button', { name: 'Show Beta' }).closest('li')).toBeInTheDocument()
     // Back: usable again, and nothing was sent again.
     fake.emit(answered(PILOT, { lost: 1 }))
     expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled()
@@ -220,7 +237,7 @@ describe('the Browser screen’s tab picker', () => {
     fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
     const opened = { ...PILOT, asks: 'Sign in, please', tabId: 't3', tabs: [...TABS, { id: 't3', url: 'about:blank', title: '' }], tab: { url: 'about:blank', title: '', pageKey: 'c' } }
     await act(async () => fake.answers[0]!.resolve({ state: opened, hold: { id: 'h-new', lastSeq: 0 } }))
-    const back = await screen.findByRole('button', { name: 'Hand back' })
+    const back = await screen.findByRole('button', { name: 'Hand back to the agent' })
     expect(screen.queryByRole('button', { name: /Resume/ })).toBeNull()
     expect(within(tabs()).getByRole('button', { name: 'about:blank, shown' })).toBeInTheDocument()
     fireEvent.click(back)
@@ -319,7 +336,7 @@ describe('the Browser screen’s tab picker', () => {
     fake.emit(answered(older))
     await waitFor(() => expect(fake.needs.at(-1)?.page).toBeDefined(), { timeout: 2000 })
     // Refresh opens a new watch; this one's answer names tab operations.
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    fireEvent.click(menuItem('Restart view'))
     await waitFor(() => expect(fake.needs.filter((need) => need.page === undefined)).toHaveLength(2))
     const opened = fake.needs.length
     expect(fake.needs.at(-1)!.page).toBeUndefined()
@@ -334,25 +351,25 @@ describe('the Browser screen’s tab picker', () => {
     await waitFor(() => expect(fake.needs).toHaveLength(1))
     fake.emit(answered({ ...PILOT, holder: 'this-view' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-    await screen.findByRole('button', { name: 'Hand back' })
+    await screen.findByRole('button', { name: 'Hand back to the agent' })
     fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Beta' }))
     // The control is told: nothing but letting go of a button goes while it is on its way (BrowserControl's own test).
     await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't2', holder: 'this-view' } }))
     // Held still (no replacement hold), the same hold.
-    expect(screen.getByRole('button', { name: 'Hand back' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hand back to the agent' })).toBeInTheDocument()
     expect(fake.holds.filter((hold) => hold.op === 'take')).toHaveLength(1)
   })
 
   describe('across a dropped stream', () => {
     const drop = (fake: ReturnType<typeof source>, lost: number) => fake.emit({ ...fake.current(), live: false, connected: undefined, lost })
     const takes = (fake: ReturnType<typeof source>) => fake.holds.filter((hold) => hold.op === 'take').length
-    const reload = async () => { fireEvent.click(screen.getByRole('button', { name: 'Reload' })); await act(async () => { await new Promise((done) => setTimeout(done, 10)) }) }
+    const reload = async () => { fireEvent.click(menuItem('Reload')); await act(async () => { await new Promise((done) => setTimeout(done, 10)) }) }
     async function held(fake: ReturnType<typeof source>, state: BrowserState) {
       mount(fake.panels)
       await waitFor(() => expect(fake.needs).toHaveLength(1))
       fake.emit(answered(state))
       fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
     }
 
     it('watches only after a reconnect on shared pages, and lets input go again though the operation never answered', async () => {
@@ -370,7 +387,7 @@ describe('the Browser screen’s tab picker', () => {
       expect(takes(fake)).toBe(1)
       expect(screen.getByRole('button', { name: 'Take control' })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
       await reload()
       expect(fake.sent).toEqual(['reload', 'reload'])
     })
@@ -382,7 +399,7 @@ describe('the Browser screen’s tab picker', () => {
       drop(fake, 1)
       fake.emit(answered(PILOT, { lost: 1 }))
       fireEvent.click(screen.getByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
       fireEvent.click(within(tabs()).getByRole('button', { name: 'Close Beta' }))
       expect(fake.tabCalls).toHaveLength(2)
       await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabId: 't2' } }))
@@ -401,36 +418,60 @@ describe('the Browser screen’s tab picker', () => {
       drop(fake, 1)
       fake.emit(answered(older, { lost: 1 }))
       await waitFor(() => expect(takes(fake)).toBe(2))
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
     })
   })
 
-  it('scrolls only the strip to bring a newly shown tab and its Close into view, and leaves manual browsing alone', () => {
-    // Each tab 150 px wide in a 200 px strip; jsdom lays nothing out, so the strip's geometry is given here.
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(200)
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const list = this.closest('ul')!
-      const index = this.dataset.tabId ? [...list.querySelectorAll('li[data-tab-id]')].indexOf(this) : -1
-      const left = index < 0 ? 0 : index * 150 - list.scrollLeft
-      return { left, right: left + (index < 0 ? 200 : 150), width: index < 0 ? 200 : 150, top: 0, bottom: 44, height: 44, x: left, y: 0, toJSON: () => ({}) }
-    })
-    const three = [...TABS, { id: 't3', url: 'https://c.test/', title: 'A' }]
-    const ops = { offered: new Set(['show', 'new', 'close'] as const), run: () => undefined }
-    const view = render(<BrowserTabs state={{ ...PILOT, tabs: three }} ops={ops} />)
-    const strip = document.querySelector('.m-browser__tab-row > ul') as HTMLUListElement
-    expect(strip.scrollLeft).toBe(0)
-    // New sits outside the scrolling strip.
-    expect(strip.contains(screen.getByRole('button', { name: 'Open a new tab' }))).toBe(false)
-    view.rerender(<BrowserTabs state={{ ...PILOT, tabs: three, tabId: 't3' }} ops={ops} />)
-    expect(strip.scrollLeft).toBe(250)
-    // The person browses back by hand; a new render with the same tab shown does not pull the strip back.
-    strip.scrollLeft = 0
-    view.rerender(<BrowserTabs state={{ ...PILOT, tabs: three, tabId: 't3', loading: true }} ops={ops} />)
-    expect(strip.scrollLeft).toBe(0)
-    // A tab closed changes the count: the shown one is brought into view again.
-    view.rerender(<BrowserTabs state={{ ...PILOT, tabs: [three[0]!, three[2]!], tabId: 't3' }} ops={ops} />)
-    expect(strip.scrollLeft).toBe(100)
-    expect(screen.getByRole('button', { name: 'Close A' })).toBeInTheDocument()
+  it('shows the tabs as a grid of cards with their last picture, closes on Show or New, and stays open on Close', () => {
+    const three = [...TABS, { id: 't3', url: 'https://c.test/', title: 'Gamma' }]
+    const runs: BrowserTabRequest[] = []
+    let closed = 0
+    const ops = { offered: new Set(['show', 'new', 'close'] as const), run: (request: BrowserTabRequest) => { runs.push(request) } }
+    const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 4, height: 4, at: 1, id: 1 }
+    const state: BrowserState = { ...PILOT, tabs: three, hostAsks: [{ tabId: 't3', requestId: 'r1', reason: 'Sign in' }] }
+    const view = render(<TabGridSheet open state={state} ops={ops} previews={new Map([['t1', picture]])} onClose={() => { closed += 1 }} />)
+    const sheet = screen.getByRole('dialog', { name: '3 tabs' })
+    const cards = within(sheet).getAllByRole('listitem')
+    expect(cards.map((card) => card.querySelector('.m-browser__card-icon')?.textContent)).toEqual(['A', 'B', 'C'])
+    // The tab shown wears the accent outline; the last picture of a tab shows on its card, a plain placeholder otherwise.
+    expect(cards[0]).toHaveAttribute('aria-current', 'true')
+    expect(cards[0]!.querySelector('img')).toHaveAttribute('src', 'blob:x')
+    expect(cards[1]!.querySelector('img')).toBeNull()
+    // The tab the agent needs you on has an amber hand.
+    expect(within(sheet).getByRole('button', { name: 'Show Gamma, the agent needs you' })).toBeInTheDocument()
+    expect(cards[2]!.querySelector('.m-browser__card-badge')).not.toBeNull()
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close Beta' }))
+    expect(runs.at(-1)).toEqual({ op: 'close', tabId: 't2' })
+    expect(closed).toBe(0)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Show Beta' }))
+    expect(runs.at(-1)).toEqual({ op: 'show', tabId: 't2' })
+    expect(closed).toBe(1)
+    // The tab shown only closes the grid.
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Alpha, shown' }))
+    expect(runs).toHaveLength(2)
+    expect(closed).toBe(2)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Open a new tab' }))
+    expect(runs.at(-1)).toEqual({ op: 'new', platform: 'other' })
+    expect(closed).toBe(3)
+    // Where this phone only watches: no Close, no New, and the cards don't switch.
+    view.rerender(<TabGridSheet open state={state} ops={ops} readOnly onClose={() => undefined} />)
+    expect(within(sheet).queryByRole('button', { name: /^Close [A-Z]/ })).toBeNull()
+    expect(within(sheet).queryByRole('button', { name: 'Open a new tab' })).toBeNull()
+    expect(within(sheet).queryByRole('button', { name: /^Show/ })).toBeNull()
+  })
+
+  it('counts the tabs on the bar, with a badge when the agent needs you on a tab not shown', () => {
+    const open = vi.fn()
+    const view = render(<TabCountButton state={PILOT} onOpen={open} />)
+    expect(screen.getByRole('button', { name: '2 tabs' })).toHaveTextContent('2')
+    expect(document.querySelector('.m-browser__tabs-badge')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '2 tabs' }))
+    expect(open).toHaveBeenCalledOnce()
+    view.rerender(<TabCountButton state={{ ...PILOT, hostAsks: [{ tabId: 't1', requestId: 'r1', reason: 'here' }] }} onOpen={open} />)
+    expect(document.querySelector('.m-browser__tabs-badge')).toBeNull()
+    view.rerender(<TabCountButton state={{ ...PILOT, hostAsks: [{ tabId: 't2', requestId: 'r2', reason: 'there' }] }} onOpen={open} />)
+    expect(screen.getByRole('button', { name: '2 tabs, the agent needs you on another tab' })).toBeInTheDocument()
+    expect(document.querySelector('.m-browser__tabs-badge')).not.toBeNull()
   })
 
   describe('a close the page asks about', () => {
@@ -444,13 +485,16 @@ describe('the Browser screen’s tab picker', () => {
     it('names Stay and Leave for a background tab, keeps the selection, and sends the answer with its prompt id', async () => {
       const fake = source()
       await shown(fake, asks())
-      const group = screen.getByRole('group', { name: 'Beta asks to leave' })
+      // Over the page while the tab grid is closed, and in the grid while it is open: one at a time.
+      expect(screen.getByRole('group', { name: 'Beta asks to leave' }).closest('.m-browser__card-float')).not.toBeNull()
+      const group = () => within(tabs()).getByRole('group', { name: 'Beta asks to leave' })
       expect(within(tabs()).getByRole('button', { name: 'Alpha, shown' })).toHaveAttribute('aria-pressed', 'true')
-      fireEvent.click(within(group).getByRole('button', { name: 'Leave Beta' }))
+      expect(screen.getAllByRole('group', { name: 'Beta asks to leave' })).toHaveLength(1)
+      fireEvent.click(within(group()).getByRole('button', { name: 'Leave Beta' }))
       expect(fake.tabCalls).toEqual([{ id: 'th1', viewId: 'view-1', request: { op: 'close', tabId: 't2', answer: { promptId: 'p1', leave: true } } }])
       // Nothing is removed until the computer says so.
       expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeInTheDocument()
-      expect(within(group).getByRole('button', { name: 'Stay on Beta' })).toBeDisabled()
+      expect(within(group()).getByRole('button', { name: 'Stay on Beta' })).toBeDisabled()
       await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, closePrompt: undefined } }))
       expect(screen.queryByRole('group', { name: 'Beta asks to leave' })).toBeNull()
     })
@@ -490,7 +534,7 @@ describe('the Browser screen’s tab picker', () => {
       const fake = source()
       await shown(fake, { ...PILOT, holder: 'this-view' })
       fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
       fake.emit(answered({ ...PILOT, dialog: { type: 'beforeunload', message: '' }, closePrompt: { tabId: 't1', reason: 'beforeunload', promptId: 'p1' } }))
       expect(screen.queryByText('Leave this page?')).toBeNull()
       expect(screen.getAllByRole('button', { name: /^Leave/ })).toHaveLength(1)
@@ -519,7 +563,7 @@ describe('the Browser screen’s tab picker', () => {
     fake.emit(answered({ ...PILOT, tabOperations: [] }))
     await act(async () => fake.answers[0]!.resolve({ state: { ...PILOT, tabOperations: [] }, hold: { id: 'h-withdrawn', lastSeq: 0 } }))
     expect(fake.holds).toEqual([{ op: 'release', holdId: 'h-withdrawn' }])
-    expect(screen.queryByRole('button', { name: 'Hand back' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Hand back to the agent' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Take control' })).toBeInTheDocument()
   })
 
@@ -547,12 +591,12 @@ describe('the Browser screen’s tab picker', () => {
       await waitFor(() => expect(fake.needs).toHaveLength(1))
       fake.emit(answered(PILOT))
       fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
       fireEvent.click(within(tabs()).getByRole('button', { name: 'Open a new tab' }))
       fake.emit(answered({ ...PILOT, tabOperations: [] }))
       fake.emit(answered(PILOT))
       // Input is not paused for the abandoned operation, and the controls are usable again.
-      fireEvent.click(screen.getByRole('button', { name: 'Reload' }))
+      fireEvent.click(menuItem('Reload'))
       await act(async () => { await new Promise((done) => setTimeout(done, 10)) })
       expect(fake.sent).toEqual(['reload'])
       expect(within(tabs()).getByRole('button', { name: 'Show Beta' })).toBeEnabled()
@@ -655,14 +699,24 @@ describe('the Browser screen’s tab picker', () => {
       fake.emit(answered(VIEWED))
       expect(await screen.findByText(CONTROL_VIEW_ONLY_TEXT)).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /Take control|Take over|Hand back/ })).toBeNull()
-      expect(within(tabs()).queryAllByRole('button')).toHaveLength(0)
+      // The address shows an eye instead of the status dot.
+      expect(document.querySelector('.m-browser__url-eye')).not.toBeNull()
+      expect(within(grid()).queryAllByRole('button')).toHaveLength(0)
+      expect(within(tabs()).queryByRole('button', { name: 'Open a new tab' })).toBeNull()
+      fireEvent.click(within(tabs()).getByRole('button', { name: 'Close' }))
       expect(screen.queryByRole('button', { name: /Keyboard/ })).toBeNull()
-      expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
-      // A tap on the page asks nothing of the computer and never suggests taking control.
+      fireEvent.click(screen.getByRole('button', { name: 'More' }))
+      expect(screen.queryByRole('menuitem', { name: /^(Back|Forward|Reload)$/ })).toBeNull()
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Restart view' }))
+      // A tap on the page asks nothing of the computer and never suggests taking control: it says "View only".
       const frame = document.querySelector('.m-browser__frame')!
       fireEvent.pointerDown(frame, { pointerId: 1, clientX: 20, clientY: 20 })
       fireEvent.pointerUp(frame, { pointerId: 1, clientX: 20, clientY: 20 })
       expect(screen.queryByText('Take control to use the page')).toBeNull()
+      // A tap on the address only says so.
+      fireEvent.click(screen.getByRole('button', { name: 'Address: https://a.test/' }))
+      expect(screen.getByText('View only').closest('.m-browser__toast')).toHaveAttribute('role', 'status')
+      expect(screen.queryByRole('textbox', { name: 'Address' })).toBeNull()
       expect([fake.holds, fake.sent, fake.tabCalls]).toEqual([[], [], []])
     })
 
@@ -686,7 +740,7 @@ describe('the Browser screen’s tab picker', () => {
       await waitFor(() => expect(full.needs).toHaveLength(1))
       full.emit(answered(PILOT))
       fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
       // The computer lowers this phone to view only: it ends the old connection, and the old watch is refused.
       full.emit({ ...full.current(), live: false, connected: undefined, lost: 1, unsupported: 'This computer lets this phone view threads only.' })
       // The app's connection layer opens a new session under the new access: its panels watch anew, passively.
@@ -734,7 +788,7 @@ describe('the Browser screen’s tab picker', () => {
         await waitFor(() => expect(a.needs).toHaveLength(1))
         a.emit(answered(PILOT))
         const take = await screen.findByRole('button', { name: 'Take control' })
-        if (mode !== 'watching') { fireEvent.click(take); await screen.findByRole('button', { name: 'Hand back' }) }
+        if (mode !== 'watching') { fireEvent.click(take); await screen.findByRole('button', { name: 'Hand back to the agent' }) }
         if (mode === 'held, then lost') a.emit({ ...a.current(), live: false, lost: 1, connected: undefined })
         const access = deferred<'use' | 'view' | 'unknown'>()
         const b = sessionOf(access.promise, 'new-view')
@@ -772,7 +826,7 @@ describe('the Browser screen’s tab picker', () => {
       await act(async () => { await new Promise((done) => setTimeout(done, 20)) })
       expect(a.holds.at(-1)).toEqual({ op: 'release', holdId: 'h-old' })
       expect([b.holds, b.viewIds, b.sent]).toEqual([[], [], []])
-      expect(screen.queryByRole('button', { name: 'Hand back' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Hand back to the agent' })).toBeNull()
       expect(b.needs.every((need) => need.page === undefined)).toBe(true)
     })
 
@@ -798,8 +852,8 @@ describe('the Browser screen’s tab picker', () => {
       await waitFor(() => expect(a.needs).toHaveLength(1))
       a.emit(answered(PILOT))
       fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-      await screen.findByRole('button', { name: 'Hand back' })
-      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
+      fireEvent.click(menuItem('Restart view'))
       await waitFor(() => expect(a.needs).toHaveLength(2))
       await waitFor(() => expect(a.holds.filter((h) => h.op === 'take')).toHaveLength(2))
     })
@@ -854,7 +908,7 @@ describe('the Browser screen’s tab picker', () => {
     await waitFor(() => expect(handlers).toBeDefined())
     act(() => handlers!.update({}, pic('kA', 1)))
     fireEvent.click(await screen.findByRole('button', { name: 'Take control' }))
-    await screen.findByRole('button', { name: 'Hand back' })
+    await screen.findByRole('button', { name: 'Hand back to the agent' })
     // The last tab closes elsewhere; then a picture of it, sent before, arrives late.
     act(() => handlers!.update({ tabs: [], control: 'bot', holder: 'bot', tabOperations: ops }))
     act(() => handlers!.update({ tabId: 'tA' }, pic('kA', 2)))
@@ -903,9 +957,9 @@ describe('the Browser screen’s tab picker', () => {
     // A renewal goes before the New answers; its (empty) answer comes after.
     act(() => watch!.resize({ width: 500, fps: 5 }))
     await act(async () => replies[0]!({ state: browserStateOf(opened), hold: { id: 'h-new', lastSeq: 0 } }))
-    await screen.findByRole('button', { name: 'Hand back' })
+    await screen.findByRole('button', { name: 'Hand back to the agent' })
     await act(async () => { answers.shift()!(); await Promise.resolve() })
-    expect(screen.getByRole('button', { name: 'Hand back' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Hand back to the agent' })).toBeInTheDocument()
     expect(holds).toEqual([])
     act(() => handlers!.update({ tabId: 't1' }, { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 400, height: 300, at: 1, id: 1, pageKey: 'k1', viewport: { width: 400, height: 300 } }))
     // A renewal asked now answers closed: that is the computer's word; control ends and the hold goes back.
@@ -935,9 +989,10 @@ describe('the Browser screen’s tab picker', () => {
       await waitFor(() => expect(fake.needs).toHaveLength(1))
       fake.emit(answered(state))
       fireEvent.click((await screen.findAllByRole('button', { name: 'Take control' }))[0]!)
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'You have control' })
     }
-    const resumeButton = () => screen.queryByRole('button', { name: 'Resume: let the agent go on from here' })
+    // Handing back answers the agent's ask: the switch's bot side is Resume while it asks on this page.
+    const resumeButton = () => screen.queryByRole('button', { name: 'Resume agent' })
 
     it('offers Resume for the held page’s live ask, marks the other waiting page, and resumes that ask with this hold before giving it back', async () => {
       const fake = resumable()
@@ -956,10 +1011,12 @@ describe('the Browser screen’s tab picker', () => {
       expect(within(tabs()).getByRole('button', { name: 'Show Beta, the agent needs you' })).toBeInTheDocument()
     })
 
-    it('never resumes on Hand back, and offers no Resume without a live ask for this page, the route, control or use', async () => {
+    it('hands back without resuming once the ask went, and offers no Resume without a live ask for this page, the route, control or use', async () => {
       const fake = resumable()
       await holding(fake)
-      fireEvent.click(screen.getByRole('button', { name: 'Hand back' }))
+      // The ask went: the bot side hands back, and resumes nothing.
+      act(() => { fake.emit({ ...fake.current(), state: { ...fake.current().state!, ask: undefined, asks: undefined, hostAsks: [ASKS[1]] } }) })
+      fireEvent.click(screen.getByRole('button', { name: 'Hand back to the agent' }))
       await waitFor(() => expect(fake.holds.at(-1)).toMatchObject({ op: 'release' }))
       expect(fake.resumes).toEqual([])
       expect(resumeButton()).toBeNull()
@@ -1001,7 +1058,7 @@ describe('the Browser screen’s tab picker', () => {
       await waitFor(() => expect(fake.results).toHaveLength(1))
       await act(async () => fake.results[0]!.reject(new NetError('stale_ask')))
       expect(await screen.findByText('The agent no longer asks on this page.')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Hand back' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'You have control' })).toHaveAttribute('aria-pressed', 'true')
       expect(fake.resumes).toHaveLength(1)
       expect(fake.holds.filter((h) => h.op === 'release')).toEqual([])
     })
@@ -1013,7 +1070,7 @@ describe('the Browser screen’s tab picker', () => {
       const { tabOperations: _ops, ...older } = PILOT
       fake.emit(answered({ ...older, asks: 'Sign in' }))
       fireEvent.click((await screen.findAllByRole('button', { name: 'Take control' }))[0]!)
-      fireEvent.click(await screen.findByRole('button', { name: 'Resume agent: hand the page back' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Resume agent' }))
       await waitFor(() => expect(fake.holds.at(-1)).toMatchObject({ op: 'release' }))
     })
   })
@@ -1050,7 +1107,7 @@ describe('the Browser screen’s tab picker', () => {
       mount(panels)
       return { update: (e: Record<string, unknown>, p?: ReturnType<typeof pic>) => act(() => handlers!.update(e, p)), ready: () => waitFor(() => expect(handlers).toBeDefined()), replies }
     }
-    const resumeButton = () => screen.queryByRole('button', { name: 'Resume: let the agent go on from here' })
+    const resumeButton = () => screen.queryByRole('button', { name: 'Resume agent' })
     const askLine = () => screen.queryByText(/The agent needs a person/)
 
     it('says an ask of another page only on that page’s tab, not as the shown page’s, and counts it there', async () => {
@@ -1058,7 +1115,7 @@ describe('the Browser screen’s tab picker', () => {
       await s.ready()
       s.update({}, pic('k1', 1))
       fireEvent.click((await screen.findAllByRole('button', { name: 'Take control' }))[0]!)
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
       s.update(told)
       expect(askLine()).toBeNull()
       expect(resumeButton()).toBeNull()
@@ -1070,7 +1127,7 @@ describe('the Browser screen’s tab picker', () => {
       await s.ready()
       s.update({}, pic('k1', 1))
       fireEvent.click((await screen.findAllByRole('button', { name: 'Take control' }))[0]!)
-      await screen.findByRole('button', { name: 'Hand back' })
+      await screen.findByRole('button', { name: 'Hand back to the agent' })
       fireEvent.click(within(tabs()).getByRole('button', { name: 'Show Page two, the agent needs you' }))
       await act(async () => s.replies[0]!({ state: browserStateOf({ ...base, ...named }) }))
       s.update(told)

@@ -24,8 +24,10 @@ mod quic;
 mod routes;
 mod secret_file;
 mod session;
+mod session_routes;
 mod spaces;
 mod status;
+mod transfers;
 
 pub use account::{AccountDevice, AccountStatus};
 pub use direct::{
@@ -38,14 +40,17 @@ pub use pairing::{
     PairingStatus, PairingStep,
 };
 pub use perf::*;
-pub use plus::{PlusEvent, PlusEvents, PlusLinkStart, PlusPendingLink, PlusStatus};
+pub use plus::{
+    PlusAvatarDefault, PlusEvent, PlusEvents, PlusLinkStart, PlusPendingLink, PlusProfile,
+    PlusStatus, PlusUsernameCheck,
+};
 pub use session::{
     MobileConnectionInfo, MobileConnectionPath, MobilePathChange, MobileReach, MobileSessions,
     SessionStatuses,
 };
 pub use spaces::{
-    PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError, SpacesOperation,
-    SpacesProfileConfig, SpacesPurpose,
+    PhoneSpacesProfile, PlatformSpacesSigner, SpacesEnrollment, SpacesError, SpacesProfileConfig,
+    SpacesPurpose,
 };
 pub use status::*;
 
@@ -81,7 +86,13 @@ pub enum EngineError {
     /// (`plus_off`, `not_linked`, `unreachable`, `bad_code`,
     /// `code_rejected`, `no_link`, a Plus error code) or, for a local
     /// failure, its reason code (`plus_key_create`, `state_file`, ...).
-    Plus { code: String, detail: String },
+    /// `retry_after`: the seconds Plus asked to wait, when it gave them
+    /// (`rate_limited`, `unavailable`).
+    Plus {
+        code: String,
+        detail: String,
+        retry_after: Option<u64>,
+    },
 }
 
 impl From<plus::PlusFailure> for EngineError {
@@ -89,6 +100,7 @@ impl From<plus::PlusFailure> for EngineError {
         Self::Plus {
             code: failure.code,
             detail: failure.detail,
+            retry_after: failure.retry_after,
         }
     }
 }
@@ -184,12 +196,19 @@ pub struct EngineComputersChanged {
     pub computers: Vec<EngineComputerStatus>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum EngineRelayKind {
+    Mousse,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct EngineConnectionInfo {
     pub identity: String,
     pub kind: String,
     /// `direct` or `relay`.
     pub path: Option<String>,
+    /// Whose relay is active, by the computer's signed manifest.
+    pub relay_kind: Option<EngineRelayKind>,
     pub connect_ms: Option<u32>,
     pub direct_failed: bool,
     /// `lan`, `tailnet`, `public`, `tunnel` or `quic` (a punched UDP path).
@@ -214,6 +233,10 @@ pub struct ParsedPairingInput {
     /// DNS-SD instances to browse for (`_mousse._tcp`); report them with
     /// [`PhoneNetEngine::update_pairing_discovery`].
     pub discovery_instances: Vec<String>,
+    /// An in-person ticket's host short device id (16 hex digits). A pasted
+    /// or opened link of it pairs only once the person compared this with the
+    /// host's screen and the app passes it to `start_pairing` as `confirmed`.
+    pub host_device: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -285,7 +308,11 @@ pub struct PhoneNetEngine {
     running: Mutex<Option<Running>>,
     attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
     /// Mousse Plus: sign-in, status and account trust.
-    plus: plus::PhonePlus,
+    plus: Arc<plus::PhonePlus>,
+    hosted: Mutex<Option<Arc<spaces::Hosted>>>,
+    hosted_generation: Arc<std::sync::atomic::AtomicU64>,
+    hosted_key_store: Mutex<Option<Arc<dyn spaces::PlatformHostedKeyStore>>>,
+    groups_listener: Mutex<Option<Arc<dyn spaces::GroupsEvents>>>,
 }
 
 fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
@@ -318,7 +345,10 @@ fn computers_of(statuses: &SessionStatuses) -> EngineComputersChanged {
     }
 }
 
-fn info_of(info: MobileConnectionInfo) -> EngineConnectionInfo {
+fn info_of(
+    info: MobileConnectionInfo,
+    relay_kind: Option<EngineRelayKind>,
+) -> EngineConnectionInfo {
     EngineConnectionInfo {
         identity: info.identity,
         kind: kind_text(info.kind).0.into(),
@@ -329,6 +359,7 @@ fn info_of(info: MobileConnectionInfo) -> EngineConnectionInfo {
             }
             .into()
         }),
+        relay_kind,
         connect_ms: info.connect_ms,
         direct_failed: info.direct_failed,
         direct_kind: info.direct_kind.map(|kind| {
@@ -408,7 +439,8 @@ fn ended(step: &PairingStep) -> bool {
 /// An identity as the peer store and the workers name it: lowercase hex of a
 /// valid key, so a paired computer and the same account computer meet.
 fn canonical_identity(identity: &str) -> Result<String, EngineError> {
-    let key = mousse_net_io::store::identity_from_hex(identity.trim()).map_err(|_| EngineError::NotFound)?;
+    let key = mousse_net_io::store::identity_from_hex(identity.trim())
+        .map_err(|_| EngineError::NotFound)?;
     Ok(mousse_net_io::store::hex(key.as_bytes()))
 }
 
@@ -533,10 +565,10 @@ impl PhoneNetEngine {
         let identity = MobileIdentity::new(signer, sandbox.clone())?;
         let plus = plus::PhonePlus::new(identity.clone(), std::path::Path::new(&sandbox));
         let pairing = MobilePairing::new(identity.clone())?;
-        let quic = Arc::new(quic::DirectQuic::default());
-        if quic::DirectQuic::built() {
-            quic.set_on(true);
-        }
+        let quic = Arc::<quic::DirectQuic>::default();
+        // Which computer may punch is the route selector's: automatic for a Plus
+        // computer, otherwise only a QUIC route the person added.
+        quic.start();
         Ok(Arc::new(Self {
             identity,
             pairing,
@@ -548,7 +580,11 @@ impl PhoneNetEngine {
             app_foreground: std::sync::atomic::AtomicBool::new(true),
             running: Mutex::new(None),
             attempts: Arc::new(Mutex::new(HashMap::new())),
-            plus,
+            plus: Arc::new(plus),
+            hosted: Mutex::new(None),
+            hosted_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            hosted_key_store: Mutex::new(None),
+            groups_listener: Mutex::new(None),
         }))
     }
 
@@ -580,6 +616,7 @@ impl PhoneNetEngine {
                 runtime.handle(),
                 Arc::downgrade(&sessions),
                 self.origin.clone(),
+                Some(Arc::downgrade(&self.plus)),
             ) {
                 Ok(pipe) => pipe,
                 Err(error) => {
@@ -594,9 +631,13 @@ impl PhoneNetEngine {
             let mut statuses = sessions.status_receiver();
             let events = self.events.clone();
             let watcher = runtime.spawn(async move {
+                let mut previous = None;
                 loop {
-                    let snapshot = computers_of(&statuses.borrow_and_update());
-                    events.computers_changed(snapshot);
+                    let snapshot = computers_of(&statuses.borrow_and_update().statuses());
+                    if previous.as_ref() != Some(&snapshot.computers) {
+                        previous = Some(snapshot.computers.clone());
+                        events.computers_changed(snapshot);
+                    }
                     if statuses.changed().await.is_err() {
                         return;
                     }
@@ -673,13 +714,11 @@ impl PhoneNetEngine {
     }
 
     pub fn connection_info(&self, identity: String) -> Result<EngineConnectionInfo, EngineError> {
-        let info = self
+        let (info, relay_kind) = self
             .sessions()?
-            .connections()
-            .into_iter()
-            .find(|info| info.identity == identity)
+            .connection_details(identity)
             .ok_or(EngineError::NotFound)?;
-        Ok(info_of(info))
+        Ok(info_of(info, relay_kind))
     }
 
     pub fn reaches(&self, identity: String) -> Result<Vec<MobileReach>, EngineError> {
@@ -727,6 +766,7 @@ impl PhoneNetEngine {
             port: None,
             error: None,
             discovery_instances: Vec::new(),
+            host_device: None,
         };
         let link = text
             .split(['#', '?'])
@@ -740,6 +780,7 @@ impl PhoneNetEngine {
                 parsed.kind = if link { "link" } else { "qr" }.into();
                 parsed.requires_code = details.needs_code;
                 parsed.discovery_instances = details.discovery_instances;
+                parsed.host_device = pairing::in_person_host(text);
                 return parsed;
             }
             Err(error) if link => {
@@ -765,19 +806,23 @@ impl PhoneNetEngine {
     }
 
     /// Pair from a QR code or `mousse://pair#` link. `scanned` is true only for
-    /// the in-app scanner: an in-person invitation is refused from a link.
+    /// the in-app scanner. An in-person invitation that came as a link (pasted,
+    /// or opened from another app) pairs only with `confirmed`: its host's short
+    /// device id (`ParsedPairingInput::host_device`) the person compared with
+    /// the host's screen. Without it, or with another id, it is refused.
     pub fn start_pairing(
         &self,
         raw: String,
         code: Option<String>,
         device_name: Option<String>,
         scanned: bool,
+        confirmed: Option<String>,
     ) -> Result<String, EngineError> {
         let code = code.map(Zeroizing::new);
         let arrival = if scanned {
             InvitationArrival::InAppScan
         } else {
-            InvitationArrival::LinkOrPaste
+            pairing::link_arrival(&raw, confirmed.as_deref())
         };
         let name = device_name.unwrap_or_else(|| self.device_name.clone());
         let attempt = self.pairing.clone().start_invitation(raw, arrival, name)?;
@@ -838,6 +883,7 @@ impl PhoneNetEngine {
     pub fn on_foreground(&self) -> Result<(), EngineError> {
         self.app_foreground.store(true, Ordering::SeqCst);
         self.plus.set_foreground(true);
+        self.spawn_hosted_discovery();
         Ok(self.sessions()?.set_foreground(true)?)
     }
 
@@ -880,9 +926,11 @@ impl PhoneNetEngine {
     /// the next start. Reads nothing from the network.
     pub fn plus_open(&self, url: String) -> Result<PlusStatus, EngineError> {
         let before = self.plus.status().url;
+        let previous_group = self.plus.group_link().map(|(_, id, root)| (id, root));
         let status = self.plus.open(&url);
         if self.plus.status().url != before {
             self.forget_account_computers();
+            self.hosted_clear_all(previous_group);
         }
         Ok(status?)
     }
@@ -918,9 +966,11 @@ impl PhoneNetEngine {
     /// code goes to the Plus URL whose sign-in waits for it.
     pub fn plus_link_returned(&self, code: String) -> Result<(), EngineError> {
         let before = self.plus.status().url;
+        let previous_group = self.plus.group_link().map(|(_, id, root)| (id, root));
         let returned = self.plus.link_returned(&code);
         if self.plus.status().url != before {
             self.forget_account_computers();
+            self.hosted_clear_all(previous_group);
         }
         Ok(returned?)
     }
@@ -932,13 +982,62 @@ impl PhoneNetEngine {
 
     /// Unlink this phone from its Plus account (Plus stops serving it).
     pub fn plus_unlink(&self, url: Option<String>) -> Result<(), EngineError> {
+        let previous_group = self.plus.group_link().map(|(_, id, root)| (id, root));
         let unlinked = self.plus.unlink(url.as_deref());
         // Plus may have taken the unlink even when saving it here failed:
         // whatever left the link stops reaching the account's computers.
-        if unlinked.is_ok() || !self.plus.status().linked {
+        if unlinked.is_ok() || !self.plus.status().linked() {
             self.forget_account_computers();
+            self.hosted_clear_all(previous_group);
         }
         Ok(unlinked?)
+    }
+
+    /// The Mousse ID profile of the linked account, read from Plus. A Plus
+    /// with no profiles yet (it answers 404) fails as `profile_unavailable`.
+    /// `url` as on [`Self::plus_unlink`]: a read meant for a Plus URL no
+    /// longer open fails as `plus_switched`.
+    pub fn plus_profile(&self, url: Option<String>) -> Result<plus::PlusProfile, EngineError> {
+        Ok(self.plus.profile(url.as_deref())?)
+    }
+
+    /// Set the username, the picture to one of the defaults, or both, in one
+    /// write. Refused by Plus as `taken`, `invalid`, `reserved` or
+    /// `rate_limited`; a username outside the rule is `username_invalid`
+    /// before anything is sent. `url` as on [`Self::plus_unlink`].
+    pub fn plus_set_profile(
+        &self,
+        username: Option<String>,
+        default_id: Option<String>,
+        url: Option<String>,
+    ) -> Result<plus::PlusProfile, EngineError> {
+        Ok(self
+            .plus
+            .set_profile(username.as_deref(), default_id.as_deref(), url.as_deref())?)
+    }
+
+    /// A picture of the person's own (PNG, JPEG or WebP, at most 5 MB;
+    /// otherwise `avatar_type` or `avatar_too_large`) as the account's
+    /// picture. Answers its URL. `url` as on [`Self::plus_unlink`].
+    pub fn plus_upload_avatar(
+        &self,
+        image: Vec<u8>,
+        url: Option<String>,
+    ) -> Result<String, EngineError> {
+        Ok(self.plus.upload_avatar(&image, url.as_deref())?)
+    }
+
+    /// The default pictures a profile may pick.
+    pub fn plus_avatar_defaults(&self) -> Result<Vec<plus::PlusAvatarDefault>, EngineError> {
+        Ok(self.plus.avatar_defaults()?)
+    }
+
+    /// Whether `username` is free now, for the live check while it is typed.
+    pub fn plus_check_username(
+        &self,
+        username: String,
+    ) -> Result<plus::PlusUsernameCheck, EngineError> {
+        Ok(self.plus.check_username(&username)?)
     }
 
     /// Reach a computer of this phone's Plus account with no pairing. Its
@@ -958,13 +1057,16 @@ impl PhoneNetEngine {
             let client = dialler.clone();
             Box::pin(async move { account_access(&client, computer).await })
         });
-        sessions.add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
+        sessions
+            .add_account_computer(identity.clone(), session::AccountComputer { name, access })?;
         // A sign-out or another Plus URL while this ran cleared the account
         // computers before this one went in: it goes too.
         let current = self.plus.account_client().ok();
         if !current.is_some_and(|(now, _)| Arc::ptr_eq(&now, &client)) {
             sessions.remove_account_computer(&identity)?;
-            return Err(plus::PlusFailure::new("not_linked", "this phone signed out meanwhile").into());
+            return Err(
+                plus::PlusFailure::new("not_linked", "this phone signed out meanwhile").into(),
+            );
         }
         Ok(())
     }
@@ -976,9 +1078,9 @@ impl PhoneNetEngine {
     }
 
     /// This phone's short device ID as its account computers show it on
-    /// their Allow prompt (16 hex digits).
+    /// their Allow prompt (6 hex digits).
     pub fn account_short_id(&self) -> String {
-        mousse_net_io::store::short_id(&self.identity.signer().public_key())
+        self.identity.short_fingerprint()
     }
 
     /// Account trust: this phone's view of its Plus account.
@@ -1071,7 +1173,6 @@ mod tests {
             Box::new(NoEvents),
         )
         .unwrap();
-        assert!(engine.quic.on(), "built in, so on");
         assert!(engine.on_background().is_err(), "not running yet");
         engine.start().unwrap();
         assert!(

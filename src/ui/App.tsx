@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isEngineConnection } from '../connection/createEngineConnection'
 import { NO_ENGINE_MESSAGE } from '../connection/noEngine'
 import type { MousseConnection } from '../connection/types'
 import { ConnectionProvider, useConnection } from './hooks/connection'
 import { PlusProvider, usePlus } from './hooks/plus'
+import type { PlusProfile } from '../net/engine/contract'
 import type { PlusApi } from '../plus/plusApi'
-import { plusUrl } from '../plus/plusAddress'
 import { AppearanceProvider } from './hooks/useAppearance'
 import { useVisualViewport } from './hooks/useVisualViewport'
 import { RouterProvider, useRouter, type Route } from './state/router'
@@ -14,7 +14,7 @@ import { NAV_MS, NAV_SHIFT_PX, useEnterOnChange } from './lib/transitions'
 import { useOverscrollStretch } from './lib/overscroll'
 import { PlusSignInScreen } from './screens/PlusSignInScreen'
 import { GroupsScreen } from './groups/GroupsScreen'
-import { GroupHandoffContext, useGroupsEntry, type GroupHandoff } from './groups/useGroups'
+import { useGroupsEntry } from './groups/useGroups'
 import { HomeScreen } from './screens/HomeScreen'
 import { NewThreadScreen } from './screens/NewThreadScreen'
 import { SettingsScreen } from './screens/SettingsScreen'
@@ -22,17 +22,28 @@ import { ChangelogScreen } from './changelog/ChangelogScreen'
 import { WhatsNewSheet } from './changelog/WhatsNewSheet'
 import { PairComputerScreen } from './screens/PairComputerScreen'
 import { ConnectionSpeedScreen, type SpeedEngine } from './screens/ConnectionSpeedScreen'
+import { MousseIdProfileScreen } from './screens/MousseIdProfileScreen'
+import { AccountLine } from './components/ProfileAvatar'
+import { suggestUsername } from '../plus/profile'
 import { AccountComputersScreen, AccountConnectScreen } from './screens/AccountComputersScreen'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { LinkOrigin, MousseLinksProvider } from './links/MousseLinks'
+import { listenForPairLinks, usePendingPairLink } from './links/pairLinks'
+import { Capacitor } from '@capacitor/core'
 import { ShareShortcuts, ShareTarget } from './share/ShareTarget'
 import { Button, MousseLogo } from './components/primitives'
 import { ToastHost } from './toast/ToastHost'
+import { VoicePillSheet } from './speech/VoicePillSheet'
 import { LinkMenuHost } from './links/LinkMenu'
+import { ReportHost } from './reports/ReportSheet'
+import { ReportsProvider } from './reports/reportsContext'
+import { YourReportsScreen } from './reports/YourReportsScreen'
+import type { Reports } from '../reports/filedReports'
 import './theme/fonts.css'
 import './theme/tokens.css'
 import './theme/app.css'
 import './theme/timeline.css'
+import { plusLinked } from '../net/engine/contract'
 
 /**
  * Which screen a route shows, for the slide between screens. A thread's or bot's page (its panels, its tabs) is part of
@@ -85,6 +96,8 @@ function RouteScreen({ route }: { route: Route }) {
         : <HomeScreen />
     case 'plusSignIn':
       return <PlusSignInRoute onClose={router.pop} />
+    case 'profile':
+      return <ProfileRoute choose={!!route.choose} />
     case 'computers':
       return <AccountComputersRoute />
     case 'accountConnect':
@@ -97,6 +110,7 @@ function RouteScreen({ route }: { route: Route }) {
             onBack={router.pop}
           />
         : <HomeScreen />
+    case 'reports': return <YourReportsScreen onBack={router.pop} />
     case 'speed': {
       // The demo build has no engine: it brings made-up data for this screen instead.
       const speed: SpeedEngine | undefined = isEngineConnection(connection) ? connection : (connection as { speedDemo?: SpeedEngine }).speedDemo
@@ -107,16 +121,54 @@ function RouteScreen({ route }: { route: Route }) {
   }
 }
 
-/** Settings › Sign in with Mousse Plus: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
+/** Settings › Sign in with Mousse ID: the browser sign-in at once; Back, Cancel and Continue return to Settings. */
 function PlusSignInRoute({ onClose }: { onClose(): void }) {
   const plus = usePlus()
+  const router = useRouter()
+  // Continue reads the status and profile before it moves on: once only, and never after this screen has closed
+  // (Android Back meanwhile), so it can't pop or replace a screen opened since.
+  const open = useRef(false)
+  const continuing = useRef(false)
+  useEffect(() => {
+    open.current = true
+    return () => { open.current = false }
+  }, [])
   if (!plus.api || !plus.status) return <HomeScreen />
-  // The shared status is read again on the way out: Settings shows the new account even if no event came.
   const done = () => {
-    void plus.refresh()
-    onClose()
+    if (continuing.current) return
+    continuing.current = true
+    // The status first, so the profile is read for the new link even if the provider hadn't seen it yet.
+    void plus.refresh().then(() => plus.refreshProfile()).then((profile) => {
+      if (!open.current) return
+      // No Mousse ID yet: choose one now (or later, from Settings).
+      if (profile && !profile.username) router.replace({ name: 'profile', choose: true })
+      else onClose()
+    }, () => { if (open.current) onClose() })
   }
   return <PlusSignInScreen api={plus.api} status={plus.status} autoStart onClose={onClose} onDone={done} />
+}
+
+/** The Mousse ID profile: Choose your Mousse ID after a sign-in from Settings, or Settings › Mousse ID. */
+function ProfileRoute({ choose }: { choose: boolean }) {
+  const plus = usePlus()
+  const router = useRouter()
+  if (!plus.api || !plus.profile) return <SettingsScreen />
+  const link = plus.link
+  return (
+    <MousseIdProfileScreen
+      // Another link (Mousse ID address or account) starts the editor afresh, and a save the old one finishes then is
+      // kept for the link it was made for, which is no longer shown.
+      key={link ?? ''}
+      api={plus.api}
+      profile={plus.profile}
+      mode={choose ? 'choose' : 'edit'}
+      suggestion={suggestUsername(plus.status?.linkedAccount)}
+      {...(plus.status?.url ? { url: plus.status.url } : {})}
+      onSaved={(saved) => plus.acceptProfile(saved, link)}
+      onDone={router.pop}
+      onLeave={router.pop}
+    />
+  )
 }
 
 /** Settings › Your computers: the account's computers, with Connect on each. */
@@ -128,12 +180,24 @@ function AccountComputersRoute() {
   return (
     <AccountComputersScreen
       accounts={connection.accounts}
-      email={plus.status?.linkedAccount}
+      account={<AccountLine profile={plus.profile} email={plus.status?.linkedAccount} settled={plus.profileSettled} />}
       onConnect={(identity, computerName) => router.push({ name: 'accountConnect', identity, computerName })}
       onPair={isEngineConnection(connection) ? () => router.push({ name: 'pair' }) : undefined}
       onBack={router.pop}
     />
   )
+}
+
+/** A pairing link opened from outside the app, once the app is open: the pairing screen comes up and takes it. */
+function PairLinkOpener() {
+  const connection = useConnection()
+  const router = useRouter()
+  const link = usePendingPairLink()
+  const onPairScreen = router.route.name === 'pair'
+  useEffect(() => {
+    if (link && !onPairScreen && isEngineConnection(connection)) router.push({ name: 'pair' })
+  }, [link, onPairScreen, connection, router])
+  return null
 }
 
 /** A paired computer or a linked account admits Home. Groups has its own opt-in screen. */
@@ -144,35 +208,35 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   // A sign-in under way keeps its screen up, through "Linked to …", until Continue.
   const [signingIn, setSigningIn] = useState(false)
   const [pairing, setPairing] = useState(false)
+  // Signed in with no Mousse ID yet: Choose your Mousse ID comes before the app.
+  const [choosing, setChoosing] = useState(false)
+  const continuing = useRef(false)
   useVisualViewport()
 
-  const linked = plus.status?.linked === true
+  const linked = plusLinked(plus.status)
   // Signed out in Settings: back to the first screen, unless a paired computer keeps the app open.
   const wasLinked = useRef(linked)
   useEffect(() => {
     if (wasLinked.current && !linked) {
       setEntered(false)
       setPairing(false)
+      setChoosing(false)
     }
     wasLinked.current = linked
   }, [linked])
 
-  const app = <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /></MousseLinksProvider></RouterProvider>
+  const app = <RouterProvider initial={initialRoutes}><MousseLinksProvider><Screen /><WhatsNewSheet /><ShareTarget /><ShareShortcuts /><PairLinkOpener /></MousseLinksProvider></RouterProvider>
   const engine = isEngineConnection(connection)
   const plusApi = plus.status === null ? undefined : plus.api
 
   const admitted = entered || connection.hasPairedComputers() || (linked && !signingIn)
+  // A pairing link opened before the app is open: the pairing screen takes it, in place of the sign-in screen.
+  const pairLink = usePendingPairLink()
+  useEffect(() => {
+    if (pairLink && engine && !admitted) setPairing(true)
+  }, [pairLink, engine, admitted])
   const checking = !!plusApi && plus.status === undefined
   const { entry, directory } = useGroupsEntry(!admitted && !checking)
-  // Groups can finish browser confirmation before Plus publishes its first
-  // linked status. Carry that submission once, on the same service only.
-  // Until the first plusOpen, sign-in uses the configured address.
-  const service = plus.status?.url ?? plusUrl()
-  const linking = useMemo<GroupHandoff>(() => ({}), [plusApi, service])
-  const handoff = useMemo<GroupHandoff>(() => linked ? { ...linking } : linking, [linking, linked, plus.status?.linkedAccount])
-  useLayoutEffect(() => {
-    if (linked || admitted || signingIn || pairing) linking.submission = undefined
-  }, [linking, linked, admitted, signingIn, pairing])
   const groupsButton = useRef<HTMLButtonElement>(null)
   const restoreFocus = useRef(false)
   useLayoutEffect(() => {
@@ -193,11 +257,28 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
   if (entry && directory) {
     const back = () => {
       restoreFocus.current = true
-      entry.close(handoff)
+      entry.close()
     }
     return <RouterProvider><GroupsScreen directory={directory} onBack={back} /></RouterProvider>
   }
-  if (admitted) return <GroupHandoffContext.Provider value={linked ? handoff : undefined}>{app}</GroupHandoffContext.Provider>
+  if (choosing && linked && plus.api && plus.profile) {
+    // The editor is keyed by its link, so a save it finishes is kept only for that link.
+    const chooseLink = plus.link
+    return (
+      <MousseIdProfileScreen
+        key={chooseLink ?? ''}
+        api={plus.api}
+        profile={plus.profile}
+        mode="choose"
+        suggestion={suggestUsername(plus.status?.linkedAccount)}
+        {...(plus.status?.url ? { url: plus.status.url } : {})}
+        onSaved={(saved) => plus.acceptProfile(saved, chooseLink)}
+        onDone={() => setChoosing(false)}
+        onLeave={() => setChoosing(false)}
+      />
+    )
+  }
+  if (admitted) return app
   if (checking) return <main className="m-screen" aria-busy="true" />
   const groupsEntry = entry && !pairing && !signingIn && (
     <div className="m-plus__text">
@@ -214,10 +295,24 @@ function Gate({ initialRoutes }: { initialRoutes?: Route[] }) {
         onBusy={setSigningIn}
         onPair={engine ? () => setPairing(true) : undefined}
         onDone={() => {
-          // The shared status is read again too: Settings shows the account even if no event came.
-          void plus.refresh()
-          setSigningIn(false)
-          setEntered(true)
+          // Once: a second Continue while the profile is read queues nothing more.
+          if (continuing.current) return
+          continuing.current = true
+          let link: string | undefined
+          const enter = (profile?: PlusProfile | null) => {
+            continuing.current = false
+            // Signed out (or another link) while the profile was read: this sign-in no longer lets the app in.
+            if (!link || plus.currentLink() !== link) return
+            if (profile && !profile.username) setChoosing(true)
+            setSigningIn(false)
+            setEntered(true)
+          }
+          // The shared status first (Settings shows the account even if no event came), then the profile for that
+          // new link. No Mousse ID yet: choose one first (Not now goes on into the app; Settings offers it later).
+          plus.refresh().then(() => {
+            link = plus.currentLink()
+            return plus.refreshProfile()
+          }).then(enter, () => enter())
         }}
       />
     )
@@ -252,6 +347,8 @@ export interface AppProps {
   initialRoutes?: Route[]
   /** Mousse Plus calls; the engine's own by default. The demo build and tests pass a fake. */
   plus?: PlusApi
+  /** The problem reports filed from here, through Plus; the app's own by default. The demo build and tests pass a fake. */
+  reports?: Reports
 }
 
 /** Marks the page wide (html[data-wide]) for the split view's and sheets' styles in app.css, by the screens' own rule. */
@@ -263,21 +360,28 @@ function useWideMarker(): void {
   }, [wide])
 }
 
-export function App({ connection, initialRoutes, plus }: AppProps) {
+export function App({ connection, initialRoutes, plus, reports }: AppProps) {
   // Android's stretch at the ends of the lists (iOS bounces them itself).
   useOverscrollStretch()
+  // Pairing links opened from outside the app, whichever screen is up (links/pairLinks.ts).
+  useEffect(() => (Capacitor.isNativePlatform() ? listenForPairLinks() : undefined), [])
   // A phone turned sideways keeps one pane: the styles follow the same rule as the screens.
   useWideMarker()
   return (
     <AppearanceProvider>
       <ConnectionProvider connection={connection}>
-        <PlusProvider api={plus ?? (isEngineConnection(connection) ? connection.plus : undefined)}>
-          <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
-        </PlusProvider>
-        {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
-        <ToastHost />
-        {/* A held web link's menu (links/LinkMenu.tsx: Copy link, Open, Share), for every screen's messages. */}
-        <LinkMenuHost />
+        <ReportsProvider reports={reports}>
+          <PlusProvider api={plus ?? (isEngineConnection(connection) ? connection.plus : undefined)}>
+            <div className="m-app"><ErrorBoundary what="Mousse"><Gate initialRoutes={initialRoutes} /></ErrorBoundary></div>
+          </PlusProvider>
+          {/* Every screen's toasts, in one place over the page (toast/toastStore.ts: showToast). */}
+          <ToastHost />
+          <VoicePillSheet />
+          {/* A held web link's menu (links/LinkMenu.tsx: Copy link, Open, Share), for every screen's messages. */}
+          <LinkMenuHost />
+          {/* The problem report (reports/ReportSheet.tsx), outside the app's error boundary so a failed screen can be reported. */}
+          <ReportHost />
+        </ReportsProvider>
       </ConnectionProvider>
     </AppearanceProvider>
   )

@@ -3,6 +3,7 @@ import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } fr
 import { errorMessage } from '../hooks/useAsync'
 import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
+import { offerSpeech, type BackgroundSpeech, type SpeechSource } from './backgroundVoice'
 import './speech.css'
 
 /**
@@ -10,7 +11,8 @@ import './speech.css'
  * at a time; the computer voices it with its read aloud model and voice and streams the audio,
  * which plays here clip by clip while the rest is still being made. The phone never makes speech
  * itself: without a computer that offers speech, it says so. As in the mobile app, a bar shows
- * the message being read with pause, resume and stop, and leaving the app pauses it.
+ * the message being read with pause, resume and stop. On Android it goes on when the app leaves the
+ * screen or the phone is locked, with a notification (backgroundVoice.ts); elsewhere leaving pauses it.
  *
  * Reading is quiet when something goes wrong: a long reply is voiced in parts, each fetched while
  * the one before plays and retried a few times when it fails; a part or clip that still fails is
@@ -62,6 +64,11 @@ interface PlayerEvents {
   done(): void
   /** A clip could not be played: ends the playback. Without it, the clip is skipped instead. */
   failed?(error: Error): void
+  /**
+   * The phone stopped the audio (a call, another app that plays): it is paused, until `resume`, or `playing` when the
+   * phone lets it go on. Without it, the audio waits for the phone alone.
+   */
+  held?(): void
 }
 
 interface Playback {
@@ -75,26 +82,64 @@ const isAbort = (error: unknown): boolean => !!error && typeof error === 'object
 
 const asError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
 
+interface LoadedClip {
+  clip: SpeechClip
+  audio: HTMLAudioElement
+  url: string
+}
+
+/** An audio element for `clip`, loading its audio at once. */
+function load(clip: SpeechClip): LoadedClip {
+  const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
+  const audio = new Audio()
+  audio.preload = 'auto'
+  audio.src = url
+  audio.preservesPitch = true
+  audio.playbackRate = clip.rate
+  return { clip, audio, url }
+}
+
+function unload({ audio, url }: LoadedClip): void {
+  audio.onended = null
+  audio.onerror = null
+  audio.onpause = null
+  audio.onplay = null
+  audio.pause()
+  audio.removeAttribute('src')
+  URL.revokeObjectURL(url)
+}
+
 /**
- * Plays clips in order through audio elements, which keep the pitch when the rate changes. A clip
- * that cannot be played ends the playback when the caller handles `failed`, and is skipped otherwise.
+ * Plays clips in order through audio elements, which keep the pitch when the rate changes. While a
+ * clip plays, the next one loads in its own element, so it starts with almost no gap; a clip pushed
+ * with `gapMs` waits that long after the one before ended. A clip that cannot be played ends the
+ * playback when the caller handles `failed`, and is skipped otherwise.
  */
 export class ClipPlayer implements Playback {
-  private readonly queue: SpeechClip[] = []
+  private readonly queue: { clip: SpeechClip; gapMs: number }[] = []
   /** Clips taken from the queue to play so far. */
   private started = 0
   private readonly waiters = new Set<() => void>()
-  private current: { audio: HTMLAudioElement; url: string } | null = null
+  private current: LoadedClip | null = null
+  /** The next clip in the queue, loading while the one before plays. */
+  private prepared: LoadedClip | null = null
+  /** The pause before the next clip, while it runs. */
+  private gap: ReturnType<typeof setTimeout> | null = null
+  /** When the last clip stopped playing. */
+  private endedAt = Number.NEGATIVE_INFINITY
   private finished = false
   private stopped = false
   private paused = false
+  /** Paused by the phone, which may let it go on by itself. */
+  private heldByPhone = false
 
   constructor(private readonly events: PlayerEvents) {}
 
-  push(clip: SpeechClip): void {
+  push(clip: SpeechClip, gapMs = 0): void {
     if (this.stopped) return
-    this.queue.push(clip)
-    if (!this.current && !this.paused) this.next()
+    this.queue.push({ clip, gapMs })
+    if (!this.current && !this.gap && !this.paused) this.next()
+    else if (this.current || this.gap) this.prepare()
   }
 
   /** No more clips will come; ends once the last one has played. */
@@ -107,12 +152,14 @@ export class ClipPlayer implements Playback {
   pause(): void {
     if (this.stopped || this.paused) return
     this.paused = true
+    this.clearGap()
     this.current?.audio.pause()
   }
 
   resume(): void {
     if (this.stopped || !this.paused) return
     this.paused = false
+    this.heldByPhone = false
     const current = this.current
     if (!current) return this.next()
     const audio = current.audio
@@ -125,7 +172,10 @@ export class ClipPlayer implements Playback {
   stop(): void {
     this.stopped = true
     this.queue.length = 0
+    this.clearGap()
     this.release()
+    if (this.prepared) unload(this.prepared)
+    this.prepared = null
     for (const wake of this.waiters) wake()
   }
 
@@ -148,36 +198,72 @@ export class ClipPlayer implements Playback {
     })
   }
 
+  private clearGap(): void {
+    if (this.gap) clearTimeout(this.gap)
+    this.gap = null
+  }
+
   private release(): void {
     const current = this.current
     this.current = null
     if (!current) return
-    current.audio.onended = null
-    current.audio.onerror = null
-    current.audio.pause()
-    current.audio.removeAttribute('src')
-    URL.revokeObjectURL(current.url)
+    this.endedAt = Date.now()
+    unload(current)
+  }
+
+  /** Starts loading the next clip in the queue, unless it already is. */
+  private prepare(): void {
+    const head = this.queue[0]
+    if (!head || this.stopped || this.prepared?.clip === head.clip) return
+    if (this.prepared) unload(this.prepared)
+    this.prepared = load(head.clip)
   }
 
   private next(): void {
     this.release()
     // While paused the next clip waits in the queue; resume() starts it.
     if (this.stopped || this.paused) return
-    const clip = this.queue.shift()
-    if (!clip) {
+    const head = this.queue[0]
+    if (!head) {
       for (const wake of this.waiters) wake()
       if (this.finished) this.events.done()
       return
     }
+    // A pause before this clip counts from when the one before ended, so a clip that came late waits less.
+    const wait = head.gapMs - (Date.now() - this.endedAt)
+    if (wait > 0) {
+      this.prepare()
+      this.gap = setTimeout(() => {
+        this.gap = null
+        this.next()
+      }, wait)
+      return
+    }
+    this.queue.shift()
     this.started++
     for (const wake of this.waiters) wake()
-    const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
-    const audio = new Audio(url)
-    audio.preservesPitch = true
-    audio.playbackRate = clip.rate
-    this.current = { audio, url }
+    const loaded = this.prepared?.clip === head.clip ? this.prepared : load(head.clip)
+    this.prepared = null
+    const { audio } = loaded
+    this.current = loaded
+    this.prepare()
     audio.onended = () => this.next()
     audio.onerror = () => this.skip(new Error('The audio from the computer could not be played.'))
+    if (this.events.held) {
+      // A pause this player did not ask for, and not the one at the clip's end, is the phone's.
+      audio.onpause = () => {
+        if (this.paused || audio.ended || !audio.paused) return
+        this.paused = true
+        this.heldByPhone = true
+        this.events.held?.()
+      }
+      audio.onplay = () => {
+        if (!this.heldByPhone || audio.paused) return
+        this.paused = false
+        this.heldByPhone = false
+        this.events.playing()
+      }
+    }
     Promise.resolve()
       // Paused before this clip's play ran: it starts on resume instead.
       .then(() => (this.current?.audio === audio && !this.paused ? audio.play() : undefined))
@@ -323,8 +409,9 @@ class ReadAloudStore {
     const excerpt = plainText(text)
     this.set({ activeKey: key, status: 'loading', excerpt: excerpt.length > EXCERPT_LENGTH ? `${excerpt.slice(0, EXCERPT_LENGTH).trimEnd()}…` : excerpt, hint: null })
     const events: PlayerEvents = {
-      playing: () => { if (mine() && this.state.status === 'loading') this.set({ status: 'playing' }) },
+      playing: () => { if (mine() && this.state.status !== 'playing') this.set({ status: 'playing' }) },
       done: finish,
+      held: () => { if (mine()) this.set({ status: 'paused' }) },
     }
     return { id, controller, mine, finish, events }
   }
@@ -397,6 +484,23 @@ class ReadAloudStore {
 
 export const readAloud = new ReadAloudStore()
 
+const READ_ALOUD_LABEL: Record<Exclude<ReadAloudStatus, 'idle'>, string> = { loading: 'Loading voice', playing: 'Playing', paused: 'Paused' }
+
+/** Read aloud for the notification and the lock screen (backgroundVoice.ts). */
+const READ_ALOUD_SOURCE: SpeechSource = {
+  subscribe: readAloud.subscribe,
+  get: (): BackgroundSpeech | null => {
+    const { status } = readAloud.get()
+    return status === 'idle' ? null : { kind: 'readAloud', status, label: READ_ALOUD_LABEL[status] }
+  },
+  act: (action) => {
+    if (action === 'pause') readAloud.pause()
+    else if (action === 'resume') readAloud.resume()
+    else if (action === 'stop') readAloud.stop()
+  },
+  leave: readAloud.pause,
+}
+
 export function useReadAloud(): ReadAloudState {
   return useSyncExternalStore(readAloud.subscribe, readAloud.get)
 }
@@ -410,7 +514,8 @@ export function useComputerSpeech(): ComputerSpeech | undefined {
 
 /**
  * Gives a thread's messages the computer's read aloud, and hosts its first-use chooser. Leaving
- * or changing the thread stops reading; leaving the app pauses it.
+ * or changing the thread stops reading; leaving the app pauses it where it cannot go on in the
+ * background (backgroundVoice.ts).
  */
 export function SpeechProvider({ speech, scope, children }: { speech?: ComputerSpeech; scope?: string; children: ReactNode }) {
   const state = useReadAloud()
@@ -422,11 +527,7 @@ export function SpeechProvider({ speech, scope, children }: { speech?: ComputerS
     readAloud.stop()
     if (readAloud.get().chooser) readAloud.closeChooser()
   }, [speech, scope])
-  useEffect(() => {
-    const onVisibility = () => { if (document.visibilityState === 'hidden') readAloud.pause() }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => document.removeEventListener('visibilitychange', onVisibility)
-  }, [])
+  useEffect(() => offerSpeech(READ_ALOUD_SOURCE), [])
   return (
     <SpeechContext.Provider value={speech}>
       {children}

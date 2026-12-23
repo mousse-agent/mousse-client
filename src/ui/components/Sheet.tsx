@@ -18,6 +18,8 @@ export interface SheetProps {
   onBack?(): void
   /** Dragging the grabber or the header down past a short distance runs `onClose`, as the close button does. */
   swipeToClose?: boolean
+  /** Buttons in the header, before Close (the Browser's tab grid puts New tab there). */
+  actions?: ReactNode
 }
 
 /** How far the sheet must be dragged down to close, or how fast a shorter flick must be (px per ms). */
@@ -62,7 +64,7 @@ function reducedMotion(): boolean {
  * closes (a centred dialog fades and settles instead); with reduced motion, or where the page cannot animate, it goes
  * at once.
  */
-export function Sheet({ open, title, onClose, children, footer, dismissible = true, onBack, swipeToClose = false }: SheetProps) {
+export function Sheet({ open, title, onClose, children, footer, dismissible = true, onBack, swipeToClose = false, actions }: SheetProps) {
   const titleId = useId()
   const panel = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
@@ -139,6 +141,7 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
           <div className="m-sheet__grabber" aria-hidden="true" />
           <div className="m-sheet__header">
             <h2 id={titleId}>{title}</h2>
+            {actions}
             {dismissible && <IconButton label="Close" onClick={onClose}><X /></IconButton>}
           </div>
         </SwipeArea>

@@ -1,6 +1,7 @@
 // Syntax highlighting for code blocks. highlight.js escapes the code it returns, so its HTML is
 // safe to insert. Only common languages are bundled, and this module loads on first use
 // (see useHighlight.ts) so it stays out of the app's first download.
+import type { Mode } from 'highlight.js'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
 import c from 'highlight.js/lib/languages/c'
@@ -23,6 +24,32 @@ import yaml from 'highlight.js/lib/languages/yaml'
 
 const LANGUAGES = { bash, c, cpp, css, diff, go, java, javascript, json, kotlin, markdown, python, rust, sql, swift, typescript, xml, yaml }
 for (const [name, language] of Object.entries(LANGUAGES)) hljs.registerLanguage(name, language)
+
+/**
+ * highlight.js leaves most of a shell command plain. This adds what the desktop's colours show: the program each command
+ * runs, its options, and the names it sets. No lookbehind: older iOS cannot read one.
+ */
+hljs.registerLanguage('bash', (api) => {
+  const grammar = bash(api)
+  const words = Object.values((grammar.keywords ?? {}) as Record<string, string | string[]>).filter(Array.isArray).flat()
+  const program = new RegExp(`(?!(?:${words.map((word) => word.replace(/[^\w-]/g, '\\$&')).join('|')})(?![\\w./-]))[A-Za-z_][\\w./-]*(?=[\\s)]|$)`)
+  const added: Mode[] = [
+    // The next line of a command split with a backslash goes on with its arguments.
+    { begin: /\\\n\s*[\w./][\w./-]*/ },
+    { begin: [/(?:^|[;|&(]|\b(?:do|then|else)\s)\s*/, program], beginScope: { 2: 'title' } },
+    { begin: [/\s/, /--?[A-Za-z][\w-]*/], beginScope: { 2: 'attr' } },
+    { begin: [/(?:^|[;\s(])/, /[A-Za-z_]\w*/, /=/], beginScope: { 2: 'variable' } },
+  ]
+  const modes = grammar.contains as Mode[]
+  const inner = modes.flatMap((mode) => [mode, ...((mode.contains ?? []) as Mode[])]).find((mode) => mode.className === 'subst' && String(mode.begin) === String(/\$\(/))
+  if (inner) {
+    delete inner.begin
+    inner.variants = [{ begin: [/\$\(/, /\s*/, program], beginScope: { 3: 'title' } }, { begin: /\$\(/ }]
+    inner.contains = [...added, ...(inner.contains ?? [])]
+  }
+  grammar.contains = [...added, ...modes]
+  return grammar
+})
 hljs.registerAliases(['sh', 'shell', 'zsh', 'console'], { languageName: 'bash' })
 hljs.registerAliases(['js', 'jsx', 'mjs', 'cjs'], { languageName: 'javascript' })
 hljs.registerAliases(['ts', 'tsx', 'mts'], { languageName: 'typescript' })

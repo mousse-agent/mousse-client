@@ -20,6 +20,8 @@ export function ChannelEditor({ group, channel, save, busy, writable = true }: {
   const [invalid, setInvalid] = useState(false)
   const [review, setReview] = useState(false)
   const { people, bots: registered } = roster(group)
+  const inactiveBots = new Set(group.bots.filter(b => b.inactive || b.active === false).map(b => b.botId))
+  const selectableBots = registered.filter(b => !inactiveBots.has(b.id) || channel?.botIds.includes(b.id))
   const removed = [
     ...people.filter(p => channel?.memberIds.includes(p.id) && !members.includes(p.id)).map(p => p.name),
     ...registered.filter(b => channel?.botIds.includes(b.id) && !bots.includes(b.id)).map(b => b.name + ' (bot)'),
@@ -47,7 +49,7 @@ export function ChannelEditor({ group, channel, save, busy, writable = true }: {
       {invalid && <p role="alert">{validName(value) ? 'Choose a different channel name.' : 'Use 1 to 120 characters without control characters.'}</p>}
       <p>Only selected people and bots can see this channel. New members can read earlier messages in this channel.</p>
       <Roster title="People" entries={people} selection={{ ids: members, set: setMembers }} />
-      <Roster title="Bots" entries={registered} selection={{ ids: bots, set: setBots }} />
+      <Roster title="Bots" entries={selectableBots} selection={{ ids: bots, set: setBots }} />
       <p>A bot can process messages on the device where it runs. Adding a bot does not add its owner.</p>
       <div className="mg-save">
         <span role="status">{totals(members.length, bots.length)}</span>

@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import type { QueuedMessage } from '../../connection/types'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { canReorderQueued, isUncertain, type QueuedMessage } from '../../connection/types'
 import { splitAppendedFiles, withAppendedFiles, withoutAttachedFiles } from '../../connection/attachedFilesMarker'
 import { canEditQueued, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
 import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Image as ImageIcon, Loader2, Paperclip, Pencil, Trash2, X } from './icons'
 import { QueueItemSheet } from './ComposerSheets'
 import { PersonMarkdown } from '../timeline/PersonText'
+import { AgentMessageGroup, AgentMessageRow } from '../timeline/NoticeMessage'
+import { plainResultText } from '../timeline/format'
 
 /** Send now on the first message a compaction holds: it stops the compaction and sends with the full history. */
 export function skipCompactionLabel(historyTokens?: number): string {
@@ -70,24 +72,78 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
 }
 
 /**
+ * What other agents sent and still waits, above your own messages and apart from them (the desktop's
+ * QueuedAgentMessages): each the one line it will be in the chat, with Send now and Remove at its end, and several
+ * behind one line that opens on them.
+ */
+function QueuedAgentMessages({ items, queue, sendLabel, state }: { items: QueuedMessage[]; queue: ThreadQueue; sendLabel(item: QueuedMessage): string; state?: ReactNode }) {
+  if (!items.length) return null
+  const rows = items.map((item) => {
+    const { text, files } = withoutAttachedFiles(item.agentWords ?? item.content)
+    const busy = queue.busyIds.has(item.id)
+    const attached = files.length + item.imageCount
+    const fixed = (item.intent === 'steer' && !isUncertain(item)) || (queue.steersWaiting?.has(item.id) ?? false)
+    return (
+      <AgentMessageRow
+        key={item.id}
+        agent={item.agent!}
+        preview={plainResultText(text) || `${attached} ${attached === 1 ? 'attachment' : 'attachments'}`}
+        after={(
+          <span className="m-queued__line">
+            <button type="button" className="m-queued__btn m-queued__btn--accent" aria-label={sendLabel(item)} disabled={busy || fixed} onClick={() => queue.steer(item.id)}>
+              <ArrowTurnForward size={16} />
+            </button>
+            <button type="button" className="m-queued__btn" aria-label="Remove queued message" disabled={busy} onClick={() => queue.remove(item.id)}>
+              <Trash2 size={16} />
+            </button>
+          </span>
+        )}
+      >
+        {text && <div className="m-notice__words"><PersonMarkdown text={text} /></div>}
+        {files.length > 0 && <p className="m-queued__note">{files.map((file) => file.name).join(', ')}</p>}
+        {isUncertain(item) && <p className="m-queued__note">May have been delivered</p>}
+      </AgentMessageRow>
+    )
+  })
+  return (
+    <div className="m-queued__agents">
+      {rows.length === 1 ? rows : <AgentMessageGroup agents={items.map((item) => item.agent!)}>{rows}</AgentMessageGroup>}
+      {state}
+    </div>
+  )
+}
+
+/**
  * The thread's queued messages at the end of the conversation, as on the desktop: each one dimmed in the
  * place it will land, with its full text. The line under each bubble (always shown: a phone has no
  * hover) moves it up or down, sends it now, edits it in place or removes it; a long press opens the
- * same actions in a sheet. One quiet clock on the last line speaks for the group.
+ * same actions in a sheet. One quiet clock on the last line speaks for the group. What other agents sent waits above
+ * them (`QueuedAgentMessages`).
  */
 export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
-  const { items, busyIds, hold, editDraft } = queue
+  const { busyIds, hold, editDraft } = queue
+  const items = queue.items.filter((item) => !item.agent)
+  const fromAgents = queue.items.filter((item) => item.agent)
   const [menu, setMenu] = useState<QueuedMessage>()
   const press = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => clearTimeout(press.current), [])
-  if (items.length === 0) return null
-  const movable = items.filter((item) => !isOptimisticQueueItem(item))
-  const firstHeld = movable.find((item) => item.state === 'pending')?.id
+  if (queue.items.length === 0) return null
+  const movable = items.filter((item) => !isOptimisticQueueItem(item) && canReorderQueued(item))
+  const firstHeld = queue.items.find((item) => !isOptimisticQueueItem(item) && item.state === 'pending')?.id
   const menuIndex = menu ? movable.findIndex((item) => item.id === menu.id) : -1
   const openMenu = (item: QueuedMessage) => { if (!isOptimisticQueueItem(item) && editDraft?.itemId !== item.id) setMenu(item) }
+  const sendLabelOf = (item: QueuedMessage) =>
+    isUncertain(item) ? 'Send again' : item.intent === 'steer' ? 'Sent into the running reply' : hold !== null && item.id === firstHeld ? skipCompactionLabel(hold?.historyTokens) : 'Send now'
+  // The state as one icon (rulebook §12): a clock, or a spinner while a compaction holds the queue.
+  const state = (
+    <span className="m-queued__state" data-held={hold ? '' : undefined} role="img" aria-label={hold ? 'Queued until compacting ends' : 'Queued'} title={hold ? 'Queued until compacting ends' : 'Queued'}>
+      {hold ? <Loader2 size={14} className="m-speech-spin" aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}
+    </span>
+  )
 
   return (
     <section className="m-queued" aria-label="Queued messages">
+      <QueuedAgentMessages items={fromAgents} queue={queue} sendLabel={sendLabelOf} state={items.length === 0 ? state : undefined} />
       {items.map((item, index) => {
         const optimistic = isOptimisticQueueItem(item)
         const busy = optimistic || busyIds.has(item.id)
@@ -96,18 +152,13 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         // A message sent with files names them in an `[Attached files: …]` line: shown as a count, not as text.
         const shown = withoutAttachedFiles(item.content)
         const at = movable.indexOf(item)
+        const uncertain = isUncertain(item)
         // A pending steer item is the running reply's to take; it cannot be sent now.
-        const fixed = item.intent === 'steer'
+        const fixed = item.intent === 'steer' && !uncertain
         // A steer that came before the reply's turn started: the phone moves it in once the reply runs.
         const readying = queue.steersWaiting?.has(item.id) ?? false
-        const skipsCompaction = hold !== null && item.id === firstHeld
-        const sendLabel = fixed ? 'Sent into the running reply' : skipsCompaction ? skipCompactionLabel(hold?.historyTokens) : 'Send now'
-        const label = last && (
-          // The state as one icon (rulebook §12): a clock, or a spinner while a compaction holds the queue.
-          <span className="m-queued__state" data-held={hold ? '' : undefined} role="img" aria-label={hold ? 'Queued until compacting ends' : 'Queued'} title={hold ? 'Queued until compacting ends' : 'Queued'}>
-            {hold ? <Loader2 size={14} className="m-speech-spin" aria-hidden="true" /> : <Clock size={14} aria-hidden="true" />}
-          </span>
-        )
+        const sendLabel = sendLabelOf(item)
+        const label = last && state
         return (
           <div key={item.id} className="m-queued__item" data-editing={editing || undefined} data-busy={busy || undefined}>
             {editing ? (
@@ -141,14 +192,15 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                     </span>
                   )}
                 </div>
+                {uncertain && <p className="m-queued__note">May have been delivered</p>}
                 {readying && <p className="m-queued__note" role="status">Will steer when the thread starts</p>}
                 <div className="m-queued__line">
-                  {movable.length > 1 && !optimistic && (
+                  {movable.length > 1 && at >= 0 && (
                     <>
                       <button type="button" className="m-queued__btn" aria-label="Move up" disabled={busy || at <= 0} onClick={() => queue.move(item.id, -1)}>
                         <ArrowUp size={16} />
                       </button>
-                      <button type="button" className="m-queued__btn" aria-label="Move down" disabled={busy || at < 0 || at >= movable.length - 1} onClick={() => queue.move(item.id, 1)}>
+                      <button type="button" className="m-queued__btn" aria-label="Move down" disabled={busy || at >= movable.length - 1} onClick={() => queue.move(item.id, 1)}>
                         <ArrowDown size={16} />
                       </button>
                     </>
@@ -180,11 +232,12 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
       <QueueItemSheet
         item={menu}
         onClose={() => setMenu(undefined)}
-        canSteer={!!menu && menu.intent !== 'steer'}
+        canSteer={!!menu && (menu.intent !== 'steer' || isUncertain(menu))}
+        canEdit={!!menu && canEditQueued(menu)}
         isFirst={menuIndex <= 0}
-        isLast={menuIndex === movable.length - 1}
+        isLast={menuIndex < 0 || menuIndex === movable.length - 1}
         onSteer={(item) => queue.steer(item.id)}
-        onEdit={(item) => { if (canEditQueued(item)) queue.startEdit(item) }}
+        onEdit={(item) => queue.startEdit(item)}
         onMove={(item, delta) => queue.move(item.id, delta)}
         onRemove={(item) => queue.remove(item.id)}
       />

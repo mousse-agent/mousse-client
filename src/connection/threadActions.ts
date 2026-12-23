@@ -1,12 +1,13 @@
 // A thread's menu on the computer that runs it: rename, pin, archive, regenerate its title and set when it deletes
 // itself. The methods are the ones the computer offers phones (mousse/src/mms/bridge/remote/capabilities.ts,
-// BRIDGE_REMOTE_METHODS); each answers with the changed thread, and the lists stream then shows the change.
+// BRIDGE_REMOTE_METHODS); each answers with the changed thread, and the lists then show the change.
 // Archive is `threads.archive` (`threads.settle` on an older computer). Mark seen exists only as a routed method
 // (`routed.threads.markSeen`, mousse/src/shared/bridge/routed.ts), and every routed method needs the `settings`
 // grant (OwnerRoutes.methodFor), which a phone does not get by default: the phone offers it only once a harmless
 // call shows the computer lets it through. Its answer is `{ ok: true, result }` or `{ ok: false, error }`.
 // Deleting is not here: only the computer that runs a thread deletes it.
 import { isRoutedEnvelope } from './terminals'
+import type { ThreadHide } from './types'
 
 /** Which of the menu's actions a computer offers phones, from its `net.info`. Rename, pin and archive are always there. */
 export interface ThreadActionSupport {
@@ -22,6 +23,8 @@ export interface ThreadActionSupport {
    * (`force`). An older computer (`threads.settle` only) archives, and stops, without asking.
    */
   archiveGuard: boolean
+  mute: boolean
+  hide: boolean
 }
 
 /**
@@ -50,6 +53,8 @@ export interface ThreadActions {
   setExpiry(threadId: string, expiresAt: string | null, stopsRun: boolean): Promise<void>
   /** Marks the thread seen, which clears its Done (unread) on every device. Only where `support().markSeen`. */
   markSeen(threadId: string): Promise<void>
+  setMute(threadId: string, muted: boolean): Promise<void>
+  setHide(threadId: string, hide: ThreadHide | null): Promise<void>
 }
 
 /** The longest name the computer accepts. */
@@ -66,7 +71,7 @@ const MARK_SEEN_PROBE = 'mousse-phone-probe'
 /** Why an older computer's archive asks first. */
 export const OLDER_ARCHIVE = 'Mousse on this computer is older and archives without checking: anything still running in this thread stops.'
 
-const NONE: ThreadActionSupport = { regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: false }
+const NONE: ThreadActionSupport = { regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: false, mute: false, hide: false }
 
 /** The version of a routed method the computer offers (net.info `routed`), 0 for none. */
 function routedVersion(info: Record<string, unknown>, method: string): number {
@@ -123,6 +128,8 @@ export class SessionThreadActions implements ThreadActions {
           expiry: methods.has('threads.setExpiry'),
           markSeen: await this.mayMarkSeen(value),
           archiveGuard: this.route === 'archive',
+          mute: methods.has('threads.setMute'),
+          hide: methods.has('threads.setHide'),
         }
       },
       (error: unknown) => {
@@ -248,5 +255,13 @@ export class SessionThreadActions implements ThreadActions {
 
   async markSeen(threadId: string): Promise<void> {
     await this.routed('threads.markSeen', { threadId }, false)
+  }
+
+  setMute(threadId: string, muted: boolean): Promise<void> {
+    return this.call('threads.setMute', { threadId, muted })
+  }
+
+  setHide(threadId: string, hide: ThreadHide | null): Promise<void> {
+    return this.call('threads.setHide', { threadId, hide })
   }
 }

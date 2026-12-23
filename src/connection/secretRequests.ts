@@ -18,7 +18,8 @@
 // answer was lost asks for the result by that key first, without the value (`rpcResult`), and sends it again under the
 // same key only when the computer can't say.
 import { answerDelay } from './answerSender'
-import { STREAM_OPENED } from './backgroundWork'
+import type { ThreadNotes } from './backgroundWork'
+import { VIEW_LIVE } from './liveViews'
 // The key is also the call's id, so it must be a wire rpc id (`rpc_…`): a computer refuses any other as bad_request.
 import { newId } from '../net/canonical'
 import { isLinkDown, type ChatItem } from './types'
@@ -329,13 +330,13 @@ export interface SecretRequestsApi {
    */
   send(answer: SecretAnswer, attempt: SecretTry): Promise<SecretReply>
   /**
-   * Calls `listener` whenever the computer says the thread's requests changed (the stream delta
-   * `secrets.requests.changed`: one opened, or ended on any device). Only while the thread is open. Returns the stop.
+   * Calls `listener` whenever the thread's requests may have changed: one opened or ended on any device, or its live
+   * view caught up. Only while the thread is open. Returns the stop.
    */
   watch?(threadId: string, listener: () => void): () => void
 }
 
-/** The thread stream delta a computer sends when a thread's secret requests open or end. */
+/** The notice on a thread's live view when its secret requests open or end. */
 export const SECRET_REQUESTS_CHANGED = 'secrets.requests.changed'
 
 const methodOf = (choice: SecretChoice): string =>
@@ -348,14 +349,11 @@ export class SessionSecretRequests implements SecretRequestsApi {
   constructor(
     private readonly rpc: Rpc,
     private readonly rpcResult?: RpcResult,
-    private readonly notes?: (threadId: string, listener: (note: { type: string }) => void) => () => void,
+    private readonly notes?: ThreadNotes,
   ) {}
 
   watch(threadId: string, listener: () => void): () => void {
-    if (!this.notes) return () => undefined
-    // The stream followed again after a lost path (`stream.opened`): a request opened or ended meanwhile came only as a
-    // live delta on the lost stream, so the list is read again then too.
-    return this.notes(threadId, (note) => { if (note.type === SECRET_REQUESTS_CHANGED || note.type === STREAM_OPENED) listener() })
+    return this.notes?.(threadId, (note) => { if (note.type === SECRET_REQUESTS_CHANGED || note.type === VIEW_LIVE) listener() }) ?? (() => undefined)
   }
 
   support(): Promise<SecretRequestSupport | undefined> {

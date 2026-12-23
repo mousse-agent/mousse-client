@@ -18,12 +18,24 @@ describe('thread menu calls', () => {
     await menu.regenerateTitle('t1')
     await menu.setExpiry('t1', '2026-11-21T10:00:00.000Z', true)
     await menu.setExpiry('t1', null, true)
+    await menu.setMute('t1', true)
+    await menu.setMute('t1', false)
+    await menu.setHide('t1', { mode: 'until', until: '2026-11-21T10:00:00.000Z' })
+    await menu.setHide('t1', { mode: 'until_reply' })
+    await menu.setHide('t1', { mode: 'forever' })
+    await menu.setHide('t1', null)
     expect(rpc.mock.calls.map(([method, params]) => [method, params])).toEqual([
       ['threads.rename', { threadId: 't1', name: 'New name' }],
       ['threads.pin', { threadId: 't1', pinned: true }],
       ['threads.regenerateTitle', { threadId: 't1' }],
       ['threads.setExpiry', { threadId: 't1', expiresAt: '2026-11-21T10:00:00.000Z', stopsRun: true }],
       ['threads.setExpiry', { threadId: 't1', expiresAt: null }],
+      ['threads.setMute', { threadId: 't1', muted: true }],
+      ['threads.setMute', { threadId: 't1', muted: false }],
+      ['threads.setHide', { threadId: 't1', hide: { mode: 'until', until: '2026-11-21T10:00:00.000Z' } }],
+      ['threads.setHide', { threadId: 't1', hide: { mode: 'until_reply' } }],
+      ['threads.setHide', { threadId: 't1', hide: { mode: 'forever' } }],
+      ['threads.setHide', { threadId: 't1', hide: null }],
     ])
     const idems = rpc.mock.calls.map(([, , options]) => options?.idem)
     expect(new Set(idems).size).toBe(idems.length)
@@ -37,16 +49,16 @@ describe('thread menu calls', () => {
 
   it('reads what the computer offers from net.info, once, and an older computer offers no extras', async () => {
     // As the desktop answers: phone methods under `remote`, routed methods with their versions under `routed`.
-    const current = actions((method) => (method === 'net.info' ? { v: 1, remote: ['threads.rename', 'threads.archive', 'threads.regenerateTitle', 'threads.setExpiry'], routed: {} } : {}))
-    expect(await current.menu.support()).toEqual({ regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true })
+    const current = actions((method) => (method === 'net.info' ? { v: 1, remote: ['threads.rename', 'threads.archive', 'threads.regenerateTitle', 'threads.setExpiry', 'threads.setMute', 'threads.setHide'], routed: {} } : {}))
+    expect(await current.menu.support()).toEqual({ regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: true })
     await current.menu.support()
     expect(current.rpc).toHaveBeenCalledTimes(1)
 
     const withoutList = actions(() => ({ v: 1, version: '0.1.2', routed: {} }))
-    expect(await withoutList.menu.support()).toEqual({ regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: false })
+    expect(await withoutList.menu.support()).toEqual({ regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: false, mute: false, hide: false })
 
     const beforeNetInfo = actions(() => { throw new NetError('forbidden') })
-    expect(await beforeNetInfo.menu.support()).toEqual({ regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: false })
+    expect(await beforeNetInfo.menu.support()).toEqual({ regenerateTitle: false, expiry: false, markSeen: false, archiveGuard: false, mute: false, hide: false })
   })
 
   it('says why a change failed in plain words', async () => {

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronDown, ChevronRight, Info, Lock, Plus } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import { Button, IconButton, Notice } from '../components/primitives'
+import { JoinGroupSheet } from './JoinGroupSheet'
+import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
@@ -73,6 +75,7 @@ type Creation = {
 
 function SessionTree({ directory, needle = '' }: TreeProps) {
   const [creatingGroup, setCreatingGroup] = useState(false)
+  const [joining, setJoining] = useState(false)
   const [creation, setCreation] = useState<Creation>()
   const attempt = useRef<Creation>()
   const revalidation = useRef<{ opId: string; version: number }>()
@@ -181,9 +184,24 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
   }, [directory, target, creation, lostAccess])
 
   // Keep the sheet mounted while a post-create read replaces the directory.
+  const hosted = session.creation?.port.kind === 'hosted'
+  const joiner = !hosted && session.manage && !target && (
+    <>
+      <button className="mg-link" disabled={directory.status !== 'ready'} onClick={() => setJoining(true)}>
+        <Plus size={16} />Join a Group
+      </button>
+      {joining && (
+        <JoinGroupSheet profileId={session.profileId} request={session.request} close={() => setJoining(false)}
+          joined={() => {
+            setJoining(false)
+            directory.refresh()
+          }} />
+      )}
+    </>
+  )
   const creator = session.creation && !target && (
     <>
-      <button className="mg-link" disabled={!directory.canWrite()} onClick={() => setCreatingGroup(true)}>
+      <button className="mg-link" disabled={status !== 'ready'} onClick={() => setCreatingGroup(true)}>
         <Plus size={16} />{session.creation.pending ? 'Check Group status' : 'New Group'}
       </button>
       {creatingGroup && (
@@ -196,32 +214,37 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
       )}
     </>
   )
-  if (status === 'loading') return <>{creator}<p className="m-sb-empty" role="status">Loading Groups…</p></>
-  if (status === 'failed') return <>{creator}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
+  if (status === 'loading') return <>{creator}{joiner}<p className="m-sb-empty" role="status">Loading Groups…</p></>
+  if (status === 'failed') return <>{creator}{joiner}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
 
   return (
     <>
       {creator}
+      {joiner}
+      {session.manage && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
       {message && <Notice>{message}</Notice>}
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
-          const { groupId, name } = group
-          const channels = visibleChannels(group)
+          const { groupId, name, discovered } = group
+          const label = name || `Group ${(group.spaceId ?? groupId).slice(0, 6)}`
+          const channels = discovered ? [] : visibleChannels(group)
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (
-            <section key={groupId} aria-label={name}>
+            <section key={groupId} aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${name}`} onClick={() => show({ groupId })}>
-                  <Portrait name={name} group>#</Portrait><strong>{name}</strong>
-                  {!expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                <button className="mg-link" aria-label={`Group info for ${label}`} onClick={() => show({ groupId })}>
+                  <Portrait name={label} group>#</Portrait><strong>{label}</strong>
+                  {!discovered && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
                 </button>
-                <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${name}`} aria-expanded={expanded}
-                  onClick={() => remember(group, { expanded: !expanded })}>
-                  {expanded ? <ChevronDown /> : <ChevronRight />}
-                </IconButton>
+                {!discovered && (
+                  <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded}
+                    onClick={() => remember(group, { expanded: !expanded })}>
+                    {expanded ? <ChevronDown /> : <ChevronRight />}
+                  </IconButton>
+                )}
               </div>
-              {expanded && (
+              {!discovered && expanded && (
                 <div className="mg-branches">
                   {channels.map(({ channelId, name, isGeneral, unread }) => (
                     <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
@@ -236,7 +259,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
                       </IconButton>
                     </div>
                   ))}
-                  {canCreate(group) && (
+                  {!hosted && canCreate(group) && (
                     <button className="mg-link" disabled={!directory.canWrite()} onClick={() => show({ groupId, create: true })}>
                       <Plus size={16} />Add channel
                     </button>
@@ -251,8 +274,8 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>
         </Sheet>
-      ) : target && !lostAccess && !target.fallbackFor && active && (!target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
-        <GroupSheet key={JSON.stringify([directory.version, target])}
+      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+        <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
           retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
           create={create} summary={active} directory={directory} target={target} show={show}
           reload={(next, notice) => {

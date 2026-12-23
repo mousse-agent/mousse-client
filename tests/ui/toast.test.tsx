@@ -411,7 +411,7 @@ describe('the toast host', () => {
 describe('statuses that are toasts now', () => {
   it('a voice chat note ("No reply came back") is a toast over the bar', () => {
     const controller = { levels: null, exit: vi.fn(), sendNow: vi.fn(), stopReply: vi.fn(), toggleMute: vi.fn(), interrupt: vi.fn(), start: vi.fn(), chosen: vi.fn(), closeChooser: vi.fn() } as unknown as VoiceModeController
-    const state: VoiceState = { phase: 'listening', muted: false, heard: false, partial: '', said: '', notice: 'No reply came back.', error: null, chooser: null, preparing: null, interruptByVoice: false }
+    const state: VoiceState = { phase: 'listening', muted: false, heard: false, partial: '', said: '', notice: 'No reply came back.', shortNotice: null, error: null, chooser: null, preparing: null }
     render(<><VoiceChatBar voice={{ available: true, open: true, state, controller, start: () => undefined }} /><ToastHost /></>)
     expect(within(region()).getByRole('status')).toHaveTextContent('No reply came back.')
     expect(document.querySelector('.m-voice')).not.toHaveTextContent('No reply came back.')

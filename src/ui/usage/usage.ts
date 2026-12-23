@@ -7,7 +7,7 @@
 import { BotUsageRefusedError, type BotTalkUsage, type ComputerBots } from '../../connection/bots'
 import { UsageLimitsRefusedError, type DeviceAccount, type DeviceLimit, type DeviceProviderState, type DeviceUsage, type UsageLimitsApi } from '../../connection/usageLimits'
 
-/** At most this many bots are read on each computer: each read opens one of its bot chat streams. */
+/** At most this many bots are read on each computer: each read opens one of its bot chats. */
 export const USAGE_BOTS_PER_COMPUTER = 6
 /** A computer (or a bot) that says nothing within this long is skipped. */
 export const USAGE_READ_MS = 12_000
@@ -16,7 +16,7 @@ export const USAGE_FRESH_MS = 60_000
 /** A reading older than this says so: the computer has not read the provider for a while. */
 export const USAGE_STALE_MS = 60 * 60_000
 
-/** A bot's reading of a computer, as its chat stream tells it. */
+/** A bot's reading of a computer, as its chat tells it. */
 export interface UsageReading {
   nodeId: string
   computer: string

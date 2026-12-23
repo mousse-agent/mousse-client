@@ -136,7 +136,6 @@ impl Drop for Root {
 
 #[test]
 fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
-    use SpacesOperation::*;
     let root = Root::new();
     let key = Key::new();
     let config = root.config(&key);
@@ -150,9 +149,12 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         .finalize();
     let cursor = serde_json::json!({"cursor": hex(&hash[..16])}).to_string();
     let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
-    assert_eq!(profile.request(List, cursor).unwrap(), r#"{"groups":[]}"#);
     assert_eq!(
-        profile.request(List, "{}".into()),
+        profile.request("groups.list".into(), cursor).unwrap(),
+        r#"{"groups":[]}"#
+    );
+    assert_eq!(
+        profile.request("groups.list".into(), "{}".into()),
         Err(failure("trust_failed"))
     );
     let channel = "01010101010101010101010101010101";
@@ -163,30 +165,56 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         );
     };
     check(
-        Info,
+        "groups.info".into(),
         serde_json::json!({"groupId":"unknown"}),
         "access_denied",
     );
     check(
-        ChannelInfo,
+        "groups.channels.info".into(),
         serde_json::json!({"groupId":"unknown","channelId":channel}),
         "access_denied",
     );
     check(
-        Open,
+        "groups.open".into(),
         serde_json::json!({"groupId":"unknown","channelId":channel,"after":"00"}),
         "invalid_request",
     );
     check(
-        Send,
+        "groups.send".into(),
         serde_json::json!({
             "groupId": "unknown", "channelId": channel, "clientMessageId": "local-1",
-            "text": "Hello", "mentions": ["unsupported"]
+            "text": "Hello", "mentions": ["invalid"]
         }),
-        "unsupported",
+        "invalid_request",
+    );
+    // Join, approvals, leave, delete and recovery reach the client and
+    // reject malformed input before any network call.
+    for operation in [
+        "groups.join.preview".into(),
+        "groups.join".into(),
+        "groups.join.status".into(),
+        "groups.pending.list".into(),
+        "groups.pending.decide".into(),
+        "groups.leave".into(),
+        "groups.delete".into(),
+        "groups.commands.status".into(),
+    ] {
+        check(
+            operation,
+            serde_json::json!({"unexpected": true}),
+            "invalid_request",
+        );
+    }
+    check(
+        "groups.join.status".into(),
+        serde_json::json!({"operationId":"never-started"}),
+        "unknown_operation",
     );
     assert_eq!(
-        profile.request(List, " ".repeat(mousse_spaces_client::LIMIT)),
+        profile.request(
+            "groups.list".into(),
+            " ".repeat(mousse_spaces_client::LIMIT)
+        ),
         Err(failure("limit"))
     );
 }
@@ -202,15 +230,15 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
     );
     let key = Key::new();
     let mut config = root.config(&key);
-    config.address = "192.0.2.1:443".into();
+    config.address = "not an address".into();
     assert!(PhoneSpacesProfile::new(config, Box::new(key)).is_err());
     assert!(!root.0.join("client.sqlite").exists());
     let profile = root.open().unwrap();
     assert!(root.open().is_err());
     {
-        let _held = profile.acquire().unwrap();
+        let _held = super::acquire(&profile.profile).unwrap();
         assert_eq!(
-            profile.request(SpacesOperation::List, "{}".into()),
+            profile.request("groups.list".into(), "{}".into()),
             Err(failure("busy"))
         );
         assert_eq!(profile.shutdown(), Err(failure("busy")));
@@ -218,8 +246,296 @@ fn invalid_bindings_are_rejected_and_shutdown_releases_the_database() {
     profile.shutdown().unwrap();
     profile.shutdown().unwrap();
     assert_eq!(
-        profile.request(SpacesOperation::List, "{}".into()),
+        profile.request("groups.list".into(), "{}".into()),
         Err(failure("closed"))
     );
     root.open().unwrap().shutdown().unwrap();
+}
+
+#[test]
+fn a_fresh_phone_opens_without_any_group_to_join_its_first() {
+    let root = Root::new();
+    let key = Key::new();
+    let mut config = root.config(&key);
+    config.enrollments.clear();
+    let profile = PhoneSpacesProfile::new(config, Box::new(key)).unwrap();
+    assert_eq!(
+        profile.request(
+            "groups.join.status".into(),
+            r#"{"operationId":"never-started"}"#.into()
+        ),
+        Err(failure("unknown_operation"))
+    );
+    profile.shutdown().unwrap();
+}
+
+struct FakeHostedKeyStore {
+    keys: Mutex<std::collections::HashMap<String, SoftwareKey>>,
+    deleted: Mutex<Vec<String>>,
+    bad_public: bool,
+}
+
+impl FakeHostedKeyStore {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            keys: Mutex::default(),
+            deleted: Mutex::default(),
+            bad_public: false,
+        })
+    }
+}
+
+impl PlatformHostedKeyStore for FakeHostedKeyStore {
+    fn create_key(&self, space_id: Vec<u8>) -> Result<HostedKeyCreated, SpacesError> {
+        assert_eq!(space_id.len(), 16);
+        let key = SoftwareKey::generate(&mut os_rng());
+        let alias = format!("fake-{}", hex(&random_bytes::<8>()));
+        let sec1 = if self.bad_public {
+            vec![0; 3]
+        } else {
+            key.public_key().as_bytes().to_vec()
+        };
+        self.keys.lock().unwrap().insert(alias.clone(), key);
+        Ok(HostedKeyCreated {
+            alias,
+            public_key_sec1: sec1,
+        })
+    }
+
+    fn public_key_sec1(&self, alias: String) -> Result<Vec<u8>, SpacesError> {
+        self.keys
+            .lock()
+            .unwrap()
+            .get(&alias)
+            .map(|k| k.public_key().as_bytes().to_vec())
+            .ok_or_else(|| failure("signer_unavailable"))
+    }
+
+    fn sign_der(&self, alias: String, record: Vec<u8>) -> Result<Vec<u8>, SpacesError> {
+        self.keys
+            .lock()
+            .unwrap()
+            .get(&alias)
+            .map(|k| k.sign_raw(&record).to_der())
+            .ok_or_else(|| failure("signer_unavailable"))
+    }
+
+    fn delete_key(&self, alias: String) {
+        self.keys.lock().unwrap().remove(&alias);
+        self.deleted.lock().unwrap().push(alias);
+    }
+}
+
+#[test]
+fn hosted_key_adapter_creates_reopens_signs_and_cleans_up_invalid_keys() {
+    let store = FakeHostedKeyStore::new();
+    let adapter = HostedKeyAdapter(store.clone());
+    let (alias, signer) = mousse_spaces_client::HostedKeyStore::create(&adapter, GROUP).unwrap();
+    let reopened = mousse_spaces_client::HostedKeyStore::open(&adapter, &alias).unwrap();
+    assert_eq!(signer.public_key(), reopened.public_key());
+    let challenge = Challenge {
+        client: [3; 32],
+        nonce: [4; 32],
+        expires: 10,
+    };
+    assert!(Login::open_body(&challenge, GROUP, [5; 16], reopened.as_ref()).is_ok());
+    mousse_spaces_client::HostedKeyStore::delete(&adapter, &alias);
+    assert_eq!(store.deleted.lock().unwrap().as_slice(), std::slice::from_ref(&alias));
+    assert!(mousse_spaces_client::HostedKeyStore::open(&adapter, &alias).is_err());
+
+    let bad = Arc::new(FakeHostedKeyStore {
+        keys: Mutex::default(),
+        deleted: Mutex::default(),
+        bad_public: true,
+    });
+    let bad_adapter = HostedKeyAdapter(bad.clone());
+    assert!(mousse_spaces_client::HostedKeyStore::create(&bad_adapter, GROUP).is_err());
+    assert_eq!(bad.deleted.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn spaces_list_paging_handles_multiple_pages_cycles_and_errors() {
+    use mousse_net_core::cbor::{encode, Value};
+    let s1 = [0x11; 16];
+    let s2 = [0x22; 16];
+    let page1 = encode(&Value::Map(vec![
+        (
+            1,
+            Value::Array(vec![Value::Map(vec![
+                (1, Value::Bytes(s1.to_vec())),
+                (2, Value::Text("active".into())),
+                (3, Value::Text("owner".into())),
+            ])]),
+        ),
+        (2, Value::Bytes(s1.to_vec())),
+        (3, Value::Uint(1)),
+    ]));
+    let page2 = encode(&Value::Map(vec![(
+        1,
+        Value::Array(vec![
+            Value::Map(vec![
+                (1, Value::Bytes(s2.to_vec())),
+                (2, Value::Text("active".into())),
+                (3, Value::Text("member".into())),
+            ]),
+            Value::Map(vec![
+                (1, Value::Bytes([0x33; 16].to_vec())),
+                (2, Value::Text("reserved".into())),
+            ]),
+        ]),
+    )]));
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let calls = std::cell::Cell::new(0usize);
+    let (rows, complete) = rt
+        .block_on(fetch_discovered_spaces(
+            |_body| {
+                let n = calls.get();
+                calls.set(n + 1);
+                let reply = if n == 0 { page1.clone() } else { page2.clone() };
+                async move { Some((200, reply)) }
+            },
+            || true,
+        ))
+        .unwrap();
+    assert!(complete);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[0].owned);
+    assert!(!rows[1].owned);
+    let sync: serde_json::Value =
+        serde_json::from_str(&discovery_sync_payload(&rows, complete)).unwrap();
+    assert_eq!(sync["complete"], true);
+    assert_eq!(sync["spaces"].as_array().unwrap().len(), 2);
+
+    // Cycle in next cursor terminates with complete=false.
+    let (_rows, cycle_complete) = rt
+        .block_on(fetch_discovered_spaces(
+            |_| {
+                let reply = page1.clone();
+                async move { Some((200, reply)) }
+            },
+            || true,
+        ))
+        .unwrap();
+    assert!(!cycle_complete);
+
+    // Link change cancels discovery immediately.
+    let aborted = rt.block_on(fetch_discovered_spaces(
+        |_| async { Some((200, page1.clone())) },
+        || false,
+    ));
+    assert!(aborted.is_none());
+}
+
+#[test]
+fn discovery_requires_enrollment_flag_uint_one_on_first_page() {
+    use mousse_net_core::cbor::{encode, Value};
+    let s1 = [0x11; 16];
+    let make_page = |flag: Option<Value>, next: Option<Id>| {
+        let mut fields = vec![(
+            1,
+            Value::Array(vec![Value::Map(vec![
+                (1, Value::Bytes(s1.to_vec())),
+                (2, Value::Text("active".into())),
+                (3, Value::Text("owner".into())),
+            ])]),
+        )];
+        if let Some(cursor) = next {
+            fields.push((2, Value::Bytes(cursor.to_vec())));
+        }
+        if let Some(value) = flag {
+            fields.push((3, value));
+        }
+        encode(&Value::Map(fields))
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    // Absent, uint 0, uint 2, and text "1" all return empty complete sync without fetching page 2.
+    for flag in [None, Some(Value::Uint(0)), Some(Value::Uint(2)), Some(Value::Text("1".into()))] {
+        let reply = make_page(flag, Some(s1));
+        let calls = std::cell::Cell::new(0usize);
+        let (rows, complete) = rt
+            .block_on(fetch_discovered_spaces(
+                |_| {
+                    calls.set(calls.get() + 1);
+                    let reply = reply.clone();
+                    async move { Some((200, reply)) }
+                },
+                || true,
+            ))
+            .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert!(rows.is_empty());
+        assert!(complete);
+        let sync: serde_json::Value =
+            serde_json::from_str(&discovery_sync_payload(&rows, complete)).unwrap();
+        assert_eq!(sync, serde_json::json!({ "spaces": [], "complete": true }));
+    }
+
+    // Key 3 = uint 1 on page 1 keeps discovery active even when page 2 omits key 3.
+    let page1 = make_page(Some(Value::Uint(1)), Some(s1));
+    let page2 = make_page(None, None);
+    let calls = std::cell::Cell::new(0usize);
+    let (rows, complete) = rt
+        .block_on(fetch_discovered_spaces(
+            |_| {
+                let n = calls.get();
+                calls.set(n + 1);
+                let reply = if n == 0 { page1.clone() } else { page2.clone() };
+                async move { Some((200, reply)) }
+            },
+            || true,
+        ))
+        .unwrap();
+    assert_eq!(calls.get(), 2);
+    assert!(complete);
+    assert_eq!(rows.len(), 2);
+}
+
+#[test]
+fn hosted_sync_and_clear_persist_discovered_and_delete_keystore_aliases() {
+    let root = Root::new();
+    let store = FakeHostedKeyStore::new();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut profile = Profile::open_hosted(&root.0, PROFILE).unwrap();
+    profile
+        .set_hosted_key_store(Some(Arc::new(HostedKeyAdapter(store.clone()))))
+        .unwrap();
+    let space_hex = hex(&GROUP);
+    let payload = serde_json::json!({
+        "spaces": [{ "spaceId": space_hex, "state": "active", "epoch": 1, "owned": true }],
+        "complete": true
+    })
+    .to_string();
+    rt.block_on(profile.request(Operation::HostedSync, &payload))
+        .unwrap();
+    let listed = rt
+        .block_on(profile.request(Operation::List, "{}"))
+        .unwrap();
+    let entries = listed["groups"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["discovered"], true);
+    assert_eq!(entries[0]["name"], format!("Group {}", &space_hex[..6]));
+
+    rt.block_on(profile.request(Operation::HostedClear, "{}"))
+        .unwrap();
+    let after = rt
+        .block_on(profile.request(Operation::List, "{}"))
+        .unwrap();
+    assert!(after["groups"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn access_denied_stays_distinct_from_pass_required() {
+    assert_ne!(failure("access_denied"), failure("pass_required"));
 }

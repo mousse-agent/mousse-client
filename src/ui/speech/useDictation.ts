@@ -6,6 +6,8 @@ import { computerCannotDictate, downloadingText, firstDictationModel } from './f
 import { readAloud } from './readAloud'
 import { dismissToastByKey, showToast } from '../toast/toastStore'
 
+import { DEFAULT_ENDPOINTER } from './voiceActivity'
+
 export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 /** Dictation runs only on a computer's speech model; the phone records and plays audio, nothing more. */
 export const NO_COMPUTER_MESSAGE = 'No computer is available for dictation.'
@@ -21,7 +23,13 @@ export const AUDIO_BITS_PER_SECOND = 48_000
  */
 export const DICTATION_AUDIO: MediaTrackConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
 /** MediaRecorder hands over audio this often, so the upload runs while recording. */
-export const TIMESLICE_MS = 1000
+export const TIMESLICE_MS = 250
+/** After Stop, recording keeps running this long so a final syllable tapped on Stop is not clipped. */
+export const RECORDING_TAIL_MS = 200
+/** Maximum post-stop tail when speech is still audible on the microphone meter. */
+export const MAX_RECORDING_TAIL_MS = 500
+/** How often the post-stop tail re-checks whether speech is still sounding. */
+const TAIL_STEP_MS = 50
 /** Formats the computer decodes, in order of preference (Android WebView records WebM/Opus). */
 const MIME_TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/mp4']
 
@@ -65,13 +73,15 @@ type Pending = { type: 'record' } | { type: 'transcribe'; upload: SpeechRecordin
 interface Capture {
   recorder: MediaRecorder
   stream: MediaStream
-  meter?: { stop(): void }
+  meter?: { loudness(): number; stop(): void }
   upload: SpeechRecordingUpload
   /** Every chunk recorded, kept until the text lands, so a failed transcription can be sent again. */
   chunks: Uint8Array[]
   /** Chunks are read in order before they go to the upload. */
   chain: Promise<void>
   discard: boolean
+  stopping: boolean
+  tailTimer: ReturnType<typeof setTimeout> | null
 }
 
 /** Why the computer could not dictate, in words. */
@@ -126,6 +136,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       const current = capture.current
       if (current) {
         current.discard = true
+        clearTail(current)
         if (current.recorder.state !== 'inactive') current.recorder.stop()
         release(current)
       }
@@ -212,7 +223,17 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       const mimeType = pickMimeType()
       const recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
       const meter = meterStream(stream)
-      const current: Capture = { recorder, stream, ...(meter ? { meter } : {}), upload: speech.startRecording(), chunks: [], chain: Promise.resolve(), discard: false }
+      const current: Capture = {
+        recorder,
+        stream,
+        ...(meter ? { meter } : {}),
+        upload: speech.startRecording(),
+        chunks: [],
+        chain: Promise.resolve(),
+        discard: false,
+        stopping: false,
+        tailTimer: null,
+      }
       capture.current = current
       recorder.ondataavailable = (event) => {
         if (!event.data || event.data.size === 0 || current.discard) return
@@ -228,7 +249,10 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       recorder.onerror = () => {
         current.discard = true
         finishCapture(current)
-        if (mounted.current) setError(microphoneError(undefined))
+        if (mounted.current) {
+          setTranscribing(false)
+          setError(microphoneError(undefined))
+        }
       }
       recorder.onstop = () => {
         finishCapture(current)
@@ -267,12 +291,20 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     }
   }
 
+  function clearTail(current: Capture) {
+    if (current.tailTimer !== null) {
+      clearTimeout(current.tailTimer)
+      current.tailTimer = null
+    }
+  }
+
   function release(current: Capture) {
     current.meter?.stop()
     current.stream.getTracks().forEach((track) => track.stop())
   }
 
   function finishCapture(current: Capture) {
+    clearTail(current)
     if (timer.current) clearInterval(timer.current)
     timer.current = null
     release(current)
@@ -381,7 +413,30 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   const stop = () => {
     const current = capture.current
-    if (current?.recorder.state === 'recording') current.recorder.stop()
+    if (!current || current.stopping || current.discard || current.recorder.state !== 'recording') return
+    current.stopping = true
+    if (timer.current) clearInterval(timer.current)
+    timer.current = null
+    if (mounted.current) {
+      setIsRecording(false)
+      setLevels(null)
+      setTranscribing(true)
+    }
+    const started = Date.now()
+    const wait = (delay: number) => {
+      current.tailTimer = setTimeout(() => {
+        current.tailTimer = null
+        if (current.discard || current.recorder.state !== 'recording') return
+        const elapsed = Date.now() - started
+        const speaking = (current.meter?.loudness() ?? 0) >= DEFAULT_ENDPOINTER.speechLevel
+        if (speaking && elapsed < MAX_RECORDING_TAIL_MS) {
+          wait(Math.min(TAIL_STEP_MS, MAX_RECORDING_TAIL_MS - elapsed))
+          return
+        }
+        current.recorder.stop()
+      }, delay)
+    }
+    wait(RECORDING_TAIL_MS)
   }
 
   /** Throws the recording away, or stops waiting for its text. */
@@ -391,6 +446,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const current = capture.current
     if (current) {
       current.discard = true
+      clearTail(current)
       if (current.recorder.state !== 'inactive') current.recorder.stop()
       else finishCapture(current)
     }

@@ -11,7 +11,7 @@ import type {
   RemoteBotCard,
 } from '../../connection/bots'
 import type { LinkState } from '../../connection/computerStore'
-import type { ListsState } from '../../connection/types'
+import type { LiveState } from '../../net/liveReader'
 import { botMessageFrom } from './botMessages'
 import { botGroupTime } from './messageGroups'
 import { guardTextCharacters } from './textGuard'
@@ -348,7 +348,12 @@ export function botActiveThreads(bot: Pick<ListBot, 'threads'>): BotLaunchedThre
   return (bot.threads ?? []).filter(launchedActive).sort(compareLaunched)
 }
 
-export function presenceOf(bot: Pick<ListBot, 'state' | 'work' | 'threads' | 'watchers'>, chat: { typing: boolean; offline: boolean }): BotPresence {
+/**
+ * `chat.offline` is the computer's own wait for the internet. `computerOffline` means the phone cannot reach the
+ * computer: then that saved wait is stale, and the phone may well have internet, so it says the computer is offline.
+ */
+export function presenceOf(bot: Pick<ListBot, 'state' | 'work' | 'threads' | 'watchers'>, chat: { typing: boolean; offline: boolean; computerOffline?: boolean }): BotPresence {
+  if (chat.computerOffline) return { kind: 'offline', text: 'computer offline' }
   if (bot.state === 'paused') return { kind: 'paused', text: 'paused' }
   if (chat.offline) return { kind: 'offline', text: 'waiting for internet' }
   if (chat.typing) return { kind: 'typing', text: 'typing…' }
@@ -377,10 +382,10 @@ export type BotHeaderLink = 'open' | 'connecting' | 'reconnecting' | 'lost' | 'r
  * show while the link is already open: until live lists arrive the bot's state is old, so that
  * still counts as connecting.
  */
-export function botHeaderLink(link: LinkState, listsState: ListsState | 'none' | 'saved'): BotHeaderLink {
+export function botHeaderLink(link: LinkState, listsState: LiveState): BotHeaderLink {
   if (link === 'removed') return 'removed'
   if (link === 'closed' || link === 'error') return 'lost'
-  if (link === 'open' && (listsState === 'live' || listsState === 'polling')) return 'open'
+  if (link === 'open' && listsState === 'live') return 'open'
   return 'connecting'
 }
 
@@ -438,8 +443,9 @@ export type BotRowTone = 'working' | 'needs' | 'idle'
  * The line under a bot's name in the Bots list (#1404), in words coloured by `tone`.
  * `resting` is true only for "Idle": its face sleeps at full colour.
  */
-export function botRowLine(bot: Pick<ListBot, 'state' | 'stateText' | 'needsOwner' | 'waiting' | 'chat' | 'work' | 'threads' | 'watchers'>): { tone: BotRowTone; text: string; resting: boolean } {
+export function botRowLine(bot: Pick<ListBot, 'state' | 'stateText' | 'needsOwner' | 'waiting' | 'chat' | 'work' | 'threads' | 'watchers'>, computerOffline = false): { tone: BotRowTone; text: string; resting: boolean } {
   const line = (tone: BotRowTone, text: string, resting = false) => ({ tone, text, resting })
+  if (computerOffline) return line('idle', 'Computer offline')
   if (bot.state === 'paused') return line('idle', pausedText(bot))
   if (bot.needsOwner || bot.state === 'needs_you' || bot.state === 'stuck') return line('needs', bot.stateText || 'Needs you')
   const offline = Boolean(bot.chat?.offline) || bot.waiting === 'internet'

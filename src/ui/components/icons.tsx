@@ -22,6 +22,7 @@ import PlayIcon from '@hugeicons/core-free-icons/PlayIcon'
 import Shield01Icon from '@hugeicons/core-free-icons/Shield01Icon'
 import Brain01Icon from '@hugeicons/core-free-icons/Brain01Icon'
 import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
+import NotificationOff02Icon from '@hugeicons/core-free-icons/NotificationOff02Icon'
 import ArrowTurnBackwardIcon from '@hugeicons/core-free-icons/ArrowTurnBackwardIcon'
 import ArrowTurnForwardIcon from '@hugeicons/core-free-icons/ArrowTurnForwardIcon'
 import WorkflowCircle03Icon from '@hugeicons/core-free-icons/WorkflowCircle03Icon'
@@ -125,6 +126,10 @@ import PlugIcon from '@hugeicons/core-free-icons/PlugIcon'
 import WifiDisconnected02Icon from '@hugeicons/core-free-icons/WifiDisconnected02Icon'
 import ViewIcon from '@hugeicons/core-free-icons/ViewIcon'
 import ViewOffSlashIcon from '@hugeicons/core-free-icons/ViewOffSlashIcon'
+import MoreVerticalIcon from '@hugeicons/core-free-icons/MoreVerticalIcon'
+import ArrowLeft02Icon from '@hugeicons/core-free-icons/ArrowLeft02Icon'
+import ArrowRight02Icon from '@hugeicons/core-free-icons/ArrowRight02Icon'
+import HandIcon from '@hugeicons/core-free-icons/HandIcon'
 
 export interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'stroke'> {
   size?: number | string
@@ -161,6 +166,10 @@ export const Hammer = /* @__PURE__ */ createIcon('Hammer', HammerIcon)
 export const InfinityIcon = /* @__PURE__ */ createIcon('Infinity', Infinity01Icon)
 export const Image = /* @__PURE__ */ createIcon('Image', Image01Icon)
 export const MoreHorizontal = /* @__PURE__ */ createIcon('MoreHorizontal', MoreHorizontalIcon)
+export const MoreVertical = /* @__PURE__ */ createIcon('MoreVertical', MoreVerticalIcon)
+export const ArrowLeft = /* @__PURE__ */ createIcon('ArrowLeft', ArrowLeft02Icon)
+export const ArrowRight = /* @__PURE__ */ createIcon('ArrowRight', ArrowRight02Icon)
+export const Hand = /* @__PURE__ */ createIcon('Hand', HandIcon)
 export const LayoutGrid = /* @__PURE__ */ createIcon('LayoutGrid', GridViewIcon)
 export const Paperclip = /* @__PURE__ */ createIcon('Paperclip', Attachment01Icon)
 export const Pencil = /* @__PURE__ */ createIcon('Pencil', Edit02Icon)
@@ -249,6 +258,7 @@ export const Play = /* @__PURE__ */ createIcon('Play', PlayIcon)
 export const Shield = /* @__PURE__ */ createIcon('Shield', Shield01Icon)
 export const Brain = /* @__PURE__ */ createIcon('Brain', Brain01Icon)
 export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
+export const BellOff = /* @__PURE__ */ createIcon('BellOff', NotificationOff02Icon)
 export const Reply = /* @__PURE__ */ createIcon('Reply', ArrowTurnBackwardIcon)
 export const Shuffle = /* @__PURE__ */ createIcon('Shuffle', ShuffleIcon)
 export const Activity = /* @__PURE__ */ createIcon('Activity', Activity01Icon)

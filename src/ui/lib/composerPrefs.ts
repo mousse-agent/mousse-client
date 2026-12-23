@@ -1,4 +1,5 @@
-import type { ComposerSkill, ModelSelection, PermissionMode } from '../../connection/types'
+import type { ComposerSkill, ModelChoice, PermissionMode } from '../../connection/types'
+import { isModelChoice } from './modelChoice'
 import { remapBotTokens, type BotToken } from './composerText'
 // Composer choices kept on this phone, like the desktop keeps them per profile: unsent drafts per
 // thread, and favourite models per computer. The thread's model and
@@ -27,6 +28,58 @@ export function loadDraft(key: string): string {
 
 export function saveDraft(key: string, text: string): void {
   write(`mousse.composer.draft.${key}`, text ? text : null)
+}
+
+const UNSENT = 'mousse.composer.unsent.'
+/** This app process: words held by an earlier one were cut off by a force-kill or a cold restart. */
+const PROCESS = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`
+
+interface HeldWords {
+  key: string
+  text: string
+  process: string
+}
+
+function readHeld(draftKey: string): HeldWords[] {
+  try {
+    const value: unknown = JSON.parse(read(UNSENT + draftKey) ?? '[]')
+    return Array.isArray(value)
+      ? value.filter((entry): entry is HeldWords => !!entry && typeof entry.key === 'string' && typeof entry.text === 'string' && typeof entry.process === 'string')
+      : []
+  } catch {
+    return []
+  }
+}
+
+function writeHeld(draftKey: string, entries: HeldWords[]): void {
+  write(UNSENT + draftKey, entries.length ? JSON.stringify(entries) : null)
+}
+
+/** Keeps a message's words on the phone while its send is on its way, so a force-kill never loses them. */
+export function holdUnsent(draftKey: string, key: string, text: string): void {
+  if (text) writeHeld(draftKey, [...readHeld(draftKey), { key, text, process: PROCESS }])
+}
+
+/** The send was taken, or its words went back into the box: nothing is held any more. */
+export function releaseUnsent(draftKey: string, key: string): void {
+  writeHeld(draftKey, readHeld(draftKey).filter((entry) => entry.key !== key))
+}
+
+/**
+ * The words an earlier app process was still sending when it ended, put back in front of the saved draft so newer
+ * typing stays. They are never sent again by themselves: the person sends them. Sends of this process are left alone,
+ * since its own quiet reconnect still recovers them.
+ */
+export function recoverUnsent(draftKey: string): string {
+  const entries = readHeld(draftKey)
+  const lost = entries.filter((entry) => entry.process !== PROCESS)
+  const draft = loadDraft(draftKey)
+  if (!lost.length) return draft
+  const words = lost.map((entry) => entry.text).filter((text) => !draft.includes(text))
+  const merged = [...words, ...(draft ? [draft] : [])].join('\n\n')
+  saveDraft(draftKey, merged)
+  writeHeld(draftKey, entries.filter((entry) => entry.process === PROCESS))
+  return merged
 }
 
 export function loadFavorites(nodeId: string): Set<string> {
@@ -108,7 +161,7 @@ export function subscribeSendMode(listener: () => void): () => void {
  * choice (`Project.newThread`); the computer keeps that one for its own windows, so the phone keeps its own.
  */
 export interface ProjectChoice {
-  model?: ModelSelection
+  model?: ModelChoice
   worktree?: boolean
   /** The branch a new worktree starts from; '' for the project folder's own branch. */
   baseBranch?: string
@@ -123,7 +176,7 @@ export function loadProjectChoice(nodeId: string, projectId: string): ProjectCho
     if (typeof parsed !== 'object' || parsed === null) return {}
     const { model, worktree, baseBranch } = parsed as Record<string, unknown>
     const choice: ProjectChoice = {}
-    if (isModelSelection(model)) choice.model = model
+    if (isModelChoice(model)) choice.model = model
     if (typeof worktree === 'boolean') choice.worktree = worktree
     if (typeof baseBranch === 'string') choice.baseBranch = baseBranch
     return choice
@@ -136,12 +189,6 @@ export function loadProjectChoice(nodeId: string, projectId: string): ProjectCho
 export function rememberProjectChoice(nodeId: string, projectId: string, choice: ProjectChoice): void {
   const next = { ...loadProjectChoice(nodeId, projectId), ...Object.fromEntries(Object.entries(choice).filter(([, value]) => value !== undefined)) }
   write(choiceKey(nodeId, projectId), JSON.stringify(next))
-}
-
-function isModelSelection(value: unknown): value is ModelSelection {
-  if (typeof value !== 'object' || value === null) return false
-  const entry = value as Record<string, unknown>
-  return typeof entry.llmProvider === 'string' && typeof entry.model === 'string' && (entry.instanceId === undefined || typeof entry.instanceId === 'string')
 }
 
 const RECENT_COMMANDS_KEY = 'mousse.composer.recentCommands'
@@ -184,7 +231,7 @@ export function saveBotTokens(key: string, tokens: readonly BotToken[]): void {
  * page reloads) and while the computer cannot be reached, until the computer's own answer arrives.
  */
 export interface KnownThreadSettings {
-  model?: ModelSelection
+  model?: ModelChoice
   permissionMode?: PermissionMode
 }
 
@@ -197,7 +244,7 @@ export function loadThreadSettings(key: string): KnownThreadSettings {
     if (typeof parsed !== 'object' || parsed === null) return {}
     const { model, permissionMode } = parsed as Record<string, unknown>
     return {
-      ...(isModelSelection(model) ? { model } : {}),
+      ...(isModelChoice(model) ? { model } : {}),
       ...(PERMISSION_MODES.includes(permissionMode as PermissionMode) ? { permissionMode: permissionMode as PermissionMode } : {}),
     }
   } catch {

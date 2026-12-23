@@ -2,7 +2,7 @@
 // time (for the wave, end of speech and barge-in), recording one utterance at a time to the computer.
 import { MAX_RECORDING_BYTES, type ComputerSpeech, type SpeechRecordingUpload } from '../../connection/speech'
 import { meterStream, type AudioLevels } from './audioLevels'
-import { AUDIO_BITS_PER_SECOND, TIMESLICE_MS, blobBytes, pickMimeType } from './useDictation'
+import { AUDIO_BITS_PER_SECOND, blobBytes, pickMimeType } from './useDictation'
 
 /** A recorded utterance, uploaded while it was recorded and ready to transcribe. */
 export interface Utterance {
@@ -49,12 +49,21 @@ interface Take {
 const METER_START_MS = 1500
 
 /**
+ * Voice chat's microphone. Echo cancellation stays on, so the phone's own voice does not cut a reply short;
+ * noise suppression and gain control stay off, since on Android they swallow the start of a short word.
+ */
+export const VOICE_AUDIO: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: false, autoGainControl: false, channelCount: 1 }
+
+/** Recorded audio comes out this often: small pieces, so the end of a short turn goes out at once. */
+export const VOICE_TIMESLICE_MS = 250
+
+/**
  * Opens the microphone (on Android this asks for permission the first time). Throws the browser's
  * error. `onError` hears of a recorder that fails later.
  */
 export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(error: unknown): void } = {}): Promise<VoiceMic> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: VOICE_AUDIO })
   const release = () => { for (const track of stream.getTracks()) track.stop() }
   // Voice chat hears the end of a turn through the meter: without a running one it would listen for ever.
   const meter = meterStream(stream)
@@ -132,7 +141,7 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
         current.mimeType = recorder.mimeType || current.mimeType
         stopped()
       }
-      recorder.start(TIMESLICE_MS)
+      recorder.start(VOICE_TIMESLICE_MS)
       take = current
       live.add(current)
       void current.stopped.then(() => current.chain).finally(() => live.delete(current))

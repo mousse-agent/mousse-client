@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
 import type { BotChatMessage, ComputerBots, ListBot } from '../../src/connection/bots'
 import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { LONG_PRESS_MS as ROW_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { LONG_PRESS_MS } from '../../src/ui/hooks/useLongPress'
@@ -193,7 +194,7 @@ describe('a held link in a message', () => {
     const message: BotChatMessage = { seq: 1, id: 'm1', at: '2026-12-13T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Statements are on https://bank.example.com/statements now.', chips: [] }
     const none = vi.fn(async () => { throw new Error('unused') })
     const bots = {
-      chat: vi.fn(async () => ({ messages: [message] })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
+      ...fakeFollow, chat: vi.fn(async () => ({ messages: [message] })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
       get: vi.fn(async () => { throw new Error('offline') }), pause: none, resume: none, create: none, cancelReminder: none, memory: none,
       forgetMemory: none, attachment: none, removeSchedule: none, revokePermission: none,
     } as unknown as ComputerBots

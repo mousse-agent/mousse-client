@@ -1,16 +1,21 @@
 // Voice chat on the phone, as on the desktop (renderer/voice/VoiceSession): a spoken conversation
 // with a thread or a bot. The phone listens; a pause sends what it heard as a message; the reply is
-// read aloud with the computer's voice paragraph by paragraph as it is written; then it listens
-// again. Tapping while a reply speaks cuts the voice short (the reply itself goes on), and with
-// "interrupt by voice" on, speaking over it does the same.
-import { SpeechError, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
+// read aloud with the computer's voice sentence by sentence as it is written; then it listens
+// again. Tapping while a reply speaks cuts the voice short (the reply itself goes on). Speaking over
+// it pauses the voice until the words decide (bargeIn): it plays on after noise or one stray word.
+import { fencedBlocks, type FencedBlock } from '../../connection/chatOnly'
+import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
-import { Endpointer, type EndpointerOptions } from './voiceActivity'
+import { bargeInOutcome, withoutEcho } from './bargeIn'
+import { Endpointer, VOICE_TICK_MS, type EndpointerOptions } from './voiceActivity'
+import { VoiceCues, type CueTiming } from './voiceCues'
 import type { VoiceMic } from './voiceMic'
 import { microphoneError, NO_SPEECH_MESSAGE } from './useDictation'
+import { steadyInterval } from '../lib/steadyTimer'
 
-export type VoicePhase = 'off' | 'starting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'error'
+/** `ended`: it stopped by itself after a long quiet, and says so until it is closed or started again. */
+export type VoicePhase = 'off' | 'starting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'ended' | 'error'
 
 export interface VoiceState {
   phase: VoicePhase
@@ -23,14 +28,14 @@ export interface VoiceState {
   said: string
   /** A short note that goes away (nothing heard, nothing to read aloud). */
   notice: string | null
+  /** `notice` without the computer's own words: what the notification shows, as anyone can read it on the lock screen. */
+  shortNotice: string | null
   /** Why voice chat stopped, in words for the person. */
   error: string | null
   /** A model is missing on the computer: the chooser for it is open. */
   chooser: SpeechKind | null
   /** While starting: the computer downloads its first dictation model (what, and how far). */
   preparing: string | null
-  /** Speaking over a reply cuts it short. */
-  interruptByVoice: boolean
 }
 
 /** One message of the conversation, in order; `text` is the full text so far. */
@@ -45,6 +50,8 @@ export interface VoiceMessage {
 export interface VoiceConversation {
   /** True while a reply is being made. */
   working: boolean
+  /** The reply cannot go on by itself: it waits for the person (an approval, a question), or is paused. */
+  waiting?: boolean
   /** The person's messages and the replies so far, oldest first. */
   messages: readonly VoiceMessage[]
   send(text: string): Promise<boolean>
@@ -53,8 +60,12 @@ export interface VoiceConversation {
 }
 
 export interface VoicePlayer {
-  push(clip: SpeechClip): void
+  /** Queues a clip; it starts at least `gapMs` after the clip before it ended. */
+  push(clip: SpeechClip, gapMs?: number): void
   end(): void
+  /** Holds the audio where it is; clips still coming wait. */
+  pause(): void
+  resume(): void
   stop(): void
 }
 
@@ -76,7 +87,12 @@ export interface VoiceModeDeps {
   replyTimeoutMs?: number
   /** A turn that ended with no reply yet waits this long after sending for the reply to arrive. */
   emptyGraceMs?: number
-  interruptByVoice?: boolean
+  /** When spoken updates play while a reply is awaited; false for none. */
+  cues?: CueTiming | false
+  /** While a reply speaks, the microphone starts a fresh take this often. */
+  heldTakeMs?: number
+  /** Voice chat ends by itself after this long with nothing going on. */
+  quietEndMs?: number
 }
 
 const NOTICE_VISIBLE_MS = 4000
@@ -84,29 +100,25 @@ const NOTICE_VISIBLE_MS = 4000
 /** The desktop's default pause that ends a spoken turn (pill.voice.endOfTurnMs). */
 export const END_OF_TURN_MS = 800
 
+/**
+ * Voice chat ends by itself after this long with nothing said and no reply on its way, so a forgotten one does not keep
+ * the microphone on. Muting it does not hold it open.
+ */
+export const QUIET_END_MS = 10 * 60_000
+
 /** Speech over a reply must be louder and last longer than a turn's start, so the phone's own voice rarely trips it. */
 const BARGE_IN: Partial<EndpointerOptions> = { speechLevel: 0.35, speechStartMs: 250, noSpeechMs: Number.POSITIVE_INFINITY, maxUtteranceMs: Number.POSITIVE_INFINITY }
 
-const OFF: Omit<VoiceState, 'interruptByVoice'> = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, error: null, chooser: null, preparing: null }
+/**
+ * While a reply speaks, the microphone records in takes this long, so speech over it keeps its first word
+ * while little of the reply's own voice comes before it.
+ */
+const HELD_TAKE_MS = 1500
 
-/** The longest piece read in one request: short pieces start sooner and stay far inside the 40 KiB limit. */
-export const MAX_PIECE_CHARS = 3000
+const OFF: VoiceState = { phase: 'off', muted: false, heard: false, partial: '', said: '', notice: null, shortNotice: null, error: null, chooser: null, preparing: null }
 
-/** Splits text into pieces of at most `max` characters, at sentence ends or spaces where it can. */
-export function splitSpeech(text: string, max = MAX_PIECE_CHARS): string[] {
-  const pieces: string[] = []
-  let rest = text.trim()
-  while (rest.length > max) {
-    const window = rest.slice(0, max)
-    const sentence = Math.max(window.lastIndexOf('. '), window.lastIndexOf('! '), window.lastIndexOf('? '), window.lastIndexOf('\n'))
-    const space = window.lastIndexOf(' ')
-    const cut = sentence > max / 3 ? sentence + 1 : space > max / 3 ? space : max
-    pieces.push(rest.slice(0, cut).trim())
-    rest = rest.slice(cut).trim()
-  }
-  if (rest) pieces.push(rest)
-  return pieces
-}
+/** The longest piece read in one request, in UTF-8 bytes: short pieces start sooner and stay far inside the 40 KiB limit. */
+export const MAX_PIECE_BYTES = 3000
 
 const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
 
@@ -136,18 +148,62 @@ export function repliesAfter(messages: readonly VoiceMessage[], anchor: number):
   return replies
 }
 
+/** How a piece of a reply ends, which sets the pause before the next piece. */
+export type SpeechBreak = 'paragraph' | 'sentence' | 'clause'
+
 /**
- * Where the part of `text` that can be read now ends: after its last finished paragraph that is not
- * inside a code block, and never before `from`.
+ * The pause after each kind of break. The computer voices each piece on its own and drops the pause after its last
+ * part, so the phone puts it back between pieces.
  */
-export function speakableEnd(text: string, from: number): number {
-  let at = text.lastIndexOf('\n\n')
-  while (at >= from) {
-    const fences = text.slice(0, at).match(/^\s*(```|~~~)/gm)?.length ?? 0
-    if (fences % 2 === 0) return at
-    at = text.lastIndexOf('\n\n', at - 1)
+export const PAUSE_MS: Record<SpeechBreak, number> = { paragraph: 700, sentence: 450, clause: 200 }
+
+/** A sentence still going after this many words is read up to its last comma, semicolon or colon. */
+export const CLAUSE_WORDS = 12
+
+/** A dot that ends a list number ("1.") or a short abbreviation ("e.g.", "Dr."), not a sentence. */
+const NOT_A_SENTENCE = /(?:^|\s)(?:\d+|[A-Za-z]\.[A-Za-z]|Mr|Mrs|Ms|Dr|St|vs)\.$/
+
+/** Inside an inline code span, link, or bold run that the line has not closed yet. */
+function openInline(line: string): boolean {
+  return (line.match(/`/g)?.length ?? 0) % 2 === 1 || /\[[^\]]*$/.test(line) || /\]\([^)]*$/.test(line) || (line.match(/\*\*/g)?.length ?? 0) % 2 === 1
+}
+
+const words = (text: string) => text.split(/\s+/).filter(Boolean).length
+
+/** Whether `at` is inside one of the fenced `blocks` of `text`, or inside a fence indented deeper, as in a nested list. */
+function insideFence(text: string, blocks: readonly FencedBlock[], at: number): boolean {
+  if (blocks.some((block) => block.start < at && at < (block.closed ? text.slice(0, block.end).trimEnd().length : block.end))) return true
+  const deep = [...text.slice(0, at).matchAll(/^(?: {4}| {0,3}\t)[ \t]*(?:```|~~~)/gm)].filter(({ index }) => !blocks.some((block) => block.start < index && index < block.end))
+  return deep.length % 2 === 1
+}
+
+/**
+ * Where the part of `text` after `from` that can be read now ends, and how: after the last finished sentence or
+ * paragraph, or after a clause once the sentence runs long. A break counts only once the next word has started or a
+ * blank line follows, so its kind is known and a dot in "3.5" is not one. Never mid-word, and never inside a code block,
+ * a code span, a link or bold text not yet closed. Null when nothing more can be read yet.
+ */
+export function speakableEnd(text: string, from: number): { end: number; pause: SpeechBreak } | null {
+  const blocks = fencedBlocks(text)
+  let best: { end: number; pause: SpeechBreak } | null = null
+  let run = from
+  for (const space of text.slice(from).matchAll(/\s+(?=\S)|\s*\n[ \t]*\r?\n\s*$/g)) {
+    const end = from + space.index
+    if (end <= from) continue
+    const gap = space[0]
+    const line = text.slice(text.lastIndexOf('\n', end - 1) + 1, end)
+    // The mark before any closing quote, bracket or emphasis: `"Done!"`, `**Done.**`.
+    const mark = line.replace(/["'”’)\]*_]+$/, '').at(-1) ?? ''
+    const pause: SpeechBreak | null = /\n[ \t]*\n/.test(gap) ? 'paragraph'
+      : gap.includes('\n') || (/[.!?]/.test(mark) && !NOT_A_SENTENCE.test(line)) ? 'sentence'
+        : /[,;:]/.test(mark) && words(text.slice(run, end)) >= CLAUSE_WORDS ? 'clause'
+          : null
+    if (!pause) continue
+    if (insideFence(text, blocks, end) || openInline(line)) continue
+    best = { end, pause }
+    run = end
   }
-  return from
+  return best
 }
 
 /** The reply of one spoken turn, read aloud as it grows. */
@@ -164,7 +220,10 @@ interface ReplyTurn {
   timeout: ReturnType<typeof setTimeout> | null
   /** The text of each reply already queued to be read. */
   taken: Map<string, string>
-  queue: string[]
+  /** Pieces to read, each with the pause that follows it. */
+  queue: { text: string; pauseMs: number }[]
+  /** The pause before the next clip: the one after the piece read last. */
+  gapMs: number
   inFlight: boolean
   player: VoicePlayer | null
   controller: AbortController
@@ -177,7 +236,8 @@ export class VoiceModeController {
   private readonly bargeIn: Endpointer
   private readonly now: () => number
   private mic: VoiceMic | null = null
-  private ticker: ReturnType<typeof setInterval> | null = null
+  /** Stops reading the microphone. */
+  private ticker: (() => void) | null = null
   private noticeTimer: ReturnType<typeof setTimeout> | null = null
   private conversation: VoiceConversation | null = null
   private transcription: AbortController | null = null
@@ -186,12 +246,24 @@ export class VoiceModeController {
   private turn: ReplyTurn | null = null
   /** Bumped on every start and exit; async work of an older session does nothing. */
   private session = 0
+  /** The reply paused by speech over it, until the words decide. */
+  private held: ReplyTurn | null = null
+  /** The turn being heard began over a reply: its words decide whether the reply plays on. */
+  private verifying = false
+  /** When the take recorded over the reply began. */
+  private takeAt = 0
+  /** When something last went on: a reply was made or spoken, or the person tapped a control. */
+  private activeAt = 0
+  private readonly cues: VoiceCues | null
 
   constructor(private readonly deps: VoiceModeDeps) {
     this.endpointer = new Endpointer({ silenceEndMs: END_OF_TURN_MS, ...deps.endpointer })
     this.bargeIn = new Endpointer({ ...BARGE_IN, ...deps.bargeIn })
     this.now = deps.now ?? (() => Date.now())
-    this.state = { ...OFF, interruptByVoice: deps.interruptByVoice ?? false }
+    this.state = OFF
+    this.cues = deps.cues === false
+      ? null
+      : new VoiceCues({ speak: (text, options) => deps.speech.speak(text, options), createPlayer: deps.createPlayer, timing: deps.cues, now: this.now })
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -207,28 +279,33 @@ export class VoiceModeController {
   }
 
   private set(change: Partial<VoiceState>): void {
+    // The quiet starts once a reply is over, however long it took.
+    if (this.replying) this.activeAt = this.now()
     this.state = { ...this.state, ...change }
     for (const listener of this.listeners) listener()
   }
 
-  private showNotice(message: string): void {
+  /** A reply is being made or spoken, and does not wait for the person. */
+  private get replying(): boolean {
+    const { phase, chooser } = this.state
+    return phase === 'speaking' || (phase === 'thinking' && !chooser && !this.conversation?.waiting)
+  }
+
+  private showNotice(message: string, short = message): void {
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
-    this.set({ notice: message })
+    this.set({ notice: message, shortNotice: short })
     this.noticeTimer = setTimeout(() => {
       this.noticeTimer = null
-      this.set({ notice: null })
+      this.set({ notice: null, shortNotice: null })
     }, NOTICE_VISIBLE_MS)
   }
 
   /** The conversation changed: a reply started, grew or ended. */
   update(conversation: VoiceConversation): void {
+    // A reply that stops to wait for the person was going on until now, and one they answered goes on from now.
+    if (this.conversation && !!this.conversation.waiting !== !!conversation.waiting) this.activeAt = this.now()
     this.conversation = conversation
     this.followReply()
-  }
-
-  setInterruptByVoice = (on: boolean): void => {
-    this.bargeIn.reset()
-    this.set({ interruptByVoice: on })
   }
 
   /**
@@ -237,9 +314,15 @@ export class VoiceModeController {
    * (firstDictationModel) and asks only when there is none to pick.
    */
   start = async (): Promise<void> => {
-    if (this.state.phase !== 'off' && this.state.phase !== 'error') return
+    if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
+    // The computer loads its models while the phone gets ready, so the first turn does not wait for them.
+    try {
+      this.deps.speech.warm?.()
+    } catch {
+      // Best effort only.
+    }
     try {
       const [dictation, readAloud] = await Promise.all([this.deps.speech.options('dictation'), this.deps.speech.options('readAloud')])
       if (id !== this.session) return
@@ -256,6 +339,8 @@ export class VoiceModeController {
         if (!picked) return this.set({ chooser: 'dictation' })
       }
       if (!readAloud.selection) return this.set({ chooser: 'readAloud' })
+      const { source, providerId, modelId } = readAloud.selection
+      this.cues?.setVoice(JSON.stringify([source, providerId ?? '', modelId, readAloud.voice ?? '']))
     } catch (cause) {
       if (id === this.session) this.fail(errorMessage(cause))
       return
@@ -271,13 +356,15 @@ export class VoiceModeController {
       if (id === this.session) this.fail(microphoneError(cause))
       return
     }
-    this.ticker = setInterval(() => this.tick(), this.deps.tickMs ?? 50)
+    this.activeAt = this.now()
+    this.ticker = steadyInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
     this.listen()
   }
 
   /** The chooser for a missing model was closed with nothing chosen. */
   closeChooser = (): void => {
     if (!this.state.chooser) return
+    this.activeAt = this.now()
     this.set({ chooser: null })
     if (this.state.phase === 'starting') this.exit()
     else this.listen()
@@ -286,6 +373,7 @@ export class VoiceModeController {
   /** A model was chosen in the chooser: carry on where voice chat stopped for it. */
   chosen = (): void => {
     const kind = this.state.chooser
+    this.activeAt = this.now()
     this.set({ chooser: null })
     if (this.state.phase === 'starting') {
       this.set({ phase: 'off' })
@@ -304,33 +392,99 @@ export class VoiceModeController {
     this.set({ phase: 'error', error: message, heard: false, partial: '' })
   }
 
-  /**
-   * Listens for the next spoken turn. `speechAt` carries speech already heard over a reply, so a
-   * short "wait" still makes a turn.
-   */
-  private listen(speechAt?: number): void {
+  /** Listens for the next spoken turn. */
+  private listen(): void {
     const mic = this.mic
     if (!mic) return
+    this.held = null
+    this.verifying = false
+    this.cues?.stop()
     this.stopReplyVoice()
     this.transcription?.abort()
     this.transcription = null
-    if (speechAt === undefined) this.endpointer.reset()
-    else this.endpointer.startSpeech(speechAt)
-    this.set({ phase: 'listening', heard: speechAt !== undefined, partial: '' })
+    this.endpointer.reset()
+    this.set({ phase: 'listening', heard: false, partial: '' })
     if (this.state.muted) return
     try {
+      // A take recorded over the reply holds its sound: the turn starts a fresh one.
+      mic.discard()
       mic.record()
-      if (speechAt !== undefined) mic.commit()
     } catch (cause) {
       this.fail(microphoneError(cause))
     }
   }
 
+  /**
+   * The reply's voice is heard: the microphone records in short takes kept on the phone, so speech
+   * over the reply keeps its first word.
+   */
+  private armBargeIn(): void {
+    const mic = this.mic
+    this.bargeIn.reset()
+    if (!mic || this.state.muted) return
+    try {
+      mic.discard()
+      mic.record()
+      this.takeAt = this.now()
+    } catch (cause) {
+      this.fail(microphoneError(cause))
+    }
+  }
+
+  /** Speech started over the reply at `speechAt`: the reply pauses and the take recorded over it is sent. */
+  private holdReply(speechAt: number): void {
+    const turn = this.turn
+    const mic = this.mic
+    if (!turn || !mic) return
+    turn.player?.pause()
+    this.held = turn
+    this.verifying = true
+    this.endpointer.startSpeech(speechAt)
+    this.set({ phase: 'listening', heard: true, partial: '' })
+    try {
+      mic.record()
+      mic.commit()
+    } catch (cause) {
+      this.fail(microphoneError(cause))
+    }
+  }
+
+  /** The speech over the paused reply was not an interruption: it plays on from where it paused. */
+  private resumeHeld(): boolean {
+    const turn = this.held
+    this.held = null
+    this.verifying = false
+    if (!turn || this.turn !== turn) return false
+    this.set({ phase: 'speaking', heard: false, partial: '' })
+    this.armBargeIn()
+    turn.player?.resume()
+    return true
+  }
+
+  /** The reply's voice ended by itself (all read, or it failed): listen, unless speech over it is being heard. */
+  private replyVoiceEnded(turn: ReplyTurn): void {
+    if (this.turn !== turn) return
+    if (this.held !== turn) return this.listen()
+    this.held = null
+    this.stopReplyVoice()
+  }
+
+  /** Nothing went on for a long time: voice chat lets the microphone go and says why. */
+  private endedByQuiet(now: number): boolean {
+    if (this.replying || now - this.activeAt < (this.deps.quietEndMs ?? QUIET_END_MS)) return false
+    // Someone may be talking right now: the words decide first. Noise without words does not hold it open.
+    if (this.transcription || (this.state.phase === 'listening' && this.state.heard)) return false
+    this.teardown()
+    this.set({ ...OFF, phase: 'ended' })
+    return true
+  }
+
   private tick(): void {
     const mic = this.mic
-    if (!mic || this.state.muted) return
-    const level = mic.loudness()
+    if (!mic) return
     const now = this.now()
+    if (this.endedByQuiet(now) || this.state.muted) return
+    const level = mic.loudness()
     if (this.state.phase === 'listening') {
       const event = this.endpointer.push(level, now)
       if (event === 'speech-start') {
@@ -343,8 +497,9 @@ export class VoiceModeController {
         mic.discard()
         this.listen()
       }
-    } else if (this.state.phase === 'speaking' && this.state.interruptByVoice) {
-      if (this.bargeIn.push(level, now) === 'speech-start') this.listen(now - (this.deps.bargeIn?.speechStartMs ?? BARGE_IN.speechStartMs ?? 0))
+    } else if (this.state.phase === 'speaking') {
+      if (this.bargeIn.push(level, now) === 'speech-start') this.holdReply(now - (this.deps.bargeIn?.speechStartMs ?? BARGE_IN.speechStartMs ?? 0))
+      else if (!this.bargeIn.pending && now - this.takeAt >= (this.deps.heldTakeMs ?? HELD_TAKE_MS)) this.armBargeIn()
     }
   }
 
@@ -353,6 +508,9 @@ export class VoiceModeController {
     const mic = this.mic
     if (!mic || this.state.phase !== 'listening') return
     const id = this.session
+    const verifying = this.verifying
+    // What the reply was saying, so its own voice at the start of the recording is not taken for the person's.
+    const replyText = verifying && this.held ? [...this.held.taken.values()].join(' ') : ''
     const controller = new AbortController()
     this.transcription = controller
     const mine = () => id === this.session && this.transcription === controller && !controller.signal.aborted
@@ -360,7 +518,7 @@ export class VoiceModeController {
     try {
       const utterance = await mic.finish()
       if (!mine()) return
-      const text = utterance
+      let text = utterance
         ? (await utterance.upload.transcribe(utterance.mimeType, {
             signal: controller.signal,
             onPartial: (value) => { if (mine()) this.set({ partial: value }) },
@@ -368,20 +526,39 @@ export class VoiceModeController {
         : ''
       if (!mine()) return
       this.transcription = null
+      if (verifying) {
+        this.verifying = false
+        text = withoutEcho(text, replyText)
+        const outcome = bargeInOutcome(text)
+        if (outcome === 'resume') {
+          if (!this.resumeHeld()) this.listen()
+          return
+        }
+        // Real speech, or a stop phrase: the reply's voice stops for good.
+        this.held = null
+        this.stopReplyVoice()
+        if (outcome === 'stop') return this.listen()
+      }
       if (!text) {
         this.showNotice(NO_SPEECH_MESSAGE)
         this.listen()
         return
       }
+      // The quiet starts again here, also when the reply still waits for the person.
+      this.activeAt = this.now()
       await this.send(text, id)
     } catch (cause) {
       if (!mine()) return
       this.transcription = null
+      if (verifying && this.resumeHeld()) {
+        this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
+        return
+      }
       if (cause instanceof SpeechError && cause.code === 'no_model') {
         this.set({ chooser: 'dictation', partial: '' })
         return
       }
-      this.showNotice(`Dictation failed: ${errorMessage(cause)}`)
+      this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
       this.listen()
     }
   }
@@ -400,6 +577,7 @@ export class VoiceModeController {
       timeout: null,
       taken: new Map(),
       queue: [],
+      gapMs: 0,
       inFlight: false,
       player: null,
       controller: new AbortController(),
@@ -419,6 +597,8 @@ export class VoiceModeController {
       return
     }
     this.watchAdmission(turn)
+    // A reply already being voiced (it came before the send was confirmed) needs no cue.
+    if (!turn.player) this.cues?.wait()
     this.followReply()
   }
 
@@ -449,7 +629,9 @@ export class VoiceModeController {
     if (anchor === null) return
     turn.admitted = true
     if (conversation.working) turn.sawWorking = true
-    this.collect(repliesAfter(conversation.messages, anchor), false)
+    // Once the conversation is idle, what the replies say so far is whole: read it all now. A part that follows later
+    // is read when it comes; the turn ends only once the conversation stays idle (settleTurn).
+    this.collect(repliesAfter(conversation.messages, anchor), !conversation.working)
     if (turn.settle) clearTimeout(turn.settle)
     turn.settle = null
     if (conversation.working) return
@@ -484,15 +666,19 @@ export class VoiceModeController {
       const before = turn.taken.get(reply.id) ?? ''
       // As on the desktop, only a reply that grows is read; one rewritten in place is left alone.
       if (!reply.text.startsWith(before)) return
-      const upto = final || index < fresh.length - 1 ? reply.text.length : speakableEnd(reply.text, before.length)
-      if (upto <= before.length) return
-      turn.taken.set(reply.id, reply.text.slice(0, upto))
-      turn.queue.push(...splitSpeech(reply.text.slice(before.length, upto)))
+      const release = final || index < fresh.length - 1 ? { end: reply.text.length, pause: 'paragraph' as const } : speakableEnd(reply.text, before.length)
+      if (!release || release.end <= before.length) return
+      turn.taken.set(reply.id, reply.text.slice(0, release.end))
+      const pieces = splitSpeakParts(reply.text.slice(before.length, release.end), MAX_PIECE_BYTES)
+      pieces.forEach((text, at) => turn.queue.push({ text, pauseMs: PAUSE_MS[at === pieces.length - 1 ? release.pause : 'sentence'] }))
     })
     this.pump()
   }
 
-  /** Reads queued paragraphs one request at a time, so their audio plays in order. */
+  /**
+   * Reads queued pieces one request at a time, so their audio plays in order; the next is asked for once the one before
+   * has all its clips, while they still play. The first clip of each piece waits the pause the piece before ended with.
+   */
   private pump(): void {
     const turn = this.turn
     if (!turn || turn.inFlight || this.state.chooser) return
@@ -508,23 +694,36 @@ export class VoiceModeController {
     }
     const player = turn.player ?? (turn.player = this.deps.createPlayer({
       playing: () => {
-        if (this.turn !== turn || this.state.phase === 'speaking') return
-        this.bargeIn.reset()
+        if (this.turn !== turn || this.held === turn || this.state.phase === 'speaking') return
+        this.cues?.stop()
         this.set({ phase: 'speaking' })
+        this.armBargeIn()
       },
-      done: () => { if (this.turn === turn) this.listen() },
+      done: () => this.replyVoiceEnded(turn),
       failed: (error) => {
         if (this.turn !== turn) return
-        this.showNotice(errorMessage(error))
-        this.listen()
+        this.showNotice(errorMessage(error), 'Read aloud failed')
+        this.replyVoiceEnded(turn)
       },
     }))
     turn.inFlight = true
+    // The reply is being voiced: a cue never holds the computer's voice ahead of it.
+    this.cues?.replyComing()
     const { signal } = turn.controller
-    this.deps.speech.speak(piece, { onClip: (clip) => { if (this.turn === turn) player.push(clip) }, signal }).then(
+    this.deps.speech.speak(piece.text, {
+      onClip: (clip) => {
+        if (this.turn !== turn) return
+        this.cues?.noteRate(clip.rate)
+        player.push(clip, turn.gapMs)
+        turn.gapMs = 0
+      },
+      signal,
+    }).then(
       () => {
         if (this.turn !== turn) return
         turn.inFlight = false
+        // A piece that gave no audio leaves the pause before it in place.
+        turn.gapMs = Math.max(turn.gapMs, piece.pauseMs)
         this.pump()
       },
       (cause: unknown) => {
@@ -535,8 +734,8 @@ export class VoiceModeController {
           this.set({ chooser: 'readAloud' })
           return
         }
-        this.showNotice(`Read aloud failed: ${errorMessage(cause)}`)
-        this.listen()
+        this.showNotice(`Read aloud failed: ${errorMessage(cause)}`, 'Read aloud failed')
+        this.replyVoiceEnded(turn)
       },
     )
   }
@@ -554,8 +753,15 @@ export class VoiceModeController {
 
   /** Sends what was heard now, without waiting for the pause. */
   sendNow = (): void => {
-    if (this.state.phase === 'listening' && this.state.heard) void this.endTurn()
-    else if (this.state.phase === 'speaking') this.interrupt()
+    if (this.state.phase === 'listening' && this.state.heard) {
+      // Send now is the person's choice: a paused reply stops, and every word goes.
+      if (this.held) {
+        this.held = null
+        this.stopReplyVoice()
+      }
+      this.verifying = false
+      void this.endTurn()
+    } else if (this.state.phase === 'speaking') this.interrupt()
   }
 
   /** Cuts the reply's voice short and listens; the reply goes on in the conversation. */
@@ -571,13 +777,20 @@ export class VoiceModeController {
   }
 
   toggleMute = (): void => {
+    this.activeAt = this.now()
     const muted = !this.state.muted
     this.mic?.setMuted(muted)
     this.set({ muted })
+    if (this.state.phase === 'speaking') {
+      if (muted) this.mic?.discard()
+      else this.armBargeIn()
+      return
+    }
     if (this.state.phase !== 'listening') return
-    // As on the desktop, muting throws away the turn being spoken.
+    // As on the desktop, muting throws away the turn being spoken; a reply it paused plays on.
     if (muted) {
       this.mic?.discard()
+      if (this.resumeHeld()) return
       this.set({ heard: false })
     } else this.listen()
   }
@@ -587,10 +800,13 @@ export class VoiceModeController {
     // Leaving while the computer downloads its first model cancels the download there.
     this.preparation?.abort()
     this.preparation = null
+    this.held = null
+    this.verifying = false
+    this.cues?.stop()
     this.stopReplyVoice()
     this.transcription?.abort()
     this.transcription = null
-    if (this.ticker) clearInterval(this.ticker)
+    this.ticker?.()
     this.ticker = null
     this.mic?.close()
     this.mic = null
@@ -601,6 +817,6 @@ export class VoiceModeController {
     this.teardown()
     if (this.noticeTimer) clearTimeout(this.noticeTimer)
     this.noticeTimer = null
-    this.set({ ...OFF, interruptByVoice: this.state.interruptByVoice })
+    this.set(OFF)
   }
 }

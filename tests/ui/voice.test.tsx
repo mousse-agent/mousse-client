@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
 import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
@@ -7,6 +9,9 @@ import { readAloud } from '../../src/ui/speech/readAloud'
 import { SpeechError } from '../../src/connection/speech'
 import { CANNOT_DICTATE_MESSAGE, NO_COMPUTER_MESSAGE, NO_SPEECH_MESSAGE, useDictation } from '../../src/ui/speech/useDictation'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { resetBackgroundVoice, type BackgroundAction, type BackgroundSpeech } from '../../src/ui/speech/backgroundVoice'
+import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
+import { COMPOSER_QUOTE_EVENT } from '../../src/ui/lib/composerQuotes'
 
 const thread = (threadId: string) => [
   { name: 'home' as const },
@@ -56,9 +61,33 @@ beforeEach(() => {
 afterEach(() => {
   setSendModeWhileReplying('queue')
   readAloud.stop()
+  resetBackgroundVoice()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+
+function see(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+}
+
+/** A phone that keeps speech going off screen: what its notification says, and its buttons. */
+function backgroundPhone() {
+  let shown: BackgroundSpeech | null = null
+  let press: (action: BackgroundAction) => void = () => undefined
+  localStorage.setItem('mousse.voice.pill', 'on')
+  localStorage.setItem('mousse.voice.notificationsAsked', '1')
+  resetVoicePrefs()
+  resetBackgroundVoice({
+    prepare: async () => undefined,
+    show: async (speech) => { shown = speech; return true },
+    hide: () => { shown = null },
+    pillAccess: async () => ({ supported: true, allowed: true }),
+    allowPill: async () => ({ supported: true, allowed: true }),
+    onAction: (listener) => { press = listener },
+  })
+  return { label: () => shown?.label ?? null, press: (action: BackgroundAction) => act(() => press(action)) }
+}
 
 async function open(threadId = 't-voices', fake: { tickMs?: number } = {}) {
   const { connection } = renderApp({ signedIn: true, routes: thread(threadId), ...fake })
@@ -66,6 +95,27 @@ async function open(threadId = 't-voices', fake: { tickMs?: number } = {}) {
   await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
   await waitFor(() => expect((connection as FakeMousseConnection).lastSession).toBeTruthy())
   return (connection as FakeMousseConnection).lastSession as FakeSession
+}
+
+/**
+ * Dictation into words already in the box. The microphone steps aside once the box has words, so this starts it the
+ * way a phone still can: from Retry under the text, after the microphone was refused once with the box empty.
+ */
+async function retryInto(box: HTMLTextAreaElement, value: string, selection?: [number, number], typed?: () => Promise<void>) {
+  getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+  const alert = await screen.findByRole('alert')
+  fireEvent.change(box, { target: { value } })
+  expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+  await typed?.()
+  // With a selection the box is focused there; without one it is not (the refusal gave it the focus back).
+  if (selection) {
+    box.focus()
+    box.setSelectionRange(...selection)
+  } else {
+    box.blur()
+  }
+  fireEvent.click(within(alert).getByRole('button', { name: 'Retry microphone' }))
 }
 
 describe('dictation on the phone', () => {
@@ -145,15 +195,16 @@ describe('dictation on the phone', () => {
     expect(session.speech.recordings).toEqual([2500])
     expect(trackStop).toHaveBeenCalled()
 
-    // The model is known now: the next tap records at once. Cancel throws the recording away and keeps the text.
-    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Note:' } })
+    // The model is known now: the next tap records at once. Cancel throws the recording away and keeps the text
+    // (spaces alone, which keep the microphone).
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: '  ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
     expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
     expect(session.speech.recordings).toHaveLength(1)
-    expect(screen.getByLabelText('Message')).toHaveValue('Note:')
+    expect(screen.getByLabelText('Message')).toHaveValue('  ')
   })
 
   it('downloads a local model on the computer from the chooser and shows its progress', async () => {
@@ -175,45 +226,169 @@ describe('dictation on the phone', () => {
     expect(session.speech.selections.dictation).toMatchObject({ source: 'local', modelId: 'moonshine-base' })
   })
 
-  it('keeps the microphone beside send once text is typed, dictates into that text, and send still sends', async () => {
+  it('keeps the microphone while the box is empty and slides it away once words are typed, until they are cleared or sent', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    // The thread composer's one row: emoji, attach and the microphone in the field, then send.
     const footer = () => box.closest('form')!
-    // Empty, as on the desktop: the microphone, then voice chat in send's place until there are words.
-    await screen.findByRole('button', { name: 'Voice input' })
+    const microphone = () => footer().querySelector('.m-composer__dictate') as HTMLButtonElement
+    const order = () => [...footer().querySelectorAll('button:not([aria-hidden])')].map((button) => button.getAttribute('aria-label')).slice(-2)
+    // Empty, as on the desktop: the microphone, then voice chat in send's place until there are words. The keyboard up
+    // for the box (a tap on it, or Reply) leaves it there.
+    document.documentElement.dataset.keyboard = 'open'
+    onTestFinished(() => { document.documentElement.dataset.keyboard = 'closed' })
+    box.focus()
+    expect(await screen.findByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(microphone()).not.toHaveAttribute('data-away')
     expect(screen.getByRole('button', { name: 'Voice chat' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    expect(order()).toEqual(['Voice input', 'Voice chat'])
 
+    // Spaces alone are no words, for the microphone as for Send.
+    fireEvent.change(box, { target: { value: '   ' } })
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+
+    // The first letter: the microphone slides away, out of reach, and Send takes its place beside the field. The box
+    // keeps the focus, so the keyboard stays up.
+    fireEvent.change(box, { target: { value: 'F' } })
+    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    expect(microphone()).toHaveAttribute('data-away')
+    expect(microphone()).toHaveAttribute('aria-hidden', 'true')
+    expect(microphone()).toBeDisabled()
+    expect(order()).toEqual(['Attach', 'Send'])
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    expect(document.activeElement).toBe(box)
+    // A tap where it was starts nothing.
+    fireEvent.click(microphone())
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    // It is the same button all along, so it slides rather than jumps.
+    const button = microphone()
     fireEvent.change(box, { target: { value: 'Fix the login bug' } })
-    const order = () => [...footer().querySelectorAll('button')].map((button) => button.getAttribute('aria-label')).slice(-2)
-    expect(order()).toEqual(['Voice input', 'Send'])
+    expect(microphone()).toBe(button)
+
+    // Cleared, it slides back.
+    fireEvent.change(box, { target: { value: '' } })
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(microphone()).toBe(button)
+    expect(microphone()).not.toHaveAttribute('data-away')
+
+    // Sent, the box empties and it comes back too.
+    fireEvent.change(box, { target: { value: 'Fix the login bug' } })
+    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', 'Fix the login bug']]))
+    expect(box).toHaveValue('')
+    expect(await screen.findByRole('button', { name: 'Voice input' })).toBeEnabled()
+    expect(document.activeElement).toBe(box)
+  })
+
+  it('slides the microphone with the app’s motion, and keeps it still when the phone asks for less motion', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/theme/app.css'), 'utf8')
+    // No rule takes it away for the keyboard: only words in the box do.
+    for (const rule of css.match(/[^{}]*\.m-composer__dictate[^{}]*\{/g) ?? []) expect(rule).not.toMatch(/data-keyboard|focus-within/)
+    // Away it is disabled too: its rule outranks a disabled icon's dimming (.m-composer--inline .m-composer__icon:disabled),
+    // so it fades all the way out, and with no padding it narrows all the way to nothing.
+    const away = /\.m-composer \.m-composer__icon\.m-composer__dictate\[data-away\] \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(css).toMatch(/\.m-composer--inline \.m-composer__icon:disabled,/)
+    expect(away).toMatch(/width: 0;/)
+    expect(away).toMatch(/opacity: 0;/)
+    expect(away).toMatch(/visibility: hidden;/)
+    expect(away).toMatch(/pointer-events: none;/)
+    expect(away).toMatch(/transition: width 200ms ease/)
+    expect(css).toMatch(/\.m-composer__dictate \{\s*padding: 0;\s*overflow: hidden;\s*transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;/)
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{\s*\.m-composer__dictate,\s*\.m-composer \.m-composer__icon\.m-composer__dictate\[data-away\] \{ transition: none; \}/)
+  })
+
+  it('dictates a reply with the keyboard up: the quote stays, the recorder stays as words come, and it goes as a reply', async () => {
+    const session = await open()
+    let partial!: (text: string) => void
+    let finish!: (text: string) => void
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({
+      add: () => undefined,
+      bytes: 0,
+      transcribe: (_type, options = {}) => new Promise<string>((resolve) => {
+        partial = (text) => options.onPartial?.(text)
+        finish = resolve
+      }),
+    }))
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    // Reply on a message: the quote goes above the box, which takes the focus, and the keyboard comes up.
+    act(() => { window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail: { target: box, quote: { text: 'The relay retries now.', sourceId: 'a1' } } })) })
+    document.documentElement.dataset.keyboard = 'open'
+    onTestFinished(() => { document.documentElement.dataset.keyboard = 'closed' })
+    const quotes = await screen.findByRole('list', { name: 'Replying to' })
+    expect(document.activeElement).toBe(box)
+    // A quote alone is no words: the microphone stays, and Send can send the quote.
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
 
-    // The words selected before dictation are replaced, with a space on either side.
-    box.focus()
-    box.setSelectionRange(8, 13)
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    const recorder = await screen.findByRole('group', { name: 'Recording' })
+    expect(quotes).toHaveTextContent('The relay retries now.')
+    fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
+    await waitFor(() => expect(partial).toBeDefined())
+    // Words on their way: the recorder's row and Done stay, and the microphone stays aside until dictation ends.
+    act(() => partial('Thanks, that'))
+    expect(within(screen.getByTestId('dictation-text')).getByText('Thanks, that')).toBeInTheDocument()
+    expect(recorder).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Done, insert the text' })).toBeInTheDocument()
+    expect(box.closest('form')!.querySelector('.m-composer__dictate')).toBeNull()
+
+    act(() => finish('Thanks, that fixed it'))
+    await waitFor(() => expect(box).toHaveValue('Thanks, that fixed it'))
+    // The keyboard was up, so the box has the focus back with the keyboard still allowed.
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(box).not.toHaveAttribute('inputmode')
+    // Dictation over, the words are in: the microphone is out of the way, and the quote is still there.
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    expect(box.closest('form')!.querySelector('.m-composer__dictate')).toHaveAttribute('data-away')
+    expect(screen.getByRole('list', { name: 'Replying to' })).toHaveTextContent('The relay retries now.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', '> The relay retries now.\n\nThanks, that fixed it']]))
+    expect(screen.queryByRole('list', { name: 'Replying to' })).not.toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Voice input' })).toBeEnabled()
+  })
+
+  it('keeps the microphone for a reply in a bot chat too, and the dictated words go as that reply', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
+    const box = await screen.findByPlaceholderText('Message Juno') as HTMLTextAreaElement
+    const session = await waitFor(() => {
+      const value = (connection as FakeMousseConnection).lastSession as FakeSession | undefined
+      expect(value).toBeTruthy()
+      return value!
+    })
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    // Reply on the bot's message: the chip goes above the box, which takes the focus, and the keyboard comes up.
+    const reply = (await screen.findAllByRole('button', { name: 'Reply' })).at(-1)!
+    const target = reply.closest('article')!.getAttribute('data-message-id')
+    fireEvent.click(reply)
+    document.documentElement.dataset.keyboard = 'open'
+    onTestFinished(() => { document.documentElement.dataset.keyboard = 'closed' })
+    const chip = await screen.findByRole('status', { name: /^Replying to / })
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+    // The same rule as a thread's: words take it away, and it comes back when they go.
+    fireEvent.change(box, { target: { value: 'S' } })
+    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    fireEvent.change(box, { target: { value: '' } })
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
+
     fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
     await screen.findByRole('group', { name: 'Recording' })
-    // Listening, as on the desktop: the recorder's Cancel, then Done in send's place; attach and the microphone step aside.
-    expect(order()).toEqual(['Cancel recording', 'Done, insert the text'])
-    expect(screen.queryByRole('button', { name: 'Attach' })).not.toBeInTheDocument()
+    expect(chip).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
-    await waitFor(() => expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`))
-
-    // At the caret after typed words, the dictated words get their own space.
-    fireEvent.change(box, { target: { value: 'Then' } })
-    box.focus()
-    box.setSelectionRange(4, 4)
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
-    await waitFor(() => expect(box).toHaveValue(`Then ${FAKE_TRANSCRIPT}`))
-
-    expect(order()).toEqual(['Voice input', 'Send'])
+    await waitFor(() => expect(box).toHaveValue(FAKE_TRANSCRIPT))
+    await waitFor(() => expect(document.activeElement).toBe(box))
+    expect(box).not.toHaveAttribute('inputmode')
+    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    expect(screen.getByRole('status', { name: /^Replying to / })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', `Then ${FAKE_TRANSCRIPT}`]]))
-    expect(box).toHaveValue('')
+    await waitFor(() => expect(session.bots.sent.at(-1)).toMatchObject({ text: FAKE_TRANSCRIPT, replyTo: target }))
+    expect(screen.queryByRole('status', { name: /^Replying to / })).not.toBeInTheDocument()
   })
 
   it('dictates while a reply runs, in place of Stop until Done, and the words go as the send setting says', async () => {
@@ -288,10 +463,7 @@ describe('dictation on the phone', () => {
       }),
     }))
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    fireEvent.change(box, { target: { value: 'Fix the login bug' } })
-    box.focus()
-    box.setSelectionRange(8, 13)
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await retryInto(box, 'Fix the login bug', [8, 13])
     const recorder = await screen.findByRole('group', { name: 'Recording' })
 
     // The text stays, without the selection the words replace; the box takes no typing until the words are in.
@@ -325,9 +497,7 @@ describe('dictation on the phone', () => {
   it('puts the words at the end, as shown, when the text changed before the microphone opened', async () => {
     const session = await open()
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    fireEvent.change(box, { target: { value: 'Fix the login bug' } })
     box.focus()
-    box.setSelectionRange(8, 13)
     // The computer has nothing it could pick on its own, so the chooser opens.
     const options = session.speech.options.bind(session.speech)
     vi.spyOn(session.speech, 'options').mockImplementationOnce(async (kind) => ({ ...(await options(kind)), providers: [], local: [] }))
@@ -349,9 +519,7 @@ describe('dictation on the phone', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    fireEvent.change(box, { target: { value: '/' } })
-    expect(await screen.findByRole('listbox', { name: 'Commands' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    await retryInto(box, '/', undefined, async () => { expect(await screen.findByRole('listbox', { name: 'Commands' })).toBeInTheDocument() })
     await screen.findByRole('group', { name: 'Recording' })
     // The command list goes, so no pick can change the text or send.
     expect(screen.queryByRole('listbox', { name: 'Commands' })).not.toBeInTheDocument()
@@ -360,14 +528,14 @@ describe('dictation on the phone', () => {
     expect(await screen.findByRole('listbox', { name: 'Commands' })).toBeInTheDocument()
 
     // An emoji panel already open closes when dictation starts.
-    fireEvent.change(box, { target: { value: 'Ship it' } })
+    fireEvent.change(box, { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Emoji' }))
     expect(await screen.findByRole('region', { name: 'Emoji' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
     await screen.findByRole('group', { name: 'Recording' })
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Emoji' })).not.toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'Emoji' })).toBeDisabled()
-    expect(box).toHaveValue('Ship it')
+    expect(box).toHaveValue('')
   })
 
   it('keeps a newer dictation waiting when one stopped earlier settles late', async () => {
@@ -416,8 +584,7 @@ describe('dictation on the phone', () => {
     }))
     vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe }))
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    fireEvent.change(box, { target: { value: 'Draft' } })
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await retryInto(box, 'Draft')
     await screen.findByRole('group', { name: 'Recording' })
     // The words go at the end when the box was not focused.
     expect(screen.getByTestId('dictation-text').firstChild?.textContent).toBe('Draft')
@@ -432,10 +599,7 @@ describe('dictation on the phone', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
-    fireEvent.change(box, { target: { value: 'Fix the bug' } })
-    box.focus()
-    box.setSelectionRange(8, 8)
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    await retryInto(box, 'Fix the bug', [8, 8])
     await screen.findByRole('group', { name: 'Recording' })
     // A tap on the phone can take the focus while recording.
     box.blur()
@@ -449,7 +613,8 @@ describe('dictation on the phone', () => {
     fireEvent.pointerDown(box)
     expect(box).not.toHaveAttribute('inputmode')
 
-    // Cancel gives it back too, with the caret where it was.
+    // Cancel gives it back too, with the caret where it was (spaces alone keep the microphone).
+    fireEvent.change(box, { target: { value: '    ' } })
     box.setSelectionRange(3, 3)
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     await screen.findByRole('group', { name: 'Recording' })
@@ -457,7 +622,7 @@ describe('dictation on the phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel recording' }))
     await waitFor(() => expect(document.activeElement).toBe(box))
     expect([box.selectionStart, box.selectionEnd]).toEqual([3, 3])
-    expect(box).toHaveValue(`Fix the ${FAKE_TRANSCRIPT} bug`)
+    expect(box).toHaveValue('    ')
   })
 
   it('leaves the focus in a sheet or dialog that opened while the words were on their way', async () => {
@@ -781,6 +946,28 @@ describe('read aloud on the phone', () => {
     fireEvent.click(within(bar).getByRole('button', { name: 'Stop reading' }))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Read aloud' })).not.toBeInTheDocument())
   })
+
+  it('goes on reading when the app is hidden on a phone that keeps it going, controlled from the notification', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const phone = backgroundPhone()
+    const session = await open()
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'GPT-4o mini TTS' }
+    const replies = (await screen.findAllByTestId('chat-item')).filter((item) => item.dataset.role === 'assistant')
+    fireEvent.click(within(replies[0]).getByRole('button', { name: 'Read aloud' }))
+    await waitFor(() => expect(phone.label()).toBe('Playing'))
+
+    see('hidden')
+    expect(readAloud.get().status).toBe('playing')
+    phone.press('pause')
+    expect(phone.label()).toBe('Paused')
+    phone.press('resume')
+    await waitFor(() => expect(phone.label()).toBe('Playing'))
+    phone.press('stop')
+    expect(readAloud.get().status).toBe('idle')
+    expect(phone.label()).toBeNull()
+    see('visible')
+  })
 })
 
 /** The microphone's loudness as the voice chat meter reads it, set by the test. */
@@ -843,6 +1030,76 @@ describe('voice chat on the phone', () => {
     expect(trackStop).toHaveBeenCalled()
   }, 20_000)
 
+  it.each([
+    ['a thread', thread('t-voice-chat')],
+    ['a bot chat', [{ name: 'home' as const }, { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }]],
+  ])('leaves chat-only text of a reply out of voice chat in %s, and Read aloud still reads it', async (_, routes) => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      queueMicrotask(() => this.dispatchEvent(new Event('ended')))
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    window.history.replaceState(null, '', '/?chatOnly')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
+    micLevel = 0
+    const { connection } = renderApp({ signedIn: true, routes })
+    await screen.findByLabelText('Message')
+    await waitFor(() => expect((connection as FakeMousseConnection).lastSession).toBeTruthy())
+    const session = (connection as FakeMousseConnection).lastSession as FakeSession
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    micLevel = 0.5
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+    micLevel = 0
+
+    // The whole draft shows as normal text, with no fence line, while only the words before it are said.
+    const closing = await screen.findByText('Thanks, and see you then.', undefined, { timeout: 8000 })
+    expect(closing.closest('pre')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/chat-only|```/)
+    await screen.findByText('Voice chat: Listening', undefined, { timeout: 8000 })
+    expect(session.speech.spoken.join(' ')).toBe('I’ve put the email in chat. Want me to send it?')
+
+    // Read aloud is asked for that message, so it reads all of it.
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+    await screen.findByLabelText('Message')
+    session.speech.spoken.length = 0
+    const row = closing.closest<HTMLElement>('[data-testid="chat-item"], [data-message-id]')!
+    fireEvent.click(within(row).getByRole('button', { name: 'Read aloud' }))
+    await waitFor(() => expect(session.speech.spoken.join(' ')).toMatch(/^I’ve put the email in chat\.[^`]*Hi Sam,[^`]*see you then\.$/))
+  }, 20_000)
+
+  it('goes on when the app is hidden on a phone that keeps it going, with Mute and End from outside, and ends otherwise', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    micLevel = 0
+    const phone = backgroundPhone()
+    const session = await open('t-voice-chat')
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await waitFor(() => expect(phone.label()).toBe('Listening'))
+
+    see('hidden')
+    expect(screen.getByText('Voice chat: Listening')).toBeInTheDocument()
+    phone.press('mute')
+    expect(phone.label()).toBe('Muted')
+    phone.press('unmute')
+    expect(phone.label()).toBe('Listening')
+    phone.press('end')
+    expect(phone.label()).toBeNull()
+    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
+    expect(trackStop).toHaveBeenCalled()
+    see('visible')
+
+    resetBackgroundVoice()
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await screen.findByText('Voice chat: Listening')
+    see('hidden')
+    expect(await screen.findByLabelText('Message')).toBeInTheDocument()
+    see('visible')
+  })
+
   it('steers what was said into a running reply when Settings says Steer, and queues it otherwise', async () => {
     vi.stubGlobal('AudioContext', FakeAudioContext)
     micLevel = 0
@@ -892,6 +1149,33 @@ describe('voice chat on the phone', () => {
     expect(mute).toHaveAttribute('aria-pressed', 'true')
     expect(await screen.findByText('Voice chat: Muted')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+  })
+
+  it('says that it ended after a long quiet, and starts again or gives the composer back', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    const session = await open('t-voice-chat-quiet')
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    const quietFor = (ms: number) => {
+      const real = Date.now.bind(Date)
+      return vi.spyOn(Date, 'now').mockImplementation(() => real() + ms)
+    }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+
+    let clock = quietFor(10 * 60_000)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start again' }))
+    clock.mockRestore()
+    // It is a note, not a fault.
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+
+    clock = quietFor(20 * 60_000)
+    expect((await screen.findAllByText('Voice chat ended after 10 minutes of quiet.')).length).toBeGreaterThan(0)
+    clock.mockRestore()
+    expect(screen.queryByRole('button', { name: 'End voice chat' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(await screen.findByRole('button', { name: 'Voice chat' })).toBeInTheDocument()
   })
 
   it('asks for a read aloud voice before it starts when the computer has none', async () => {

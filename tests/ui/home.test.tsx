@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { Computer, ComputerLists } from '../../src/connection/types'
-import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
-import { defaultComputer, defaultProject, offersModel, quickChatComputer } from '../../src/ui/lib/newThread'
+import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
+import { NetError } from '../../src/net/errors'
+import { defaultComputer, defaultProject, quickChatComputer } from '../../src/ui/lib/newThread'
+import { listedChoice } from '../../src/ui/lib/modelChoice'
 import { loadProjectChoice } from '../../src/ui/lib/composerPrefs'
 import { installMatchMedia, renderApp } from './helpers'
 import { welcomeLine } from '../../src/ui/lib/composerText'
@@ -38,11 +40,36 @@ function saveLaptopLists(updatedAt: number): void {
     status: {},
     receivedAt: updatedAt,
   }
-  localStorage.setItem(`mousse.lists.v1:${ACCOUNT}:node-laptop`, JSON.stringify(lists))
+  localStorage.setItem(`mousse.lists.v2:${ACCOUNT}:node-laptop`, JSON.stringify(lists))
 }
 
 const cards = () => [...document.querySelectorAll('.m-sb-card')] as HTMLElement[]
+/** The new thread is open and shows the message as the computer's copy, not only as it goes. */
+const shownInThread = (text: string) => waitFor(() => expect(screen.getAllByTestId('chat-item').some((row) => row.textContent?.includes(text))).toBe(true))
 const titles = () => cards().map((card) => card.querySelector('.m-sb-card__title')?.textContent)
+
+describe('computers that no longer let this phone in', () => {
+  it('says so instead of calling them offline, and what to do', async () => {
+    const refused = vi.spyOn(FakeMousseConnection.prototype, 'openComputer').mockRejectedValue(new NetError('revoked', 'This computer removed this phone.', { reason: 'removed' }))
+    const listed = vi.spyOn(FakeMousseConnection.prototype, 'listComputers')
+    try {
+      // Studio Mac removed it, Travel laptop is only offline.
+      const both = renderApp({ signedIn: true })
+      expect(await screen.findByText('Studio Mac doesn’t let this phone in. Pair it again in Settings to see its threads.')).toBeInTheDocument()
+      expect(screen.getByText('Your computers are offline')).toBeInTheDocument()
+      both.unmount()
+
+      listed.mockResolvedValue([{ nodeId: 'node-studio', name: 'Studio Mac', kind: 'computer', online: true, enrolled: true }])
+      renderApp({ signedIn: true })
+      expect(await screen.findByText('Studio Mac doesn’t let this phone in')).toBeInTheDocument()
+      expect(screen.getByText('It was removed there. Pair it again in Settings to see your threads.')).toBeInTheDocument()
+      expect(screen.queryByText('Your computers are offline')).not.toBeInTheDocument()
+    } finally {
+      refused.mockRestore()
+      listed.mockRestore()
+    }
+  })
+})
 
 describe('one thread list', () => {
   it('lists the threads of every computer by recent activity, each with its computer', async () => {
@@ -88,6 +115,22 @@ describe('one thread list', () => {
   })
 })
 
+describe('a thread the lists keep apart', () => {
+  it('says its title and project while it is open, though no list shows it (a subagent from another computer)', async () => {
+    const computer = FakeSession.prototype as unknown as { lists(): ComputerLists }
+    const all = computer.lists
+    const apart = vi.spyOn(computer, 'lists').mockImplementation(function (this: FakeSession) {
+      const lists = all.call(this)
+      const own = (thread: { id: string }) => thread.id === 't-relay'
+      return { ...lists, threads: lists.threads.filter((thread) => !own(thread)), unlisted: lists.threads.filter(own) }
+    })
+    renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-relay' }] })
+    expect(await screen.findByRole('heading', { name: 'Relay reconnect backoff' })).toBeInTheDocument()
+    expect(screen.getByText(/^mousse · /)).toBeInTheDocument()
+    apart.mockRestore()
+  })
+})
+
 describe('new thread', () => {
   it('starts on the computer that adds devices, and sends there like the per-computer flow', async () => {
     const { connection } = renderApp({ signedIn: true })
@@ -105,7 +148,7 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Write the launch post' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Write the launch post')).toBeInTheDocument()
+    await shownInThread('Write the launch post')
     const sent = (connection as FakeMousseConnection).lastSession!.sent
     expect(sent).toContainEqual(expect.objectContaining({ kind: 'send', threadId: expect.stringMatching(/^t-new-/), text: 'Write the launch post' }))
 
@@ -144,11 +187,11 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Tidy the build script' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Tidy the build script')).toBeInTheDocument()
+    await shownInThread('Tidy the build script')
     const session = (connection as FakeMousseConnection).lastSession!
     expect(session.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true }])
     const threadId = session.sent[0].threadId
-    expect(await session.getThread(threadId)).toMatchObject({ model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }, permissionMode: 'full' })
+    expect(await session.getThread(threadId)).toMatchObject({ model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }, permissionMode: 'full' })
   })
 
   it('starts a new thread on the account its model was picked under', async () => {
@@ -164,13 +207,13 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'On the work account' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('On the work account')).toBeInTheDocument()
+    await shownInThread('On the work account')
     const session = (connection as FakeMousseConnection).lastSession!
-    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-sonnet-4-6:high' })
+    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'claude:work', model: 'claude-sonnet-4-6', effort: 'high' })
   })
 
   it('starts the next new thread in a project with the model and worktree last picked there', async () => {
-    localStorage.setItem('mousse.newThread.choice.node-studio.p-mousse', JSON.stringify({ model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' }, worktree: true }))
+    localStorage.setItem('mousse.newThread.choice.node-studio.p-mousse', JSON.stringify({ model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }, worktree: true }))
     const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-studio', projectId: 'p-mousse' }] })
     expect(await screen.findByRole('button', { name: 'Model, GPT 5.5' })).toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Worktree, main (new)' })).toBeInTheDocument()
@@ -179,10 +222,10 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Same again' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Same again')).toBeInTheDocument()
+    await shownInThread('Same again')
     const session = (connection as FakeMousseConnection).lastSession!
     expect(session.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true }])
-    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    expect((await session.getThread(session.sent[0].threadId)).model).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
   })
 
   it('keeps the model and worktree picked for a new thread when the screen opens again before the thread is made', async () => {
@@ -207,21 +250,16 @@ describe('new thread', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Remember this' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Remember this')).toBeInTheDocument()
-    expect(loadProjectChoice('node-studio', 'p-mousse')).toEqual({ worktree: false, baseBranch: '', model: { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' } })
+    await shownInThread('Remember this')
+    expect(loadProjectChoice('node-studio', 'p-mousse')).toEqual({ worktree: false, baseBranch: '', model: { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' } })
 
-    expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(true)
-    expect(offersModel([{ id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.4', label: 'GPT 5.4' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })).toBe(false)
-    expect(offersModel([{ id: 'openai', instanceId: 'pi:other', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5' }] }], { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5' })).toBe(false)
-    // A remembered account is checked on that account, wherever it is listed.
-    const unnamed = { id: 'claude', label: 'Claude Code', models: [{ id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' }] }
-    const work = { id: 'claude', instanceId: 'claude:work', label: 'Claude Code 2', models: [{ id: 'claude-opus-4-8', label: 'Claude Opus 4.8' }] }
-    expect(offersModel([unnamed, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8:high' })).toBe(true)
-    expect(offersModel([{ ...unnamed, models: work.models }, { ...work, instanceId: 'claude:other' }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
-    // A computer that lists no accounts cannot confirm a remembered one; a repeated row of the account still counts.
-    expect(offersModel([{ ...unnamed, models: work.models }], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(false)
-    expect(offersModel([{ ...work, models: unnamed.models }, work], { instanceId: 'claude:work', llmProvider: 'claude', model: 'claude-opus-4-8' })).toBe(true)
-    expect(offersModel([unnamed, work], { llmProvider: 'claude', model: 'claude-haiku-4-5' })).toBe(true)
+    const openai = { id: 'openai', instanceId: 'pi:openai', label: 'OpenAI', models: [{ id: 'gpt-5.5', label: 'GPT 5.5', efforts: ['high'] }] }
+    expect(listedChoice([openai], { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
+    // A level the model no longer takes is dropped, so it is never sent.
+    expect(listedChoice([openai], { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'max' })).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5' })
+    expect(listedChoice([{ ...openai, models: [{ id: 'gpt-5.4', label: 'GPT 5.4', efforts: [] }] }], { instanceId: 'pi:openai', model: 'gpt-5.5' })).toBeUndefined()
+    // A remembered account is checked on that account alone.
+    expect(listedChoice([{ ...openai, instanceId: 'pi:other' }], { instanceId: 'pi:openai', model: 'gpt-5.5' })).toBeUndefined()
   })
 
   it('offers the user’s computers in its computer menu', async () => {
@@ -296,7 +334,7 @@ describe('New thread worktree picker', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Branch off' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Branch off')).toBeInTheDocument()
+    await shownInThread('Branch off')
     expect((connection as FakeMousseConnection).lastSession!.created).toEqual([{ projectId: 'p-mousse', worktreeEnabled: true, baseBranch: 'feature/login' }])
   })
 })
@@ -335,7 +373,7 @@ describe('New thread project picker', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Outside any project' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Outside any project')).toBeInTheDocument()
+    await shownInThread('Outside any project')
     expect((connection as FakeMousseConnection).lastSession!.created).toEqual([{ projectId: '' }])
   })
 
@@ -360,7 +398,7 @@ describe('New thread project picker', () => {
 
   it('opens the Project sheet instead of moving to another computer when this one lists no project', async () => {
     // Travel laptop is offline; what it last listed has no project, while Studio Mac lists several.
-    localStorage.setItem(`mousse.lists.v1:${ACCOUNT}:node-laptop`, JSON.stringify({ projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: Date.now() } satisfies ComputerLists))
+    localStorage.setItem(`mousse.lists.v2:${ACCOUNT}:node-laptop`, JSON.stringify({ projects: [], threads: [], chats: [], bots: [], status: {}, receivedAt: Date.now() } satisfies ComputerLists))
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new', nodeId: 'node-laptop' }] })
     const chip = await screen.findByRole('button', { name: 'No project' })
     await waitFor(() => expect(chip).toHaveAttribute('aria-pressed', 'true'))
@@ -404,7 +442,7 @@ describe('New thread Quick chat', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Quick question' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Quick question')).toBeInTheDocument()
+    await shownInThread('Quick question')
     const session = (connection as FakeMousseConnection).lastSession!
     expect(session.nodeId).toBe('node-studio')
     expect(session.created).toEqual([{ projectId: '' }])
@@ -450,8 +488,8 @@ describe('New thread Quick chat', () => {
     await waitFor(() => expect(field).not.toBeDisabled())
     fireEvent.change(field, { target: { value: 'Which model?' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Which model?')).toBeInTheDocument()
-    expect(loadProjectChoice('node-studio', '').model).toEqual({ instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-5.5:high' })
+    await shownInThread('Which model?')
+    expect(loadProjectChoice('node-studio', '').model).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
     first.unmount()
 
     renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'new' }] })

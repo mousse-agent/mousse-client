@@ -73,7 +73,10 @@ impl std::error::Error for PairingError {}
 
 impl From<NetError> for PairingError {
     fn from(error: NetError) -> Self {
-        if matches!(error, NetError::Store(_) | NetError::Join(JoinerError::BadRecord)) {
+        if matches!(
+            error,
+            NetError::Store(_) | NetError::Join(JoinerError::BadRecord)
+        ) {
             // `Storage` alone hides the cause (a path, an OS error); keep it in the log.
             crate::perf::log(&format!("pairing storage error: {error:?}"));
         }
@@ -543,7 +546,10 @@ impl MobilePairing {
                     None => break,
                 },
             };
-            let pipe = match candidate.open(&self.caller, &ticket).await {
+            let pipe = match candidate
+                .open(&self.caller, self.identity.relay().dialer(), &ticket)
+                .await
+            {
                 Ok(pipe) => pipe,
                 Err(error) => {
                     last_error = error.into();
@@ -554,11 +560,11 @@ impl MobilePairing {
                 publish(
                     &codes.status,
                     PairingStep::WaitingForAllow {
-                        short_id: short_id(&self.caller.identity()),
+                        short_id: hex(&self.caller.identity().fingerprint()[..3]),
                     },
                 );
             }
-            let redial = || candidate.open(&self.caller, &ticket);
+            let redial = || candidate.open(&self.caller, self.identity.relay().dialer(), &ticket);
             let result = self
                 .caller
                 .join_with_redial(
@@ -588,9 +594,17 @@ impl MobilePairing {
                         host.role.as_str().to_owned(),
                         ticket.routes.clone(),
                         Some(candidate.hint()),
-                        existing
-                            .as_ref()
-                            .map_or_else(Vec::new, |peer| peer.addresses.clone()),
+                        paired_addresses(
+                            existing
+                                .as_ref()
+                                .map(|peer| {
+                                    crate::session_routes::kept_addresses(&self.identity, peer)
+                                })
+                                .transpose()?
+                                .unwrap_or_default(),
+                            &ticket.routes,
+                            &candidate.hint(),
+                        ),
                         self.caller.now().0,
                     );
                     if candidate.is_relay() {
@@ -641,7 +655,7 @@ impl MobilePairing {
                 let step = match current {
                     DirectJoinerState::Exchanging => PairingStep::CheckingCode,
                     DirectJoinerState::AwaitingAllow => PairingStep::WaitingForAllow {
-                        short_id: short_id(&self.caller.identity()),
+                        short_id: hex(&self.caller.identity().fingerprint()[..3]),
                     },
                     DirectJoinerState::Away => PairingStep::Reconnecting,
                     _ => PairingStep::Connecting,
@@ -733,6 +747,25 @@ impl DirectPins for DirectPeerStore {
             .map(|_| ())
             .map_err(|_| NetError::Store("enrollments.json".into()))
     }
+}
+
+/// A new pairing's addresses: those the person kept, and the route the
+/// pairing completed over (`completed_over`, canonical), which counts as the
+/// person's. The ticket's other routes stay listed and off.
+fn paired_addresses(mut kept: Vec<String>, ticket: &[String], completed_over: &str) -> Vec<String> {
+    let offered: Vec<String> = ticket
+        .iter()
+        .map(|hint| match mousse_net_core::pairing::Route::parse(hint) {
+            Ok(route) => mousse_net_io::pipe::route_uri(&route),
+            Err(_) => hint.clone(),
+        })
+        .collect();
+    for route in mousse_net_core::route_select::added_at_pairing(&offered, completed_over) {
+        if !kept.contains(&route) {
+            kept.push(route);
+        }
+    }
+    kept
 }
 
 fn peer_record(
@@ -843,6 +876,34 @@ fn ticket_input(
     Ok((ticket, arrival))
 }
 
+/// The short device id (wire 10.1: the first 8 bytes of the key's fingerprint, 16 hex digits) of an in-person
+/// ticket's host, for the person to compare with the host's screen before a link of it may pair. None for any
+/// other input.
+pub(crate) fn in_person_host(input: &str) -> Option<String> {
+    let (ticket, _) = ticket_input(input.to_owned(), InvitationArrival::InAppScan).ok()?;
+    (ticket.kind == InvitationKind::InPerson).then(|| short_id(&ticket.host_identity))
+}
+
+/// How a ticket that was not scanned arrived. A link whose in-person host the person confirmed (`confirmed`: the
+/// short device id they compared with the host's screen, however spaced or cased) counts as scanned, as the
+/// desktop helper's `join` with `confirmed` does (wire 10.1). Anything else is a link, which an in-person ticket
+/// cannot pair from.
+pub(crate) fn link_arrival(input: &str, confirmed: Option<&str>) -> InvitationArrival {
+    match (in_person_host(input), confirmed) {
+        (Some(host), Some(typed)) if same_device(typed, &host) => InvitationArrival::InAppScan,
+        _ => InvitationArrival::LinkOrPaste,
+    }
+}
+
+fn same_device(typed: &str, id: &str) -> bool {
+    let typed: String = typed
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    typed == id
+}
+
 fn instances(ticket: &Ticket) -> Vec<String> {
     ticket
         .routes
@@ -863,4 +924,105 @@ fn tcp_routes(ticket: &Ticket) -> Vec<LocalRoute> {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod paired_addresses_tests {
+    use super::paired_addresses;
+
+    /// Paired over the owner's tunnel: the tunnel is the person's, the
+    /// ticket's tailnet address is not. Paired on the same Wi-Fi: nothing is
+    /// added (LAN is automatic).
+    #[test]
+    fn the_route_a_pairing_completed_over_is_added() {
+        let tunnel = "wss://t.example.test:443/phone/mousse-net/1".to_owned();
+        let tail = "tcp://100.64.0.2:47100".to_owned();
+        let ticket = [
+            tunnel.clone(),
+            tail.clone(),
+            "tcp://192.168.1.5:47100".into(),
+        ];
+        assert_eq!(
+            paired_addresses(Vec::new(), &ticket, &tunnel),
+            std::slice::from_ref(&tunnel)
+        );
+        assert_eq!(paired_addresses(Vec::new(), &ticket, &tail), [tail]);
+        assert!(
+            paired_addresses(Vec::new(), &ticket, "tcp://192.168.1.5:47100")
+                .iter()
+                .all(|r| r.contains("192.168"))
+        );
+        assert_eq!(
+            paired_addresses(vec![tunnel.clone()], &ticket, &tunnel),
+            [tunnel]
+        );
+    }
+}
+
+#[cfg(test)]
+mod link_arrival_tests {
+    use super::{in_person_host, link_arrival, InvitationArrival};
+    use mousse_net_core::{
+        identity::SoftwareKey,
+        pairing::{InvitationId, InvitationKind, Ticket, TicketSecret, TICKET_VERSION},
+        UnixTime,
+    };
+    use mousse_net_io::{rng::os_rng, store::short_id};
+
+    fn link(kind: InvitationKind) -> (String, String) {
+        let host = SoftwareKey::generate(&mut os_rng()).public_key();
+        let ticket = Ticket {
+            version: TICKET_VERSION,
+            kind,
+            host_identity: host,
+            invitation: InvitationId([7; 16]),
+            secret: TicketSecret::from_bytes([9; 16]),
+            expires_at: UnixTime(u64::MAX / 2),
+            routes: vec!["tcp://192.168.1.20:47100".into()],
+        };
+        (
+            format!("mousse://pair?n=Studio#{}", ticket.to_fragment()),
+            short_id(&host),
+        )
+    }
+
+    /// A pasted or opened in-person link pairs once the person confirmed its
+    /// host's id, however they spaced or cased it, and never with another id
+    /// or none (wire 10.1).
+    #[test]
+    fn a_confirmed_in_person_link_counts_as_scanned() {
+        let (raw, id) = link(InvitationKind::InPerson);
+        assert_eq!(in_person_host(&raw).as_deref(), Some(id.as_str()));
+        assert_eq!(id.len(), 16);
+        assert_eq!(link_arrival(&raw, Some(&id)), InvitationArrival::InAppScan);
+        let grouped = id
+            .to_uppercase()
+            .as_bytes()
+            .chunks(4)
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            link_arrival(&raw, Some(&grouped)),
+            InvitationArrival::InAppScan
+        );
+        assert_eq!(link_arrival(&raw, None), InvitationArrival::LinkOrPaste);
+        let (_, other) = link(InvitationKind::InPerson);
+        assert_eq!(
+            link_arrival(&raw, Some(&other)),
+            InvitationArrival::LinkOrPaste
+        );
+    }
+
+    /// A send link has no host id to confirm: it pairs with its code.
+    #[test]
+    fn a_send_link_has_no_host_to_confirm() {
+        let (raw, id) = link(InvitationKind::SendLink);
+        assert_eq!(in_person_host(&raw), None);
+        assert_eq!(
+            link_arrival(&raw, Some(&id)),
+            InvitationArrival::LinkOrPaste
+        );
+        assert_eq!(in_person_host("not a link"), None);
+    }
 }

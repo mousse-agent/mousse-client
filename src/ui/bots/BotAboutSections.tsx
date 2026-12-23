@@ -511,7 +511,7 @@ function PermissionDetailSheet({ item, shown, onClose }: { item: BotPermissionIt
             </p>
           )}
           <p className="bot-permission-detail__note">{showing.note}</p>
-          {showing.needsFullAccess && <p className="bot-permission-detail__aside">Only a device with Full access to bots can switch this on.</p>}
+          {showing.needsFullAccess && <p className="bot-permission-detail__aside">Only a device with Full control can switch this on.</p>}
         </div>
       )}
     </Sheet>

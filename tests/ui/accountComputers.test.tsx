@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { AccountBadge } from '../../src/ui/components/ProfileAvatar'
 import { AccountComputerList, AccountConnectScreen, OFFLINE_HINT_MS } from '../../src/ui/screens/AccountComputersScreen'
 import { createFakeAccounts, DEMO_ACCOUNT_DEVICES } from '../../src/ui/dev/fakeAccounts'
 import { createFakePlus } from '../../src/ui/dev/fakePlus'
@@ -20,26 +21,16 @@ describe('Your computers', () => {
   it('lists the account’s computers with Connect, and the way to pair instead', async () => {
     const onConnect = vi.fn()
     const onPair = vi.fn()
-    render(<AccountComputerList accounts={createFakeAccounts()} email="alex@example.com" onConnect={onConnect} onPair={onPair} />)
+    render(<AccountComputerList accounts={createFakeAccounts()} account={<AccountBadge profile={{ username: 'alex', avatarUrl: null, revision: 1 }} />} onConnect={onConnect} onPair={onPair} />)
     expect(await screen.findByText('Mac')).toBeTruthy()
     expect(screen.getByText('macOS arm64')).toBeTruthy()
     expect(screen.getByText('Linux computer')).toBeTruthy()
-    expect(screen.getByText('alex@example.com')).toBeTruthy()
+    expect(screen.getByTestId('account-badge').textContent).toBe('Aalex')
     expect(screen.getByText(/you’ll need to approve this phone on your computer/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Connect to Mac' }))
     expect(onConnect).toHaveBeenCalledWith(MAC, 'Mac')
     fireEvent.click(screen.getByRole('button', { name: 'Pair with a code instead' }))
     expect(onPair).toHaveBeenCalled()
-  })
-
-  it('lists a computer connected before under the name it said itself, and connects under it', async () => {
-    const onConnect = vi.fn()
-    render(<AccountComputerList accounts={createFakeAccounts({ names: { [MAC]: 'Studio' } })} onConnect={onConnect} />)
-    expect(await screen.findByText('Studio')).toBeTruthy()
-    expect(screen.queryByText('Mac')).toBeNull()
-    expect(screen.getByText('Linux computer')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Connect to Studio' }))
-    expect(onConnect).toHaveBeenCalledWith(MAC, 'Studio')
   })
 
   it('says where to sign in when the account has no computers, and refreshes', async () => {

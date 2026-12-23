@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia } from './helpers'
+import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { LONG_PRESS_MS } from '../../src/ui/components/MessageSelection'
 import { BOT_FIRST_PAGE_REUSE_MS, BotsUnsupportedError, MAX_BOT_LARGE_READ_BYTES, MAX_BOT_READ_BYTES, parseBotMessage, SessionBots, type BotChatMessage, type ComputerBots, type ListBot } from '../../src/connection/bots'
 import type { HandedFilePiece } from '../../src/connection/handedFiles'
@@ -48,7 +49,7 @@ function folderBots(files: Record<string, { mime: string; text: string; size?: n
     return { size: entry.text.length, mimeType: entry.mime }
   })
   const bots = {
-    chat: vi.fn(async () => ({ messages: [] })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
+    ...fakeFollow, chat: vi.fn(async () => ({ messages: [] })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
     get: vi.fn(async () => { throw new Error('offline') }), pause: none, resume: none, create: none, cancelReminder: none, memory: none,
     forgetMemory: none, removeSchedule: none, revokePermission: none,
     attachment: vi.fn(async () => ({ mimeType: 'image/gif', bytes: new Uint8Array([71, 73, 70]) })),

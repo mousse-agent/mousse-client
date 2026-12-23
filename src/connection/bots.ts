@@ -1,22 +1,23 @@
 // The owner's personal bots on a computer (the desktop's Chats tab, Bots section): their summaries
-// arrive in the lists stream, and their chats are read and written with the `bots.*` methods the
+// arrive with its lists, and their chats are read and written with the `bots.*` methods the
 // computer offers phones. Shapes follow mousse/src/shared/bots/personal/chat.ts and the phone methods
 // of mousse/src/mms/bridge/remote/RemoteBots.ts. No payload carries a model, an instance id or a
 // computer path. A computer from before a method or field leaves that feature out on the phone: a
 // method it does not offer fails with `BotsUnsupportedError`, and a missing field reads as absent. A
-// computer whose "Share bots with other devices" is off lists no bots and refuses every call
+// computer that turned this phone off lists no bots and refuses every call
 // (`BotsNotSharedError`).
 import { sha256 } from '../net/crypto'
 import { APPLET_SOURCE_LIMIT, APPLETS_PER_MESSAGE, validateAppletSubmission } from './applets'
 import type { AppletSubmission } from './types'
-import type { StreamSnapshot } from '../net/session'
-import { SnapshotAssembler } from './lists'
+import { FollowedBot, type BotChatShown } from './followedBot'
+import type { LiveViews } from './liveViews'
 import { routedCall } from './terminals'
 import { NetError } from '../net/errors'
 import { sendIdOf, type StagedValue } from '../net/engine/routedSession'
 import { blobBytes, stagedFileOf } from '../net/engine/stagedFiles'
 import { jpegLocationRanges, withoutLocation } from './photoLocation'
 
+import { replyWords } from './chatOnly'
 import type { BotChatCacheScope } from './botChatCache'
 import { SessionBotBrowsers, type BotBrowsers, type OpenBotView } from './botBrowser'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
@@ -298,7 +299,7 @@ export interface BotOpenedServer {
 
 // ---- A bot's system instructions, command sandbox and file access, as About → Settings shows them (issue #81), after
 // the desktop's shared/bots/personal/sandbox.ts, localServers.ts and fileAccess.ts. Kept on the bot's computer; only a
-// person changes them, and only at Full access.
+// person changes them, and only at Full control.
 
 /** Mousse's own text of the bot's chat turns (`bots.systemInstructions.get`): the owner's edit while one stands. */
 export interface BotSystemInstructions {
@@ -505,6 +506,8 @@ export interface BotChatMessage {
   /** A quiet line for secrets the owner shared with `/secform`: the chat shows the form's chip (`bots.secrets.list`). */
   secretShare?: { shareId: string }
   text: string
+  /** What voice chat says of a reply with chat-only text, which `text` shows with the rest (chatOnly.ts). */
+  voiceText?: string
   chips: BotChip[]
   ask?: BotAskCard
   action?: BotActionCard
@@ -766,10 +769,10 @@ export class BotsUnsupportedError extends Error {
 
 export const isBotsUnsupported = (error: unknown): boolean => error instanceof BotsUnsupportedError
 
-/** The computer's "Share bots with other devices" is off: every bot call is refused. */
+/** The computer lets this phone use none of its bots (it turned the phone off): every bot call is refused. */
 export class BotsNotSharedError extends Error {
   constructor() {
-    super('This computer doesn’t share its bots with other devices. Turn on Share bots with other devices in Mousse there (Settings, Devices).')
+    super('This computer doesn’t let this phone use its bots now. Turn this phone on in Mousse there (Settings, Devices).')
     this.name = 'BotsNotSharedError'
   }
 }
@@ -782,7 +785,7 @@ export class BotGoneError extends Error {
   }
 }
 
-/** A row that needs Full access to bots, refused to a phone at Use (`bots_full_needed`). */
+/** A row that needs Full control, refused to a phone at Use (`bots_full_needed`). */
 export class BotsFullNeededError extends Error {
   constructor() {
     super(BOTS_FULL_NEEDED)
@@ -827,17 +830,46 @@ export function botFolderListingOf(value: unknown): BotFolderListing {
   return { entries, ...(isObject(value) && value.more === true ? { more: true as const } : {}) }
 }
 
+/** How a bot message is sent. */
+export interface BotSendOptions {
+  /**
+   * Said in voice chat: the bot's computer asks for a reply that reads well aloud. Sent only to a computer that takes it
+   * (`BOT_SPOKEN_SEND_VERSION`); an older one gets the message without it.
+   */
+  spoken?: boolean
+}
+
+/** The `bots.chat.send` version from which a bot's computer takes `spoken`; an older one refuses the key. */
+export const BOT_SPOKEN_SEND_VERSION = 5
+
+/** A bot's chat that is followed (`ComputerBots.follow`). */
+export interface FollowedBotChat {
+  /** Puts the page `read` gives for before the oldest message in front. Whether it brought more; fails as `read` does. */
+  loadOlder(read: (beforeSeq: number) => Promise<Pick<BotChatPage, 'messages'>>): Promise<boolean>
+  /** Shows messages a call answered with, before the chat itself brings them. */
+  put(messages: readonly BotChatMessage[]): void
+  /** Asks again now for a chat the computer did not give. */
+  retry(): void
+  release(): void
+}
+
 export interface ComputerBots {
   /** Bot chats saved on this phone for this account and computer; a copy to show, never proof of access. */
   readonly saved?: BotChatCacheScope
   /** The bots' own browsers, watched and used as a thread's (`SessionBotBrowsers`); absent where the phone has none. */
   readonly browsers?: BotBrowsers
+  /**
+   * Follows a bot's chat: `onChat` gets it at once, with what the phone has saved of it until the computer answers, and
+   * after every change. What it answers acts on that chat.
+   */
+  follow(botId: string, onChat: (chat: BotChatShown) => void): FollowedBotChat
+  /** One page of a bot's chat, its newest or the one before `beforeSeq`, without following it. */
   chat(botId: string, page?: { beforeSeq?: number; limit?: number }): Promise<BotChatPage>
   /**
    * `clientRequestId` matches the sent message to the bubble shown while it was on its way; a retry with the same one adds
    * no second message. `files` go up first (`bots.stage`); with files the text may be empty.
    */
-  send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files?: readonly BotOutgoingFile[]): Promise<BotChatMessage>
+  send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files?: readonly BotOutgoingFile[], options?: BotSendOptions): Promise<BotChatMessage>
   /**
    * The largest file this computer takes in a bot message from this phone: what it says (`net.info.botFiles`'s
    * `maxFileBytes`), else what its version of the send takes.
@@ -972,16 +1004,16 @@ export interface ComputerBots {
    * request may have reached the computer but its answer was lost.
    */
   react?(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
-  /** About → Models: the models it runs on by level (`bots.model.get`, Full access only). Absent where not offered. */
+  /** About → Models: the models it runs on by level (`bots.model.get`, Full control only). Absent where not offered. */
   models?(botId: string): Promise<BotModelsRead>
   /**
-   * Runs on: picks the model (and reasoning level) of some of the bot's rows (`bots.model.setSlots`, Full access), as
+   * Runs on: picks the model (and reasoning level) of some of the bot's rows (`bots.model.setSlots`, Full control), as
    * the desktop's About → Runs on does. Every row given gets a pick on one of the computer's entries.
    */
   setModelSlots?(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot>
   /**
-   * The usage of the provider the bot talks on, from one read of its chat stream's snapshot (`bridge.bot.open`); no
-   * subscription is left open. Undefined when the computer tells none (an older computer, or this phone can't reach it).
+   * The usage of the provider the bot talks on, as its chat's live view gives it; the view is let go of again.
+   * Undefined when the computer tells none.
    */
   talkUsage?(botId: string): Promise<BotTalkUsage | undefined>
 
@@ -1048,7 +1080,7 @@ export interface BotModelChoices {
   slots: Record<BotModelSlotKey, BotModelPick | null>
 }
 
-/** What `bots.model.get` tells a phone, or that the computer shows the models only at Full access (`bots_full_needed`). */
+/** What `bots.model.get` tells a phone, or that the computer shows the models only at Full control (`bots_full_needed`). */
 export type BotModelsRead =
   | { rows: BotModelRow[]; images?: { today: number; perDay: number }; choices?: BotModelChoices }
   | { needsFull: true }
@@ -1250,7 +1282,7 @@ export interface BotUsageLimit {
 }
 
 /**
- * The usage of the provider a bot talks on, as its computer tells another device on the bot's chat stream (`talk.usage`,
+ * The usage of the provider a bot talks on, as its computer tells another device in the bot's chat (`talk.usage`,
  * desktop shared/bots/personal/talkUsage.ts): limits or the share left of a key's spend budget, never amounts.
  */
 export interface BotTalkUsage {
@@ -1589,6 +1621,19 @@ export function botFileRef(path: string, botId: string): string | undefined {
   return isBotFileRef(ref) ? ref : undefined
 }
 
+/** A message's text and where its cards' plain fallback starts, with a bot's chat-only blocks as shown (chatOnly.ts). */
+function wordsOf(value: Record<string, unknown>): Pick<BotChatMessage, 'text' | 'voiceText' | 'plainFrom'> {
+  const raw = typeof value.text === 'string' ? value.text : ''
+  const plainFrom = typeof value.plainFrom === 'number' && Number.isSafeInteger(value.plainFrom) && value.plainFrom >= 0 ? value.plainFrom : undefined
+  const { text, voiceText } = author(value.author) === 'bot' ? replyWords(raw.slice(0, plainFrom)) : { text: raw.slice(0, plainFrom), voiceText: undefined }
+  const fallback = plainFrom === undefined ? '' : raw.slice(plainFrom)
+  return {
+    text: text + fallback,
+    ...(voiceText !== undefined ? { voiceText: voiceText + fallback } : {}),
+    ...(plainFrom !== undefined ? { plainFrom: voiceText === undefined ? plainFrom : text.length } : {}),
+  }
+}
+
 export function parseBotMessage(value: unknown): BotChatMessage | undefined {
   if (!isObject(value) || !str(value.id) || typeof value.seq !== 'number') return undefined
   const attachments = listOf(value.attachments, (entry): BotChatFile | undefined => (isObject(entry) && str(entry.name)
@@ -1616,7 +1661,7 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(value.systemLine === true ? { systemLine: true as const } : {}),
     ...(str(value.systemTitle) ? { systemTitle: value.systemTitle as string } : {}),
     ...(isObject(value.secretShare) && str(value.secretShare.shareId) ? { secretShare: { shareId: value.secretShare.shareId as string } } : {}),
-    text: typeof value.text === 'string' ? value.text : '',
+    ...wordsOf(value),
     chips: listOf(value.chips, parseChip),
     ...(asked ? { ask: asked } : {}),
     ...(action ? { action } : {}),
@@ -1626,7 +1671,6 @@ export function parseBotMessage(value: unknown): BotChatMessage | undefined {
     ...(question ? { question } : {}),
     ...(answers ? { answers } : {}),
     ...(cards.length ? { cards } : {}),
-    ...(typeof value.plainFrom === 'number' && Number.isSafeInteger(value.plainFrom) && value.plainFrom >= 0 ? { plainFrom: value.plainFrom } : {}),
     ...(str(value.reaction) ? { reaction: value.reaction as string } : {}),
     ...(error ? { error } : {}),
     ...(str(value.activationId) ? { activationId: value.activationId as string } : {}),
@@ -1712,7 +1756,7 @@ function parseTask(value: unknown): BotTaskItem | undefined {
   }
 }
 
-/** One bot of the lists stream or a `bots.*` answer; undefined when it is not one. */
+/** One bot of the lists or a `bots.*` answer; undefined when it is not one. */
 export function parseBot(value: unknown): ListBot | undefined {
   if (!isObject(value) || !str(value.id)) return undefined
   const error = botError(value.error)
@@ -2268,7 +2312,7 @@ const GONE: Record<string, string> = {
 }
 
 /** A Full row refused to a phone at Use (`bots_full_needed`). */
-export const BOTS_FULL_NEEDED = 'Give this phone Full access to bots on the computer to change this.'
+export const BOTS_FULL_NEEDED = 'Give this phone Full control on the computer to change this.'
 
 /** A folder ask's refusals (desktop `BOT_FILE_ACCESS_REFUSALS`, shared/bots/personal/fileAccess.ts): only the reason crosses. */
 export const BOT_FILE_ACCESS_REFUSALS: Readonly<Record<string, string>> = {
@@ -2327,7 +2371,7 @@ export function plainBotError(method: string, error: unknown): unknown {
     if (reason === 'bots_full_needed') return new BotsFullNeededError()
     // An ask only the bot's computer answers: one from before it took a let-alone or memory export answer from a phone.
     if (reason === 'answer_on_computer') return new Error('Answer this on the computer.')
-    // A grant that would let the bot use threads with full access needs Full access there.
+    // A grant that would let the bot use threads with full access needs Full control there.
     if (reason === 'full_access_needed' || method === 'bots.permissions.set') return new Error('Allow this on the computer.')
     // A method a computer does not offer phones is refused with no reason.
     if (reason === undefined) return new BotsUnsupportedError()
@@ -2381,7 +2425,8 @@ export class SessionBots implements ComputerBots {
   constructor(
     private readonly rpc: Rpc,
     readonly saved?: BotChatCacheScope,
-    private readonly snapshot?: (stream: string) => Promise<StreamSnapshot>,
+    /** The computer's live views; a chat can't be followed without them. */
+    private readonly views?: LiveViews,
     /** An earlier call's result by its request id, without its params (`SessionLink.rpcResult`). */
     private readonly results?: (id: string, method: string) => Promise<unknown>,
     /** Raw values as one send on the bulk lane (`SessionLink.sendStaged`); absent on a link without it. */
@@ -2500,15 +2545,34 @@ export class SessionBots implements ComputerBots {
     }
   }
 
-  async chat(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<BotChatPage> {
-    // Asked alongside, so it is usually in by the time the page's pictures are (`attachmentPicture`).
+  private view(botId: string): { model: FollowedBot; release(): void } {
+    if (!this.views) throw new Error('This link has no live views.')
+    return this.views.follow({ kind: 'bot', botId }, () => new FollowedBot(botId, this.saved))
+  }
+
+  follow(botId: string, onChat: (chat: BotChatShown) => void): FollowedBotChat {
+    // Asked alongside, so it is usually in by the time the chat's pictures are (`attachmentPicture`).
     if (!this.versionsKnown) void this.botVersions().catch(() => undefined)
+    const { model, release } = this.view(botId)
+    const stop = model.add(onChat)
+    return {
+      loadOlder: (read) => model.loadOlder(read),
+      put: (messages) => model.put(messages),
+      retry: () => this.view(botId).release(),
+      release: () => {
+        stop()
+        release()
+      },
+    }
+  }
+
+  async chat(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<BotChatPage> {
     const value = parseChatPage(await this.call('bots.chat.list', { botId, ...page }, false))
     if (!value) throw new Error('The computer sent an unexpected answer to bots.chat.list.')
     return value
   }
 
-  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), picked: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
+  async send(botId: string, text: string, replyTo?: string, clientRequestId: string = crypto.randomUUID(), picked: readonly BotOutgoingFile[] = [], options: BotSendOptions = {}): Promise<BotChatMessage> {
     const content = text.trim()
     if (!content && !picked.length) throw new Error('Write a message first.')
     if (picked.length > MAX_BOT_FILES) throw new Error(`Attach at most ${MAX_BOT_FILES} files.`)
@@ -2534,7 +2598,8 @@ export class SessionBots implements ComputerBots {
     const total = files.reduce((sum, file) => sum + file.size, 0)
     try {
       if (files.length) startUpload(clientRequestId, total)
-      const params = { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}) }
+      const spoken = options.spoken && (await this.botVersion('bots.chat.send')) >= BOT_SPOKEN_SEND_VERSION
+      const params = { botId, text: content, clientRequestId, ...(replyTo ? { replyTo } : {}), ...(spoken ? { spoken: true } : {}) }
       let value: unknown
       if (files.length && (await this.takesSends())) {
         value = await this.sendAsOne(params, files, (sent, all) => reportUpload(clientRequestId, sent, all))
@@ -2575,7 +2640,7 @@ export class SessionBots implements ComputerBots {
    * with the message it already took.
    */
   private async sendAsOne(
-    params: { botId: string; text: string; clientRequestId: string; replyTo?: string },
+    params: { botId: string; text: string; clientRequestId: string; replyTo?: string; spoken?: boolean },
     files: readonly BotOutgoingFile[],
     onProgress: (sent: number, total: number) => void,
   ): Promise<unknown> {
@@ -2775,7 +2840,7 @@ export class SessionBots implements ComputerBots {
   }
 
   // ---- About → Settings: the bot's system instructions, command sandbox and file access (issue #81). Reads and changes
-  // need Full access; the rows only a person changes carry the person's mark, the reads of sandbox and files don't.
+  // need Full control; the rows only a person changes carry the person's mark, the reads of sandbox and files don't.
 
   async systemInstructions(botId: string): Promise<BotSystemInstructions> {
     const value = parseSystemInstructions(await this.call('bots.systemInstructions.get', { botId, ...BOT_PERSON }, false))
@@ -3162,7 +3227,7 @@ export class SessionBots implements ComputerBots {
       value = await this.rpc('bots.model.get', { botId })
       refusalOf(value)
     } catch (error) {
-      // Only a Use phone is told it needs Full access; any other refusal (bots off, a bot gone) hides the models.
+      // Only a phone with less is told it needs Full control; any other refusal (bots off, a bot gone) hides the models.
       if ((error as { reason?: unknown } | undefined)?.reason === 'bots_full_needed') return { needsFull: true }
       throw plainBotError('bots.model.get', error)
     }
@@ -3171,40 +3236,14 @@ export class SessionBots implements ComputerBots {
     return read
   }
 
-  /** Waits before each re-read of a usage the computer is still reading (`state: 'reading'`). Tests shorten it. */
-  usageRetryMs: readonly number[] = [1_500, 4_000]
-
-  /**
-   * Opens the bot's chat stream and reads its snapshot (`{ kind: 'mousse.bot', bot: { talk: { usage } } }`), as the
-   * desktop serves it to a phone over this session (mousse tests/net/bridge/remote/botStreams.test.ts). The newest
-   * complete snapshot is brought up to date with the bot's `bots.changed` events after it, as the desktop's own reader
-   * does (RemoteBotChats.event). A usage the computer is still reading is read again, at most `usageRetryMs.length`
-   * times. It never subscribes: the computer releases the stream once it has been idle a while.
-   * Throws `BotUsageRefusedError` when the computer refuses this phone the bot (bots off, not shared, gone).
-   */
+  /** Throws `BotUsageRefusedError` when the computer refuses this phone the bot (bots off, not shared, gone). */
   async talkUsage(botId: string): Promise<BotTalkUsage | undefined> {
-    if (!this.snapshot) return undefined
-    let opened: unknown
+    const { model, release } = this.view(botId)
     try {
-      opened = await this.rpc('bridge.bot.open', { botId })
-    } catch (error) {
-      const code = (error as { code?: unknown } | undefined)?.code
-      if (code === 'forbidden' || code === 'stream_unknown') throw new BotUsageRefusedError(botId)
-      // An older computer that offers no bot stream: there is no usage to show.
-      if (code === 'not_found' || code === 'unknown_method') return undefined
-      throw error
+      return await model.usage()
+    } finally {
+      release()
     }
-    if (!isObject(opened) || !isObject(opened.descriptor) || !str(opened.descriptor.id) || !str(opened.subject))
-      throw new Error('The computer sent an unexpected answer to bridge.bot.open.')
-    const stream = opened.descriptor.id as string
-    const subject = opened.subject as string
-    let usage = talkUsageOf((await this.snapshot(stream)).records, subject, botId)
-    for (const wait of this.usageRetryMs) {
-      if (usage?.state !== 'reading') break
-      await new Promise((resolve) => setTimeout(resolve, wait))
-      usage = talkUsageOf((await this.snapshot(stream)).records, subject, botId)
-    }
-    return usage
   }
 
   // `/secform` (botSecrets.ts): each call carries `window: 'person'`, and no error repeats a value that was sent.
@@ -3273,34 +3312,10 @@ function secretShareReply(reply: unknown, values: readonly string[]): SecretShar
   }
 }
 
-/** The computer refused this phone the bot's chat stream: bots off for it, the bot not shared with it, or gone. */
+/** The computer refused this phone the bot's chat: bots off for it, the bot not shared with it, or gone. */
 export class BotUsageRefusedError extends Error {
   constructor(readonly botId: string) {
     super('The computer no longer shares this bot with this phone.')
     this.name = 'BotUsageRefusedError'
   }
-}
-
-/**
- * A bot's `talk.usage` from its chat stream's records: the newest complete snapshot's row, then each `bots.changed`
- * event for that bot after it that carries a row with `talk`. Undefined when no complete snapshot names the usage.
- */
-export function talkUsageOf(records: ReadonlyArray<{ envelope: { type: string; body: unknown } }>, subject: string, botId: string): BotTalkUsage | undefined {
-  const assembler = new SnapshotAssembler(subject)
-  let talk: unknown
-  let seen = false
-  for (const record of records) {
-    const { type, body } = record.envelope
-    if (type === 'thread.event') {
-      if (!seen || !isObject(body) || body.threadId !== subject || body.type !== 'bots.changed') continue
-      const data = body.data
-      if (isObject(data) && data.botId === botId && isObject(data.bot) && isObject(data.bot.talk)) talk = data.bot.talk
-      continue
-    }
-    const value = assembler.apply([record as never])
-    if (value === undefined) continue
-    seen = true
-    talk = isObject(value) && value.kind === 'mousse.bot' && isObject(value.bot) && isObject(value.bot.talk) ? value.bot.talk : undefined
-  }
-  return seen && isObject(talk) ? parseTalkUsage(talk.usage) : undefined
 }

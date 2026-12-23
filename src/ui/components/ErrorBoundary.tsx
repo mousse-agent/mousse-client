@@ -1,6 +1,7 @@
 // Keeps one part of the screen failing from taking the whole app down: it shows what went wrong,
 // with Try again (render the part again) and Reload (start the app again).
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { ReportButton } from '../reports/ReportButton'
 
 const LAST_ERROR_KEY = 'mousse.lastError'
 
@@ -40,6 +41,7 @@ export class ErrorBoundary extends Component<Props, State> {
       <div className="m-error-boundary" role="alert">
         <strong>Something went wrong in {this.props.what}.</strong>
         <code>{error.message || String(error)}</code>
+        <ReportButton error={{ title: `Something went wrong in ${this.props.what}`, message: error.message || String(error), ...(error.stack ? { stack: error.stack } : {}), surface: 'screen' }} />
         <div className="m-error-boundary__actions">
           <button type="button" className="m-button m-button--ghost" onClick={() => this.setState({ error: undefined })}>Try again</button>
           <button type="button" className="m-button m-button--primary" onClick={() => location.reload()}>Reload</button>

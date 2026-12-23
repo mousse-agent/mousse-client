@@ -17,24 +17,31 @@ import org.json.JSONObject
  */
 @CapacitorPlugin(name = "MousseNet")
 class MousseNetPlugin : Plugin() {
-    override fun load() {
-        MousseNetEngine.listener = object : MousseNetEvents {
-            override fun computersChanged(json: String) {
-                notifyListeners("computersChanged", JSObject(json), true)
-            }
-
-            override fun pairingUpdate(json: String) {
-                notifyListeners("pairingUpdate", JSObject(json), true)
-            }
-
-            override fun plusChanged(json: String) {
-                notifyListeners("plusChanged", JSObject(json), true)
-            }
-
-            override fun accountChanged() {
-                notifyListeners("accountChanged", JSObject(), true)
-            }
+    /** This activity's page as the engine's listener; destroying this activity releases only this one. */
+    private val events = object : MousseNetEvents {
+        override fun computersChanged(json: String) {
+            notifyListeners("computersChanged", JSObject(json), true)
         }
+
+        override fun pairingUpdate(json: String) {
+            notifyListeners("pairingUpdate", JSObject(json), true)
+        }
+
+        override fun plusChanged(json: String) {
+            notifyListeners("plusChanged", JSObject(json), true)
+        }
+
+        override fun accountChanged() {
+            notifyListeners("accountChanged", JSObject(), true)
+        }
+
+        override fun groupsChanged(json: String) {
+            notifyListeners("groups.changed", JSObject(json), false)
+        }
+    }
+
+    override fun load() {
+        MousseNetEngine.events.take(events)
         // A cold start from the return link: the browser brought the sign-in code back to a killed app.
         activity?.intent?.let(::takePlusReturn)
     }
@@ -75,7 +82,8 @@ class MousseNetPlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        MousseNetEngine.listener = null
+        // A newer activity may have loaded first (an overlap): its listener stays.
+        MousseNetEngine.events.release(events)
     }
 
     override fun handleOnStart() {
@@ -139,7 +147,9 @@ class MousseNetPlugin : Plugin() {
         android.util.Log.w("MousseNet", "$method failed", error)
         val detail = error.message?.takeIf { it.isNotBlank() } ?: error.toString()
         if (error is MousseNetFailure) {
-            call.reject(detail, error.code)
+            // The wait Plus asked for reaches the page as the error's `data.retryAfter`.
+            val wait = error.retryAfter
+            if (wait != null) call.reject(detail, error.code, JSObject().put("retryAfter", wait)) else call.reject(detail, error.code)
             return
         }
         call.reject("${error.javaClass.simpleName}: $detail", error.javaClass.simpleName)
@@ -174,11 +184,21 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun onNetworkChange(call: PluginCall) = run(call, "onNetworkChange")
     @PluginMethod fun perfSpans(call: PluginCall) = run(call, "perfSpans")
     @PluginMethod fun plusOpen(call: PluginCall) { if (needs(call, "url")) run(call, "plusOpen") }
+    @PluginMethod fun hostedSession(call: PluginCall) = run(call, "hostedSession")
+    @PluginMethod fun hostedRequest(call: PluginCall) = run(call, "hostedRequest")
+    @PluginMethod fun hostedWatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedWatch") }
+    @PluginMethod fun hostedUnwatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedUnwatch") }
     @PluginMethod fun plusStatus(call: PluginCall) = run(call, "plusStatus")
     @PluginMethod fun plusLinkStart(call: PluginCall) = run(call, "plusLinkStart")
     @PluginMethod fun plusLinkCode(call: PluginCall) { if (needs(call, "code")) run(call, "plusLinkCode") }
     @PluginMethod fun plusLinkCancel(call: PluginCall) = run(call, "plusLinkCancel")
     @PluginMethod fun plusUnlink(call: PluginCall) = run(call, "plusUnlink")
+    // The Mousse ID profile (mousse-plus-client profile calls).
+    @PluginMethod fun plusProfile(call: PluginCall) = run(call, "plusProfile")
+    @PluginMethod fun plusSetProfile(call: PluginCall) = run(call, "plusSetProfile")
+    @PluginMethod fun plusUploadAvatar(call: PluginCall) { if (needs(call, "data")) run(call, "plusUploadAvatar") }
+    @PluginMethod fun plusAvatarDefaults(call: PluginCall) = run(call, "plusAvatarDefaults")
+    @PluginMethod fun plusCheckUsername(call: PluginCall) { if (needs(call, "username")) run(call, "plusCheckUsername") }
     @PluginMethod fun accountStatus(call: PluginCall) = run(call, "accountStatus")
     @PluginMethod fun accountDevices(call: PluginCall) = run(call, "accountDevices")
     @PluginMethod fun accountRefresh(call: PluginCall) = run(call, "accountRefresh")

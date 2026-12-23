@@ -26,7 +26,8 @@ quic = ["mousse-net-io/quic", "dep:if-addrs", "dep:tracing"]
 # Prepared by scripts/prepare-spaces.mjs. The embedded client uses a separate
 # Net core for Spaces records. Keep the computer transport on its own pin.
 mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-spaces-client" }
-# Wire 1.4 (Pair with IP) and Phase 7 direct QUIC. mousse-net main at 85b9e04:
+# Wire 1.5 includes explicit route grants, LinkState, and QUIC liveness (#135).
+# The pin also includes Pair with IP, direct QUIC, and the Plus account changes:
 # account trust (#97-#103), one Plus wire in mousse-plus-client (#107),
 # sign-in through the browser with the app's own return link (#108, #113, #114),
 # #115, which keeps libdbus and keyring out of Android builds, #116's
@@ -36,11 +37,18 @@ mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-s
 # #109's account client (account computers with no pairing, the
 # `account-access` feature), #123/#125's Allow for account phones, #124, and
 # #126: an unlink Plus answers 401 or not_found counts as already unlinked.
+# The shared route selector (one ranked list and one loop) and wire minor 6
+# only: mousse-agent/mousse-net branch route-select.
+# #128/#129: the Mousse ID profile (profile, set_profile, upload_avatar,
+# avatar_defaults, check_username). mousse-net main at dc06069, as the desktop.
+# #155's shared relay dialer, and a manifest that still lists a wss:// front
+# (desktops on dc06069 and older sign those) keeps its other relay addresses.
+# Now main at e7b772d, as the desktop: #154's per-grant ways, and #158 reads Plus's older relay list.
 # Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "85b9e040f6021f976a81499d856b073d9cf74621" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "85b9e040f6021f976a81499d856b073d9cf74621" }
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b772d21ee767d28595cadb5129f6c3cfbf24de" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b772d21ee767d28595cadb5129f6c3cfbf24de" }
 # Mousse Plus: link, tokens, account trust routes (shared with the helper).
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "85b9e040f6021f976a81499d856b073d9cf74621", features = ["account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b772d21ee767d28595cadb5129f6c3cfbf24de", features = ["account-access"] }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -62,7 +70,10 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 spaces-core = { path = "../spaces-sources/mousse-spaces/crates/spaces-core" }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "85b9e040f6021f976a81499d856b073d9cf74621", features = ["standin", "account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b772d21ee767d28595cadb5129f6c3cfbf24de", features = ["standin", "account-access"] }
+
+# The relay test stand-in: real relays for the relay dial tests.
+mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "e7b772d21ee767d28595cadb5129f6c3cfbf24de" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"
@@ -73,4 +84,3 @@ strip = "debuginfo"
 lto = "thin"
 opt-level = "z"
 codegen-units = 1
-

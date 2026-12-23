@@ -205,6 +205,11 @@ export class RoutedSpeech implements ComputerSpeech {
     }
   }
 
+  /** Warms the computer that serves speech now: the picked one, or the thread's when the picked one cannot be reached. */
+  warm(): void {
+    void this.run(async (target) => target.warm?.()).catch(() => undefined)
+  }
+
   startRecording(): SpeechRecordingUpload {
     this.pinned = undefined
     return new RoutedRecording(this)

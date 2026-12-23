@@ -42,7 +42,7 @@ class MousseUploadService : Service() {
             release()
             return START_NOT_STICKY
         }
-        MousseNetEngine.holdForeground(true)
+        MousseNetEngine.holdForeground(TAG, true)
         return START_NOT_STICKY
     }
 
@@ -59,13 +59,13 @@ class MousseUploadService : Service() {
 
     override fun onDestroy() {
         running = false
-        MousseNetEngine.holdForeground(false)
+        MousseNetEngine.holdForeground(TAG, false)
         super.onDestroy()
     }
 
     private fun release() {
         running = false
-        MousseNetEngine.holdForeground(false)
+        MousseNetEngine.holdForeground(TAG, false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -99,7 +99,7 @@ class MousseUploadService : Service() {
                 return true
             }
             // Held before the service starts, so a pause in between never takes the engine to the background.
-            MousseNetEngine.holdForeground(true)
+            MousseNetEngine.holdForeground(TAG, true)
             return try {
                 ContextCompat.startForegroundService(app, state.put(Intent(app, MousseUploadService::class.java)))
                 running = true
@@ -107,7 +107,7 @@ class MousseUploadService : Service() {
             } catch (error: Exception) {
                 // ForegroundServiceStartNotAllowedException (Android 12+) when the app is in the background.
                 Log.w(TAG, "could not start sending in the background: $error")
-                MousseNetEngine.holdForeground(false)
+                MousseNetEngine.holdForeground(TAG, false)
                 false
             }
         }
@@ -117,7 +117,7 @@ class MousseUploadService : Service() {
             running = false
             val app = context.applicationContext
             app.stopService(Intent(app, MousseUploadService::class.java))
-            MousseNetEngine.holdForeground(false)
+            MousseNetEngine.holdForeground(TAG, false)
         }
 
         private fun channel(context: Context) {

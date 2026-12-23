@@ -1,11 +1,15 @@
 // Bots for the demo build (VITE_FAKE_CONNECTION=1) and the UI tests: two bots with a chat each, an
 // open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message. Juno also shows
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
+import { replyWords } from '../../connection/chatOnly'
+import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoBotChat, replyDemoOn } from './replyDemo'
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
+import { NetError } from '../../net/errors'
 import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
 import type { BotBrowsers } from '../../connection/botBrowser'
+import { fakeFollow, refreshChats } from './fakeFollow'
 import { FakeThreadPanels } from './fakePanels'
 import type { HandedFilePiece } from '../../connection/handedFiles'
 import type {
@@ -58,6 +62,7 @@ export function demoQuotesOf(text: string): { quotes: string[]; words: string } 
 }
 
 function demoBotReply(text: string): string {
+  if (chatOnlyDemoOn()) return CHAT_ONLY_REPLY
   // Asking for a long answer gets one taller than the screen, to see how a long reply lands.
   if (/\blong answer\b/i.test(text)) {
     return Array.from({ length: 14 }, (_, index) => `${index + 1}. Part ${index + 1} of the long answer. It runs on for a few lines, so the reply is taller than the screen and shows where the chat lands when it comes in.`).join('\n\n')
@@ -96,6 +101,13 @@ const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).
 interface FakeBot { bot: ListBot; messages: BotChatMessage[]; reminders: BotReminderItem[]; memory: BotMemoryItem[]; schedules: BotRunItem[]; permissions: BotPermissionItem[] }
 
 function initialBots(): FakeBot[] {
+  const bots = demoBots()
+  // `?replies`: Pip's chat also has replies that quote far-back or missing messages (replyDemo.ts).
+  if (replyDemoOn()) bots[0]!.messages = replyDemoBotChat(bots[0]!.messages, minutesAgo)
+  return bots
+}
+
+function demoBots(): FakeBot[] {
   return [
     {
       bot: {
@@ -232,7 +244,7 @@ const parentOf = (path: string): string | null => {
   return path.slice(0, path.lastIndexOf('/')) || null
 }
 
-/** The bot shown at Use on its computer: its sandbox, files and system instructions need Full access there. */
+/** The bot shown at Use on its computer: its sandbox, files and system instructions need Full control there. */
 const USE_ONLY = 'bot-inbox'
 const DEMO_SYSTEM_TEXT = 'You are a personal bot in Mousse. Reply in plain words, keep to what your owner allows, and ask before you reach for anything new.'
 
@@ -248,6 +260,9 @@ export async function fakeUpload(ms: number, onProgress?: (sent: number, total: 
   }
 }
 
+/** How long a bot send waits for an answer that never comes before it runs out of time, as a real call does. */
+const LOST_ANSWER_DEADLINE_MS = 30_000
+
 export class FakeBots implements ComputerBots {
   private readonly bots: FakeBot[]
   /** The background commands the demo sandbox keeps, and the memory exports and folder answers made, for tests. */
@@ -261,12 +276,20 @@ export class FakeBots implements ComputerBots {
   /** Every change made in the Sandbox settings and to file access, for tests. */
   readonly settings: Array<{ method: string; change: unknown; revision?: number }> = []
   readonly exports: Array<{ botId: string; dir: string; askId?: string }> = []
-  private seq = 100
+  // Past the demo replies' messages (`?replies`), so a message sent now comes after them.
+  private seq = replyDemoOn() ? 1000 : 100
   /** Every message sent, for tests. */
   readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[] }> = []
 
   /** How long a message's files take to go up, in ms. */
   uploadMs = 0
+  /** The computer keeps each message, but the answer to its send never comes back (`FakeConnectionOptions.lostBotAnswers`). */
+  lostAnswers = false
+  /** How long the computer takes to answer a message (`FakeConnectionOptions.botSendMs`). */
+  sendMs = 0
+  /** How long after the first message the computer can't be reached (`FakeConnectionOptions.botSendDownMs`). */
+  downMs = 0
+  private downSince?: number
 
   /**
    * Each bot's own browser: the thread panels' fixture page and its fake computer (`FakeThreadPanels`), named by the bot's
@@ -297,8 +320,15 @@ export class FakeBots implements ComputerBots {
     return botFolderListingOf({ entries: [...seen.values()] })
   }
 
+  readonly follow = fakeFollow.follow
+  private readonly changed: () => void
+
   /** `none`: a computer with no bots. */
-  constructor(private readonly changed: () => void, private readonly replyMs = 1200, none = false) {
+  constructor(changed: () => void, private readonly replyMs = 1200, none = false) {
+    this.changed = () => {
+      changed()
+      void refreshChats()
+    }
     this.bots = none ? [] : initialBots()
   }
 
@@ -327,8 +357,13 @@ export class FakeBots implements ComputerBots {
 
   async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
     const entry = this.find(botId)
+    if (this.sendMs) await new Promise((resolve) => setTimeout(resolve, this.sendMs))
+    if (this.downMs) {
+      this.downSince ??= Date.now()
+      if (Date.now() - this.downSince < this.downMs) throw new NetError('peer_offline', 'The computer can’t be reached.')
+    }
     const again = clientRequestId ? entry.messages.find((message) => message.clientRequestId === clientRequestId) : undefined
-    if (again) return again
+    if (again) return this.answered(again)
     const names = files.map((file) => file.name || 'file')
     if (files.length && clientRequestId) await fakeUpload(this.uploadMs, (sent, total) => reportUpload(clientRequestId, sent, total))
     if (files.length && clientRequestId) endUpload(clientRequestId)
@@ -339,12 +374,19 @@ export class FakeBots implements ComputerBots {
     this.changed()
     setTimeout(() => {
       if (!entry.bot.chat) return
-      this.push(entry, { author: 'bot', kind: 'text', text: demoBotReply(text), chips: [{ icon: 'memory', text: 'Remembered', highlight: 'your request' }], replyTo: { id: message.id, author: 'owner', text } })
+      this.push(entry, { author: 'bot', kind: 'text', ...replyWords(demoBotReply(text)), chips: [{ icon: 'memory', text: 'Remembered', highlight: 'your request' }], replyTo: { id: message.id, author: 'owner', text } })
       const { chat: _chat, activity: _activity, status: _status, ...rest } = entry.bot
       entry.bot = { ...rest, state: entry.bot.work?.length ? 'working' : 'idle', stateText: '', lastOutcome: 'ok' }
       this.changed()
     }, this.replyMs)
-    return message
+    return this.answered(message)
+  }
+
+  /** The send's answer: none, and the call's deadline instead, when answers are lost. */
+  private async answered(message: BotChatMessage): Promise<BotChatMessage> {
+    if (!this.lostAnswers) return message
+    await new Promise((resolve) => setTimeout(resolve, LOST_ANSWER_DEADLINE_MS))
+    throw new NetError('deadline_exceeded', 'The computer didn’t answer.')
   }
 
   async stop(botId: string): Promise<void> {
@@ -817,13 +859,13 @@ export class FakeBots implements ComputerBots {
 
   async setModelSlots(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot> {
     const entry = this.find(botId)
-    if (botId === 'bot-inbox') throw new Error('Give this phone Full access to bots on the computer to change this.')
+    if (botId === 'bot-inbox') throw new Error('Give this phone Full control on the computer to change this.')
     this.slots.set(botId, { ...this.slots.get(botId), ...slots })
     this.changed()
     return { ...entry.bot }
   }
 
-  /** The `talk.usage` each bot's chat stream snapshot carries (desktop `BotTalkUsage`), parsed as the session reads it. */
+  /** The `talk.usage` each bot's chat carries (desktop `BotTalkUsage`), parsed as the session reads it. */
   async talkUsage(botId: string): Promise<BotTalkUsage | undefined> {
     this.find(botId)
     return parseTalkUsage(DEMO_TALK_USAGE[botId])
@@ -884,7 +926,7 @@ const DEMO_MODEL_ANSWER = {
 
 const hoursFromNow = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString()
 
-/** Each bot's `talk.usage`, as its chat stream's row carries it. */
+/** Each bot's `talk.usage`, as its chat's row carries it. */
 const DEMO_TALK_USAGE: Record<string, unknown> = {
   'bot-inbox': { state: 'shown', provider: 'openai-codex', readAt: minutesAgo(3), limits: [{ label: '5-hour', left: 18, resetsAt: hoursFromNow(1.5) }, { label: 'Weekly', left: 64, resetsAt: hoursFromNow(80) }] },
   'bot-release': { state: 'shown', provider: 'claude-subscription', readAt: minutesAgo(1), limits: [{ label: '5-hour', left: 72.4, resetsAt: hoursFromNow(3.3) }, { label: 'Weekly', left: 41, resetsAt: hoursFromNow(52) }] },

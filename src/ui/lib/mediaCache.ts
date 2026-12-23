@@ -192,26 +192,37 @@ async function record(key: string, entry: Omit<Entry, 'usedAt'>): Promise<void> 
   tellChanged()
 }
 
-function base64Of(bytes: Uint8Array): string {
-  let binary = ''
-  for (let start = 0; start < bytes.length; start += 0x8000) binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
-  return btoa(binary)
+/**
+ * The base64 of `blob`, made by the WebView's own reader: a JavaScript loop over the bytes held the page for about
+ * 150 ms per 3 MB on an emulator, so the chat stuttered while a sent file was kept.
+ */
+function base64Of(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const url = String(reader.result)
+      resolve(url.slice(url.indexOf(',') + 1))
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('The file could not be read.'))
+    reader.readAsDataURL(blob)
+  })
 }
 
-async function bytesOf(blob: Blob): Promise<Uint8Array> {
-  if (typeof blob.arrayBuffer === 'function') return new Uint8Array(await blob.arrayBuffer())
-  return new Uint8Array(await new Response(blob).arrayBuffer())
-}
+/**
+ * How much of a file one write hands to the app's cache folder. Each write's base64 crosses to the app as one string;
+ * at this size that takes a few milliseconds, never a whole frame. A multiple of 3, so no slice's base64 is padded.
+ */
+export const MEDIA_WRITE_SLICE_BYTES = 3 * 128 * 1024
 
 /** Writes `blob` to the app's cache folder a slice at a time, so a large video is never one huge string. */
 async function writeBlob(path: string, blob: Blob): Promise<void> {
-  const slice = 3 * 1024 * 1024
+  const slice = MEDIA_WRITE_SLICE_BYTES
   if (!blob.size) {
     await Filesystem.writeFile({ path, data: '', directory: Directory.Cache, recursive: true })
     return
   }
   for (let start = 0; start < blob.size; start += slice) {
-    const data = base64Of(await bytesOf(blob.slice(start, start + slice)))
+    const data = await base64Of(blob.slice(start, start + slice))
     if (start === 0) await Filesystem.writeFile({ path, data, directory: Directory.Cache, recursive: true })
     else await Filesystem.appendFile({ path, data, directory: Directory.Cache })
   }
@@ -325,6 +336,30 @@ export async function mediaCacheBytes(): Promise<number> {
   let total = 0
   for (const entry of (await index()).values()) total += entry.size
   return total
+}
+
+/**
+ * Lets go of the files kept as `keys` (a message deleted before it was sent). In line with every other write, so a copy
+ * still being kept when this is asked goes too, once it is written.
+ */
+export async function dropMedia(keys: readonly string[]): Promise<void> {
+  if (!keys.length || !(await available())) return
+  const dropped = await serial(async () => {
+    const entries = await index()
+    const gone: string[] = []
+    for (const key of keys) {
+      const entry = entries.get(key)
+      if (!entry) continue
+      entries.delete(key)
+      await removeBytes(key, entry)
+      gone.push(key)
+    }
+    if (gone.length) await saveIndex(entries)
+    return gone
+  })
+  if (!dropped.length) return
+  tellDropped(dropped)
+  tellChanged()
 }
 
 /** Lets go of every kept file. */
