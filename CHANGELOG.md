@@ -30,6 +30,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Android, read aloud keeps going when you leave the app or lock the phone, with pause and stop on the lock screen.
 - On Android, voice chat keeps going when you leave the app or lock the phone, with a notification to mute or end it.
 - On Android, a small pill can show voice chat over your other apps. Turn it on or off in Settings under Voice.
+- When Android keeps the switch for that pill grey, Mousse now says how to turn it on and opens the right page.
 - Voice chat ends by itself after 10 minutes with nothing said and no reply on its way.
 - Pasting a pairing link, or tapping one in another app, now pairs the phone. The Pair button stays above the keyboard.
 - Settings says your connections are end-to-end encrypted, and an info button explains what Direct QUIC means.
