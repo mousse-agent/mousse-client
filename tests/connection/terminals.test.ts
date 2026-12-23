@@ -332,9 +332,10 @@ describe('an attached terminal', () => {
     })
 
     it('takes it again when the computer refused it as too much, though it took its number', async () => {
-      let refused = false
+      let lastSeq = 4
       const { terminal, events, generation, calls } = await opened({
-        'routed.pty.resize': () => { if (refused) return ok({}); refused = true; throw new NetError('rate_limited') },
+        'routed.pty.lookup': () => ok({ alive: true, ptyId: PTY, threadId: 't1', lastSeq }),
+        'routed.pty.resize': () => { if (++lastSeq > 5) return ok({}); throw new NetError('rate_limited') },
       })
       await vi.waitFor(() => expect((events.at(-1) as { generation?: number }).generation).toBeGreaterThan(generation), 2_000)
       terminal.resize((events.at(-1) as { generation: number }).generation, 55, 40)
@@ -350,6 +351,18 @@ describe('an attached terminal', () => {
       terminal.use()
       answers[0](ok({}))
       await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '55!']))
+      terminal.stop()
+    })
+
+    it('takes it before what was typed goes in, also when the size changes meanwhile', async () => {
+      const answers: Array<(reply: unknown) => void> = []
+      const { terminal, generation, calls } = await opened({ 'routed.pty.resize': () => new Promise((resolve) => answers.push(resolve)) })
+      terminal.write(generation, 'x')
+      terminal.resize(generation, 60, 40)
+      answers[0](ok({}))
+      await vi.waitFor(() => expect(answers).toHaveLength(2))
+      answers[1](ok({}))
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '60!', 'x']))
       terminal.stop()
     })
 
