@@ -662,7 +662,7 @@ function questionOf(value: unknown): PendingQuestion | undefined {
     }))
     .filter((option) => option.id)
   const tabId = isObject(value.browser) ? str(value.browser.tabId) : ''
-  return { id: str(value.id), prompt: str(value.prompt), options, ...(value.allowMultiple === true ? { allowMultiple: true } : {}), ...(tabId ? { browser: { tabId } } : {}) }
+  return { id: str(value.id), prompt: str(value.prompt), options, ...(value.allowMultiple === true ? { allowMultiple: true } : {}), ...(tabId ? { browser: { tabId } } : {}), ...(value.workflow === 'allow' || value.workflow === 'ask' ? { workflow: value.workflow } : {}) }
 }
 
 /** Reads the desktop's `AnsweredQuestion[]`: what the person chose or typed for each question. */

@@ -23,6 +23,7 @@ import InformationCircleIcon from '@hugeicons/core-free-icons/InformationCircleI
 import Logout01Icon from '@hugeicons/core-free-icons/Logout01Icon'
 import PlugIcon from '@hugeicons/core-free-icons/PlugIcon'
 import Search01Icon from '@hugeicons/core-free-icons/Search01Icon'
+import WorkflowSquare01Icon from '@hugeicons/core-free-icons/WorkflowSquare01Icon'
 import SparklesIcon from '@hugeicons/core-free-icons/SparklesIcon'
 import Task01Icon from '@hugeicons/core-free-icons/Task01Icon'
 import TerminalIcon from '@hugeicons/core-free-icons/TerminalIcon'
@@ -78,6 +79,7 @@ export const FilePlus = /* @__PURE__ */ icon('FilePlus', FileAddIcon)
 export const FileText = /* @__PURE__ */ icon('FileText', File02Icon)
 export const Folder = /* @__PURE__ */ icon('Folder', Folder01Icon)
 export const FolderSearch = /* @__PURE__ */ icon('FolderSearch', FolderSearchIcon)
+export const Workflow = /* @__PURE__ */ icon('Workflow', WorkflowSquare01Icon)
 export const GitBranch = /* @__PURE__ */ icon('GitBranch', GitBranchIcon)
 export const Globe = /* @__PURE__ */ icon('Globe', Globe02Icon)
 export const Image = /* @__PURE__ */ icon('Image', Image01Icon)

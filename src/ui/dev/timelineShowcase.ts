@@ -275,6 +275,7 @@ export function showcaseQuestions(): PendingQuestions[] {
       ],
     },
     { requestId: 'showcase-page', wait: false, questions: [{ id: 'step', prompt: 'Type the 6-digit code on example.com', options: [{ id: 'done', label: 'Done' }], browser: { tabId: 'tab-1' } }] },
+    { requestId: 'showcase-flow', wait: false, questions: [{ id: 'step', prompt: 'Workflow “Monthly invoices” wants to open example.com in the browser (step open).', options: [{ id: 'allow', label: 'Allow' }, { id: 'refuse', label: 'Refuse' }], workflow: 'allow' }] },
     { requestId: 'showcase-q2', questions: [{ id: 'approval', prompt: 'Run a command on the computer?\nnpm run release -- --tag next', options: [{ id: 'approve', label: 'Approve' }, { id: 'reject', label: 'Reject' }] }] },
   ]
 }
