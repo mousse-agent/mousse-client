@@ -1,10 +1,13 @@
-import { beforeEach, describe, expect, it } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
+import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { parentFolders } from '../../src/ui/sidebar/NewProjectSheet'
+import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
 import { ACCENT_COLORS, accentInk, contrastRatio } from '../../src/ui/theme/appearance'
 
 beforeEach(() => installMatchMedia())
+afterEach(() => vi.useRealTimers())
 
 const dock = () => screen.getByRole('navigation', { name: 'Home' })
 
@@ -94,6 +97,28 @@ describe('new project', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Add notes' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(await screen.findByRole('button', { name: /^notes Studio Mac/ })).toBeInTheDocument()
+  })
+
+  it('stays with its computer and its path while that computer is offline', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const { connection } = renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: 'Show by project' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New project' }))
+    const sheet = await screen.findByRole('dialog', { name: 'New project on Studio Mac' })
+    fireEvent.click(within(sheet).getByRole('button', { name: '~/code/' }))
+    fireEvent.click(await within(sheet).findByRole('button', { name: 'notes' }))
+    const add = () => within(screen.getByRole('dialog', { name: 'New project on Studio Mac' })).getByRole('button', { name: 'Add notes' })
+    expect(add()).toBeEnabled()
+
+    act(() => (connection as FakeMousseConnection).goOffline('node-studio'))
+    await wait(QUIET_RECONNECT_MS * 1.5)
+    expect(add()).toBeDisabled()
+    expect(within(sheet).getByText('Studio Mac is offline.')).toBeInTheDocument()
+    ;(connection as FakeMousseConnection).comeBack('node-studio')
+    await wait(120_000)
+    expect(add()).toBeEnabled()
   })
 
   it('offers the folders that hold the projects, the most used first', () => {

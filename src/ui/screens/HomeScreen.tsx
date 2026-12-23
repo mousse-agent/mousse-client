@@ -105,7 +105,9 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const listView = useRef<HTMLDivElement>(null)
   useEnterOnChange(listView, tab, (from, to) => Math.sign(DOCK_TABS.indexOf(dockTabOf(to)) - DOCK_TABS.indexOf(dockTabOf(from))) * TAB_SHIFT_PX, TAB_MS)
   const [newBotOpen, setNewBotOpen] = useState(false)
-  const [newProjectOpen, setNewProjectOpen] = useState(false)
+  // The computer New project was opened for: the sheet stays with it, also while that computer is out of reach.
+  const [newProject, setNewProject] = useState<{ open: boolean; nodeId: string }>()
+  const closeNewProject = useCallback(() => setNewProject((now) => now && { ...now, open: false }), [])
   // The bot whose long-press options are open in the Chats tab (merged key).
   const [botOptionsKey, setBotOptionsKey] = useState<string>()
   // The thread whose options are open (its merged key).
@@ -216,10 +218,10 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const last = loadLastComputer()
   const createComputer = online.find((computer) => computer.nodeId === last) ?? online[0]
   const projectCreated = useCallback((_project: Project) => {
-    setNewProjectOpen(false)
+    closeNewProject()
     // The project shows on the Projects tab once the computer's lists say so.
     changeTab('projects')
-  }, [changeTab])
+  }, [changeTab, closeNewProject])
   const created = useCallback((bot: ListBot, nodeId: string) => {
     setNewBotOpen(false)
     const route = { name: 'bot' as const, nodeId, botId: bot.id }
@@ -285,7 +287,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // the button stays where it is on every tab, and the tabs never shift under a thumb. Tapping Usage again reads it again.
   const newThread: DockAction = { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) }
   const actions: Record<typeof tab, DockAction> = {
-    projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => setNewProjectOpen(true) },
+    projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => createComputer && setNewProject({ open: true, nodeId: createComputer.nodeId }) },
     threads: newThread,
     chats: { label: 'New bot', icon: Plus, disabled: !createComputer, onClick: () => setNewBotOpen(true) },
     usage: newThread,
@@ -424,13 +426,14 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
       onCreated={created}
     />
   )
-  const newProject = createComputer && (
+  const newProjectOn = newProject && byNode.get(newProject.nodeId)
+  const newProjectSheet = newProject && newProjectOn && (
     <NewProjectHost
-      key={`project:${createComputer.nodeId}`}
-      open={newProjectOpen}
-      nodeId={createComputer.nodeId}
-      computerName={createComputer.name}
-      onClose={() => setNewProjectOpen(false)}
+      key={`project:${newProject.nodeId}`}
+      open={newProject.open}
+      nodeId={newProject.nodeId}
+      computerName={newProjectOn.name}
+      onClose={closeNewProject}
       onCreated={projectCreated}
     />
   )
@@ -460,7 +463,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         <TopBar leading={brand} title={title} trailing={settings} />
         {home}
         {newBot}
-        {newProject}
+        {newProjectSheet}
         {threadOptions}
         {botOptions}
       </main>
@@ -490,7 +493,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         )}
       </section>
       {newBot}
-      {newProject}
+      {newProjectSheet}
       {threadOptions}
       {botOptions}
     </main>
