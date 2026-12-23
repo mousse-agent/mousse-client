@@ -7,7 +7,7 @@ import {
   loadAccountComputers,
   saveAccountComputers,
 } from '../../src/connection/accountComputers'
-import { EngineMousseConnection, RELIST_AFTER_FORGET_MS } from '../../src/connection/engineConnection'
+import { accountComputerLabel, EngineMousseConnection, RELIST_AFTER_FORGET_MS } from '../../src/connection/engineConnection'
 import * as ports from '../../src/connection/computerProofPort'
 import { ComputerPins } from '../../src/connection/computerPins'
 import { PhoneComputerIdentity } from '../../src/connection/computerIdentity'
@@ -47,6 +47,13 @@ describe('account computers', () => {
     expect(accountComputerName({ platform: 'Linux x86_64' })).toBe('Linux computer')
     expect(accountComputerName({ platform: '' })).toBe('Computer')
     expect(groupedShortId('3f9a0c7e12b45d68')).toBe('3f9a 0c7e 12b4 5d68')
+  })
+
+  it('calls a computer by its own name, and by what it is while the account has none', () => {
+    const device = { identity: DESK, endpoint: 'aa', kind: 'computer' as const, platform: 'Windows x64' }
+    expect(accountComputerLabel({ ...device, nameSource: 'label', declaredName: 'Studio' })).toBe('Studio')
+    expect(accountComputerLabel({ ...device, nameSource: 'platform', declaredName: null })).toBe('Windows PC')
+    expect(accountComputerLabel(device)).toBe('Windows PC')
   })
 
   it('keeps the connected computers, and reads anything broken as none', () => {

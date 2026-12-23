@@ -55,10 +55,9 @@ import type {
 import { isComputerAccessLoss, isUnreachable, unreachable } from './types'
 import { NetError } from '../net/errors'
 
+/** An account computer's own name, or what it is (`Linux computer`) while the account has none. */
 export function accountComputerLabel(device: AccountDevice): string {
-  if (device.nameSource === undefined) return accountComputerName(device)
-  return (device.nameSource === 'label' ? device.declaredName?.trim() : undefined)
-    || device.platform.trim() || 'Computer'
+  return (device.nameSource === 'label' ? device.declaredName?.trim() : undefined) || accountComputerName(device)
 }
 
 const accessRefused = (reason: unknown) => reason === 'access_denied' || reason === 'awaiting_approval'
@@ -108,7 +107,8 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly openLink: (connection: EngineConnection) => Promise<SessionLink>
   /** Each computer's live views: they outlive a session, and go on over the next one. */
   private readonly views = new Map<string, LiveViews>()
-  private readonly deviceName?: string
+  /** This phone's name, as pairing and each hello give it to a computer: the engine's name for it (`Pixel 8`) once started. */
+  private deviceName?: string
   private readonly storage?: BootStorage
   private readonly forgotten?: (identity: string) => void | Promise<void>
   private readonly now: () => number
@@ -185,6 +185,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.started ??= this.span('engine.start', '', async () => {
       const started = await this.plugin.start()
       this.controlEndpoint = started.bytePath
+      this.deviceName ??= started.deviceName?.trim() || undefined
       this.ensurePeerControl()
       this.handles.push(await this.plugin.addListener('computersChanged', (event) => {
         this.ensurePeerControl()

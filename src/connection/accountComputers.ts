@@ -92,8 +92,8 @@ export function saveAccountUrl(url: string, storage = defaultStorage()): void {
 }
 
 /**
- * A name for an account computer. Plus's device list names no device, only its platform (`macOS arm64`), so the name
- * comes from that: `Mac`, `Windows PC`, `Linux computer`, or `Computer`.
+ * A name for an account computer that has given the account none, made from its platform (`macOS arm64`): `Mac`,
+ * `Windows PC`, `Linux computer`, or `Computer`.
  */
 export function accountComputerName(device: Pick<AccountDevice, 'platform'>): string {
   const platform = device.platform.trim().toLowerCase()

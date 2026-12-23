@@ -155,6 +155,8 @@ final class MousseNetHost: @unchecked Sendable {
     #if canImport(mousse_phone_netFFI)
     static let available = true
     private var engine: PhoneNetEngine?
+    /// This device's name, as the engine was made with it; `start` hands it to the WebView for its hello.
+    private var deviceName = ""
 
     private final class Events: PhoneNetEvents, PlusEvents, GroupsEvents, @unchecked Sendable {
         func groupsChanged(eventJson: String) {
@@ -227,10 +229,11 @@ final class MousseNetHost: @unchecked Sendable {
         defer { lock.unlock() }
         if let engine { return engine }
         let directory = try mousseNetDirectory()
+        let name = UIDevice.current.name
         let made = try PhoneNetEngine(
             signer: try MousseNetKeys(directory: directory),
             sandbox: directory.path,
-            deviceName: UIDevice.current.name,
+            deviceName: name,
             webviewOrigin: "capacitor://localhost",
             events: Events()
         )
@@ -240,7 +243,15 @@ final class MousseNetHost: @unchecked Sendable {
         made.setHostedKeyStore(store: try MousseHostedKeys(root: directory))
         made.setLocalNetworkBrowser(browser: MousseNetLanBrowser.shared)
         engine = made
+        deviceName = name
         return made
+    }
+
+    /// The device name the engine was made with (`current()` makes it first).
+    private func madeName() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return deviceName
     }
 
     /// One engine call; start() reuses the pre-warmed start when there is one.
@@ -254,6 +265,7 @@ final class MousseNetHost: @unchecked Sendable {
     /// Runs a typed UniFFI control-plane call off the main actor, honouring Swift task cancellation.
     private func invoke(_ method: String, _ options: [String: Any]) async throws -> String? {
         let engine = try current()
+        let deviceName = madeName()
         func text(_ key: String) -> String { options[key] as? String ?? "" }
         func optional(_ key: String) -> String? { options[key] as? String }
         let work = Task<String?, Error> {
@@ -313,6 +325,7 @@ final class MousseNetHost: @unchecked Sendable {
                     "protocol": res.`protocol`,
                     "minor": Int(res.minor),
                     "bytePath": Events.bytePathDict(res.bytePath),
+                    "deviceName": deviceName,
                 ])
             case "stop":
                 engine.stop()

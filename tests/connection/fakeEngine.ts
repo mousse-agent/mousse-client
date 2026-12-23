@@ -19,6 +19,8 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
   let revision = 0
   const sockets = new Set<Socket>()
   const hellos: Array<{ peer: string; refused: boolean }> = []
+  /** The name the phone gave of itself in each hello. */
+  const phoneNames: unknown[] = []
   const answering = new Set<string>()
 
   class Socket implements PipeSocket {
@@ -69,7 +71,10 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
       } else if (frame.op === PIPE_OP.STREAM_DATA) {
         const stream = this.streams.get(frame.streamId)
         if (stream?.label !== 'mousse.hello') return
-        for (const { header } of stream.reader.push(frame.data)) if (header.t === 'hello') this.hello(frame.streamId, stream.peer)
+        for (const { header } of stream.reader.push(frame.data)) if (header.t === 'hello') {
+          phoneNames.push(header.name)
+          this.hello(frame.streamId, stream.peer)
+        }
       }
     }
     private hello(streamId: number, computer: string): void {
@@ -89,6 +94,7 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
   vi.stubGlobal('WebSocket', Socket)
   return {
     hellos,
+    phoneNames,
     /** Tells every socket that asked for it the list again, changed. */
     list(next: PeerConnectionState[]): void {
       peers = next
