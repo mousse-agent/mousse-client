@@ -12,7 +12,7 @@ def sh(*a, ok=True, t=120, **k):
     if ok and r.returncode: raise RuntimeError(f'{a[:5]}: {r.stdout[-800:]} {r.stderr[-1500:]}')
     return r.stdout.strip()
 def adb(*a, **k): return sh('adb', *a, **k)
-def png(): return subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True, timeout=60).stdout
+def png(): return b'' if HOST_ONLY else subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True, timeout=60).stdout
 def peer(method, **params): return json.loads(sh('node', 'verifyPeer.cjs', HOME, method, json.dumps(params), cwd='desktop').splitlines()[-1])
 def until(what, f, t=60, every=1.0):
     end = time.time() + t; last = None
@@ -25,10 +25,12 @@ def until(what, f, t=60, every=1.0):
     raise RuntimeError(f'not in {t}s: {what}: {last}')
 def ipt(on, *rule): sh('sudo', 'iptables', '-I' if on else '-D', *rule, ok=on)
 ETH = re.search(r'src (\S+)', sh('ip', 'route', 'get', '1.1.1.1')).group(1)
-ENV = {**os.environ, 'MOUSSE_RELAY_STATE': '/tmp/relay', 'MOUSSE_HOME': HOME, 'APPIMAGE_EXTRACT_AND_RUN': '1', 'ELECTRON_DISABLE_SANDBOX': '1',
+RELAY_ENV = {**os.environ, 'MOUSSE_RELAY_STATE': '/tmp/relay'}
+ENV = {**os.environ, 'MOUSSE_HOME': HOME, 'APPIMAGE_EXTRACT_AND_RUN': '1', 'ELECTRON_DISABLE_SANDBOX': '1',
        'MOUSSE_NET_QUIC': '0', 'MOUSSE_NET_ENGINE_INSECURE_FILE_KEY': '1'}
 ADVERTS = ('OUTPUT', '-o', 'tap0', '-p', 'udp', '--dport', '5353', '-j', 'DROP')
 RUNNING = {}
+HOST_ONLY = os.environ.get('MODE') == 'host'
 def service(on):
     if on:
         RUNNING['mousse'] = subprocess.Popen(['bin/mousse-cli', 'service', 'run', '--home', HOME], env=ENV, stdout=open('evidence/service.txt', 'a'), stderr=subprocess.STDOUT, start_new_session=True)
@@ -91,10 +93,11 @@ def ids(phone):
     return [r.get('identity') or r.get('id') for r in rows]
 
 def bench():
-    wifi = until('a Wi-Fi address', lambda: re.search(r'inet (192\.168\.77\.\d+)', adb('shell', 'ip -4 -o addr')), 60).group(1)
-    log('phone on the virtual Wi-Fi at', wifi); log(adb('shell', 'ping -c 2 -W 2 ' + LAN, ok=False).splitlines()[-2:])
-    link = re.search(r'mousse-relay://\S+', sh('bin/mousse-relay', 'init', '--public', f'{ETH}:7443', env=ENV)).group(0)
-    RUNNING['relay'] = subprocess.Popen(['bin/mousse-relay', 'run', '--listen', '0.0.0.0:7443'], env=ENV, stdout=open('evidence/relay.txt', 'w'), stderr=subprocess.STDOUT)
+    if not HOST_ONLY:
+        wifi = until('a Wi-Fi address', lambda: re.search(r'inet (192\.168\.77\.\d+)', adb('shell', 'ip -4 -o addr')), 60).group(1)
+        log('phone on the virtual Wi-Fi at', wifi); log(adb('shell', 'ping -c 2 -W 2 ' + LAN, ok=False).splitlines()[-2:])
+    link = re.search(r'mousse-relay://\S+', sh('bin/mousse-relay', 'init', '--public', f'{ETH}:7443', env=RELAY_ENV)).group(0)
+    RUNNING['relay'] = subprocess.Popen(['bin/mousse-relay', 'run', '--listen', '0.0.0.0:7443'], env=RELAY_ENV, stdout=open('evidence/relay.txt', 'w'), stderr=subprocess.STDOUT)
     service(True); peer('netEngine.enable'); until('networking on', lambda: peer('netEngine.status').get('on'), 60)
     peer('netEngine.routes.config', lan=True, tailnet=False); peer('netEngine.relay.enroll', link=link)
     s = until('the relay is ready', lambda: (lambda s: s if s.get('relays') or s.get('ownRelays') else None)(peer('netEngine.status')), 60)
@@ -149,7 +152,11 @@ def cases(phone, port):
 
 def main():
     global BUILD
-    port = bench(); adb('shell', 'svc data enable')
+    port = bench()
+    if HOST_ONLY:
+        made = peer('netEngine.invite', way='relay'); log('invite', {k: str(v)[:60] for k, v in made.items()})
+        s = peer('netEngine.status'); log(json.dumps({k: s[k] for k in s if k not in ('identity',)})[:3000]); return
+    adb('shell', 'svc data enable')
     for BUILD in [l.split()[0] for l in open('verify317/apps.txt') if l.strip()]:
         log('=====', BUILD); apk = next(os.path.join(d, f) for d, _, fs in os.walk('apk/' + BUILD) for f in fs)
         adb('uninstall', APP, ok=False); adb('install', apk); phone = Phone(); phone.open()

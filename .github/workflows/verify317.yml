@@ -14,6 +14,8 @@ jobs:
   emulator:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy: { fail-fast: false, matrix: { mode: [host, phone] } }
+    env: { MODE: "${{ matrix.mode }}" }
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false }
@@ -44,7 +46,10 @@ jobs:
           sudo iptables -I FORWARD -i tap0 -j ACCEPT; sudo iptables -I FORWARD -o tap0 -j ACCEPT
           sudo dnsmasq --interface=tap0 --bind-interfaces --dhcp-range=192.168.77.50,192.168.77.99,1h --log-dhcp --log-facility="$PWD/evidence/dhcp.log" --pid-file=/tmp/dnsmasq.pid
           sudo tcpdump -i tap0 -nn -U -w evidence/wifi.pcap 'udp port 5353 or tcp' > /dev/null 2>&1 &
+      - if: matrix.mode == 'host'
+        run: python -u verify317/run.py 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
       - name: Run on an emulator
+        if: matrix.mode == 'phone'
         run: |
           sudo chmod 666 /dev/kvm; export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sdkmanager "system-images;android-34;google_apis;x86_64" emulator > /dev/null
@@ -60,4 +65,4 @@ jobs:
           python -u verify317/run.py 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: evidence, path: evidence, retention-days: 5 }
+        with: { name: "evidence-${{ matrix.mode }}", path: evidence, retention-days: 5 }
