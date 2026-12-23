@@ -86,8 +86,8 @@ def pair(phone):
     until('paired', lambda: peer('netEngine.status').get('devices'), 60)
     phone.id = until('the phone knows it', lambda: next(iter(ids(phone)), None), 30)
 def ids(phone):
-    got = phone.call('peers') if phone.page.evaluate("() => 'peers' in window.Capacitor.Plugins.MousseNet") else {}
-    log('peers', json.dumps(got)[:300]); rows = got.get('peers') or got.get('computers') or []
+    got = phone.call('listComputers'); rows = got.get('computers') or got.get('peers') or []
+    if not rows: log('computers', json.dumps(got)[:300])
     return [r.get('identity') or r.get('id') for r in rows]
 
 def bench():
@@ -104,13 +104,58 @@ def bench():
     ipt(True, 'INPUT', '-i', 'lo', '-p', 'tcp', '-d', ETH, '--dport', str(port), '-j', 'REJECT'); ipt(True, 'INPUT', '-i', 'lo', '-p', 'tcp', '-d', LAN, '--dport', str(port), '-j', 'REJECT')
     return port
 
+def dials(port):
+    """Tries at the computer's LAN address that came over mobile data."""
+    out = sh('sudo', 'iptables', '-nvxL', 'INPUT'); return sum(int(l.split()[0]) for l in out.splitlines() if LAN in l and str(port) in l)
+def answers(on, port):
+    for rule in (('INPUT', '-i', 'tap0', '-p', 'tcp', '--dport', str(port), '-j', 'REJECT', '--reject-with', 'tcp-reset'),): ipt(not on, *rule)
+def shot(name): open(f'evidence/{BUILD}-{name}.png', 'wb').write(png())
+def speed(phone, name):
+    """What Connection and speed says, read by a person's taps, once per build."""
+    page = phone.page
+    try:
+        for label in ('Settings', 'Devices'):
+            b = page.get_by_role('button', name=label, exact=True)
+            if b.count(): b.first.click(); page.wait_for_timeout(1200)
+        for t in ('Connection and speed', 'Connection'):
+            b = page.get_by_text(t)
+            if b.count(): b.first.click(); page.wait_for_timeout(2500); break
+        log('screen says:', phone.text()[:500].replace('\n', ' | '))
+    except Exception as e: log('screen', repr(e)[:200])
+    shot(name)
+def result(name, got, **more): RESULTS.append({'build': BUILD, 'case': name, 'seconds': got[0], 'paths': got[1], **more}); log('RESULT', json.dumps(RESULTS[-1]))
+RESULTS = []; BUILD = ''
+
+def cases(phone, port):
+    # 1. The advert is missed at first: how long until the phone finds the computer beside it?
+    for n in range(3):
+        ipt(True, *ADVERTS)
+        try:
+            phone.open(); relay = phone.wait('relay', 60); time.sleep(8); held = phone.path()
+        finally: ipt(False, *ADVERTS)
+        result('found after a missed advert', phone.wait('direct', 100), startedOn=held, relayAfter=relay[0], n=n)
+    speed(phone, 'direct')
+    # 2. The link drops and no advert is heard: does the phone go back to the address that worked?
+    phone.open(); phone.wait('direct', 100); time.sleep(70); before = phone.path(); ipt(True, *ADVERTS)
+    try:
+        answers(False, port); gone = phone.wait('relay', 90); answers(True, port)
+        result('back on the Wi-Fi after a drop, adverts unheard', phone.wait('direct', 55), before=before, relayAfter=gone[0], relay=gone[1])
+    finally: ipt(False, *ADVERTS)
+    # 3. Wi-Fi off and on.
+    log('on', phone.wait('direct', 100)); tries = dials(port); adb('shell', 'svc wifi disable')
+    off = phone.wait('relay', 90); time.sleep(20); still = phone.path(); shot('wifi-off')
+    result('relay after Wi-Fi off', off, twentySecondsLater=still, triesAtTheOldAddress=dials(port) - tries)
+    adb('shell', 'svc wifi enable'); result('direct after Wi-Fi on', phone.wait('direct', 100))
+
 def main():
-    port = bench(); name = sys.argv[1] if len(sys.argv) > 1 else 'main'
-    adb('install', '-r', next(os.path.join(d, f) for d, _, fs in os.walk('apk/' + name) for f in fs)); phone = Phone(); phone.open()
-    page = phone.page; page.wait_for_timeout(5000); log('plugin methods', page.evaluate('() => Object.keys(window.Capacitor.Plugins.MousseNet).join(" ")')[:900])
-    log('header methods', page.evaluate("() => (window.Capacitor.PluginHeaders||[]).find(p=>p.name==='MousseNet')?.methods.map(m=>m.name).join(' ')"))
-    pair(phone); log('paired; first direct path:', phone.wait('direct', 60)); log(json.dumps(phone.info())[:600])
-    open('evidence/paired.png', 'wb').write(png())
+    global BUILD
+    port = bench(); adb('shell', 'svc data enable')
+    for BUILD in [l.split()[0] for l in open('verify317/apps.txt') if l.strip()]:
+        log('=====', BUILD); apk = next(os.path.join(d, f) for d, _, fs in os.walk('apk/' + BUILD) for f in fs)
+        adb('uninstall', APP, ok=False); adb('install', apk); phone = Phone(); phone.open()
+        page = phone.page; page.wait_for_timeout(5000); pair(phone); result('first direct path after pairing over the relay', phone.wait('direct', 90)); log(json.dumps(phone.info())[:500])
+        log('ways saved on the phone:', json.dumps(phone.call('reaches', identity=phone.id))[:400]); cases(phone, port); phone.pw.stop()
+    json.dump(RESULTS, open('evidence/results.json', 'w'), indent=1)
 try: main()
 except BaseException as e:
     log('FAILED', repr(e)[:1500]); open('evidence/failed.png', 'wb').write(png()); raise
