@@ -331,6 +331,17 @@ describe('an attached terminal', () => {
       terminal.stop()
     })
 
+    it('takes it again when the computer refused it as too much, though it took its number', async () => {
+      let refused = false
+      const { terminal, events, generation, calls } = await opened({
+        'routed.pty.resize': () => { if (refused) return ok({}); refused = true; throw new NetError('rate_limited') },
+      })
+      await vi.waitFor(() => expect((events.at(-1) as { generation?: number }).generation).toBeGreaterThan(generation), 2_000)
+      terminal.resize((events.at(-1) as { generation: number }).generation, 55, 40)
+      await vi.waitFor(() => expect(sent(calls)).toEqual(['55!', '55!']))
+      terminal.stop()
+    })
+
     it('takes it once more when it is used here again before the first answer', async () => {
       const answers: Array<(reply: unknown) => void> = []
       const { view, terminal, calls } = await opened({ 'routed.pty.resize': () => new Promise((resolve) => answers.push(resolve)) })
