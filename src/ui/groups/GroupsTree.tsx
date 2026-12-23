@@ -7,7 +7,7 @@ import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
-import { whyFailed } from './problems'
+import { shortly, whyFailed } from './problems'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
@@ -235,16 +235,17 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
           const { groupId, name: label, unreachable } = group
-          const closed = group.discovered || !!unreachable
+          const problem = unreachable && shortly(unreachable)
+          const closed = group.discovered || !!problem
           const channels = visibleChannels(group)
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (
             <section key={groupId} aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${label}${unreachable ? ', not reachable right now' : ''}`} onClick={() => show({ groupId })}>
+                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`} onClick={() => show({ groupId })}>
                   <Portrait name={label} group>#</Portrait><strong>{label}</strong>
-                  {unreachable && <small className="mg-off">Not reachable</small>}
+                  {problem && <small className="mg-off">{problem}</small>}
                   {!closed && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
                 </button>
                 {!closed && (

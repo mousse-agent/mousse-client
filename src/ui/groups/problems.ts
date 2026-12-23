@@ -33,3 +33,23 @@ const why: Record<string, string> = {
 export function whyFailed(code: string): string {
   return why[code] ?? `Something went wrong (${code}). Try again. If this stays, update the app.`
 }
+
+const short: Record<string, string> = {
+  not_plus: 'No Plus plan',
+  trust_failed: 'Not trusted',
+  pass_expired: 'Check the clock',
+  access_denied: 'Not allowed',
+  update_required: 'Update the app',
+  unavailable: 'No answer',
+  timeout: 'No answer',
+  no_capacity: 'Not ready',
+  conflict: 'Not ready',
+  issuer_not_ready: 'Not ready',
+  internal: 'Not ready',
+  rate_limited: 'Not ready',
+}
+
+/** The same in two or three words, for a Group's row. Opening the row gives the rest. */
+export function shortly(code: string): string {
+  return short[code] ?? 'Not reachable'
+}
