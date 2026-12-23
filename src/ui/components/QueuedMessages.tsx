@@ -14,6 +14,12 @@ export function skipCompactionLabel(historyTokens?: number): string {
   return `Send now: skip compacting and keep the full${size} history`
 }
 
+/** A message a Stop held, on the last of them (the desktop's `HELD_AFTER_STOP_LABEL`). */
+export const HELD_AFTER_STOP_LABEL = 'Not sent: the reply was stopped'
+
+/** The second tap of a double tap on the pencil comes this soon after the editor opens, on the button now in its place. */
+export const DOUBLE_TAP_MS = 400
+
 /** Edit in place: a small editor where the bubble was. Save keeps the message's place in the queue. */
 function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage }) {
   const edit = queue.editDraft!
@@ -35,6 +41,8 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
     element.focus({ preventScroll: true })
     element.setSelectionRange(element.value.length, element.value.length)
   }, [])
+  const opened = useRef(Date.now())
+  const doubleTap = () => Date.now() - opened.current < DOUBLE_TAP_MS
   const save = () => { if (canSave) queue.saveEdit(item, withAppendedFiles(edit.draft, files)) }
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Escape') { event.preventDefault(); queue.closeEdit() }
@@ -48,7 +56,7 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
           value={edit.draft}
           aria-label="Edit queued message"
           disabled={edit.saving}
-          onChange={(event) => queue.updateEdit({ draft: event.target.value })}
+          onChange={(event) => { opened.current = 0; queue.updateEdit({ draft: event.target.value }) }}
           onKeyDown={onKeyDown}
         />
       </div>
@@ -59,7 +67,13 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
           <button type="button" className="m-queued__text-btn" onClick={() => queue.updateEdit({ base: item.content })}>Keep mine</button>
         </div>
       )}
-      <div className="m-queued__line">
+      {/* Cancel is where the pencil was: the second tap of a double tap on it neither closes the editor again nor takes the
+          focus from the text. */}
+      <div
+        className="m-queued__line"
+        onMouseDown={(event) => { if (doubleTap()) event.preventDefault() }}
+        onClickCapture={(event) => { if (doubleTap()) event.stopPropagation() }}
+      >
         <button type="button" className="m-queued__btn" aria-label="Cancel" onClick={queue.closeEdit}>
           <X size={16} />
         </button>
@@ -108,7 +122,7 @@ function QueuedAgentMessages({ items, queue, sendLabel, state }: { items: Queued
   return (
     <div className="m-queued__agents">
       {rows.length === 1 ? rows : <AgentMessageGroup agents={items.map((item) => item.agent!)}>{rows}</AgentMessageGroup>}
-      {state}
+      {items[0]!.heldAfterStop && state ? <p className="m-queued__note">{HELD_AFTER_STOP_LABEL}</p> : state}
     </div>
   )
 }
@@ -158,7 +172,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         // A steer that came before the reply's turn started: the phone moves it in once the reply runs.
         const readying = queue.steersWaiting?.has(item.id) ?? false
         const sendLabel = sendLabelOf(item)
-        const label = last && state
+        const label = last && !item.heldAfterStop && state
         return (
           <div key={item.id} className="m-queued__item" data-editing={editing || undefined} data-busy={busy || undefined}>
             {editing ? (
@@ -193,6 +207,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                   )}
                 </div>
                 {uncertain && <p className="m-queued__note">May have been delivered</p>}
+                {last && item.heldAfterStop && <p className="m-queued__note">{HELD_AFTER_STOP_LABEL}</p>}
                 {readying && <p className="m-queued__note" role="status">Will steer when the thread starts</p>}
                 <div className="m-queued__line">
                   {movable.length > 1 && at >= 0 && (
@@ -207,12 +222,12 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                   )}
                   <button
                     type="button"
-                    className="m-queued__btn m-queued__btn--accent"
+                    className={item.heldAfterStop ? 'm-queued__text-btn m-queued__text-btn--accent' : 'm-queued__btn m-queued__btn--accent'}
                     aria-label={sendLabel}
                     disabled={busy || fixed || readying}
                     onClick={() => queue.steer(item.id)}
                   >
-                    <ArrowTurnForward size={16} />
+                    {item.heldAfterStop ? 'Send now' : <ArrowTurnForward size={16} />}
                   </button>
                   {canEditQueued(item) && (
                     <button type="button" className="m-queued__btn" aria-label="Edit queued message" disabled={busy} onClick={() => queue.startEdit(item)}>

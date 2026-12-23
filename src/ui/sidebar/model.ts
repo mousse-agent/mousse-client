@@ -312,6 +312,21 @@ export function saveListView(view: 'projects' | 'threads'): void {
   }
 }
 
+// ---------- Offline computers ----------
+
+/**
+ * The lists without the Working (and its running time) of threads and chats whose computer is offline: that is only the
+ * last thing it said, and the work may be over by now. The same object when there is none.
+ */
+export function withoutUnknownWork(lists: ComputerLists, offline: (key: string) => boolean): ComputerLists {
+  const stale = Object.keys(lists.status).filter((id) => lists.status[id]!.state === 'processing' && offline(id))
+  const chat = (entry: ListChat) => entry.run?.state === 'running' && offline(entry.id)
+  if (!stale.length && !lists.chats.some(chat)) return lists
+  const status = { ...lists.status }
+  for (const id of stale) delete status[id]
+  return { ...lists, status, chats: lists.chats.map((entry) => (chat(entry) ? { ...entry, run: undefined } : entry)) }
+}
+
 // ---------- Group by status ----------
 
 /**

@@ -92,7 +92,9 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   by itself after 10 minutes with nothing said and no reply on its way (`QUIET_END_MS`), so a forgotten one lets the
   microphone and the connection go.
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
-  is down.
+  is down. After a real failure what the computer was last doing may be over, so nothing shows it as going on: a
+  running reply reads "Was working when Studio Mac went offline" and nothing counts up (`OfflineComputerContext` in a
+  thread, `withoutUnknownWork` in the lists).
 
 ## Writing a screen
 

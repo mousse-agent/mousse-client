@@ -50,6 +50,9 @@ describe('ThreadProjection', () => {
     expect(projection.state().queue).toBeUndefined()
     projection.replace({ messages: [], queue: [{ id: 'q1', content: 'Next', enqueuedAt: '2026-01-01T00:00:00Z' }] })
     expect(projection.state().queue?.map((item) => item.content)).toEqual(['Next'])
+    expect(projection.state().queue![0]).not.toHaveProperty('heldAfterStop')
+    projection.change({ type: 'queue.updated', data: { items: [{ id: 'q1', content: 'Next', enqueuedAt: '2026-01-01T00:00:00Z', heldAfterStop: true }] } })
+    expect(projection.state().queue).toMatchObject([{ id: 'q1', heldAfterStop: true }])
     projection.change({ type: 'queue.updated', data: { items: [] } })
     expect(projection.state().queue).toEqual([])
   })
@@ -280,6 +283,29 @@ describe('thread display state', () => {
     expect(projection.state().setup).toBeUndefined()
     projection.change({ type: 'turn.state', data: { phase: 'thinking', turnId: 'run-1', step: { kind: 'preparing', what: 'worktree' } } })
     expect(projection.state().setup).toBeUndefined()
+  })
+
+  it('reads which steers the agent has, and what the others wait for, only while the turn runs', () => {
+    const projection = new ThreadProjection('t1')
+    const wait = (kind: string, extra = {}) => ({ runId: 'run-1', waitRev: 1, messageIds: ['q2'], reason: { kind, interruptible: false, ...extra }, since: '2026-01-01T00:00:00.000Z' })
+    projection.replace({ messages: [], activeTurn: { active: true }, turnState: { phase: 'thinking', turnId: 'run-1', steersTaken: ['q1'], steerWait: wait('compaction') } })
+    expect(projection.state()).toMatchObject({ steersTaken: ['q1'], steerWait: { messageIds: ['q2'], kind: 'compaction', tools: [] } })
+    projection.change({ type: 'turn.state', data: { phase: 'tool_running', steerWait: wait('tool', { calls: [{ callId: 'c1', name: 'Bash' }, { callId: 'c2', name: 7 }, null] }) } })
+    expect(projection.state().steerWait).toEqual({ messageIds: ['q2'], kind: 'tool', tools: ['Bash', '', ''] })
+    expect(projection.state().steersTaken).toBeUndefined()
+
+    // Anything else says nothing: a reason this app does not know, or fields of another shape.
+    for (const steerWait of [wait('moon'), { ...wait('tool'), messageIds: 'q2' }, { messageIds: ['q2'] }, 'soon']) {
+      projection.change({ type: 'turn.state', data: { phase: 'thinking', steerWait, steersTaken: [{}, 4, ''] } })
+      expect(projection.state().steerWait).toBeUndefined()
+      expect(projection.state().steersTaken).toBeUndefined()
+    }
+    for (const end of [{ type: 'turn.completed', data: {} }, { type: 'turn.interrupted', data: {} }, { type: 'turn.started', data: {} }, { type: 'turn.state', data: { phase: 'stopped', steersTaken: ['q1'], steerWait: wait('compaction') } }]) {
+      projection.change({ type: 'turn.state', data: { phase: 'thinking', steersTaken: ['q1'], steerWait: wait('compaction') } })
+      projection.change(end)
+      expect(projection.state().steerWait).toBeUndefined()
+      expect(projection.state().steersTaken).toBeUndefined()
+    }
   })
 
   it('reads pending questions, turn phases and provider failures', () => {

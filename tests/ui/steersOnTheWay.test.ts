@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import type { ChatItem, ComputerSession, QueuedMessage } from '../../src/connection/types'
-import { landedSteers, placeMessages, replyTakesSteer, STEER_SETTLE_MS, steerOnTheWay, withSteersOnTheWay, type SteerOnTheWay } from '../../src/ui/lib/steersOnTheWay'
+import type { ChatItem, ComputerSession, QueuedMessage, SteerWait } from '../../src/connection/types'
+import { landedSteers, placeMessages, replyTakesSteer, STEER_SETTLE_MS, steerOnTheWay, steerWaitWords, withSteersOnTheWay, type SteerOnTheWay } from '../../src/ui/lib/steersOnTheWay'
 import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
 
 const steerLanded = (steer: SteerOnTheWay, items: readonly ChatItem[]) => landedSteers([steer], items).has(steer.key)
@@ -29,6 +29,18 @@ describe('steers on their way', () => {
     expect(withSteersOnTheWay([...thread, copy], [steer])).toEqual([...thread, copy])
     // Nothing to draw: the same rows.
     expect(withSteersOnTheWay(thread, [])).toBe(thread)
+  })
+
+  it('draws a steer the agent has as a message of the reply, before those that still wait, which say what for', () => {
+    const steers = ['q1', 'q2', 'q3'].map((id) => steerOnTheWay(`item:${id}`, `Steer ${id}`, thread, { itemId: id }))
+    const drawn = (turn: Parameters<typeof withSteersOnTheWay>[2]) => withSteersOnTheWay(thread, steers, turn).slice(thread.length).map((item) => [item.text, !!item.steering, item.steerWait])
+    // Before the computer says anything of them.
+    expect(drawn({})).toEqual([['Steer q1', true, undefined], ['Steer q2', true, undefined], ['Steer q3', true, undefined]])
+    expect(drawn({ steersTaken: ['q2'], steerWait: { messageIds: ['q1'], kind: 'compaction', tools: [] } }))
+      .toEqual([['Steer q2', false, undefined], ['Steer q1', true, 'Waiting for compaction'], ['Steer q3', true, undefined]])
+    const words = (kind: SteerWait['kind'], tools: string[] = []) => steerWaitWords({ messageIds: ['q1'], kind, tools })
+    expect([words('tool', ['Bash']), words('tool', ['Bash', 'Read']), words('tool', ['']), words('approval'), words('turn_end')])
+      .toEqual(['Waiting for Bash', 'Waiting for 2 tools', 'Waiting for a tool', 'Waiting for your answer', 'Waiting for turn to end'])
   })
 
   it('knows a copy by the queue item it names, and an earlier message with the same words is not it', () => {
