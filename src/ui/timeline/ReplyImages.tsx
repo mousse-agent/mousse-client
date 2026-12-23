@@ -24,22 +24,23 @@ import './replyImages.css'
 
 // ---- Where the pictures come from ----
 
-/** Gives the transcript under it the pictures of `threadId` on the session's computer. */
-export function ThreadPicturesProvider({ session, threadId, computerName, children }: { session: ComputerSession; threadId: string; computerName?: string; children: ReactNode }) {
-  const prefix = `${session.nodeId}\n${threadId}\n`
+/** Gives the transcript under it the pictures of `threadId` on the session's computer; with `queued`, those of its queue. */
+export function ThreadPicturesProvider({ session, threadId, computerName, queued = false, children }: { session: ComputerSession; threadId: string; computerName?: string; queued?: boolean; children: ReactNode }) {
+  const prefix = `${session.nodeId}\n${threadId}\n${queued ? 'queued\n' : ''}`
+  const messageImage = queued ? session.queuedImage : session.messageImage
   const source = useMemo<ThreadPictureSource>(
     () => ({
       prefix,
       computer: computerName?.trim() || 'the computer',
       ...(session.replyImage ? { replyImage: (messageId: string, src: string) => session.replyImage!(threadId, messageId, src) } : {}),
-      ...(session.messageImage ? { messageImage: (messageId: string, index: number) => session.messageImage!(threadId, messageId, index) } : {}),
+      ...(messageImage ? { messageImage: (messageId: string, index: number) => messageImage.call(session, threadId, messageId, index) } : {}),
       ...(session.handedFile ? { handedFile: (messageId, file, sink, signal) => session.handedFile!(threadId, messageId, file, sink, signal) } : {}),
       ...(session.handedFileStates ? { handedFileStates: (messageId: string) => session.handedFileStates!(threadId, messageId) } : {}),
       threadId,
       sentScope: `${session.nodeId}.${threadId}`,
       ...(session.attachedFile ? { attachedFile: (path, sink, signal) => session.attachedFile!(threadId, path, sink, signal) } : {}),
     }),
-    [session, threadId, computerName, prefix],
+    [session, threadId, computerName, prefix, messageImage],
   )
   // A session made again (after a reconnect) reads again the pictures of this thread that could not be shown.
   useEffect(() => againPictures(prefix), [session, prefix])

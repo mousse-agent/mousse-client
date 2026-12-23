@@ -132,7 +132,8 @@ describe('staged image sends over an engine pairing', () => {
     const queued = remote.calls.find((call) => call.method === 'routed.queue.enqueue')!
     expect(openCall.params.method).toBe('queue.enqueue')
     expect(openCall.params.send).toBe(sendIdOf('queue.enqueue', queued.idem!))
-    expect(queued.params).toEqual({ threadId: 't1', content: 'Later', stagedValues: { images: `stg_${'0'.repeat(32)}` } })
+    // The send's key goes with it: the queue's item carries it back.
+    expect(queued.params).toEqual({ threadId: 't1', content: 'Later', requestId: queued.idem, stagedValues: { images: `stg_${'0'.repeat(32)}` } })
     session.close()
   })
 

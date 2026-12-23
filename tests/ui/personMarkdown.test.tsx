@@ -189,12 +189,12 @@ describe('a queued message', () => {
   const noop = () => undefined
   const queueOf = (items: QueuedMessage[], extra: Partial<ThreadQueue> = {}) => ({
     items,
-    busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop, enqueue: async () => true, steer: noop, remove: noop, move: noop,
+    busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop, enqueue: async () => true, has: () => false, steer: noop, remove: noop, move: noop,
     steersOnTheWay: [], beginSteer: noop, endSteer: noop,
     startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
     ...extra,
   } satisfies ThreadQueue)
-  const waiting = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, imageCount: 0, enqueuedAt: at, intent: 'queue', state: 'pending', ...extra })
+  const waiting = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, enqueuedAt: at, intent: 'queue', state: 'pending', ...extra })
 
   it("keeps other agents' messages apart, behind one line above yours, with their own actions", () => {
     const steer = vi.fn()
