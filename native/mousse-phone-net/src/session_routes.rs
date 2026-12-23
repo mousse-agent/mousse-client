@@ -152,15 +152,27 @@ pub(crate) fn configured(
     peer.addresses.extend(preferences.manual.iter().cloned());
     // What the person typed or added is theirs; a ticket's other routes wait
     // for the person to add them (Enable).
-    let typed: BTreeSet<String> = peer
+    let mut typed: BTreeSet<String> = peer
         .addresses
         .iter()
         .filter_map(|hint| describe(hint).map(|(_, _, uri)| route_id(&uri)))
         .collect();
+    let off = |id: &String| preferences.removed.contains(id) || preferences.disabled.contains(id);
+    // A relay in use brings direct QUIC with it: listed like an added route, so
+    // the person can turn it off or remove it.
+    let relayed = peer.routes.iter().chain(&peer.addresses).any(|hint| {
+        describe(hint).is_some_and(|(way, _, uri)| {
+            let id = route_id(&uri);
+            way == Way::Relay
+                && !off(&id)
+                && (typed.contains(&id) || preferences.added.contains(&id))
+        })
+    });
+    if relayed && typed.insert(route_id(QUIC_ROUTE)) {
+        peer.addresses.push(QUIC_ROUTE.to_owned());
+    }
     let used = |id: &String, uri: &str| {
-        !preferences.removed.contains(id)
-            && !preferences.disabled.contains(id)
-            && (automatic(uri) || typed.contains(id) || preferences.added.contains(id))
+        !off(id) && (automatic(uri) || typed.contains(id) || preferences.added.contains(id))
     };
     let mut seen = BTreeSet::new();
     let mut unused = BTreeSet::new();
@@ -232,16 +244,11 @@ pub(crate) fn edit_for(
         .find(|peer| peer.identity == computer)
         .or_else(|| account.cloned())
         .ok_or(PairingError::WrongState)?;
-    let mut preferences = preferences(identity, &peer)?;
-    let saved = peer
-        .routes
-        .iter()
-        .chain(&peer.addresses)
-        .chain(&preferences.manual)
-        .any(|hint| describe(hint).is_some_and(|(_, _, uri)| route_id(&uri) == id));
-    if !saved || preferences.removed.contains(&id) {
+    let listed = configured(identity, &mut peer.clone())?.listed;
+    if !listed.iter().any(|route| route.id == id) {
         return Err(PairingError::WrongState);
     }
+    let mut preferences = preferences(identity, &peer)?;
     match edit {
         RouteEdit::Enable => {
             preferences.disabled.remove(&id);
@@ -300,20 +307,23 @@ pub(crate) fn add(
         AddRouteKind::Relay if way != Way::Relay => return Err(invalid()),
         _ => {}
     }
-    if plus && way == Way::Quic {
-        return Err("Direct QUIC is already automatic for this computer.".into());
-    }
-    if way == Way::Quic
-        && !configured(identity, &mut peer.clone())
-            .map_err(|e| e.to_string())?
-            .listed
-            .iter()
-            .any(|route| route.kind == Way::Relay.name() && route.enabled)
-    {
-        return Err(NEEDS_RELAY.into());
-    }
     let mut preferences = preferences(identity, peer).map_err(|e| e.to_string())?;
     let id = route_id(&hint);
+    if way == Way::Quic {
+        let off = preferences.removed.contains(&id) || preferences.disabled.contains(&id);
+        if plus && !off {
+            return Err("Direct QUIC is already automatic for this computer.".into());
+        }
+        if !plus
+            && !configured(identity, &mut peer.clone())
+                .map_err(|e| e.to_string())?
+                .listed
+                .iter()
+                .any(|route| route.kind == Way::Relay.name() && route.enabled)
+        {
+            return Err(NEEDS_RELAY.into());
+        }
+    }
     preferences.removed.remove(&id);
     preferences.disabled.remove(&id);
     preferences.manual.insert(hint);

@@ -607,16 +607,24 @@ struct Book {
 }
 
 /// A computer's listed routes and its link's automatic ones. A saved
-/// same-network address is the LAN route: no second, automatic LAN row.
-fn with_automatic(mut routes: Vec<AlternateRoute>, link: RouteLink) -> Vec<AlternateRoute> {
-    let lan_listed = routes.iter().any(|route| route.kind == Way::Lan.name());
-    routes.extend(
-        link.automatic()
-            .iter()
-            .copied()
-            .filter(|way| !(lan_listed && *way == Way::Lan))
-            .map(AlternateRoute::automatic),
-    );
+/// same-network address is the LAN route, and a listed or removed direct QUIC is
+/// the person's: no second, automatic row for either.
+fn with_automatic(configured: &ConfiguredRoutes, link: RouteLink) -> Vec<AlternateRoute> {
+    let mut routes = configured.listed.clone();
+    let listed = |way: Way| routes.iter().any(|route| route.kind == way.name());
+    let quic_off = session_routes::blocked(route_select::QUIC_ROUTE, &configured.blocked);
+    let automatic: Vec<AlternateRoute> = link
+        .automatic()
+        .iter()
+        .copied()
+        .filter(|way| match way {
+            Way::Lan => !listed(Way::Lan),
+            Way::Quic => !listed(Way::Quic) && !quic_off,
+            _ => true,
+        })
+        .map(AlternateRoute::automatic)
+        .collect();
+    routes.extend(automatic);
     routes
 }
 
@@ -634,7 +642,7 @@ impl Book {
                 } else {
                     RouteLink::Paired
                 };
-                let mut routes = with_automatic(worker.routes.listed.clone(), route_link);
+                let mut routes = with_automatic(&worker.routes, route_link);
                 let saved_active = link
                     .active_route
                     .as_ref()
@@ -1744,21 +1752,26 @@ fn now_ms() -> u64 {
 
 /// The ways this phone may reach `peer`, cheapest first
 /// ([`mousse_net_core::route_select`], the same code the desktop runs). A Plus
-/// computer gets LAN, direct QUIC and its managed relay; any other gets LAN, and
-/// the routes the person added. The record holds only routes that are added
-/// and not removed ([`crate::session_routes::configured`]).
+/// computer gets LAN, direct QUIC and its managed relay; any other gets LAN, the
+/// routes the person added, and direct QUIC with an added relay. The record holds
+/// only routes that are used and not removed
+/// ([`crate::session_routes::configured`]). Direct QUIC the person turned off
+/// stays off on both.
 fn ways_of(peer: &Peer) -> Vec<Way> {
     ways_for(
         peer.access.is_some(),
-        peer.record.routes.iter().chain(&peer.record.addresses),
+        &peer.record,
+        &peer.blocked_routes,
         peer.caller.addr_policy(),
     )
 }
 
-/// [`ways_of`] for a computer on the account (`plus`) with `hints` saved.
-fn ways_for<'a>(
+/// [`ways_of`] for a computer on the account (`plus`) with `record` saved and
+/// the `blocked` routes off or removed.
+pub(crate) fn ways_for(
     plus: bool,
-    hints: impl Iterator<Item = &'a String>,
+    record: &PeerRecord,
+    blocked: &BTreeSet<String>,
     policy: &AddrPolicy,
 ) -> Vec<Way> {
     let link = if plus {
@@ -1767,7 +1780,7 @@ fn ways_for<'a>(
         RouteLink::Paired
     };
     let mut added = Vec::new();
-    for hint in hints {
+    for hint in record.routes.iter().chain(&record.addresses) {
         if hint == route_select::QUIC_ROUTE {
             added.push(Way::Quic);
         } else if mousse_net_core::relay_endpoint::RelayRoute::parse_hint(hint).is_some() {
@@ -1778,7 +1791,12 @@ fn ways_for<'a>(
             }
         }
     }
-    route_select::allowed(link, &added, &[])
+    let removed: &[Way] = if session_routes::blocked(route_select::QUIC_ROUTE, blocked) {
+        &[Way::Quic]
+    } else {
+        &[]
+    };
+    route_select::allowed(link, &added, removed)
 }
 
 fn route_failures(selector: &Selector) -> BTreeSet<Way> {
@@ -3275,13 +3293,17 @@ mod route_select_tests {
     use super::*;
 
     fn ways(plus: bool, hints: &[&str]) -> Vec<Way> {
-        let hints: Vec<String> = hints.iter().map(|h| (*h).to_owned()).collect();
-        ways_for(plus, hints.iter(), &AddrPolicy::release())
+        let record: PeerRecord = serde_json::from_value(serde_json::json!({
+            "name": "Studio", "identity": "04ab", "role": "work",
+            "routes": hints, "last_route": null, "paired_at": 1
+        }))
+        .unwrap();
+        ways_for(plus, &record, &BTreeSet::new(), &AddrPolicy::release())
     }
 
     /// Each setup's ways on the phone: a paired computer gets LAN and what the
-    /// person added, never a relay or QUIC it did not add; a Plus computer gets
-    /// LAN, QUIC and its managed relay.
+    /// person added, never a relay it did not add; a Plus computer gets LAN, QUIC
+    /// and its managed relay.
     #[test]
     fn the_four_setups_get_their_ways() {
         assert_eq!(ways(false, &["tcp://192.168.1.20:47100"]), [Way::Lan]);
@@ -3419,11 +3441,22 @@ mod route_fix_tests {
             automatic: false,
             ..saved
         };
-        let routes = with_automatic(vec![saved], RouteLink::Plus);
+        let with = |listed, blocked: &[String], link| {
+            let blocked = Arc::new(blocked.iter().cloned().collect());
+            with_automatic(&ConfiguredRoutes { listed, blocked }, link)
+        };
+        let routes = with(vec![saved], &[], RouteLink::Plus);
         assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
         assert!(routes.iter().any(|r| r.kind == "quic"));
-        let routes = with_automatic(Vec::new(), RouteLink::Paired);
+        let routes = with(Vec::new(), &[], RouteLink::Paired);
         assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
+        // A listed direct QUIC is the only one, and a removed one has no row.
+        let listed = AlternateRoute::automatic(Way::Quic);
+        let routes = with(vec![listed], &[], RouteLink::Plus);
+        assert_eq!(routes.iter().filter(|r| r.kind == "quic").count(), 1);
+        let removed = session_routes::route_id(route_select::QUIC_ROUTE);
+        let routes = with(Vec::new(), &[removed], RouteLink::Plus);
+        assert!(routes.iter().all(|r| r.kind != "quic"));
     }
 }
 
