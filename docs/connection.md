@@ -107,10 +107,12 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
 
 ## Where the app is now
 
+Home shows no box above its lists: each row of a computer that can't be reached carries the offline mark, and
+Settings › Devices says why, with Retry (`ConnectionNotice`). With nothing saved to list, Home itself says why.
+
 Bot chats follow this. These screens still key on `view.session` or show their own error and move over next:
 
 - Threads (`ThreadPane` and `ThreadView`): sends and steers need the outbox.
-- Home and the lists: the red "Lost the connection… Showing saved lists" banner moves to `ConnectionNotice`.
 - Files, the Files panel and downloads, terminals and the Browser panel.
 - Speech: dictation and read aloud through the computer.
 - Settings screens that read from a computer.

@@ -157,7 +157,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   const loadArchived = useCallback(() => {
     for (const nodeId of connected ? connected.split('\n') : []) void storeOf.current(nodeId).loadArchived().catch(() => undefined)
   }, [connected])
-  const labelled = enrolled.length > 1
+  // Rows name their computer when there are several, and when one can't be reached: its rows are what says so.
+  const labelled = enrolled.length > 1 || enrolled.some((computer) => isOffline(computer, views.get(computer.nodeId)))
   const computerOf = useCallback((key: string): RowComputer | undefined => {
     const nodeId = splitKey(key)?.nodeId
     const computer = nodeId ? byNode.get(nodeId) : undefined
@@ -290,27 +291,6 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     usage: newThread,
   }
 
-  const banner = (
-    <>
-      {enrolled.map((computer) => {
-        const view = views.get(computer.nodeId)
-        if (!view?.lists || view.link === 'removed') return null
-        if (!computer.online) {
-          return <div key={computer.nodeId} className="m-sb-banner" role="status"><span>{`${computer.name} is offline. Showing saved lists.`}</span></div>
-        }
-        if (view.link === 'error' || view.link === 'closed') {
-          return (
-            <div key={computer.nodeId} className="m-sb-banner m-sb-banner--error" role="status">
-              <span>{`${lostMessage(computer.name, view).replace(/\.?$/, '.')} Showing saved lists.`}</span>
-              <RetryButton nodeId={computer.nodeId} />
-            </div>
-          )
-        }
-        return null
-      })}
-    </>
-  )
-
   const sidebar = (lists || (showDock && (tab === 'chats' || tab === 'usage'))) && (
     <ErrorBoundary what={tab === 'chats' ? 'the Chats tab' : tab === 'projects' ? 'the Projects tab' : tab === 'usage' ? 'the Usage tab' : 'the thread list'} resetKey={tab}>
       <Sidebar
@@ -326,7 +306,6 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         onNewBot={() => setNewBotOpen(true)}
         canMakeBots={!!createComputer}
         {...(selectedBot ? { selectedBotId: mergedKey(selectedBot.nodeId, selectedBot.botId) } : {})}
-        banner={banner}
         onArchived={loadArchived}
         order="recent"
         {...(labelled ? { computerOf } : {})}
