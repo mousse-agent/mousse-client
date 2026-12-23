@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- The terminal is a real one now: full color, programs like vim, copy and paste, and swiping between terminals.
 - Your computers now list this phone by its model, like Pixel 8, instead of Phone.
 - No more box over your lists when a computer is offline. Its rows are marked, and Settings, Devices says why.
 - A steered message stops looking like it waits once the agent has it. Until then, it says what it waits for.
