@@ -69,7 +69,7 @@ it('enrolls a discovered-only group on open and stops without retrying on termin
     />,
   )
   await waitFor(() => expect(request).toHaveBeenCalledWith('groups.info', { groupId: 'disc-1' }))
-  expect(await screen.findByText(/Access denied/)).toBeInTheDocument()
+  expect(await screen.findByText(/no longer allowed/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   expect(reload).not.toHaveBeenCalled()
 })

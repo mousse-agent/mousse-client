@@ -10,6 +10,7 @@ import { GroupSettings, type Write } from './GroupSettings'
 import { Portrait, Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
+import { codeOf, whyFailed } from './problems'
 import type { Directory } from './useGroups'
 
 export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
@@ -92,6 +93,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   useEffect(() => {
     let active = true
     setDeniedTerminal(false)
+    if (summary.unreachable) return setError(`${summary.name} can’t be opened right now. ${whyFailed(summary.unreachable)}`)
     if (summary.discovered) {
       // Opening a discovered-only Group enrolls a hardware device key on demand.
       // Terminal access_denied stops cleanly without retrying.
@@ -100,13 +102,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         reload({ groupId: info.groupId || groupId })
       }, reason => {
         if (!active || !current()) return
-        const code = (reason as { code?: string } | null)?.code
-        if (code === 'access_denied') {
-          setDeniedTerminal(true)
-          setError('Access denied. This device is no longer allowed in this Group.')
-        } else {
-          setError('Could not open this Group.')
-        }
+        setDeniedTerminal(codeOf(reason) === 'access_denied')
+        setError(`${summary.name} can’t be opened. ${whyFailed(codeOf(reason))}`)
       })
       return () => { active = false }
     }

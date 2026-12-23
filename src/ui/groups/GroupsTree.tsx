@@ -7,6 +7,7 @@ import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
+import { whyFailed } from './problems'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
@@ -178,6 +179,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
       return
     }
     if (!active) setTarget(undefined)
+    else if (active.unreachable) return
     else if (target?.channelId && !active.channels.some(c => c.channelId === target.channelId)) {
       setTarget({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
     } else if (target?.create && !canCreate(active)) setTarget(undefined)
@@ -215,7 +217,14 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
     </>
   )
   if (status === 'loading') return <>{creator}{joiner}<p className="m-sb-empty" role="status">Loading Groups…</p></>
-  if (status === 'failed') return <>{creator}{joiner}<Button onClick={directory.refresh}>Try loading Groups again</Button></>
+  if (status === 'failed') return (
+    <>
+      {creator}
+      {joiner}
+      <Notice>{whyFailed(directory.problem ?? 'unknown')}</Notice>
+      <Button onClick={directory.refresh}>Try loading Groups again</Button>
+    </>
+  )
 
   return (
     <>
@@ -225,26 +234,27 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
       {message && <Notice>{message}</Notice>}
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
-          const { groupId, name, discovered } = group
-          const label = name || `Group ${(group.spaceId ?? groupId).slice(0, 6)}`
-          const channels = discovered ? [] : visibleChannels(group)
+          const { groupId, name: label, unreachable } = group
+          const closed = group.discovered || !!unreachable
+          const channels = visibleChannels(group)
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (
             <section key={groupId} aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${label}`} onClick={() => show({ groupId })}>
+                <button className="mg-link" aria-label={`Group info for ${label}${unreachable ? ', not reachable right now' : ''}`} onClick={() => show({ groupId })}>
                   <Portrait name={label} group>#</Portrait><strong>{label}</strong>
-                  {!discovered && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                  {unreachable && <small className="mg-off">Not reachable</small>}
+                  {!closed && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
                 </button>
-                {!discovered && (
+                {!closed && (
                   <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded}
                     onClick={() => remember(group, { expanded: !expanded })}>
                     {expanded ? <ChevronDown /> : <ChevronRight />}
                   </IconButton>
                 )}
               </div>
-              {!discovered && expanded && (
+              {!closed && expanded && (
                 <div className="mg-branches">
                   {channels.map(({ channelId, name, isGeneral, unread }) => (
                     <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
@@ -274,7 +284,7 @@ function SessionTree({ directory, needle = '' }: TreeProps) {
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>
         </Sheet>
-      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || active.unreachable || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
         <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
           retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
           create={create} summary={active} directory={directory} target={target} show={show}

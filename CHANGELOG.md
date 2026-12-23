@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
+- Groups made on another device now open on a phone that never made one, and no longer stop the list from loading.
+- When Groups can't load, the phone says why, and Try loading Groups again really starts over.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
 - When a thread's agent needs you to sign in or solve a captcha, a card shows it. Tap Done and it goes on by itself.
