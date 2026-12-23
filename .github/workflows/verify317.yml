@@ -14,7 +14,7 @@ jobs:
   emulator:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { mode: [host, phone] } }
+    strategy: { fail-fast: false, matrix: { mode: [host, main, pr] } }
     env: { MODE: "${{ matrix.mode }}" }
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +49,7 @@ jobs:
       - if: matrix.mode == 'host'
         run: dbus-run-session -- bash verify317/session.sh 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
       - name: Run on an emulator
-        if: matrix.mode == 'phone'
+        if: matrix.mode != 'host'
         run: |
           sudo chmod 666 /dev/kvm; export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
           sdkmanager "system-images;android-34;google_apis;x86_64" emulator > /dev/null

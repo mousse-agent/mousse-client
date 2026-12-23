@@ -78,9 +78,9 @@ def pair(phone):
     page = phone.page
     if page.get_by_role('button', name='Paste link').count() == 0:
         log('screen:', phone.text()[:300].replace('\n', ' | '))
-        for name in ('Pair a computer', 'Pair', 'Settings'):
-            b = page.get_by_role('button', name=name, exact=True)
-            if b.count(): b.first.click(); page.wait_for_timeout(1200)
+        for name in ('Pair with a code instead', 'Pair a computer'):
+            b = page.get_by_text(name, exact=True)
+            if b.count(): b.first.click(); page.wait_for_timeout(1500)
             if page.get_by_role('button', name='Paste link').count(): break
     page.get_by_role('button', name='Paste link').click(); page.get_by_label('Pairing link').fill(link); page.get_by_role('button', name='Continue').click()
     match = page.get_by_role('button', name='The IDs match, pair'); match.wait_for(); open('evidence/pairing.png', 'wb').write(png()); match.click()
@@ -107,7 +107,7 @@ def bench():
     log('computer reachable at', s.get('routes')); log('status keys', sorted(s))
     port = int(re.search(r':(\d+)', next(r for r in s['routes'] if LAN in r)).group(1))
     # Off Wi-Fi the emulator's mobile data ends on this machine: keep it from reaching the computer without the relay.
-    ipt(True, 'INPUT', '-i', 'lo', '-p', 'tcp', '-d', ETH, '--dport', str(port), '-j', 'REJECT'); ipt(True, 'INPUT', '-i', 'lo', '-p', 'tcp', '-d', LAN, '--dport', str(port), '-j', 'REJECT')
+    ipt(True, 'INPUT', '-i', 'lo', '-p', 'tcp', '-d', ETH, '--dport', str(port), '-j', 'REJECT'); ipt(True, 'INPUT', '-i', 'lo', '-p', 'tcp', '-d', '172.17.0.1', '--dport', str(port), '-j', 'REJECT'); ipt(True, 'INPUT', '-i', 'lo', '-p', 'tcp', '-d', LAN, '--dport', str(port), '-j', 'REJECT')
     return port
 
 def dials(port):
@@ -160,7 +160,7 @@ def main():
         made = peer('netEngine.invite', way='relay'); log('invite', {k: str(v)[:60] for k, v in made.items()})
         s = peer('netEngine.status'); log(json.dumps({k: s[k] for k in s if k not in ('identity',)})[:3000]); return
     adb('shell', 'svc data enable')
-    for BUILD in [l.split()[0] for l in open('verify317/apps.txt') if l.strip()]:
+    for BUILD in [l.split()[0] for l in open('verify317/apps.txt') if l.split()[0] == os.environ['MODE']]:
         log('=====', BUILD); apk = next(os.path.join(d, f) for d, _, fs in os.walk('apk/' + BUILD) for f in fs)
         adb('uninstall', APP, ok=False); adb('install', apk); phone = Phone(); phone.open()
         page = phone.page; page.wait_for_timeout(5000); pair(phone); result('first direct path after pairing over the relay', phone.wait('direct', 90)); log(json.dumps(phone.info())[:500])
