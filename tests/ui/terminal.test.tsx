@@ -191,6 +191,22 @@ describe('what goes to the shell', () => {
     expect(sent).toEqual(['x', '\x1b[1;3R'])
   })
 
+  it('answers what a program asked while this was the screen in use, and leaves the rest to the other one', async () => {
+    const { terminal, sent, type, drawn } = await open()
+    const asks = '\r\x1b[6n', answer = '\x1b[1;1R'
+    terminal.output(asks, false, false)
+    terminal.used(false)
+    terminal.output(asks, false, false)
+    await drawn()
+    await type('x')
+    expect(sent).toEqual([answer, 'x'])
+    terminal.used(true)
+    terminal.output(asks, false, false)
+    terminal.used(false)
+    await drawn()
+    expect(sent).toEqual([answer, 'x', answer])
+  })
+
   it.each([
     ['at a shell’s prompt', '\x1b[?2004h~/site ', ['ls']],
     ['at the prompt of a shell that takes no paste as one text', 'PS C:\\site> ', ['ls']],
@@ -499,6 +515,11 @@ describe('the terminal screen', () => {
     expect(data).toEqual([])
     await tell({ type: 'output', text: '\x1b[6n', reset: false, past: false })
     await waitFor(() => expect(data).toEqual([expect.stringMatching(/^answer \x1b\[\d+;\d+R$/)]))
+    // The computer is used now: it answers.
+    await tell({ type: 'used', here: false })
+    await tell({ type: 'output', text: '\x1b[6n', reset: false, past: false })
+    await act(() => new Promise((resolve) => { setTimeout(resolve, 30) }))
+    expect(data).toHaveLength(1)
   })
 
   it('answers what the shell of a new terminal asked as it started, once', async () => {

@@ -246,6 +246,8 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
         const made = latest.current.made === row.id
         if (early.current && !made) early.current.shown += event.text
         view.output(event.text, event.reset, event.past && !made)
+      } else if (event.type === 'used') {
+        view.used(event.here)
       } else if (event.type === 'ready') {
         change({ kind: 'ready', generation: event.generation })
         latest.current.onOpened(row.id)
