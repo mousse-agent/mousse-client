@@ -38,6 +38,18 @@ const CHANGE: Record<NonNullable<EngineConnectionInfo['change']>, string> = {
   direct_lost: 'back on the relay: the direct path ended',
 }
 
+/** The engine's codes for why a computer on the relay is not on a direct path (`MobileDirectProblem`), in plain words. */
+const DIRECT_PROBLEM: Partial<Record<string, string>> = {
+  looking: 'looking for it on this network…',
+  no_address: 'the computer was not found on this network.',
+  no_local_network: 'this phone is not on Wi-Fi.',
+  permission_needed: 'this phone has not let Mousse look on the local network yet.',
+  permission_denied: 'this phone does not let Mousse look on the local network. Allow it in the phone’s settings.',
+  no_answer: 'the computer did not answer on its own address.',
+  relay_faster: 'the relay is faster.',
+  unstable: 'the direct path kept dropping. It is tried again later.',
+}
+
 /** The path line, when and why it last changed, and on the relay why it is not direct. */
 export function connectionLines(info: EngineConnectionInfo | undefined): string[] {
   if (info?.kind !== 'connected' || (info.path !== 'direct' && info.path !== 'relay')) return ['Not connected']
@@ -50,7 +62,8 @@ export function connectionLines(info: EngineConnectionInfo | undefined): string[
     lines.push(`Since ${new Date(info.changedAtMs).toLocaleTimeString()}, ${CHANGE[info.change]}`)
   }
   if (info.path === 'relay') {
-    lines.push(`Direct: ${info.directProblem ?? (info.directFailed ? 'the direct path failed.' : 'looking for it on this network…')}`)
+    const problem = info.directProblem ?? (info.directFailed ? 'the direct path failed.' : 'looking')
+    lines.push(`Direct: ${DIRECT_PROBLEM[problem] ?? problem}`)
   }
   return lines
 }
