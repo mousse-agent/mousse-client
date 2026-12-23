@@ -358,7 +358,7 @@ impl PhoneAccount {
     /// Nothing is on this phone's Mousse ID any more: only pairings stay.
     fn drop_computers(&self) {
         if let Some(identity) = self.identity.upgrade() {
-            let _ = identity.settle_account(Some(&[]), true);
+            let _ = identity.leave_account();
         }
     }
 
@@ -443,7 +443,7 @@ impl PhoneAccount {
             return Ok(());
         };
         if !self.plus.is_linked() {
-            return identity.settle_account(Some(&[]), true);
+            return identity.leave_account();
         }
         let listed: Option<Vec<(String, String)>> = self.computers().map(|computers| {
             computers
@@ -479,9 +479,13 @@ impl PhoneAccount {
         Ok(())
     }
 
-    /// The computer `identity` was removed on this phone: it is gone here, and
-    /// no list brings it back while this sign-in lasts. Returns its
-    /// membership; `None` when it was on the Mousse ID no more.
+    /// Whether this phone is on a Mousse ID.
+    pub(crate) fn is_linked(&self) -> bool {
+        self.plus.is_linked()
+    }
+
+    /// The computer `identity` was removed on this phone: its membership is
+    /// over here. Returns it; `None` when it was on the Mousse ID no more.
     pub(crate) fn remove(&self, identity: &str) -> Result<Option<String>, PairingError> {
         let endpoint = self.leave(identity)?;
         if endpoint.is_some() {

@@ -282,6 +282,76 @@ fn pairing_again_before_the_computer_heard_of_a_removal_holds() {
     phone.connected("lan");
 }
 
+/// After Remove, scanning a code, a link with its digits, and a typed address
+/// each bring the computer back as one entry on both sides: one that was only
+/// paired and one of the Mousse ID, that heard of the removal or not yet.
+#[test]
+fn a_removed_computer_can_be_paired_again_in_every_way() {
+    type Pair = fn(&Phone, &mut Desk);
+    let every: [(&str, Pair); 3] = [
+        ("scanned", |phone, desk| phone.pair(desk, "lan")),
+        ("link", Phone::pair_by_link),
+        ("address", Phone::pair_by_address),
+    ];
+    let plus = PlusStandIn::start();
+    for on_the_id in [false, true] {
+        let mut desk = Desk::on_plus("attic", &plus);
+        let mut phone = Phone::new();
+        phone.sees(&desk);
+        if on_the_id {
+            desk.sign_in(&plus);
+            phone.sign_in(&plus);
+            desk.allow(&phone.identity);
+        } else {
+            phone.pair(&mut desk, "lan");
+        }
+        phone.connected("lan");
+        for heard in [true, false] {
+            for (how, pair) in every {
+                let case = format!("{how}, on the Mousse ID {on_the_id}, heard {heard}");
+                if !heard {
+                    desk.off();
+                }
+                phone.app().forget_computer(desk.identity.clone()).unwrap();
+                assert!(phone.computers().is_empty(), "{case}");
+                if heard {
+                    until("the computer lets the phone go", || {
+                        !desk.knows(&phone.identity)
+                    });
+                } else {
+                    // Nobody tells it before the pairing does.
+                    phone.app().on_background().unwrap();
+                    desk.start();
+                }
+                pair(&phone, &mut desk);
+                phone.app().on_foreground().unwrap();
+                for restarted in [false, true] {
+                    if restarted {
+                        phone.reopen();
+                    }
+                    phone.connected("lan");
+                    assert_eq!(phone.only()["paired"], true, "{case}");
+                    assert_eq!(desk.rows(&phone.identity).len(), 1, "{case}");
+                }
+            }
+        }
+        assert!(phone.told().is_empty(), "the person did that themselves");
+        if on_the_id {
+            // Paired again, the Mousse ID may link it too: still one entry.
+            desk.call("plus.unlink", json!({}));
+            desk.sign_in(&plus);
+            plus.expire_account_cache();
+            phone.app().account_refresh().unwrap();
+            until("both link it", || {
+                let computer = phone.only();
+                computer["paired"] == true && computer["account"] == true
+            });
+            phone.connected("lan");
+            assert_eq!(desk.rows(&phone.identity).len(), 1);
+        }
+    }
+}
+
 /// A computer that leaves the Mousse ID, with the app open or closed, is gone
 /// from the phone, which says so. One paired by hand as well stays.
 #[test]
@@ -322,8 +392,9 @@ fn a_computer_that_left_the_mousse_id_is_gone_from_the_phone() {
 }
 
 /// A computer of the Mousse ID that was removed on the phone does not come back
-/// with the next list, on either side, though it stays on the Mousse ID; it
-/// hears of it from the phone, also with Mousse's servers away.
+/// with the next list, on either side, though it stays on the Mousse ID, nor
+/// when it signs out and in again; it hears of the removal from the phone, also
+/// with Mousse's servers away.
 #[test]
 fn a_removed_computer_of_the_mousse_id_does_not_come_back() {
     let plus = PlusStandIn::start();
@@ -369,6 +440,37 @@ fn a_removed_computer_of_the_mousse_id_does_not_come_back() {
         );
     }
     assert!(phone.told().is_empty(), "the person did that themselves");
+
+    // The computer signs out and in again: a new member of the same Mousse ID.
+    desk.call("plus.unlink", json!({}));
+    desk.sign_in(&plus);
+    plus.expire_account_cache();
+    phone.app().account_refresh().unwrap();
+    let end = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < end {
+        let shown = phone.computers();
+        assert!(
+            shown
+                .iter()
+                .all(|c| c["identity"] != desk.identity.as_str()),
+            "back after the computer signed in again: {shown:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    phone.reopen();
+    assert_eq!(phone.only()["identity"], other.identity.as_str());
+
+    // The phone signs out and in itself: it starts from the whole list, and
+    // the computer asks about it as about any new phone.
+    phone.app().plus_unlink(None).unwrap();
+    until("nothing is left", || phone.computers().is_empty());
+    phone.sign_in(&plus);
+    until("the computer waits for a yes", || {
+        let shown = phone.computers();
+        shown
+            .iter()
+            .any(|c| c["identity"] == desk.identity.as_str() && c["reason"] == "awaiting_approval")
+    });
 }
 
 // 4. A way that is off.

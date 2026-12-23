@@ -347,9 +347,9 @@ function ComputerConnectionDetails({ connection, identity, name, onBack, copy = 
         <Button block variant="danger" icon={<Trash2 size={18} />} onClick={() => setAsking(true)}>Remove this computer</Button>
         <Sheet open={asking} title={`Remove ${name ?? 'this computer'}?`} onClose={() => setAsking(false)} dismissible={!removing}>
           <div className="m-route-form">
-            <p>{onAccount
-              ? 'This phone and the computer let go of each other. It stays on your Mousse ID for your other devices. To use it from this phone again, pair them with a code.'
-              : 'This phone and the computer let go of each other. To use it again, pair them once more.'}</p>
+            <p>{`This phone and ${name ?? 'this computer'} will stop using each other. `}{onAccount
+              ? `${name ?? 'It'} stays on your Mousse ID for your other devices. To take it off your Mousse ID, sign out on that computer.`
+              : 'To use it again, pair them once more.'}</p>
             <div className="m-route-form__actions">
               <Button disabled={removing} onClick={() => setAsking(false)}>Cancel</Button>
               <Button variant="danger" busy={removing} onClick={() => void onRemove()}>Remove</Button>

@@ -505,7 +505,7 @@ impl PhonePlus {
             *opened = None;
             if another {
                 // The computers of the account there; the one here names its own.
-                let _ = self.identity.settle_account(Some(&[]), true);
+                let _ = self.identity.leave_account();
             }
             let made = self.make(&url).map(|made| {
                 let status = PlusStatus::of(&made.plus.status());
@@ -582,7 +582,7 @@ impl PhonePlus {
     pub(crate) fn resume(&self) {
         if self.current().is_err() && self.saved_url().is_none() {
             // No Plus: only pairings link this phone to a computer.
-            let _ = self.identity.settle_account(Some(&[]), true);
+            let _ = self.identity.leave_account();
         }
     }
 

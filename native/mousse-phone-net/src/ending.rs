@@ -122,7 +122,8 @@ pub(crate) fn finish_pending(
 }
 
 /// Remove `computer` here: its pairing, and its place on the Mousse ID when it
-/// has one. Written down first, then told.
+/// has one. Written down first, then told. While this phone is on a Mousse ID
+/// it is kept that the person did this, so that no list brings it back.
 pub(crate) fn remove(identity: &MobileIdentity, computer: &str) -> Result<(), PairingError> {
     let Some(record) = identity.peers().get(computer)? else {
         return Ok(());
@@ -140,11 +141,12 @@ pub(crate) fn remove(identity: &MobileIdentity, computer: &str) -> Result<(), Pa
             )?;
         }
     }
-    if record.is_paired() {
+    if record.is_linked() {
+        let on_account = identity.account().is_some_and(|a| a.is_linked());
         identity
             .peers()
             .lock()?
-            .intend_unpair(computer, false, now_secs())?;
+            .intend_unpair(computer, on_account, now_secs())?;
     }
     finish_pending(identity, computer)?;
     if let Some(account) = identity.account() {

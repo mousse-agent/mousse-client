@@ -135,10 +135,47 @@ impl Phone {
     /// Scan the code `desk` shows for `way`; the person there says yes.
     pub fn pair(&self, desk: &mut Desk, way: &str) {
         let (link, invitation) = desk.invite(way);
+        self.paired(desk, Some(&invitation), |app| {
+            app.start_pairing(link, None, None, true, None).unwrap();
+        });
+    }
+
+    /// Open the link `desk` made and type the six digits it shows: they are the
+    /// computer's yes, it does not ask again.
+    pub fn pair_by_link(&self, desk: &mut Desk) {
+        let made = desk.invite_with_code("link");
+        let text = |key: &str| made[key].as_str().unwrap().to_owned();
+        self.paired(desk, None, |app| {
+            let code = Some(text("code"));
+            app.start_pairing(text("uri"), code, None, false, None)
+                .unwrap();
+        });
+    }
+
+    /// Type the address of `desk` and the code it shows.
+    pub fn pair_by_address(&self, desk: &mut Desk) {
+        let made = desk.invite_with_code("direct");
+        let text = |key: &str| made[key].as_str().unwrap().to_owned();
+        let port = Some(desk.port);
+        self.paired(desk, Some(&text("invitation")), |app| {
+            app.pair_with_ip("127.0.0.1".into(), port, text("code"), None)
+                .unwrap();
+        });
+    }
+
+    /// Start pairing; the person at `desk` says yes to the one that joins with
+    /// `invitation`, if it asks, and it is done.
+    fn paired(
+        &self,
+        desk: &mut Desk,
+        invitation: Option<&str>,
+        start: impl FnOnce(&PhoneNetEngine),
+    ) {
         let from = self.events.0.lock().unwrap().len();
-        let app = self.app();
-        app.start_pairing(link, None, None, true, None).unwrap();
-        desk.approve(&invitation);
+        start(self.app());
+        if let Some(invitation) = invitation {
+            desk.approve(invitation);
+        }
         let mut last = None;
         until("the pairing is done", || {
             last = self.events.0.lock().unwrap()[from..].last().cloned();

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     path::Path,
     sync::{Arc, Mutex, Weak},
     time::{SystemTime, UNIX_EPOCH},
@@ -148,24 +149,44 @@ impl MobileIdentity {
     /// Bring the computers in line with the Mousse ID: `listed` are the ones
     /// it links now, with their names; `None` when that is not known. One it
     /// links no more keeps what a pairing gave it, or goes. Then the person
-    /// hears of it, unless this phone did it itself (`quiet`).
+    /// hears of it, unless this phone did it itself (`quiet`). One that was
+    /// removed on this phone stays away, whoever names it, until it is paired
+    /// again or this phone signs out ([`Self::leave_account`]).
     pub(crate) fn settle_account(
         &self,
         listed: Option<&[(String, String)]>,
         quiet: bool,
     ) -> Result<(), PairingError> {
+        self.settle(listed, quiet, true)
+    }
+
+    /// This phone is on no Mousse ID: only pairings stay. What it removed is
+    /// forgotten too, so the next sign-in starts from the whole list.
+    pub(crate) fn leave_account(&self) -> Result<(), PairingError> {
+        self.settle(Some(&[]), true, false)
+    }
+
+    fn settle(
+        &self,
+        listed: Option<&[(String, String)]>,
+        quiet: bool,
+        keep_removed: bool,
+    ) -> Result<(), PairingError> {
         let (before, after) = {
             let held = self.peers.lock()?;
             let before = held.load()?;
+            let removed: BTreeSet<String> = before
+                .iter()
+                .filter(|record| record.blocked && keep_removed)
+                .map(|record| record.identity.clone())
+                .collect();
+            let mut account = listed.unwrap_or_default().to_vec();
+            account.retain(|(identity, _)| !removed.contains(identity));
             let mut after = held.settle(&Sources {
                 grants: Vec::new(),
-                account: listed.unwrap_or_default().to_vec(),
+                account,
                 account_known: listed.is_some(),
-                denied: before
-                    .iter()
-                    .filter(|record| record.blocked)
-                    .map(|record| record.identity.clone())
-                    .collect(),
+                denied: removed,
                 now: now_secs(),
             })?;
             // The name a pairing gave stays; one from the Mousse ID follows it.

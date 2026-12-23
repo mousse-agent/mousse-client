@@ -266,6 +266,20 @@ impl Desk {
         (of("uri"), of("invitation"))
     }
 
+    /// An invitation of `kind` over the local network, with the code the
+    /// computer shows for it.
+    pub fn invite_with_code(&mut self, kind: &str) -> Value {
+        self.call("invite.create", json!({"kind": kind, "way": "lan"}))
+    }
+
+    /// The rows the computer shows for the phone.
+    pub fn rows(&mut self, phone: &str) -> Vec<Value> {
+        let list = self.call("peers.list", json!({}));
+        let mut rows = list["peers"].as_array().unwrap().clone();
+        rows.retain(|row| row["identity"] == phone);
+        rows
+    }
+
     /// The person says yes to the phone that joins with `invitation`.
     pub fn approve(&mut self, invitation: &str) {
         let asked = self.event("approval", |m| m["invitation"] == invitation);
