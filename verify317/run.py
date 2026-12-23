@@ -25,6 +25,7 @@ def until(what, f, t=60, every=1.0):
     raise RuntimeError(f'not in {t}s: {what}: {last}')
 def ipt(on, *rule): sh('sudo', 'iptables', '-I' if on else '-D', *rule, ok=on)
 ETH = re.search(r'src (\S+)', sh('ip', 'route', 'get', '1.1.1.1')).group(1)
+RELAY = '100.100.0.1'  # The phone takes no relay on a private network from another computer.
 RELAY_ENV = {**os.environ, 'MOUSSE_RELAY_STATE': '/tmp/relay'}
 ENV = {**os.environ, 'MOUSSE_HOME': HOME, 'APPIMAGE_EXTRACT_AND_RUN': '1', 'ELECTRON_DISABLE_SANDBOX': '1',
        'MOUSSE_NET_QUIC': '0'}
@@ -88,6 +89,12 @@ def pair(phone):
     peer('netEngine.approve', request=ask['request'], yes=True)
     until('paired', lambda: peer('netEngine.status').get('devices'), 60)
     phone.id = until('the phone knows it', lambda: next(iter(ids(phone)), None), 30)
+def settle(phone):
+    for n in range(3):
+        try: phone.page.wait_for_timeout(5000); return pair(phone)
+        except Exception as e:
+            if n == 2: raise
+            log('again:', repr(e)[:200]); log('screen:', phone.text()[:200].replace('\n', ' | ') if 'closed' not in repr(e) else 'the page went'); time.sleep(5); phone.open()
 def ids(phone):
     got = phone.call('listComputers'); rows = got.get('computers') or got.get('peers') or []
     if not rows: log('computers', json.dumps(got)[:300])
@@ -97,7 +104,7 @@ def bench():
     if not HOST_ONLY:
         wifi = until('a Wi-Fi address', lambda: re.search(r'inet (192\.168\.77\.\d+)', adb('shell', 'ip -4 -o addr')), 60).group(1)
         log('phone on the virtual Wi-Fi at', wifi); log(adb('shell', 'ping -c 2 -W 2 ' + LAN, ok=False).splitlines()[-2:])
-    link = re.search(r'mousse-relay://\S+', sh('bin/mousse-relay', 'init', '--public', f'{ETH}:7443', env=RELAY_ENV)).group(0)
+    link = re.search(r'mousse-relay://\S+', sh('bin/mousse-relay', 'init', '--public', f'{RELAY}:7443', env=RELAY_ENV)).group(0)
     RUNNING['relay'] = subprocess.Popen(['bin/mousse-relay', 'run', '--listen', '0.0.0.0:7443'], env=RELAY_ENV, stdout=open('evidence/relay.txt', 'w'), stderr=subprocess.STDOUT)
     service(True); peer('netEngine.enable'); until('networking on', lambda: peer('netEngine.status').get('on'), 60)
     s = peer('netEngine.status'); log({k: s.get(k) for k in ('on', 'enabled', 'helper', 'paused', 'routes')})
@@ -163,7 +170,7 @@ def main():
     for BUILD in [l.split()[0] for l in open('verify317/apps.txt') if l.split()[0] == os.environ['MODE']]:
         log('=====', BUILD); apk = next(os.path.join(d, f) for d, _, fs in os.walk('apk/' + BUILD) for f in fs)
         adb('uninstall', APP, ok=False); adb('install', apk); phone = Phone(); phone.open()
-        page = phone.page; page.wait_for_timeout(5000); pair(phone); result('first direct path after pairing over the relay', phone.wait('direct', 90)); log(json.dumps(phone.info())[:500])
+        page = phone.page; settle(phone); result('first direct path after pairing over the relay', phone.wait('direct', 90)); log(json.dumps(phone.info())[:500])
         log('ways saved on the phone:', json.dumps(phone.call('reaches', identity=phone.id))[:400]); cases(phone, port); phone.pw.stop()
     json.dump(RESULTS, open('evidence/results.json', 'w'), indent=1)
 try: main()
