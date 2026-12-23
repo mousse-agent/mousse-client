@@ -599,9 +599,6 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 
 /* ---------- Assistant messages ---------- */
 .m-tl-assistant { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-/* Its parts (words, applets) keep their gap inside the fold. */
-.m-tl-assistant .m-fold__inner { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.m-tl-assistant > .m-fold__toggle { align-self: flex-start; }
 .m-tl-assistant__text { font-size: var(--chat-font-size); color: color-mix(in srgb, var(--text-primary) 90%, transparent); }
 /* global.css: a block that appears in the live reply fades in. Opacity only, so nothing around it
    moves; only the live reply has data-streaming, so opening a finished thread replays nothing. */

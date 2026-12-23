@@ -368,8 +368,11 @@ export function parseMarkdown(text: string, keep = true): Token[] {
   return tokens
 }
 
-/** A settled text longer than this (characters) is drawn up to a paragraph break, with a button for the rest. */
-export const LONG_TEXT = 8_000
+/**
+ * A settled text longer than this (characters) is drawn up to a paragraph break, with a button for the rest: only one
+ * so large that drawing it would hold the phone up, never a reply someone would read.
+ */
+export const LONG_TEXT = 40_000
 
 /**
  * The first part of a long text: the whole top-level blocks (paragraphs, lists, quotes, code) that

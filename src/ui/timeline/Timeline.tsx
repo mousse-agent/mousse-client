@@ -50,7 +50,7 @@ import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder
 import { Markdown } from './Markdown'
 import { AgentMessageGroup, AgentMessageRow, isNoticeItem, NoticeMessage, SystemLineText } from './NoticeMessage'
 import { PersonMarkdown } from './PersonText'
-import { FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
+import { FoldedText, PERSON_FOLD } from '../components/FoldedText'
 import { ImageGalleryContext } from './ImageLightbox'
 import { ReplyFiles } from './ReplyFiles'
 import { SentAttachments } from './SentFiles'
@@ -146,7 +146,6 @@ function UserMessage({ item, unfold }: { item: ChatItem; unfold?: Unfold }) {
 type Unfold = { at: number; itemId: string; open?: boolean }
 
 const personTail = (text: string) => <PersonMarkdown text={text} />
-const replyTail = (text: string) => <div className="m-tl-assistant__text"><Markdown text={text} /></div>
 
 /** `grouped`: one of a block of steers (SteerGroup), which carries the steer mark and the row of actions for them all. */
 const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { item: ChatItem; grouped?: boolean }) {
@@ -343,26 +342,22 @@ const AssistantMessage = memo(function AssistantMessage({ item, live }: { item: 
     <ReplyImageMessage.Provider value={item.id}>
     <div ref={row.ref} className={`m-tl-assistant${row.className}`} style={row.style} data-testid="chat-item" data-role="assistant" data-item-id={item.id} data-status={item.status} aria-busy={streaming || undefined}>
       {showActions && <SwipeReplyMark />}
-      {(item.parts?.length || item.text.trim()) && (
-        <FoldedText text={item.text} shape={REPLY_FOLD} live={streaming} reveal={row.picking} renderTail={replyTail}>
-          {item.parts ? (
-            item.parts.map((part, index) =>
-              part.type === 'applet' ? (
-                <AppletCard key={`a${index}`} applet={part.applet} />
-              ) : part.type === 'applet-pending' ? (
-                <AppletPending key={`p${index}`} />
-              ) : part.text.trim() ? (
-                <div key={`t${index}`} className="m-tl-assistant__text">
-                  <Markdown text={part.text} streaming={streaming} shorten={!row.picking} />
-                </div>
-              ) : null,
-            )
-          ) : item.text.trim() && (
-            <div className="m-tl-assistant__text">
-              <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
+      {item.parts ? (
+        item.parts.map((part, index) =>
+          part.type === 'applet' ? (
+            <AppletCard key={`a${index}`} applet={part.applet} />
+          ) : part.type === 'applet-pending' ? (
+            <AppletPending key={`p${index}`} />
+          ) : part.text.trim() ? (
+            <div key={`t${index}`} className="m-tl-assistant__text">
+              <Markdown text={part.text} streaming={streaming} shorten={!row.picking} />
             </div>
-          )}
-        </FoldedText>
+          ) : null,
+        )
+      ) : item.text.trim() && (
+        <div className="m-tl-assistant__text">
+          <Markdown text={item.text} streaming={streaming} shorten={!row.picking} />
+        </div>
       )}
       {item.handedFiles && <ReplyFiles files={item.handedFiles} messageId={item.id} />}
       {item.error && (isUsageLimitError(item.error) ? <UsageLimitNote error={item.error} /> : <ErrorBox title={errorTitle(item.error.code)} message={item.error.message} code={item.error.code} />)}

@@ -108,9 +108,9 @@ describe('a folded message', () => {
     expect(within(screen.getByTestId('two')).getByRole('button', { name: 'Show more' })).toBeInTheDocument()
   })
 
-  it('leaves a reply open while it comes in and after, with Show less once it ends', () => {
+  it('leaves the newest reply open, and after a newer one comes, with Show less then', () => {
     heights(() => 2000)
-    const { rerender } = render(<FoldedText text={DEMO_LONG_REPLY} shape={REPLY_FOLD} live><p>{DEMO_LONG_REPLY}</p></FoldedText>)
+    const { rerender } = render(<FoldedText text={DEMO_LONG_REPLY} shape={REPLY_FOLD} newest><p>{DEMO_LONG_REPLY}</p></FoldedText>)
     expect(document.querySelector('.m-fold')).not.toHaveClass('m-fold--folded')
     expect(screen.queryByRole('button')).toBeNull()
     rerender(<FoldedText text={DEMO_LONG_REPLY} shape={REPLY_FOLD}><p>{DEMO_LONG_REPLY}</p></FoldedText>)
@@ -200,6 +200,7 @@ describe('long messages in a bot’s chat', () => {
     { seq: 2, id: 'reply', at: at(29), author: 'bot', kind: 'text', text: DEMO_LONG_REPLY, chips: [] },
     { seq: 3, id: 'short', at: at(20), author: 'owner', kind: 'text', text: 'Yes, please.', chips: [] },
     { seq: 4, id: 'token', at: at(10), author: 'owner', kind: 'text', text: DEMO_UNBROKEN, chips: [] },
+    { seq: 5, id: 'newest', at: at(5), author: 'bot', kind: 'text', text: `${DEMO_LONG_REPLY}\n\nAnything else?`, chips: [] },
   ]
   const row = (id: string) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
 
@@ -214,6 +215,9 @@ describe('long messages in a bot’s chat', () => {
     expect(within(row('reply')).getByTestId('fold-tail')).toHaveTextContent('Want me to open a pull request with this change?')
     // A long unbroken string folds too, and wraps (bots.css overflow-wrap) rather than running off the bubble.
     expect(row('token').querySelector('.m-fold')).toHaveClass('m-fold--folded')
+    // The bot's newest reply shows in full, with nothing to tap.
+    expect(row('newest').querySelector('.m-fold')).not.toHaveClass('m-fold--folded')
+    expect(within(row('newest')).queryByRole('button', { name: /^Show/ })).toBeNull()
     expect(row('short').querySelector('.m-fold')).not.toHaveClass('m-fold--folded')
     expect(within(row('short')).queryByRole('button', { name: 'Show more' })).toBeNull()
     fireEvent.click(within(row('log')).getByRole('button', { name: 'Show more' }))
