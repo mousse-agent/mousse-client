@@ -3,7 +3,7 @@
 import { isThreadUserHidden } from '../../connection/lists'
 import type { ComputerLists, ListChat, ListThread, RunState } from '../../connection/types'
 
-export const SIDEBAR_TABS = ['projects', 'threads', 'chats', 'usage'] as const
+export const SIDEBAR_TABS = ['projects', 'threads', 'chats', 'groups'] as const
 export type SidebarTab = (typeof SIDEBAR_TABS)[number]
 
 /** Rows a project shows before "Show more", as on the desktop. */
@@ -280,10 +280,10 @@ export function saveTab(tab: SidebarTab): void {
 }
 
 /**
- * The bottom bar's tabs: Threads, Bots (the `chats` list) and Usage. Projects is not a tab of its own: it is the
+ * The bottom bar's tabs: Threads, Bots (the `chats` list) and Groups. Projects is not a tab of its own: it is the
  * Threads tab grouped by project, switched from the search row as on the desktop (ThreadFilterBar's swap button).
  */
-export const DOCK_TABS = ['threads', 'chats', 'usage'] as const
+export const DOCK_TABS = ['threads', 'chats', 'groups'] as const
 export type DockTab = (typeof DOCK_TABS)[number]
 
 /** The bar's tab a list belongs to: the Projects view is the Threads tab. */

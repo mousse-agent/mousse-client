@@ -17,7 +17,7 @@ describe('home dock', () => {
     await screen.findByText('Landing page copy')
     const nav = dock()
     const tabs = within(nav).getByRole('tablist', { name: 'Home' })
-    expect(within(tabs).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual(['Threads', 'Bots', 'Usage'])
+    expect(within(tabs).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual(['Threads', 'Bots', 'Groups'])
     expect(within(tabs).getByRole('tab', { name: 'Threads' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'm-sidebar-tab-threads')
     // No tab name is shown: the top bar's heading is read only, and the tabs are icons.
@@ -38,18 +38,21 @@ describe('home dock', () => {
     expect(within(tabs).getByRole('tab', { name: 'Bots' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('heading', { level: 1, name: 'Bots' })).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'New bot' })).toHaveLength(1)
-    // Usage lists nothing to make: its button starts a thread, so the button and the tabs stay where they are.
+    // This phone has no Groups to add to: the button is dimmed, so it and the tabs stay where they are.
     const tabBox = (name: string) => within(tabs).getByRole('tab', { name })
-    fireEvent.click(tabBox('Usage'))
+    fireEvent.click(tabBox('Groups'))
     expect(within(nav).getAllByRole('button')).toHaveLength(1)
-    expect(within(nav).getByRole('button', { name: 'New thread' })).toHaveClass('m-dock__create')
+    expect(within(nav).getByRole('button', { name: 'Add a Group' })).toBeDisabled()
     // Back on Threads, the projects view it showed last comes back.
     fireEvent.click(tabBox('Threads'))
     expect(screen.getByRole('heading', { level: 1, name: 'Projects' })).toBeInTheDocument()
-    // On Usage the button opens a new thread.
-    fireEvent.click(tabBox('Usage'))
-    fireEvent.click(within(nav).getByRole('button', { name: 'New thread' }))
-    expect(await screen.findByRole('heading', { name: 'New thread' })).toBeInTheDocument()
+  })
+
+  it.each(['usage', 'something else'])('starts on Threads when the last tab was one it no longer has: %s', async (saved) => {
+    localStorage.setItem('mousse.sidebar.tab', saved)
+    renderApp({ signedIn: true })
+    await screen.findByText('Landing page copy')
+    expect(within(dock()).getByRole('tab', { name: 'Threads' })).toHaveAttribute('aria-selected', 'true')
   })
 
   it('names the app beside its mark on every tab, while screen readers get each tab’s heading', async () => {
@@ -59,7 +62,7 @@ describe('home dock', () => {
     expect(word()).toHaveTextContent('Mousse')
     expect(word()).toHaveAttribute('aria-hidden', 'true')
     expect(screen.getByRole('heading', { level: 1, name: 'Threads' })).toBeInTheDocument()
-    for (const name of ['Bots', 'Usage']) {
+    for (const name of ['Bots', 'Groups']) {
       fireEvent.click(within(dock()).getByRole('tab', { name }))
       expect(word()).toHaveTextContent('Mousse')
       expect(screen.getByRole('heading', { level: 1, name })).toBeInTheDocument()

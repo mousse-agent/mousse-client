@@ -1,8 +1,14 @@
+import type { ComputerView } from '../../connection/computerStore'
 import type { Computer, ListProject } from '../../connection/types'
 
 /** Computers that can run a thread from this phone: the account's computers this phone was added to. */
 export function threadComputers(computers: readonly Computer[]): Computer[] {
   return computers.filter((computer) => computer.kind === 'computer' && computer.enrolled)
+}
+
+/** A computer that cannot be reached right now: it is offline, or the link failed. */
+export function isOffline(computer: Computer, view: ComputerView | undefined): boolean {
+  return !computer.online || view?.link === 'error' || view?.link === 'closed'
 }
 
 /**
