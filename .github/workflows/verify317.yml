@@ -35,9 +35,9 @@ jobs:
           pip install -q playwright pillow
           (cd net && CARGO_TARGET_DIR=$HOME/relay-target cargo build -q --locked -p mousse-relay && cp $HOME/relay-target/debug/mousse-relay ../bin/) & a=$!
           (cd desktop && git rev-parse HEAD && npm ci --ignore-scripts --no-audit --no-fund > /dev/null && cp ../verify317/peer.ts src/cli/verifyPeer.ts && npx esbuild src/cli/verifyPeer.ts --bundle --platform=node --format=cjs --packages=external --outfile=verifyPeer.cjs --log-level=error) & b=$!
-          (gh release download "$DESKTOP_TAG" -R mousse-agent/mousse -p "mousse-cli-*-linux-x86_64.AppImage" -O bin/mousse-cli && chmod +x bin/mousse-cli) & c=$!
+          (gh release download "$DESKTOP_TAG" -R mousse-agent/mousse -p "Mousse-${DESKTOP_TAG#v}.AppImage" -O bin/app.AppImage && chmod +x bin/app.AppImage && (cd bin && ./app.AppImage --appimage-extract > /dev/null) && find bin/squashfs-root -name "mousse-helper*" && ls bin/squashfs-root | head -40) & c=$!
           while read name run; do gh run download "$run" -R mousse-agent/mousse-client -n android-debug-apk -D "apk/$name"; done < verify317/apps.txt
-          wait $a; wait $b; wait $c; sha256sum apk/*/*.apk bin/*
+          wait $a; wait $b; wait $c; sha256sum apk/*/*.apk bin/app.AppImage bin/mousse-relay
       - name: One virtual Wi-Fi for the phone and the computer
         run: |
           sudo ip tuntap add tap0 mode tap user "$USER"; sudo ip addr add 192.168.77.1/24 dev tap0; sudo ip link set tap0 up

@@ -34,10 +34,10 @@ RUNNING = {}
 HOST_ONLY = os.environ.get('MODE') == 'host'
 def service(on):
     if on:
-        RUNNING['mousse'] = subprocess.Popen(['bin/mousse-cli', *SCREENLESS, 'service', 'run', '--home', HOME], env=ENV, stdout=open('evidence/service.txt', 'a'), stderr=subprocess.STDOUT, start_new_session=True)
+        RUNNING['mousse'] = subprocess.Popen(['bin/squashfs-root/AppRun', '--no-sandbox', '--cli', *SCREENLESS, 'service', 'run', '--home', HOME], env=ENV, stdout=open('evidence/service.txt', 'a'), stderr=subprocess.STDOUT, start_new_session=True)
         until('the service answers', lambda: peer('netEngine.status'), 90)
     else:
-        subprocess.run(['bin/mousse-cli', *SCREENLESS, 'service', 'stop', '--home', HOME], env=ENV, capture_output=True, timeout=60)
+        subprocess.run(['bin/squashfs-root/AppRun', '--no-sandbox', '--cli', *SCREENLESS, 'service', 'stop', '--home', HOME], env=ENV, capture_output=True, timeout=60)
         try: RUNNING['mousse'].wait(30)
         except subprocess.TimeoutExpired: os.killpg(RUNNING['mousse'].pid, 9)
 def helper_log():
