@@ -179,6 +179,11 @@ impl LanFinder {
         state.running = None;
     }
 
+    /// Which network the phone is on: another number after every network change.
+    pub fn network(&self) -> u64 {
+        self.state.lock().unwrap().generation
+    }
+
     /// The last answer on this network, while it is fresh.
     pub fn cached(&self) -> Option<Found> {
         let state = self.state.lock().unwrap();
@@ -535,7 +540,9 @@ mod tests {
         assert_eq!(finder.cached().unwrap().addresses.len(), 1);
         finder.find().await.unwrap();
         assert_eq!(browser.2.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let network = finder.network();
         finder.forget();
+        assert_ne!(finder.network(), network);
         assert_eq!(finder.cached(), None);
         finder.find().await.unwrap();
         assert_eq!(browser.2.load(std::sync::atomic::Ordering::SeqCst), 2);

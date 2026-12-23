@@ -1510,13 +1510,30 @@ pub(crate) fn same_record(a: &PeerRecord, b: &PeerRecord) -> bool {
         && a.role == b.role
 }
 
+/// The direct route that worked last in this session, and the network it worked on.
+struct Learned {
+    route: LocalRoute,
+    network: u64,
+}
+
+impl Learned {
+    fn now(peer: &Peer, route: &LocalRoute) -> Self {
+        Self {
+            route: route.clone(),
+            network: peer.finder.network(),
+        }
+    }
+}
+
 /// The computer's saved direct candidates, in order: the direct route that worked
-/// last in this session, the last route saved, the owner's addresses, the ticket's. The
-/// first two count only while they are still saved, or are a LAN address the person did
-/// not remove: LAN needs no adding, and a computer of the Mousse ID has none saved.
+/// last in this session, the last route saved, the owner's addresses, the ticket's.
+/// The first two count only while they are still saved. A LAN address needs no adding,
+/// and a computer of the Mousse ID has none saved, so the one that worked also counts
+/// on the `network` it worked on, unless the person removed it.
 fn candidates(
     record: &PeerRecord,
-    learned: Option<&LocalRoute>,
+    learned: Option<&Learned>,
+    network: u64,
     policy: &AddrPolicy,
     blocked: &BTreeSet<String>,
 ) -> Vec<LocalRoute> {
@@ -1530,14 +1547,17 @@ fn candidates(
         .last_route
         .as_deref()
         .and_then(|hint| LocalRoute::from_route(Route::parse(hint).ok()?));
+    let learned = learned.filter(|learned| {
+        saved.contains(&learned.route)
+            || (learned.network == network
+                && policy.automatic(&learned.route)
+                && !session_routes::blocked(&learned.route.uri(), blocked))
+    });
     let mut routes = Vec::new();
     for route in learned
+        .map(|learned| &learned.route)
         .into_iter()
-        .chain(last.as_ref())
-        .filter(|route| {
-            saved.contains(route)
-                || (policy.automatic(route) && !session_routes::blocked(&route.uri(), blocked))
-        })
+        .chain(last.as_ref().filter(|route| saved.contains(route)))
         .chain(&saved)
     {
         if !routes.contains(route) {
@@ -1841,7 +1861,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
     let mut access: Option<Arc<ComputerAccess>> = None;
     let mut trying_since = time::Instant::now();
     // The direct route that worked last in this session.
-    let mut learned: Option<LocalRoute> = None;
+    let mut learned: Option<Learned> = None;
     let mut why = MobilePathChange::Connected;
     // A path just ended: try the rest at once.
     let mut at_once = false;
@@ -1907,7 +1927,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 timer.mark("online");
                 drop(timer);
                 if let Some(reached) = &opened.direct {
-                    learned = Some(reached.route.clone());
+                    learned = Some(Learned::now(&peer, &reached.route));
                     peer.note(&pin, &reached.route);
                 }
                 let relayed = opened.way == Way::Relay;
@@ -2126,7 +2146,7 @@ async fn online(
     selector: &mut Selector,
     signal: &mut watch::Receiver<()>,
     kick: &mut watch::Receiver<u64>,
-    learned: &mut Option<LocalRoute>,
+    learned: &mut Option<Learned>,
 ) -> Ended {
     let relay = peer.identity.relay().clone();
     // A kick from before this connection: look at once.
@@ -2236,7 +2256,7 @@ async fn online(
         live.since = time::Instant::now();
         let direct_kind = match &via {
             Via::Route(reached) => {
-                *learned = Some(reached.route.clone());
+                *learned = Some(Learned::now(peer, &reached.route));
                 peer.note(&pin, &reached.route);
                 MobileDirectKind::of(reached.class)
             }
@@ -2466,7 +2486,7 @@ async fn climb(
     live: &Live,
     selector: &mut Selector,
     kick: &mut watch::Receiver<u64>,
-    learned: Option<&LocalRoute>,
+    learned: Option<&Learned>,
 ) -> Found {
     loop {
         // Off a direct path, nothing cheaper is tried while a bulk transfer
@@ -2574,7 +2594,7 @@ enum Miss {
 async fn probe(
     peer: &Peer,
     pin: PublicKey,
-    learned: Option<&LocalRoute>,
+    learned: Option<&Learned>,
     ways: &[Way],
     timer: &crate::perf::Timer,
 ) -> Result<(Connection, Hello, Reached), Miss> {
@@ -2613,12 +2633,18 @@ async fn probe(
 /// The search of `peer`'s own routes of `ways`, with the browse when LAN is one.
 fn direct_search(
     peer: &Peer,
-    learned: Option<&LocalRoute>,
+    learned: Option<&Learned>,
     ways: &[Way],
 ) -> (mousse_net_io::Search, Arc<direct::Seen>) {
     let policy = peer.caller.addr_policy();
     let (mut search, seen) = direct::direct_search(
-        candidates(&peer.record, learned, policy, &peer.blocked_routes),
+        candidates(
+            &peer.record,
+            learned,
+            peer.finder.network(),
+            policy,
+            &peer.blocked_routes,
+        ),
         policy,
         &peer.finder,
         peer.blocked_routes.clone(),
@@ -2762,7 +2788,7 @@ async fn dial(
     peer: &Peer,
     pin: PublicKey,
     selector: &mut Selector,
-    learned: Option<&LocalRoute>,
+    learned: Option<&Learned>,
     timer: &crate::perf::Timer,
     access: &mut Option<Arc<ComputerAccess>>,
     give_up: &GiveUp,
@@ -2828,7 +2854,7 @@ async fn dial(
 async fn search_direct(
     peer: &Peer,
     pin: PublicKey,
-    learned: Option<&LocalRoute>,
+    learned: Option<&Learned>,
     ways: &[Way],
     give_up: &GiveUp,
 ) -> Result<(Connection, Reached), NetError> {
@@ -2851,7 +2877,7 @@ async fn open(
     peer: &Peer,
     pin: PublicKey,
     selector: &mut Selector,
-    learned: Option<&LocalRoute>,
+    learned: Option<&Learned>,
     timer: &crate::perf::Timer,
     access: &mut Option<Arc<ComputerAccess>>,
     give_up: &GiveUp,
@@ -3188,37 +3214,61 @@ mod same_record_tests {
         .unwrap()
     }
 
+    /// What `computer` is tried on, on network 1, when `route` worked on `network`.
+    fn tried(
+        computer: &PeerRecord,
+        route: &LocalRoute,
+        network: u64,
+        removed: &[&LocalRoute],
+    ) -> Vec<LocalRoute> {
+        let learned = Learned {
+            route: route.clone(),
+            network,
+        };
+        let removed = removed
+            .iter()
+            .map(|route| session_routes::route_id(&route.uri()))
+            .collect();
+        candidates(
+            computer,
+            Some(&learned),
+            1,
+            &AddrPolicy::release(),
+            &removed,
+        )
+    }
+
     #[test]
     fn cached_direct_routes_do_not_authorize_dials() {
         let mut peer = record(1);
         peer.last_route = Some("wss://removed.example/mousse-net/1".into());
         let learned = LocalRoute::parse("wss://learned.example/mousse-net/1").unwrap();
         let allowed = LocalRoute::parse(&peer.routes[0]).unwrap();
-        assert_eq!(
-            candidates(
-                &peer,
-                Some(&learned),
-                &AddrPolicy::release(),
-                &BTreeSet::new()
-            ),
-            [allowed]
-        );
+        assert_eq!(tried(&peer, &learned, 1, &[]), [allowed]);
     }
 
     /// A computer of the Mousse ID has no saved address: the LAN address a search found
     /// for it, and that reached it, is tried again when the link drops, without waiting
-    /// to be found once more. One the person removed is not.
+    /// to be found once more. Not one the person removed, and not on another network.
     #[test]
     fn a_lan_address_that_worked_is_tried_again() {
         let mut computer = record(0);
         computer.routes.clear();
         let lan = LocalRoute::parse("tcp://192.168.1.20:47100").unwrap();
-        let tried = |blocked: &BTreeSet<String>| {
-            candidates(&computer, Some(&lan), &AddrPolicy::release(), blocked)
-        };
-        assert_eq!(tried(&BTreeSet::new()), std::slice::from_ref(&lan));
-        let removed = BTreeSet::from([session_routes::route_id(&lan.uri())]);
-        assert!(tried(&removed).is_empty());
+        assert_eq!(tried(&computer, &lan, 1, &[]), std::slice::from_ref(&lan));
+        assert!(tried(&computer, &lan, 1, &[&lan]).is_empty());
+        assert!(tried(&computer, &lan, 0, &[]).is_empty());
+    }
+
+    /// An address the person saved is theirs on every network.
+    #[test]
+    fn a_saved_address_that_worked_stays_after_a_network_change() {
+        let computer = record(0);
+        let saved = LocalRoute::parse(&computer.routes[0]).unwrap();
+        assert_eq!(
+            tried(&computer, &saved, 0, &[]),
+            std::slice::from_ref(&saved)
+        );
     }
 
     #[test]
