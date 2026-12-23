@@ -46,9 +46,11 @@ export function matchingFolders(folders: FolderList['folders'], typedName: strin
   return folders.filter(({ name }) => name.toLowerCase().includes(typed)).sort((a, b) => rank(a) - rank(b))
 }
 
+const viewsOnly = (error: unknown): boolean => error instanceof NetError && error.reason === 'work_off'
+
 /** What stops this phone there altogether, whatever it asked. */
 function stopped(error: unknown, computer: string): string | undefined {
-  if (error instanceof NetError && error.reason === 'work_off') return `${computer} lets this phone view threads only.`
+  if (viewsOnly(error)) return `${computer} lets this phone view threads only.`
   return isUnreachable(error) ? `${computer} didn’t answer.` : undefined
 }
 
@@ -72,8 +74,8 @@ export interface TypedFolders {
   listed?: { folder: string; name: string; list: FolderList }
   /** The computer is being asked, and has not said anything of this folder yet. */
   loading: boolean
-  /** The computer said that the folder typed is not there. */
-  missing: boolean
+  /** The computer said that the folder typed is not there, or that this phone may add none; `note` says which. */
+  blocked: boolean
   /** One line on why its folders do not show, or not all of them. */
   note?: string
   /** A typed path as the computer takes it: with "~" as its home folder. */
@@ -152,5 +154,5 @@ export function useTypedFolders(browse: ((path?: string) => Promise<FolderList>)
     : list?.truncated ? `Only the first ${list.folders.length} folders are listed.`
     : list && list.folders.length === 0 && !typed.name ? 'No folders here.'
     : undefined
-  return { ...(listed ? { listed } : {}), loading: Boolean(browse) && !folder, missing, ...(note ? { note } : {}), fullPath }
+  return { ...(listed ? { listed } : {}), loading: Boolean(browse) && !folder, blocked: missing || viewsOnly(error), ...(note ? { note } : {}), fullPath }
 }

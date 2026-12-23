@@ -35,10 +35,10 @@ export function NewProjectSheet({ open, computerName, openProject, browse, conne
   useEffect(() => {
     if (open) setError(undefined)
   }, [open])
-  const { listed, loading, missing, note, fullPath } = useTypedFolders(open ? browse : undefined, computerName, typedPath)
+  const { listed, loading, blocked, note, fullPath } = useTypedFolders(open ? browse : undefined, computerName, typedPath)
   const typed = path.trim()
   const starts = typed ? [] : parentFolders(projectPaths)
-  const ready = !!openProject && isFolderPath(typed) && !missing && !busy
+  const ready = !!openProject && isFolderPath(typed) && !blocked && !busy
   const goTo = (folder: string) => { setPath({ path: insideFolder(folder), filled: true }); setError(undefined) }
   // The end of a long path says which folder this is.
   useLayoutEffect(() => {

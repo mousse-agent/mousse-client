@@ -123,7 +123,6 @@ describe('New project', () => {
   })
 
   it.each([
-    ['a phone that may only view', new NetError('forbidden', 'work_off', { reason: 'work_off' }), 'mini lets this phone view threads only.'],
     ['a folder the computer keeps to itself', MAC['/Users/me/.ssh'] as NetError, 'That folder can’t be browsed from this phone.'],
     ['a path of another system', new NetError('invalid_params', 'path must be a full local folder path'), 'Not a full folder path on mini.'],
     ['a folder that cannot be read', new NetError('internal'), 'That folder can’t be listed.'],
@@ -172,6 +171,14 @@ describe('New project', () => {
     answerCode(MAC['/Users/me/code'] as FolderList)
     await wait()
     expect(rows()).toEqual(['..', 'src'])
+  })
+
+  it('says so, and adds nothing, on a phone that may only view', async () => {
+    await open(answersOf({ ...MAC, '/Users/me/code': new NetError('forbidden', 'work_off', { reason: 'work_off' }) }))
+    type('/Users/me/code/')
+    await wait()
+    expect(said()).toBe('mini lets this phone view threads only.')
+    expect(add()).toBeDisabled()
   })
 
   it('keeps the last list when the computer does not answer, and asks again on the next tap', async () => {
