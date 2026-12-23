@@ -1,0 +1,63 @@
+name: Verify the Wi-Fi path on Android
+# Throwaway check for PR 317. No secrets, no signing, no release. Made-up data only.
+on:
+  push:
+    branches: [verify/lan-317]
+permissions:
+  actions: read
+  contents: read
+env:
+  DESKTOP_TAG: v0.3.1-nightly.20261223.387
+  DESKTOP_COMMIT: 447e669d65
+  ENGINE: 465bb91013a30f5c98e61792a70386ee094e7d68
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: mousse-agent/mousse-net, ref: "${{ env.ENGINE }}", path: net, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { repository: mousse-agent/mousse, ref: "${{ env.DESKTOP_TAG }}", path: desktop, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/cache@v4
+        with: { path: "~/relay-target", key: "relay-${{ env.ENGINE }}" }
+      - name: Get the peer, the relay and the apps
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p bin apk evidence
+          sudo apt-get update -q && sudo apt-get install -y -q dnsmasq-base tcpdump libfuse2t64
+          pip install -q playwright pillow
+          (cd net && CARGO_TARGET_DIR=$HOME/relay-target cargo build -q --locked -p mousse-relay && cp $HOME/relay-target/debug/mousse-relay ../bin/) & a=$!
+          (cd desktop && git rev-parse HEAD && npm ci --ignore-scripts --no-audit --no-fund > /dev/null && cp ../verify317/peer.ts src/cli/verifyPeer.ts && npx esbuild src/cli/verifyPeer.ts --bundle --platform=node --format=cjs --packages=external --outfile=verifyPeer.cjs --log-level=error) & b=$!
+          (gh release download "$DESKTOP_TAG" -R mousse-agent/mousse -p "mousse-cli-*-linux-x86_64.AppImage" -O bin/mousse-cli && chmod +x bin/mousse-cli) & c=$!
+          while read name run; do gh run download "$run" -R mousse-agent/mousse-client -n android-debug-apk -D "apk/$name"; done < verify317/apps.txt
+          wait $a; wait $b; wait $c; sha256sum apk/*/*.apk bin/*
+      - name: One virtual Wi-Fi for the phone and the computer
+        run: |
+          sudo ip tuntap add tap0 mode tap user "$USER"; sudo ip addr add 192.168.77.1/24 dev tap0; sudo ip link set tap0 up
+          sudo sysctl -qw net.ipv4.ip_forward=1
+          sudo iptables -t nat -A POSTROUTING -s 192.168.77.0/24 ! -d 192.168.77.0/24 -j MASQUERADE
+          sudo iptables -I FORWARD -i tap0 -j ACCEPT; sudo iptables -I FORWARD -o tap0 -j ACCEPT
+          sudo dnsmasq --interface=tap0 --bind-interfaces --dhcp-range=192.168.77.50,192.168.77.99,1h --log-dhcp --log-facility="$PWD/evidence/dhcp.log" --pid-file=/tmp/dnsmasq.pid
+          sudo tcpdump -i tap0 -nn -U -w evidence/wifi.pcap 'udp port 5353 or tcp' > /dev/null 2>&1 &
+      - name: Run on an emulator
+        run: |
+          sudo chmod 666 /dev/kvm; export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager "system-images;android-34;google_apis;x86_64" emulator > /dev/null
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android" ANDROID_EMULATOR_HOME="$RUNNER_TEMP/android" ANDROID_AVD_HOME="$RUNNER_TEMP/android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -f -n verify -p "$ANDROID_AVD_HOME/verify.avd" -k "system-images;android-34;google_apis;x86_64" -d pixel_5
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/verify.avd" > "$ANDROID_AVD_HOME/verify.ini"
+          emulator -version | head -1; emulator -help 2>&1 | grep -i -A1 "tap" || true
+          emulator -avd verify -port 5554 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim -no-metrics -memory 3072 -cores 3 -wifi-tap tap0 > evidence/emulator.log 2>&1 &
+          pid=$!
+          for i in {1..120}; do kill -0 $pid || { cat evidence/emulator.log; exit 1; }; [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
+          adb shell input keyevent 82; adb shell settings put global hide_error_dialogs 1
+          trap 'adb logcat -d -t 4000 > evidence/logcat.txt; adb exec-out screencap -p > evidence/end.png; sudo chmod -R a+r evidence' EXIT
+          python -u verify317/run.py 2>&1 | tee evidence/flow.txt; exit "${PIPESTATUS[0]}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: evidence, path: evidence, retention-days: 5 }
