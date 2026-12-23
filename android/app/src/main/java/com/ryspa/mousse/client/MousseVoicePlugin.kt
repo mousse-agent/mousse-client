@@ -3,6 +3,7 @@ package com.ryspa.mousse.client
 import android.Manifest
 import android.app.ActivityManager
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -21,7 +22,7 @@ import com.getcapacitor.annotation.PermissionCallback
  * The page's side of MousseVoiceService and MousseVoicePill (`src/ui/speech/backgroundVoice.ts`): `show` while a
  * message is read aloud or voice chat runs, `hide` once it ends, and an `action` event for each button pressed outside
  * the app. `prepare` asks once (Android 13+) for leave to show voice chat's notification; `pillAccess` and `allowPill`
- * read and ask for "Display over other apps".
+ * read and ask for "Display over other apps", and `openAppInfo` opens the page where Android unlocks it.
  */
 @CapacitorPlugin(
     name = "MousseVoice",
@@ -88,6 +89,13 @@ class MousseVoicePlugin : Plugin() {
     private fun access(): JSObject = JSObject()
         .put("supported", context.getSystemService(ActivityManager::class.java)?.isLowRamDevice != true)
         .put("allowed", Settings.canDrawOverlays(context))
+        .put("restricted", restrictsPill(Build.VERSION.SDK_INT, packageSource()))
+
+    /** Where Mousse was installed from: a store, a downloaded file and so on (`PackageInstaller.PACKAGE_SOURCE_*`). */
+    private fun packageSource(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return PackageInstaller.PACKAGE_SOURCE_UNSPECIFIED
+        return context.packageManager.getInstallSourceInfo(context.packageName).packageSource
+    }
 
     @PluginMethod
     fun pillAccess(call: PluginCall) = call.resolve(access())
@@ -95,7 +103,17 @@ class MousseVoicePlugin : Plugin() {
     /** Opens Android's "Display over other apps" page; answers once the person comes back. */
     @PluginMethod
     fun allowPill(call: PluginCall) {
-        val page = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+        openPage(call, Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+    }
+
+    /** Opens Mousse's App info page, which has "Allow restricted settings" in its menu; answers once the person comes back. */
+    @PluginMethod
+    fun openAppInfo(call: PluginCall) {
+        openPage(call, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+    }
+
+    private fun openPage(call: PluginCall, action: String) {
+        val page = Intent(action, Uri.parse("package:${context.packageName}"))
         if (Settings.canDrawOverlays(context) || page.resolveActivity(context.packageManager) == null) call.resolve(access())
         else startActivityForResult(call, page, "pillAnswered")
     }
@@ -107,6 +125,15 @@ class MousseVoicePlugin : Plugin() {
 
     companion object {
         private var current: MousseVoicePlugin? = null
+
+        /**
+         * Whether Android keeps "Display over other apps" locked until the person allows restricted settings: since
+         * Android 15, for an app installed from a downloaded or local file (Android 15 CDD, 9.8/H-0-1).
+         */
+        @JvmStatic
+        fun restrictsPill(sdk: Int, packageSource: Int): Boolean =
+            sdk >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+                (packageSource == PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE || packageSource == PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
 
         /**
          * Hands the page a button pressed outside the app: `pause`, `resume`, `stop` for read aloud, `mute`, `unmute`,

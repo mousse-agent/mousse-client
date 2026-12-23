@@ -82,8 +82,9 @@ function backgroundPhone() {
     prepare: async () => undefined,
     show: async (speech) => { shown = speech; return true },
     hide: () => { shown = null },
-    pillAccess: async () => ({ supported: true, allowed: true }),
-    allowPill: async () => ({ supported: true, allowed: true }),
+    pillAccess: async () => ({ supported: true, allowed: true, restricted: false }),
+    allowPill: async () => ({ supported: true, allowed: true, restricted: false }),
+    openAppInfo: async () => ({ supported: true, allowed: true, restricted: false }),
     onAction: (listener) => { press = listener },
   })
   return { label: () => shown?.label ?? null, press: (action: BackgroundAction) => act(() => press(action)) }

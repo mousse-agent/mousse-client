@@ -6,16 +6,18 @@ import { resetVoicePrefs, setVoicePill, voicePill, voicePillChosen } from '../..
 import { installMatchMedia } from './helpers'
 
 /** The phone: keeps what it was told, and answers as the test says. */
-function phone(answers: { shows?: boolean; access?: PillAccess; allows?: boolean } = {}) {
+function phone(answers: { shows?: boolean; access?: PillAccess; allows?: boolean; allowsFromInfo?: boolean[] } = {}) {
   const log: Array<string | (BackgroundSpeech & { pill: boolean })> = []
   let act: (action: BackgroundAction | 'refused') => void = () => undefined
-  const access = answers.access ?? { supported: true, allowed: true }
+  const access = answers.access ?? { supported: true, allowed: true, restricted: false }
+  const fromInfo = [...answers.allowsFromInfo ?? []]
   const sink: BackgroundSink = {
     prepare: async () => { log.push('prepare') },
     show: async (speech) => { log.push(speech); return answers.shows ?? true },
     hide: () => { log.push('hide') },
     pillAccess: async () => access,
     allowPill: async () => { log.push('allowPill'); return { ...access, allowed: answers.allows ?? true } },
+    openAppInfo: async () => { log.push('openAppInfo'); return { ...access, allowed: fromInfo.shift() ?? true } },
     onAction: (listener) => { act = listener },
   }
   return { log, sink, press: (action: BackgroundAction | 'refused') => act(action) }
@@ -178,7 +180,7 @@ describe('the first voice chat', () => {
   beforeEach(() => { installMatchMedia() })
 
   it('asks for the pill, opens Android’s page for it, then asks about notifications, and never again', async () => {
-    const { log, sink } = phone({ access: { supported: true, allowed: false } })
+    const { log, sink } = phone({ access: { supported: true, allowed: false, restricted: false } })
     resetBackgroundVoice(sink)
     render(<VoicePillSheet />)
     const settled = beforeVoiceChat()
@@ -190,7 +192,7 @@ describe('the first voice chat', () => {
   })
 
   it.each(['Notification only', 'Close'])('goes on with the notification alone after %s', async (name) => {
-    const { log, sink } = phone({ access: { supported: true, allowed: false } })
+    const { log, sink } = phone({ access: { supported: true, allowed: false, restricted: false } })
     resetBackgroundVoice(sink)
     render(<VoicePillSheet />)
     const settled = beforeVoiceChat()
@@ -202,8 +204,8 @@ describe('the first voice chat', () => {
   })
 
   it.each([
-    ['this phone cannot show it', { supported: false, allowed: false }],
-    ['Android already allows it', { supported: true, allowed: true }],
+    ['this phone cannot show it', { supported: false, allowed: false, restricted: false }],
+    ['Android already allows it', { supported: true, allowed: true, restricted: false }],
   ])('does not ask for the pill when %s', async (_why, access) => {
     const { log, sink } = phone({ access })
     resetBackgroundVoice(sink)
@@ -213,8 +215,49 @@ describe('the first voice chat', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
+  it('says how to unlock the pill when Android still blocks it, and opens App info until it is allowed', async () => {
+    const { log, sink } = phone({ access: { supported: true, allowed: false, restricted: true }, allows: false, allowsFromInfo: [false, true] })
+    resetBackgroundVoice(sink)
+    render(<VoicePillSheet />)
+    const settled = beforeVoiceChat()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the pill' }))
+    expect(await screen.findByText(/Allow restricted settings/)).toBeInTheDocument()
+    expect(log).toEqual(['allowPill'])
+    // Back without having found it: the steps are still there.
+    fireEvent.click(screen.getByRole('button', { name: 'Open App info' }))
+    await settle()
+    expect(log).toEqual(['allowPill', 'openAppInfo'])
+    fireEvent.click(screen.getByRole('button', { name: 'Open App info' }))
+    await act(async () => { await settled })
+    expect(log).toEqual(['allowPill', 'openAppInfo', 'openAppInfo', 'prepare'])
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('leaves out restricted settings where Android has not locked the switch', async () => {
+    const { sink } = phone({ access: { supported: true, allowed: false, restricted: false }, allows: false })
+    resetBackgroundVoice(sink)
+    render(<VoicePillSheet />)
+    void beforeVoiceChat()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the pill' }))
+    expect(await screen.findByRole('button', { name: 'Open App info' })).toBeInTheDocument()
+    expect(screen.queryByText(/restricted settings/)).not.toBeInTheDocument()
+  })
+
+  it.each(['Not now', 'Close'])('goes on with the notification after %s, and does not ask again', async (name) => {
+    const { log, sink } = phone({ access: { supported: true, allowed: false, restricted: true }, allows: false })
+    resetBackgroundVoice(sink)
+    render(<VoicePillSheet />)
+    const settled = beforeVoiceChat()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the pill' }))
+    await screen.findByRole('button', { name: 'Open App info' })
+    fireEvent.click(screen.getByRole('button', { name }))
+    await act(async () => { await settled })
+    expect(log).toEqual(['allowPill', 'prepare'])
+    expect(beforeVoiceChat()).toBeUndefined()
+  })
+
   it('asks once for two quick taps, and settles both', async () => {
-    const { log, sink } = phone({ access: { supported: true, allowed: false } })
+    const { log, sink } = phone({ access: { supported: true, allowed: false, restricted: false } })
     resetBackgroundVoice(sink)
     render(<VoicePillSheet />)
     const settled = Promise.all([beforeVoiceChat(), beforeVoiceChat()])
