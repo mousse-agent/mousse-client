@@ -376,7 +376,7 @@ describe('the terminal screen', () => {
     expect(data).toEqual(['\x03', '\x04', '\x1b[A', '\t'])
   })
 
-  it('sends what was typed while the terminal is being reached once it is there, unless that took long', async () => {
+  it('sends what was typed while the terminal is being reached once it is there, unless that took long or it shows something else', async () => {
     const data = sent()
     const tell = teller()
     renderApp({ signedIn: true, routes: PANEL })
@@ -398,7 +398,15 @@ describe('the terminal screen', () => {
     const { now } = performance
     vi.spyOn(performance, 'now').mockImplementation(() => now.call(performance) + 11_000)
     await tell({ type: 'ready', generation: 1 })
-    expect(await screen.findByText('Not typed: the terminal took too long to open')).toBeInTheDocument()
+    expect(await screen.findByText('Not typed: the terminal wasn’t ready. Type it again.')).toBeInTheDocument()
+    expect(field.value).toBe('\u200b')
+
+    // It asks something else than when this was typed.
+    await tell({ type: 'connecting' })
+    await type('y')
+    await tell({ type: 'output', text: '\r\nDelete it all? ', reset: false, past: true })
+    await type('yes\n')
+    await tell({ type: 'ready', generation: 1 })
     expect(field.value).toBe('\u200b')
 
     // A computer that is offline says so: nothing waits for it.
@@ -489,6 +497,16 @@ describe('the terminal screen', () => {
     await waitFor(() => expect(resized).toEqual([['a', 80, 24]]))
     fireEvent.click(within(openList()).getByRole('button', { name: 'Terminal 2' }))
     await waitFor(() => expect(resized).toEqual([['a', 80, 24], ['b', 80, 24]]))
+  })
+
+  it('types nothing into a terminal that is closing', async () => {
+    const data = sent()
+    vi.spyOn(FakeTerminals.prototype, 'kill').mockReturnValue(new Promise(() => undefined))
+    renderApp({ signedIn: true, routes: PANEL })
+    const { type } = await typing()
+    fireEvent.click(within(openList()).getByRole('button', { name: 'Close Terminal 1' }))
+    await type('ls\n')
+    expect(data).toEqual([])
   })
 
   it('shows one pending close and removes the terminal on confirmation without another list request', async () => {

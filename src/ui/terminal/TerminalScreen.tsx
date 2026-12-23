@@ -162,12 +162,12 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     setAsked(undefined)
   }
   const generation = () => (now.current.kind === 'ready' ? now.current.generation : 0)
-  /** What was typed while the terminal is being reached, and since when. */
-  const early = useRef<{ text: string; since: number }>()
+  /** What was typed while the terminal is being reached, and since when. `stale`: it shows something else since. */
+  const early = useRef<{ text: string; since: number; stale?: boolean }>()
 
   // What the terminal calls back with is as it is then, not as when the terminal was made.
-  const latest = useRef({ terminals, row, made, onOpened, onTitle, onChanged, onStep, still })
-  latest.current = { terminals, row, made, onOpened, onTitle, onChanged, onStep, still }
+  const latest = useRef({ terminals, row, closing, made, onOpened, onTitle, onChanged, onStep, still })
+  latest.current = { terminals, row, closing, made, onOpened, onTitle, onChanged, onStep, still }
 
   useEffect(() => {
     let gone = false
@@ -177,8 +177,10 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
       shown = new module.PhoneTerminal(host.current, {
         fontSize: savedFontSize(),
         send: (data, typed) => {
+          if (latest.current.closing) return
           if (now.current.kind === 'connecting' && (typed || !now.current.again)) {
-            early.current = { text: (early.current?.text ?? '') + data, since: early.current?.since ?? performance.now() }
+            early.current ??= { text: '', since: performance.now() }
+            early.current.text += data
             return
           }
           const sent = attachment.current?.write(generation(), data)
@@ -227,17 +229,19 @@ export function TerminalScreen({ nodeId, threadId, terminals, row, name, closing
     change({ kind: 'connecting', again: false })
     const attached = latest.current.terminals.attach(threadId, row.id, (event) => {
       if (event.type === 'output') {
-        // A shell that just started still waits for the answer to what it asked.
-        view.output(event.text, event.reset, event.past && latest.current.made !== row.id)
+        // A shell that just started still waits for the answer to what it asked, and what is typed is for its prompt.
+        const made = latest.current.made === row.id
+        if (early.current && !made) early.current.stale = true
+        view.output(event.text, event.reset, event.past && !made)
       } else if (event.type === 'ready') {
         change({ kind: 'ready', generation: event.generation })
         latest.current.onOpened()
         const typed = early.current
         early.current = undefined
-        if (typed && performance.now() - typed.since < EARLY_MS) return void attachment.current?.write(event.generation, typed.text)
+        if (typed && !typed.stale && performance.now() - typed.since < EARLY_MS) return void attachment.current?.write(event.generation, typed.text)
         // What was typed while there was no connection went nowhere.
         view.forgetTyped()
-        if (typed) showToast({ message: 'Not typed: the terminal took too long to open', key: 'terminal-typed' })
+        if (typed) showToast({ message: 'Not typed: the terminal wasn’t ready. Type it again.', key: 'terminal-typed' })
       }
       else if (event.type === 'connecting') change({ kind: 'connecting', again: now.current.kind !== 'connecting' || now.current.again })
       else {
