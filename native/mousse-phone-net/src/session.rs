@@ -1513,29 +1513,42 @@ pub(crate) fn same_record(a: &PeerRecord, b: &PeerRecord) -> bool {
 }
 
 /// The direct route that worked last in this session, and the network it worked on.
+#[derive(Clone)]
 struct Learned {
     route: LocalRoute,
     /// [`LanFinder::network`] from before the search that found it.
     network: u64,
     /// The phone's own address towards it.
     source: Option<IpAddr>,
+    /// When the first search since then began.
+    tried: Option<time::Instant>,
 }
 
+/// How long a LAN address that worked is tried again once the link dropped: as long as
+/// a browse's answer counts.
+const LEARNED_KEEP: Duration = direct::BROWSE_KEEP;
+
 impl Learned {
-    /// `route` just worked, in a search begun on `network`.
+    /// `route` just worked, in a search begun on `network`. To be made at once: later,
+    /// the phone may be on another network.
     fn new(route: &LocalRoute, network: u64) -> Self {
         Self {
             route: route.clone(),
             network,
             source: source_to(route),
+            tried: None,
         }
     }
 
     /// Whether the phone is still on the network it worked on. The app is not told of
     /// every change (one Wi-Fi to another, or a change in the background), so the
-    /// phone's own address has to be the same too.
+    /// phone's own address has to be the same too. Two networks can give it the same
+    /// one, so an address that does not answer counts for [`LEARNED_KEEP`] only.
     fn is_here(&self, network: u64) -> bool {
-        self.network == network && self.source.is_some() && self.source == source_to(&self.route)
+        self.tried.is_none_or(|at| at.elapsed() < LEARNED_KEEP)
+            && self.network == network
+            && self.source.is_some()
+            && self.source == source_to(&self.route)
     }
 }
 
@@ -1776,8 +1789,8 @@ type Found = (Connection, Hello, Via);
 
 /// How a direct path that took over was reached.
 enum Via {
-    /// A TCP route the session searched, and [`LanFinder::network`] from before.
-    Route(Reached, u64),
+    /// A TCP route the session searched.
+    Route(Reached, Learned),
     /// A punched QUIC path. Its address is never noted as a route.
     Quic,
 }
@@ -1936,7 +1949,6 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             &peer.record.identity,
         );
         let started = time::Instant::now();
-        let network = peer.finder.network();
         let opened = tokio::select! {
             biased;
             wake = signal.changed() => {
@@ -1948,7 +1960,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             }
             result = async {
                 let give_up = GiveUp::after(within);
-                let opening = Box::pin(open(&peer, pin, &mut selector, learned.as_ref(), &timer, &mut access, &give_up));
+                let opening = Box::pin(open(&peer, pin, &mut selector, &mut learned, &timer, &mut access, &give_up));
                 within_open(&give_up, opening).await
             } => result,
         };
@@ -1959,7 +1971,6 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 timer.mark("online");
                 drop(timer);
                 if let Some(reached) = &opened.direct {
-                    learned = Some(Learned::new(&reached.route, network));
                     peer.note(&pin, &reached.route);
                 }
                 let relayed = opened.way == Way::Relay;
@@ -2203,7 +2214,7 @@ async fn online(
                 });
                 std::future::pending::<()>().await;
             } => unreachable!(),
-            moved = climb(peer, pin, live, selector, kick, learned.as_ref()) => moved,
+            moved = climb(peer, pin, live, selector, kick, learned) => moved,
         };
         let (candidate, hello, via) = moved;
         let way = match &via {
@@ -2287,8 +2298,8 @@ async fn online(
         live.way = way;
         live.since = time::Instant::now();
         let direct_kind = match &via {
-            Via::Route(reached, network) => {
-                *learned = Some(Learned::new(&reached.route, *network));
+            Via::Route(reached, worked) => {
+                *learned = Some(worked.clone());
                 peer.note(&pin, &reached.route);
                 MobileDirectKind::of(reached.class)
             }
@@ -2518,7 +2529,7 @@ async fn climb(
     live: &Live,
     selector: &mut Selector,
     kick: &mut watch::Receiver<u64>,
-    learned: Option<&Learned>,
+    learned: &mut Option<Learned>,
 ) -> Found {
     loop {
         // Off a direct path, nothing cheaper is tried while a bulk transfer
@@ -2562,11 +2573,10 @@ async fn climb(
                 &crate::perf::short(&peer.record.identity),
                 &peer.record.identity,
             );
-            let network = peer.finder.network();
             match probe(peer, pin, learned, &direct, &timer).await {
-                Ok((connection, hello, reached)) => {
+                Ok((connection, hello, reached, worked)) => {
                     timer.mark("moving");
-                    return (connection, hello, Via::Route(reached, network));
+                    return (connection, hello, Via::Route(reached, worked));
                 }
                 Err(Miss::Busy) => {
                     timer.note("busy");
@@ -2627,14 +2637,15 @@ enum Miss {
 async fn probe(
     peer: &Peer,
     pin: PublicKey,
-    learned: Option<&Learned>,
+    learned: &mut Option<Learned>,
     ways: &[Way],
     timer: &crate::perf::Timer,
-) -> Result<(Connection, Hello, Reached), Miss> {
+) -> Result<(Connection, Hello, Reached, Learned), Miss> {
     let caller = &peer.caller;
     let Some(_turn) = caller.try_path_turn(&pin) else {
         return Err(Miss::Busy);
     };
+    let network = peer.finder.network();
     let (search, seen) = direct_search(peer, learned, ways);
     let saved = !search.candidates.is_empty();
     let searched = time::timeout(direct::PROBE_WITHIN, caller.search(search, pin)).await;
@@ -2649,13 +2660,14 @@ async fn probe(
         Ok(Ok(found)) => found,
         Ok(Err(_)) | Err(_) => return Err(missed()),
     };
+    let worked = Learned::new(&reached.route, network);
     if !ways.contains(&reached.class.way()) {
         // A name that resolved to a dearer way than asked for.
         connection.close(ErrorCode::Cancelled);
         return Err(missed());
     }
     match hello::exchange(&connection, &peer.name).await {
-        Ok(hello) => Ok((connection, hello, reached)),
+        Ok(hello) => Ok((connection, hello, reached, worked)),
         Err(_) => {
             connection.close(ErrorCode::Cancelled);
             Err(Miss::Problem(MobileDirectProblem::NoAnswer))
@@ -2666,14 +2678,17 @@ async fn probe(
 /// The search of `peer`'s own routes of `ways`, with the browse when LAN is one.
 fn direct_search(
     peer: &Peer,
-    learned: Option<&Learned>,
+    learned: &mut Option<Learned>,
     ways: &[Way],
 ) -> (mousse_net_io::Search, Arc<direct::Seen>) {
+    if let Some(learned) = learned {
+        learned.tried.get_or_insert_with(time::Instant::now);
+    }
     let policy = peer.caller.addr_policy();
     let (mut search, seen) = direct::direct_search(
         candidates(
             &peer.record,
-            learned,
+            learned.as_ref(),
             peer.finder.network(),
             policy,
             &peer.blocked_routes,
@@ -2821,7 +2836,7 @@ async fn dial(
     peer: &Peer,
     pin: PublicKey,
     selector: &mut Selector,
-    learned: Option<&Learned>,
+    learned: &mut Option<Learned>,
     timer: &crate::perf::Timer,
     access: &mut Option<Arc<ComputerAccess>>,
     give_up: &GiveUp,
@@ -2841,8 +2856,10 @@ async fn dial(
     let direct = direct_ways(&order);
     let mut direct_failed = false;
     if !direct.is_empty() {
+        let network = peer.finder.network();
         match search_direct(peer, pin, learned, &direct, give_up).await {
             Ok((connection, route)) => {
+                *learned = Some(Learned::new(&route.route, network));
                 timer.note("direct");
                 let way = route.class.way();
                 return Ok(((connection, Some(route), None, None), way, false));
@@ -2887,7 +2904,7 @@ async fn dial(
 async fn search_direct(
     peer: &Peer,
     pin: PublicKey,
-    learned: Option<&Learned>,
+    learned: &mut Option<Learned>,
     ways: &[Way],
     give_up: &GiveUp,
 ) -> Result<(Connection, Reached), NetError> {
@@ -2910,7 +2927,7 @@ async fn open(
     peer: &Peer,
     pin: PublicKey,
     selector: &mut Selector,
-    learned: Option<&Learned>,
+    learned: &mut Option<Learned>,
     timer: &crate::perf::Timer,
     access: &mut Option<Arc<ComputerAccess>>,
     give_up: &GiveUp,
@@ -3384,13 +3401,9 @@ mod learned_tests {
         (route, knocks)
     }
 
-    async fn search(
-        peer: &Peer,
-        pin: PublicKey,
-        learned: &Learned,
-    ) -> Result<Connection, NetError> {
+    async fn search(peer: &Peer, pin: PublicKey, learned: Learned) -> Result<Connection, NetError> {
         let give_up = GiveUp::after(OPEN_WITHIN);
-        search_direct(peer, pin, Some(learned), &[Way::Lan], &give_up)
+        search_direct(peer, pin, &mut Some(learned), &[Way::Lan], &give_up)
             .await
             .map(|(connection, reached)| {
                 assert_eq!(reached.class.way(), Way::Lan);
@@ -3410,23 +3423,67 @@ mod learned_tests {
         let network = peer.finder.network();
 
         let home = Learned::new(&LocalRoute::tcp(computer.lan), network);
-        let back = search(&peer, pin, &home).await.expect("back on the LAN");
+        let back = search(&peer, pin, home).await.expect("back on the LAN");
         assert!(!back.is_closing());
         back.close(ErrorCode::Cancelled);
 
         let (route, knocks) = stranger().await;
         let mut away = Learned::new(&route, network);
         away.source = Some(Ipv4Addr::new(10, 90, 0, 7).into());
-        let missed = search(&peer, pin, &away).await.expect_err("nothing");
+        let missed = search(&peer, pin, away).await.expect_err("nothing");
         assert!(!routes::peer_refused(&missed), "the relay is tried next");
         assert_eq!(knocks.load(SeqCst), 0, "a move the app was not told of");
 
         let before = Learned::new(&route, network);
         peer.finder.forget();
-        search(&peer, pin, &before).await.expect_err("nothing");
+        search(&peer, pin, before).await.expect_err("nothing");
         assert_eq!(knocks.load(SeqCst), 0, "a move the app was told of");
 
         echo(&computer.relayed).await;
+        computer.host.close_all(ErrorCode::NoError);
+    }
+
+    /// Two networks can give the phone the same address, so nothing shows the move: an
+    /// address that does not answer is given up after a while.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_address_that_does_not_answer_is_given_up() {
+        let computer = computer_with(Role::new("work").unwrap(), WaySet::of(&[Way::Relay])).await;
+        let (peer, _sandbox) = worker(&computer);
+        let (route, knocks) = stranger().await;
+        let mut learned = Some(Learned::new(&route, peer.finder.network()));
+        for _ in 0..2 {
+            let give_up = GiveUp::after(OPEN_WITHIN);
+            let missed = search_direct(&peer, computer.pin(), &mut learned, &[Way::Lan], &give_up);
+            assert!(missed.await.is_err());
+        }
+        let tried = knocks.load(SeqCst);
+        assert!(tried >= 2, "tried again for a while");
+        let first = learned.as_ref().unwrap().tried.unwrap();
+        learned.as_mut().unwrap().tried = first.checked_sub(LEARNED_KEEP);
+        let give_up = GiveUp::after(OPEN_WITHIN);
+        let missed = search_direct(&peer, computer.pin(), &mut learned, &[Way::Lan], &give_up);
+        assert!(missed.await.is_err());
+        assert_eq!(knocks.load(SeqCst), tried);
+        computer.host.close_all(ErrorCode::NoError);
+    }
+
+    /// The phone moves while the new path is still being proven: the address goes with
+    /// the network it was found on, not with the one the phone is on by then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_network_of_an_address_is_the_one_it_was_found_on() {
+        let ways = WaySet::of(&[Way::Lan, Way::Relay]);
+        let computer = computer_with(Role::new("work").unwrap(), ways).await;
+        let (peer, _sandbox) = worker(&computer);
+        let network = peer.finder.network();
+        let mut learned = Some(Learned::new(&LocalRoute::tcp(computer.lan), network));
+        let timer = crate::perf::Timer::start_in("direct", "test", "test");
+        let found = probe(&peer, computer.pin(), &mut learned, &[Way::Lan], &timer).await;
+        let Ok((_connection, _, _, worked)) = found else {
+            panic!("on the LAN");
+        };
+        assert!(worked.is_here(network) && worked.tried.is_none());
+        peer.finder.forget();
+        assert!(!worked.is_here(peer.finder.network()));
         computer.host.close_all(ErrorCode::NoError);
     }
 
@@ -3442,7 +3499,7 @@ mod learned_tests {
         );
         let (peer, _sandbox) = worker(&known);
         let there = Learned::new(&LocalRoute::tcp(other.lan), peer.finder.network());
-        let missed = search(&peer, known.pin(), &there).await.err();
+        let missed = search(&peer, known.pin(), there).await.err();
         assert!(!routes::peer_refused(&missed.expect("not the computer")));
         echo(&known.relayed).await;
         known.host.close_all(ErrorCode::NoError);
