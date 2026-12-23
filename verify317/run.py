@@ -130,9 +130,9 @@ def speed(phone, name):
         for label in ('Settings', 'Devices'):
             b = page.get_by_role('button', name=label, exact=True)
             if b.count(): b.first.click(); page.wait_for_timeout(1200)
-        for t in ('Connection and speed', 'Connection'):
+        for t in ('Online ·', 'Connection and speed'):
             b = page.get_by_text(t)
-            if b.count(): b.first.click(); page.wait_for_timeout(2500); break
+            if b.count(): b.first.click(); page.wait_for_timeout(2500)
         log('screen says:', phone.text()[:500].replace('\n', ' | '))
     except Exception as e: log('screen', repr(e)[:200])
     shot(name)
@@ -172,6 +172,7 @@ def main():
     adb('shell', 'svc data enable')
     for BUILD in [l.split()[0] for l in open('verify317/apps.txt') if l.split()[0] == os.environ['MODE']]:
         log('=====', BUILD); apk = next(os.path.join(d, f) for d, _, fs in os.walk('apk/' + BUILD) for f in fs)
+        time.sleep(45)  # Android's own first-start work: it restarts the web page's engine once.
         adb('uninstall', APP, ok=False); adb('install', apk); phone = Phone(); phone.open()
         page = phone.page; settle(phone); result('first direct path after pairing over the relay', phone.wait('direct', 90)); log(json.dumps(phone.info())[:500])
         log('ways saved on the phone:', json.dumps(phone.call('reaches', identity=phone.id))[:400]); cases(phone, port); phone.pw.stop()

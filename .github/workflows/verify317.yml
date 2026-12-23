@@ -14,7 +14,7 @@ jobs:
   emulator:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy: { fail-fast: false, matrix: { mode: [host] } }
+    strategy: { fail-fast: false, matrix: { mode: [main, pr] } }
     env: { MODE: "${{ matrix.mode }}" }
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +61,7 @@ jobs:
           echo no | avdmanager create avd -f -n verify -p "$ANDROID_AVD_HOME/verify.avd" -k "system-images;android-34;google_apis;x86_64" -d pixel_5
           printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/verify.avd" > "$ANDROID_AVD_HOME/verify.ini"
           emulator -version | head -1; emulator -help 2>&1 | grep -i -A1 "tap" || true
-          emulator -avd verify -port 5554 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim -no-metrics -memory 3072 -cores 3 -wifi-tap tap0 -feature -WiFiPacketStream > evidence/emulator.log 2>&1 &
+          emulator -avd verify -port 5554 -no-window -no-audio -no-snapshot -gpu swiftshader -no-boot-anim -no-metrics -memory 4096 -cores 3 -wifi-tap tap0 -feature -WiFiPacketStream > evidence/emulator.log 2>&1 &
           pid=$!
           for i in {1..120}; do kill -0 $pid || { cat evidence/emulator.log; exit 1; }; [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
           adb shell input keyevent 82; adb shell settings put global hide_error_dialogs 1
