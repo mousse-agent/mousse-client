@@ -168,6 +168,12 @@ export function terminalMessage(error: unknown): string {
   return error instanceof Error && error.message ? error.message : 'The terminal could not be reached.'
 }
 
+/** Of a pause that ends by itself: without the advice to try again, which a code that came without words carries. */
+const interruptedMessage = (error: unknown): string => {
+  const message = terminalMessage(error)
+  return error instanceof NetError && error.unsaid && message === error.message ? 'The terminal was interrupted.' : message
+}
+
 export class SessionTerminals implements ThreadTerminals {
   private routes?: Promise<Record<string, unknown> | undefined>
 
@@ -419,7 +425,7 @@ export class AttachedTerminal implements TerminalAttachment {
     if (live === 'refused') this.emit({ type: 'paused', message: terminalMessage(error), final: true, ...typed })
     else if (live === 'offline') this.emit({ type: 'paused', message: 'The computer is offline.', final: false, ...typed })
     // Of one that only went away the computer's own notice tells.
-    else if (error && !isUnreachable(error)) this.emit({ type: 'paused', message: terminalMessage(error), final: false, ...typed })
+    else if (error && !isUnreachable(error)) this.emit({ type: 'paused', message: interruptedMessage(error), final: false, ...typed })
     else this.emit({ type: 'connecting', ...typed })
   }
 
@@ -484,7 +490,7 @@ export class AttachedTerminal implements TerminalAttachment {
     // The computer took its number and not the input; or something else had the number, and who can say what arrived?
     if (code === 'rate_limited' || code === 'outcome_uncertain') this.onItsWay = undefined
     if (code === 'outcome_uncertain' && typed.unsent) typed.unsent.since = -Infinity
-    this.emit({ type: 'paused', message: terminalMessage(error), final, ...typed })
+    this.emit({ type: 'paused', message: final ? terminalMessage(error) : interruptedMessage(error), final, ...typed })
     if (!final)
       this.retry = setTimeout(() => {
         if (this.screen.live === 'live') void this.number()

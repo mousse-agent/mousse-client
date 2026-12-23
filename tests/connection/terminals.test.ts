@@ -311,6 +311,20 @@ describe('an attached terminal', () => {
     terminal.stop()
   })
 
+  it('says what happened and no advice to try again while it tries again itself', async () => {
+    const line = async (error: NetError) => {
+      const { view, events, terminal } = attach({ 'routed.pty.lookup': () => { throw error } })
+      ;(await view()).batch(full(0, '$ '))
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'paused', final: false }))
+      terminal.stop()
+      return (events.at(-1) as { message: string }).message
+    }
+    expect(await line(new NetError('rate_limited', 'rate_limited'))).toBe('The terminal was interrupted.')
+    expect(await line(new NetError('internal'))).toBe('The terminal was interrupted.')
+    expect(await line(new NetError('deadline_exceeded'))).toBe('The computer didn’t answer.')
+    expect(await line(new NetError('conflict', 'The terminal is busy.'))).toBe('The terminal is busy.')
+  })
+
   it('stops for good, with that reason, when the computer refuses for the grant', async () => {
     const { view, events } = attach({ 'routed.pty.lookup': () => { throw new NetError('forbidden', 'forbidden', { reason: 'capability' }) } })
     ;(await view()).batch(full(0, '$ '))
