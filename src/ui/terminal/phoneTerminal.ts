@@ -204,8 +204,9 @@ export class PhoneTerminal {
       const was = this.other
       this.answers = here !== false
       this.other = this.answers ? undefined : size ?? was
+      if (this.other) return this.showAll(this.other)
       // One that has its size keeps it: measured again after each answer, it could go back and forth by a column.
-      if (this.other || was || this.terminal.cols !== this.room.cols || this.terminal.rows !== this.room.rows) this.fit()
+      if (was || this.terminal.cols !== this.room.cols || this.terminal.rows !== this.room.rows) this.fit()
     })
   }
 
@@ -329,25 +330,29 @@ export class PhoneTerminal {
     terminal.options.fontSize = this.fontSize
     const fits = this.fits()
     if (!fits) return
-    const { cols, rows } = other ?? fits
-    if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
-    if (other) this.shrink(other, fits)
-    this.placeSelection()
-    if (fits.cols === room.cols && fits.rows === room.rows) return
     this.room = fits
+    if (other) this.showAll(other)
+    else {
+      if (fits.cols !== terminal.cols || fits.rows !== terminal.rows) terminal.resize(fits.cols, fits.rows)
+      this.placeSelection()
+    }
+    if (fits.cols === room.cols && fits.rows === room.rows) return
     this.later('resized', RESIZE_MS, () => this.options.resized(this.room.cols, this.room.rows))
   }
 
-  /** Makes the text small enough for all of another screen's size to show where `room` fits at the usual one. */
-  private shrink(to: TerminalSize, room: TerminalSize): void {
-    let font = Math.max(1, Math.floor(this.fontSize * Math.min(1, room.cols / to.cols, room.rows / to.rows) * 2) / 2)
+  /** Shows all of another screen's size, in smaller text where it must. */
+  private showAll({ cols, rows }: TerminalSize): void {
+    const { terminal, room } = this
+    if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
+    let font = Math.max(1, Math.floor(this.fontSize * Math.min(1, room.cols / cols, room.rows / rows) * 2) / 2)
     let fits: TerminalSize | undefined
     // A character's size is rounded, so the first guess may be too large.
     do {
-      this.terminal.options.fontSize = font
+      terminal.options.fontSize = font
       fits = this.fits()
       font -= 0.5
-    } while (font >= 1 && fits && (fits.cols < to.cols || fits.rows < to.rows))
+    } while (font >= 1 && fits && (fits.cols < cols || fits.rows < rows))
+    this.placeSelection()
   }
 
   private pinch(scale: number): void {
