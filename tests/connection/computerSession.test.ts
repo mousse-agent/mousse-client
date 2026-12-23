@@ -663,6 +663,12 @@ describe('composer controls', () => {
     await remote.answer('queue.list', { items: [{ id: 'q1', content: 'Next', images: [{ name: 'a.png' }], enqueuedAt: '2026-01-01T00:00:00Z', intent: 'normal', state: 'pending' }, { bad: true }] })
     expect(await listing).toEqual([{ id: 'q1', content: 'Next', imageCount: 1, enqueuedAt: Date.parse('2026-01-01T00:00:00Z'), intent: 'normal', state: 'pending' }])
 
+    // What another thread's agent queued says who, and its words without the header around them.
+    const agents = session.listQueue('t1')
+    const [head, words, tail] = ['[Message from an agent in thread "Build" (t9), not from the user.]\n\n', 'Use the new port.', '\n[End of message from an agent]']
+    await remote.answer('queue.list', { items: [{ id: 'q3', content: head + words + tail, enqueuedAt: '2026-01-01T00:00:00Z', intent: 'normal', state: 'pending', origin: { kind: 'agent', threadId: 't9', title: 'Build', body: { head: head.length, tail: tail.length } } }] })
+    expect((await agents)[0]).toMatchObject({ id: 'q3', agent: { threadId: 't9', title: 'Build' }, agentWords: words })
+
     const reordering = session.reorderQueue('t1', ['q2', 'q1'])
     expect((await remote.answer('queue.reorder', { ok: true, items: [] })).params).toEqual({ threadId: 't1', orderedIds: ['q2', 'q1'] })
     await reordering

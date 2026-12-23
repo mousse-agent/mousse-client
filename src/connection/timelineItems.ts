@@ -2,7 +2,7 @@
 // renderer adapter does (mousse/src/renderer/chat/adapters/mousseToUI.ts): tool names are
 // normalized, composer markers are lifted out of user text, consecutive thoughts merge and
 // repeated assistant text folds. Everything here reads untrusted JSON from the computer.
-import { agentMessageWords, agentOriginOf, noticeOf, parseAgentMessage } from './mousseNotices'
+import { noticeOf, sentByAgent } from './mousseNotices'
 import { publishedAppletParts, streamingAppletParts } from './applets'
 import { replyWords } from './chatOnly'
 import type {
@@ -559,9 +559,9 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   // Plain user / assistant / system text.
   if (message.role === 'assistant' && streaming && !message.content.trim() && !error) return undefined
   // Another thread's agent's message: its words, without the header and closing line Mousse wrote for the model.
-  const legacyAgent = message.role === 'user' && !isObject(message.origin) ? parseAgentMessage(message.content) : undefined
-  const agent = message.role === 'user' ? (agentOriginOf(message.origin) ?? legacyAgent?.origin) : undefined
-  let text = legacyAgent ? legacyAgent.words : agent ? agentMessageWords(message.content, message.origin) : message.content
+  const sent = message.role === 'user' ? sentByAgent(message.content, message.origin) : undefined
+  const agent = sent?.origin
+  let text = sent ? sent.words : message.content
   let files: AttachedFileEntry[] = []
   let references: ChatReference[] = []
   const images = imagesOf(message.images)

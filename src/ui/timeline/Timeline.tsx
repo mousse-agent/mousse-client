@@ -29,6 +29,7 @@ import {
   isWorkNotice,
   liveRunOf,
   liveThoughtText,
+  plainResultText,
   recoveredFailures,
   segmentReplies,
   settleFinishedTurn,
@@ -45,7 +46,7 @@ import {
 } from './format'
 import { Bot, Check, ChevronRight, CircleX, ThinkingIcon, Copy, FileText, Folder, Globe, Image as ImageIcon, Info, Link, Monitor, MessageSquare, RowSubagent, SteerIcon, X } from './icons'
 import { Markdown } from './Markdown'
-import { AgentSender, isNoticeItem, NoticeMessage, SystemLineText } from './NoticeMessage'
+import { AgentMessageGroup, AgentMessageRow, isNoticeItem, NoticeMessage, SystemLineText } from './NoticeMessage'
 import { PersonMarkdown } from './PersonText'
 import { FoldedText, PERSON_FOLD, REPLY_FOLD } from '../components/FoldedText'
 import { ImageGalleryContext } from './ImageLightbox'
@@ -133,10 +134,14 @@ const REFERENCE_ICONS = { file: FileText, project: Folder, thread: MessageSquare
  * A message in a user's place: yours, another thread's agent's, or Mousse's notice to the agent. One of yours with
  * pictures or files still on its way is drawn as it goes up (OutgoingMessages.tsx).
  */
-function UserMessage({ item }: { item: ChatItem }) {
+function UserMessage({ item, unfold }: { item: ChatItem; unfold?: Unfold }) {
   if (item.id.startsWith(OUTGOING_ROW_PREFIX)) return <OutgoingRow id={item.id} />
+  if (item.agent && !isNoticeItem(item)) return <AgentMessage item={item} unfold={unfold} />
   return isNoticeItem(item) ? <NoticeMessage item={item} /> : <PersonMessage item={item} />
 }
+
+/** Set anew when the view is sent to a message of a turn (`itemId`): what folds it away opens, and with `open` the message's own line too. */
+type Unfold = { at: number; itemId: string; open?: boolean }
 
 const personTail = (text: string) => <PersonMarkdown text={text} />
 const replyTail = (text: string) => <div className="m-tl-assistant__text"><Markdown text={text} /></div>
@@ -156,22 +161,10 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
     <div ref={row.ref} className={`m-tl-user${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id} data-steered={item.steered || undefined} data-steering={item.steering || undefined}>
       <SwipeReplyMark />
       {item.steered && !grouped && <SteerMark />}
-      {references.length > 0 && (
-        <div className="m-tl-user__pills">
-          {references.map((reference, index) => {
-            const Icon = REFERENCE_ICONS[reference.kind as keyof typeof REFERENCE_ICONS] ?? Link
-            return (
-              <span key={`r${index}`} className="m-tl-pill" title={reference.path ?? reference.url ?? reference.title}>
-                <Icon size={14} /> {reference.title}
-              </span>
-            )
-          })}
-        </div>
-      )}
+      <References references={references} />
       {reply && <ReplyChip text={reply.quote} messageId={item.id} className="m-tl-user__reply" />}
       {(hasText || attached) && (
-        <div className={`m-tl-user__bubble${item.agent ? ' m-tl-user__bubble--agent' : ''}${attached ? ' m-tl-user__bubble--attached' : ''}`}>
-          {item.agent && <AgentSender agent={item.agent} />}
+        <div className={`m-tl-user__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}>
           {/* What was sent with it, as one row of tiles that scrolls sideways (the composer's row), then the words. */}
           {attached && <SentAttachments messageId={item.id} images={images} files={files} />}
           {hasText && (
@@ -184,6 +177,56 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
         </div>
       )}
       {!grouped && <UserToolbar items={[item]} />}
+    </div>
+  )
+})
+
+/** What a message points at (a file, a thread, a page), as pills. */
+function References({ references }: { references: NonNullable<ChatItem['references']> }) {
+  if (!references.length) return null
+  return (
+    <div className="m-tl-user__pills">
+      {references.map((reference, index) => {
+        const Icon = REFERENCE_ICONS[reference.kind as keyof typeof REFERENCE_ICONS] ?? Link
+        return (
+          <span key={`r${index}`} className="m-tl-pill" title={reference.path ?? reference.url ?? reference.title}>
+            <Icon size={14} /> {reference.title}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * What another thread's agent or a bot sent into the thread: one quiet line (`AgentMessageRow`), not a bubble, so the
+ * chat stays between you and your agent. It opens on the whole message with its files and the actions of any message.
+ */
+const AgentMessage = memo(function AgentMessage({ item, unfold }: { item: ChatItem; unfold?: Unfold }) {
+  const images = item.images ?? []
+  const references = item.references ?? []
+  const files = item.files ?? []
+  const row = useMessageRow(item.id)
+  const attachments = [...files.map((file) => file.name), ...images.map((image) => image.name), ...references.map((reference) => reference.title)]
+  return (
+    <div ref={row.ref} className={`m-tl-user m-tl-user--agent${row.className}`} style={row.style} data-testid="chat-item" data-role="user" data-item-id={item.id} data-steered={item.steered || undefined} data-steering={item.steering || undefined}>
+      <SwipeReplyMark />
+      <AgentMessageRow
+        agent={item.agent!}
+        preview={plainResultText(item.text) || (attachments.length > 1 ? `${attachments.length} attachments` : (attachments[0] ?? ''))}
+        reveal={(unfold?.open && unfold.itemId === item.id && unfold) || row.picking}
+      >
+        {(images.length > 0 || files.length > 0) && <SentAttachments messageId={item.id} images={images} files={files} />}
+        <References references={references} />
+        {item.text.trim() && (
+          <div className="m-notice__words">
+            <FoldedText text={item.text} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
+              <WithSentQuotes text={item.text} messageId={item.id} render={(part) => <PersonMarkdown text={part} />} />
+            </FoldedText>
+          </div>
+        )}
+        <UserToolbar items={[item]} />
+      </AgentMessageRow>
     </div>
   )
 })
@@ -224,9 +267,16 @@ function UserToolbar({ items }: { items: ChatItem[] }) {
 /**
  * Messages steered into the reply one after another by one sender (steer-group.tsx): one block where they entered it,
  * under one steer mark, the bubbles stacked tight, with one time and one row of actions under the last. A single steer
- * is a block of one, so a second one joins it in place.
+ * is a block of one, so a second one joins it in place. Agents' messages that came in this way are no steers of yours:
+ * each is its own line, several behind one.
  */
-function SteerGroup({ items }: { items: ChatItem[] }) {
+function SteerGroup({ items, unfold }: { items: ChatItem[]; unfold?: Unfold }) {
+  if (items[0]!.agent) {
+    const rows = items.map((item) => <AgentMessage key={item.id} item={item} unfold={unfold} />)
+    return rows.length === 1 ? rows[0]! : (
+      <AgentMessageGroup agents={items.map((item) => item.agent!)} reveal={items.some((item) => item.id === unfold?.itemId) && unfold}>{rows}</AgentMessageGroup>
+    )
+  }
   return (
     <div className="m-tl-steers" role="group" aria-label={items.length > 1 ? 'Steered messages' : 'Steered message'} data-steered data-steering={items.some((item) => item.steering) || undefined}>
       <SteerMark />
@@ -752,7 +802,7 @@ const TurnView = memo(function TurnView({
   /** The last turn's Stopped mark gives way while the "Run interrupted" notice shows for it. */
   hideEnd?: boolean
   /** Set anew when the view is sent to a message of this turn (`itemId`): the Worked line opens if it is behind it. */
-  unfold?: { at: number; itemId: string }
+  unfold?: Unfold
   /** A turn not started yet: what the computer's setup does, and whether it is a new thread's first turn. */
   start?: { setup?: TurnSetupStep; starting?: boolean }
 }) {
@@ -816,7 +866,8 @@ const TurnView = memo(function TurnView({
   }, [segments, folded])
   const unfoldedRef = useRef(unfoldedIds)
   unfoldedRef.current = unfoldedIds
-  useEffect(() => { if (unfold && !unfoldedRef.current.has(unfold.itemId)) setWorkOpen(true) }, [unfold])
+  const promptId = turn.user?.id
+  useEffect(() => { if (unfold && unfold.itemId !== promptId && !unfoldedRef.current.has(unfold.itemId)) setWorkOpen(true) }, [unfold, promptId])
   const lastReplyAt = turn.replies.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   const durationMs = turn.user && lastReplyAt > turn.user.createdAt && turn.user.createdAt > 0 ? lastReplyAt - turn.user.createdAt : undefined
   const renderGroup = (grouped: ChatItem[]) => {
@@ -848,7 +899,7 @@ const TurnView = memo(function TurnView({
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
       <div className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
-        {turn.user && <UserMessage item={turn.user} />}
+        {turn.user && <UserMessage item={turn.user} unfold={unfold} />}
         {turn.user && (
           <WorkStatus
             live={live}
@@ -870,7 +921,7 @@ const TurnView = memo(function TurnView({
                     <SubagentGroup items={segment.items} live={live} nested={nested} />
                   </div>
                 )
-              if (segment.kind === 'steers') return <SteerGroup key={`${segment.items[0].id}-steers`} items={segment.items} />
+              if (segment.kind === 'steers') return <SteerGroup key={`${segment.items[0].id}-steers`} items={segment.items} unfold={unfold} />
               return segment.kind === 'item' ? (
                 <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
               ) : (
@@ -949,9 +1000,10 @@ export interface TurnWindow {
   /**
    * Draws from the turn holding the item `itemId` (and the one before it, for context) in one step, with nothing kept
    * in place: the view is about to go to that item. Older turns drawn above it go. With `openFold`, the turn's Worked
-   * fold opens too, so an item behind it gets a row. The turn's key, or false when no turn holds it.
+   * fold opens too, so an item behind it gets a row; with `openItem`, an agent's message drawn as one line opens on its
+   * words. The turn's key, or false when no turn holds it.
    */
-  showTurnOf(itemId: string, options?: { openFold?: boolean }): string | false
+  showTurnOf(itemId: string, options?: { openFold?: boolean; openItem?: boolean }): string | false
 }
 
 /**
@@ -1126,8 +1178,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     setFrom(undefined)
   }, [letGo])
   // Turns a jump went to, by key: when it last asked, and the message it went to (its Worked fold opens if that is behind it).
-  const [unfolded, setUnfolded] = useState<ReadonlyMap<string, { at: number; itemId: string }>>(() => new Map())
-  const showTurnOf = useCallback((itemId: string, options?: { openFold?: boolean }): string | false => {
+  const [unfolded, setUnfolded] = useState<ReadonlyMap<string, Unfold>>(() => new Map())
+  const showTurnOf = useCallback((itemId: string, options?: { openFold?: boolean; openItem?: boolean }): string | false => {
     const { turns: all } = windowState.current
     const index = all.findIndex((turn) => turn.user?.id === itemId || turn.replies.some((item) => item.id === itemId))
     if (index < 0) return false
@@ -1136,7 +1188,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     const next = Math.max(0, index - 1)
     setFrom({ key: all[next]!.key, count: all.length - next })
     const key = all[index]!.key
-    if (options?.openFold && all[index]!.user?.id !== itemId) setUnfolded((current) => new Map(current).set(key, { at: Date.now(), itemId }))
+    if (options?.openFold) setUnfolded((current) => new Map(current).set(key, { at: Date.now(), itemId, open: options.openItem }))
     return key
   }, [letGo])
   useImperativeHandle(windowRef, () => ({ showEarlier, showLatest, letGo, showTurnOf }), [showEarlier, showLatest, letGo, showTurnOf])

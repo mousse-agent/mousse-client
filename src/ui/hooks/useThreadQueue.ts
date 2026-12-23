@@ -71,7 +71,7 @@ export const isOptimisticQueueItem = (item: QueuedMessage): boolean => item.id.s
 
 /** Whether the queue lets this item's text change: a pending message a person wrote. */
 export function canEditQueued(item: QueuedMessage): boolean {
-  return !isOptimisticQueueItem(item) && item.state === 'pending' && item.intent !== 'steer'
+  return !isOptimisticQueueItem(item) && !item.agent && item.state === 'pending' && item.intent !== 'steer'
 }
 
 /** Open edits by thread, so a visit to another thread and back keeps the editor and its draft. */
@@ -220,10 +220,10 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     setOnTheWay((current) => (current.some((steer) => steer.key === key) ? current.filter((steer) => steer.key !== key) : current))
   }, [])
   /** Draws a steer in the running reply from now on, when the reply takes steers now. */
-  const drawSteer = (key: string, text: string, itemId?: string): boolean => {
+  const drawSteer = (key: string, text: string, item?: QueuedMessage): boolean => {
     const { items: rows, takesSteer } = latestThread.current
     if (!takesSteer || !text.trim()) return false
-    const drawn = steerOnTheWay(key, text, rows, { ...(itemId ? { itemId } : {}), queued: listed })
+    const drawn = steerOnTheWay(key, text, rows, { ...(item ? { itemId: item.id, agent: item.agent } : {}), queued: listed })
     setOnTheWay((current) => [...current.filter((steer) => steer.key !== key), drawn])
     return true
   }
@@ -279,7 +279,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     // runs: it stays in the list, saying so, and is moved in quietly then, never shown as an error.
     const key = `item:${itemId}`
     const wordsOnly = !!item && item.imageCount === 0 && !splitAppendedFiles(item.content).line
-    const drawn = wordsOnly && drawSteer(key, item.content, itemId)
+    const drawn = wordsOnly && drawSteer(key, item.agentWords ?? item.content, item)
     let notReady = false
     void run(async () => {
       await session.steerQueued(threadId, itemId)
@@ -337,7 +337,8 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   // Up or down past the message shown next to it. The order sent to the computer has every message whose place can
   // change, also those the queue does not show, and no other: it refuses one with a message the reply has already.
   const move = (itemId: string, delta: -1 | 1) => {
-    const visible = items.filter((entry) => !isOptimisticQueueItem(entry) && canReorderQueued(entry)).map((entry) => entry.id)
+    // Agents' messages wait apart (QueuedMessages): one of yours moves past the next of yours.
+    const visible = items.filter((entry) => !isOptimisticQueueItem(entry) && !entry.agent && canReorderQueued(entry)).map((entry) => entry.id)
     const neighbor = visible[visible.indexOf(itemId) + delta]
     if (!visible.includes(itemId) || !neighbor) return
     const ids = listed.map((entry) => entry.id).filter((id) => id !== itemId)
