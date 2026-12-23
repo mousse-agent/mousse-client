@@ -76,13 +76,22 @@ describe('computer session', () => {
 
     // A folder on the computer becomes a project; the computer's refusal comes back in its words.
     const opened = session.openProject('/home/me/code/notes')
-    const openCall = await remote.answer('projects.open', { ok: true, project: { id: 'p9', name: 'notes', path: '/home/me/code/notes' } })
+    const openCall = await remote.answer('projects.open', { project: { id: 'p9', name: 'notes', path: '/home/me/code/notes' }, projects: [] })
     expect(openCall.params).toEqual({ path: '/home/me/code/notes' })
     expect(openCall.idem).toBeTruthy()
-    expect(await opened).toEqual({ ok: true, project: { id: 'p9', name: 'notes', path: '/home/me/code/notes' } })
+    expect(await opened).toEqual({ id: 'p9', name: 'notes', path: '/home/me/code/notes' })
     const refused = session.openProject('/')
-    await remote.answer('projects.open', { ok: false, error: 'Pick a folder, not the root of the disk.' })
-    expect(await refused).toEqual({ ok: false, error: 'Pick a folder, not the root of the disk.' })
+    await remote.send({ t: 'rpc.result', id: (await remote.next()).id, error: { code: 'project_refused', message: 'Pick a folder, not the root of the disk.' } })
+    await expect(refused).rejects.toThrow('Pick a folder, not the root of the disk.')
+
+    // Its folders, to find that one: the call it answers for its other computers too.
+    const listed = session.browseFolders('/home/me')
+    const browseCall = await remote.answer('folders.browse', { path: '/home/me', parent: '/home', folders: [{ name: 'code', path: '/home/me/code' }] })
+    expect(browseCall.params).toEqual({ path: '/home/me' })
+    expect(await listed).toEqual({ path: '/home/me', parent: '/home', folders: [{ name: 'code', path: '/home/me/code' }] })
+    const missing = session.browseFolders('/home/me/nope')
+    await remote.send({ t: 'rpc.result', id: (await remote.next()).id, error: { code: 'not_found', message: 'That folder does not exist on this computer.' } })
+    await expect(missing).rejects.toMatchObject({ code: 'not_found' })
     session.close()
   })
 
@@ -506,6 +515,12 @@ describe('computer session', () => {
     routed.session.close()
   })
 
+  it('has no more to say of a drop that came with no words', () => {
+    const { session, leaf } = setup()
+    leaf.close(new NetError('peer_offline', undefined, { reason: 'offline' }))
+    expect([session.endMessage(), session.endCode()]).toEqual([undefined, 'peer_offline'])
+  })
+
   it('keeps the close error message as one short line', async () => {
     const { session, leaf } = setup()
     expect(session.endMessage()).toBeUndefined()
@@ -656,12 +671,12 @@ describe('composer controls', () => {
     const { session, remote } = setup()
     const queueing = session.enqueue('t1', 'Next', { mode: { type: 'skill', skillId: 's1' } })
     const enqueue = await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' }, items: [] })
-    expect(enqueue.params).toEqual({ threadId: 't1', content: 'Next', mode: { type: 'skill', skillId: 's1' } })
+    expect(enqueue.params).toEqual({ threadId: 't1', content: 'Next', requestId: expect.any(String), mode: { type: 'skill', skillId: 's1' } })
     await queueing
 
     const listing = session.listQueue('t1')
-    await remote.answer('queue.list', { items: [{ id: 'q1', content: 'Next', images: [{ name: 'a.png' }], enqueuedAt: '2026-01-01T00:00:00Z', intent: 'normal', state: 'pending' }, { bad: true }] })
-    expect(await listing).toEqual([{ id: 'q1', content: 'Next', imageCount: 1, enqueuedAt: Date.parse('2026-01-01T00:00:00Z'), intent: 'normal', state: 'pending' }])
+    await remote.answer('queue.list', { items: [{ id: 'q1', content: 'Next', images: [{ name: 'a.png', mimeType: 'image/png' }], clientRequestId: 'send-1', enqueuedAt: '2026-01-01T00:00:00Z', intent: 'normal', state: 'pending' }, { bad: true }] })
+    expect(await listing).toEqual([{ id: 'q1', content: 'Next', images: [{ name: 'a.png', mimeType: 'image/png' }], clientRequestId: 'send-1', enqueuedAt: Date.parse('2026-01-01T00:00:00Z'), intent: 'normal', state: 'pending' }])
 
     // What another thread's agent queued says who, and its words without the header around them.
     const agents = session.listQueue('t1')
@@ -685,7 +700,7 @@ describe('composer controls', () => {
     // Steering a turn this phone did not start: queue the text, then move it into the turn.
     const steering = session.steer('t1', 'Use the other API')
     const steerQueue = await remote.answer('queue.enqueue', { ok: true, item: { id: 'q9' } })
-    expect(steerQueue.params).toEqual({ threadId: 't1', content: 'Use the other API' })
+    expect(steerQueue.params).toEqual({ threadId: 't1', content: 'Use the other API', requestId: expect.any(String) })
     expect((await remote.answer('queue.promoteToSteer', { ok: true, items: [] })).params).toEqual({ threadId: 't1', itemId: 'q9' })
     await steering
     session.close()
@@ -782,7 +797,7 @@ describe('composer controls', () => {
     const refused = await remote.next()
     expect(refused.method).toBe('queue.edit')
     await remote.send({ t: 'rpc.result', id: refused.id, error: { code: 'forbidden', message: 'forbidden', retryable: false } })
-    expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q3' } })).params).toEqual({ threadId: 't1', content: 'New' })
+    expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q3' } })).params).toEqual({ threadId: 't1', content: 'New', requestId: expect.any(String) })
     expect((await remote.answer('queue.remove', { outcome: 'removed' })).params).toEqual({ threadId: 't1', itemId: 'q1' })
     // A steer the reply has already is listed too; the computer refuses an order that names it.
     await remote.answer('queue.list', { items: [{ ...pending('s1', 'Steered'), intent: 'steer', state: 'claimed' }, pending('q2', 'Later'), pending('q3', 'New')] })
@@ -817,7 +832,7 @@ describe('composer controls', () => {
       await steering
 
       const queueing = session.enqueue('t1', 'Next', { spoken: true })
-      expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })).params).toEqual({ threadId: 't1', content: 'Next' })
+      expect((await remote.answer('queue.enqueue', { ok: true, item: { id: 'q1' } })).params).toEqual({ threadId: 't1', content: 'Next', requestId: expect.any(String) })
       await queueing
       session.close()
     } finally {

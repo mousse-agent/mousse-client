@@ -1415,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-core"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de#e7b772d21ee767d28595cadb5129f6c3cfbf24de"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68#465bb91013a30f5c98e61792a70386ee094e7d68"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",
@@ -1431,7 +1431,7 @@ dependencies = [
 [[package]]
 name = "mousse-net-io"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de#e7b772d21ee767d28595cadb5129f6c3cfbf24de"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68#465bb91013a30f5c98e61792a70386ee094e7d68"
 dependencies = [
  "core-foundation",
  "dbus-secret-service",
@@ -1445,7 +1445,7 @@ dependencies = [
  "keyring",
  "libc",
  "mdns-sd",
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68)",
  "quinn",
  "rand_core 0.10.1",
  "rustls",
@@ -1470,7 +1470,7 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
  "jni",
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68)",
  "mousse-net-io",
  "mousse-plus-client",
  "mousse-relay",
@@ -1490,9 +1490,9 @@ dependencies = [
 [[package]]
 name = "mousse-plus-client"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de#e7b772d21ee767d28595cadb5129f6c3cfbf24de"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68#465bb91013a30f5c98e61792a70386ee094e7d68"
 dependencies = [
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68)",
  "mousse-net-io",
  "rustls",
  "rustls-platform-verifier",
@@ -1507,13 +1507,13 @@ dependencies = [
 [[package]]
 name = "mousse-relay"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de#e7b772d21ee767d28595cadb5129f6c3cfbf24de"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68#465bb91013a30f5c98e61792a70386ee094e7d68"
 dependencies = [
  "clap",
  "futures-util",
  "getrandom 0.4.3",
  "httparse",
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68)",
  "mousse-net-io",
  "mousse-relay-plus",
  "rand_core 0.10.1",
@@ -1531,10 +1531,10 @@ dependencies = [
 [[package]]
 name = "mousse-relay-plus"
 version = "0.1.0"
-source = "git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de#e7b772d21ee767d28595cadb5129f6c3cfbf24de"
+source = "git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68#465bb91013a30f5c98e61792a70386ee094e7d68"
 dependencies = [
  "httparse",
- "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=e7b772d21ee767d28595cadb5129f6c3cfbf24de)",
+ "mousse-net-core 0.1.0 (git+https://github.com/mousse-agent/mousse-net?rev=465bb91013a30f5c98e61792a70386ee094e7d68)",
  "mousse-net-io",
  "rustls",
  "rustls-platform-verifier",

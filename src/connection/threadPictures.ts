@@ -81,9 +81,9 @@ export async function readReplyImage(call: Call, threadId: string, messageId: st
   }
 }
 
-/** The image at `index` of the message `messageId`, which the thread sent by name and type only. */
-export async function readMessageImage(call: Call, threadId: string, messageId: string, index: number): Promise<ThreadPicture> {
-  const value = await call('thread.messageImage', { threadId, messageId, index })
+/** The image at `index` of a message or a queued message, which the thread sent by name and type only. */
+export async function readMessageImage(call: Call, threadId: string, owner: { messageId: string } | { queueItemId: string }, index: number): Promise<ThreadPicture> {
+  const value = await call('thread.messageImage', { threadId, ...owner, index })
   if (!isObject(value) || typeof value.mimeType !== 'string' || typeof value.data !== 'string') throw broken()
   // The same raster types a message's images may have (`timelineItems.ts`), never SVG.
   if (!/^image\/(png|jpe?g|gif|webp|bmp|heic|heif|avif)$/i.test(value.mimeType)) throw new NetError('not_an_image', 'That image can’t be shown here.')

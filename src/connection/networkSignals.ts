@@ -3,17 +3,17 @@
 // foreground. Sessions use them to check their path at once instead of waiting for a missed ping.
 
 export interface NetworkSignals {
-  /** Calls `listener` after each change; returns a function that stops it. */
-  onChange(listener: () => void): () => void
+  /** Calls `listener` after each change, with whether the app came back; returns a function that stops it. */
+  onChange(listener: (returned: boolean) => void): () => void
 }
 
-const listeners = new Set<() => void>()
+const listeners = new Set<(returned: boolean) => void>()
 let started = false
 
-function notify(): void {
+function notify(returned: boolean): void {
   for (const listener of [...listeners]) {
     try {
-      listener()
+      listener(returned)
     } catch {
       // One listener's failure never stops the others.
     }
@@ -23,21 +23,22 @@ function notify(): void {
 function start(): void {
   if (started) return
   started = true
+  const changed = () => notify(false)
   if (typeof window !== 'undefined') {
-    window.addEventListener('online', notify)
-    window.addEventListener('offline', notify)
+    window.addEventListener('online', changed)
+    window.addEventListener('offline', changed)
   }
   if (typeof document !== 'undefined')
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') notify()
+      if (document.visibilityState === 'visible') notify(true)
     })
   // The Capacitor plugin reports Wi-Fi and cellular changes the browser events miss.
   void import('@capacitor/network')
-    .then(({ Network }) => Network.addListener('networkStatusChange', notify))
+    .then(({ Network }) => Network.addListener('networkStatusChange', changed))
     .catch(() => undefined)
   // The webview may not report its return as a visibility change; the app plugin does.
   void import('@capacitor/app')
-    .then(({ App }) => App.addListener('resume', notify))
+    .then(({ App }) => App.addListener('resume', () => notify(true)))
     .catch(() => undefined)
 }
 
@@ -53,8 +54,8 @@ export const deviceNetworkSignals: NetworkSignals = {
 }
 
 /** Signals a test fires by hand. */
-export function manualNetworkSignals(): NetworkSignals & { fire(): void } {
-  const own = new Set<() => void>()
+export function manualNetworkSignals(): NetworkSignals & { fire(returned?: boolean): void } {
+  const own = new Set<(returned: boolean) => void>()
   return {
     onChange(listener) {
       own.add(listener)
@@ -62,8 +63,8 @@ export function manualNetworkSignals(): NetworkSignals & { fire(): void } {
         own.delete(listener)
       }
     },
-    fire() {
-      for (const listener of [...own]) listener()
+    fire(returned = false) {
+      for (const listener of [...own]) listener(returned)
     },
   }
 }

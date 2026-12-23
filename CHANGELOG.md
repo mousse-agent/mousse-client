@@ -6,14 +6,21 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- New project lists your computer's folders to tap through, and no longer says it failed after adding one.
+- Tag a bot by its name in a Group from your phone and it now answers.
+- Your computers now list this phone by its model, like Pixel 8, instead of Phone.
+- A message you send while a reply runs shows once, not twice, and shows its pictures, which open on a tap.
 - No more box over your lists when a computer is offline. Its rows are marked, and Settings, Devices says why.
 - A steered message stops looking like it waits once the agent has it. Until then, it says what it waits for.
 - When a computer goes offline, its threads stop counting and say they were working when it went offline.
+- Queued messages no longer say they wait for compacting when they do not, and it stops spinning when offline.
 - A message still waiting after you stop a reply says it was not sent, with a Send now button.
 - On the same Wi-Fi, the phone finds your computer sooner and gets back to it more easily after a dropped link.
+- The phone leaves the relay for a direct connection again, once Mousse on the computer is updated too.
 - Tapping Edit twice on a waiting message no longer closes the editor again.
 - A subagent that runs on another of your computers opens its thread there when you tap it.
 - A message another agent sends to a thread is now one small line you can tap to read, not a big message in your chat.
+- A message from an agent on another of your computers opens that agent's thread, also when your list doesn't show it.
 - You can dictate a reply again: the microphone stays until you type, then slides away.
 - A message you steer into a running reply shows once, not also as a queued message, and stays in view until it is read.
 - A message that may not have arrived stays in view, so you can send it again or remove it.
@@ -23,12 +30,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Connection and speed shows since when it is connected again, instead of "Address hidden" where the time belongs.
 - Pairing steps and bot messages now use the same button and access names as Mousse on the computer.
 - Opening the app no longer sometimes says "Lost the connection" to a computer that is there until you tap Try again.
+- "Lost the connection" stays until your computer is back, instead of going away for a moment at each try.
+- When something goes wrong, the app says it in plain words and never shows an internal code like "peer_offline".
 - In voice chat, a reply can put an email or other long text in the chat without reading it aloud.
 - When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.
 - Applets no longer stop with "Unknown Mousse icon", and they draw the same icons as on the computer.
 - On Android, read aloud keeps going when you leave the app or lock the phone, with pause and stop on the lock screen.
 - On Android, voice chat keeps going when you leave the app or lock the phone, with a notification to mute or end it.
 - On Android, a small pill can show voice chat over your other apps. Turn it on or off in Settings under Voice.
+- When Android keeps the switch for that pill grey, Mousse now says how to turn it on and opens the right page.
 - Voice chat ends by itself after 10 minutes with nothing said and no reply on its way.
 - Pasting a pairing link, or tapping one in another app, now pairs the phone. The Pair button stays above the keyboard.
 - Settings says your connections are end-to-end encrypted, and an info button explains what Direct QUIC means.
@@ -36,6 +46,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The phone reaches your computers through Mousse Plus again when they run an older Mousse build.
 - Connection and speed shows when your phone uses a Mousse relay through your Mousse ID.
 - Changing a thread's model or reasoning level from the phone works again, and a refused change says why.
+- A computer on your Mousse ID that has not said its name shows as Windows PC or Mac, not as Windows x64.
 - Choose your Mousse ID: a username and a picture, shown instead of your email. Change both in Settings.
 - On the same Wi-Fi as your computer, the phone finds the direct local route again after you return to the app.
 - Your phone can try another way through Mousse Plus when a network blocks the usual connection.

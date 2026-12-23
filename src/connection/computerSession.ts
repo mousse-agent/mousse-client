@@ -3,6 +3,7 @@
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
 import { SessionSecretRequests } from './secretRequests'
+import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
 import { SessionThreadPanels } from './threadPanels'
@@ -36,7 +37,6 @@ import type {
   LlmModelOption,
   LlmProviderOption,
   ModelChoice,
-  OpenProjectResult,
   PermissionMode,
   Project,
   AnswerCallOptions,
@@ -397,7 +397,8 @@ export class RealComputerSession implements ComputerSession {
     })
     const decide = (error?: Error) => {
       this.ended ??= options.endReason?.(error) ?? 'ended'
-      this.endedWith ??= shortMessage(error)
+      // A drop with no words of its own says no more than that the connection was lost.
+      if (!(error instanceof NetError && error.unsaid)) this.endedWith ??= shortMessage(error)
       if (this.endedCode === undefined && error instanceof NetError) this.endedCode = error.code
     }
     // State listeners run before close listeners, so the reason is set on the closing state change.
@@ -485,14 +486,13 @@ export class RealComputerSession implements ComputerSession {
     return thread
   }
 
-  async openProject(path: string): Promise<OpenProjectResult> {
+  async openProject(path: string): Promise<Project> {
     const value = await this.leaf.rpc('projects.open', { path }, { idem: crypto.randomUUID() })
-    if (isObject(value) && value.ok === true) {
-      const opened = project(value.project)
-      if (opened) return { ok: true, project: opened }
-    }
-    const error = isObject(value) && typeof value.error === 'string' && value.error ? value.error : 'The computer did not open the folder.'
-    return { ok: false, error }
+    return (isObject(value) ? project(value.project) : undefined) ?? badAnswer('projects.open')
+  }
+
+  browseFolders(path?: string): Promise<FolderList> {
+    return browseFolders(this.leaf, path)
   }
 
   openThread(threadId: string, onItems: ItemsListener): () => void {
@@ -841,7 +841,7 @@ export class RealComputerSession implements ComputerSession {
    * the old one's place.
    */
   private async replaceQueued(threadId: string, current: QueuedMessage, text: string, order: string[]): Promise<QueueEditResult> {
-    if (current.imageCount > 0) throw new Error('This computer cannot edit a queued message with images. Remove it and send it again.')
+    if (current.images?.length) throw new Error('This computer cannot edit a queued message with images. Remove it and send it again.')
     const copy = await this.enqueueItem(threadId, text, current.mode !== undefined ? { mode: current.mode } : {})
     if (!copy) return badAnswer('queue.enqueue')
     try {
@@ -905,7 +905,11 @@ export class RealComputerSession implements ComputerSession {
   }
 
   messageImage(threadId: string, messageId: string, index: number): Promise<ThreadPicture> {
-    return readMessageImage((method, params) => this.pictureCall(method, params), threadId, messageId, index)
+    return readMessageImage((method, params) => this.pictureCall(method, params), threadId, { messageId }, index)
+  }
+
+  queuedImage(threadId: string, itemId: string, index: number): Promise<ThreadPicture> {
+    return readMessageImage((method, params) => this.pictureCall(method, params), threadId, { queueItemId: itemId }, index)
   }
 
   handedFile(
@@ -962,6 +966,8 @@ export class RealComputerSession implements ComputerSession {
     const { signal } = options
     const idem = options.clientRequestId ?? crypto.randomUUID()
     const extras = await this.chatExtras(options, 'queue.enqueue', idem)
+    // The computer keeps it on the queue's item (`QueuedMessage.clientRequestId`); the older link does not take it.
+    if (this.leaf.routedVersion) extras.requestId = idem
     checkCancelled(signal)
     let value: unknown
     try {

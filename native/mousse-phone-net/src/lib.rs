@@ -748,10 +748,10 @@ impl PhoneNetEngine {
         Ok(self.sessions()?.forget(identity)?)
     }
 
-    /// Look for a direct path to computers reached through the relay now, with a
-    /// fresh local network browse.
-    pub fn probe_direct_now(&self, _identity: String) -> Result<(), EngineError> {
-        self.sessions()?.look_for_direct();
+    /// Look for a direct path to this computer now, with a fresh local network browse.
+    /// Others reached through the relay look too, but not in a way they refused.
+    pub fn probe_direct_now(&self, identity: String) -> Result<(), EngineError> {
+        self.sessions()?.look_for_direct(&identity);
         Ok(())
     }
 

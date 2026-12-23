@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, screen, within } from '@testing-library/react'
 import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import type { ChatItem, QueuedMessage } from '../../src/connection/types'
 import { installMatchMedia, renderApp } from './helpers'
 
 beforeEach(() => {
@@ -41,6 +42,34 @@ describe('a thread that works when its computer goes offline', () => {
     await wait(120_000)
     expect(workLine()).toHaveTextContent(/^Working · /)
     expect(screen.getByTestId('turn-progress')).toBeInTheDocument()
+  })
+
+  it('says the queue is held by a compaction only when a person started it, and not once offline', async () => {
+    const threadId = 't-redesign'
+    const { connection } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId }] })
+    const fake = connection as FakeMousseConnection
+    await screen.findByTestId('turn-progress')
+    // What the computer sends for the thread.
+    const desk = fake.lastSession! as unknown as { itemsFor(id: string): ChatItem[]; emit(id: string): void; setQueue(id: string, queue: QueuedMessage[]): void }
+    const compacting = (extra: Partial<ChatItem> = {}) => act(() => {
+      const items = desk.itemsFor(threadId)
+      if (items.at(-1)?.id === 'cc') items.pop()
+      items.push({ id: 'cc', role: 'system', kind: 'compaction', text: 'Compacting context…', createdAt: Date.now(), status: 'streaming', ...extra })
+      desk.emit(threadId)
+    })
+    act(() => desk.setQueue(threadId, [{ id: 'q1', content: 'Then the docs', enqueuedAt: Date.now(), intent: 'queue', state: 'pending' }]))
+    compacting()
+    const queue = within(await screen.findByRole('region', { name: 'Queued messages' }))
+    expect(queue.getByRole('img', { name: 'Queued' })).toBeInTheDocument()
+    expect(queue.getByRole('button', { name: 'Send now' })).toBeInTheDocument()
+
+    compacting({ compactionManual: true })
+    expect(queue.getByRole('img', { name: 'Queued until compacting ends' })).toBeInTheDocument()
+
+    act(() => fake.goOffline('node-studio'))
+    await wait(QUIET_RECONNECT_MS * 1.5)
+    expect(screen.getByText('Was compacting when Studio Mac went offline')).toBeInTheDocument()
+    expect(queue.getByRole('img', { name: 'Queued' })).toBeInTheDocument()
   })
 
   it('is not in the Working section of the list any more', async () => {

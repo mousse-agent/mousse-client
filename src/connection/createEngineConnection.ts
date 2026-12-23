@@ -12,6 +12,7 @@ import type { MousseConnection } from './types'
 
 export interface CreateEngineConnectionOptions {
   plugin: MousseNetPluginInterface
+  /** The name computers get for this phone; the engine's own name for it by default (`Build.MODEL` on Android). */
   deviceName?: string
 }
 
@@ -26,7 +27,7 @@ export function isEngineConnection(connection: MousseConnection): connection is 
 export async function createNativeEngineConnection(
   options: CreateEngineConnectionOptions,
 ): Promise<EngineMousseConnection> {
-  const { plugin, deviceName = 'Phone' } = options
+  const { plugin, deviceName } = options
   const connection = new EngineMousseConnection({
     plugin,
     deviceName,

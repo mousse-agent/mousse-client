@@ -26,7 +26,7 @@ export function agentThreadItems(base: number): ChatItem[] {
 }
 
 export function agentThreadQueue(base: number): QueuedMessage[] {
-  const waiting = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, imageCount: 0, enqueuedAt: base - 60_000, intent: 'normal', state: 'pending', ...extra })
+  const waiting = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, enqueuedAt: base - 60_000, intent: 'normal', state: 'pending', ...extra })
   const words = ['The export note now links to its issue.', 'Use the short name of the shortcut in the title.', 'The search figure is measured on the large sample project.', 'The old anchors are still linked from two help pages, so keep them until those pages change.', 'Leave the date out of the header.', 'The table needs a caption.', 'All three lines are final now.']
   return [
     waiting('g-q1', 'Then add a short summary at the top of the page.'),

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
+import { mentionedBots } from './mentions'
 
 // Unconfirmed sends by Group and channel. Module scope keeps the client
 // message ID across sheet remounts, so a retry can never post twice.
@@ -78,7 +79,7 @@ export function ChannelChat({ group, channel, request, writable }: {
         <form className="mg-stack" onSubmit={event => {
           event.preventDefault()
           if (!writable || pending || !messageText(text)) return
-          void send({ groupId, channelId, clientMessageId: operationId(), text, mentions: [] })
+          void send({ groupId, channelId, clientMessageId: operationId(), text, mentions: mentionedBots(text, group, channel) })
         }}>
           <textarea aria-label="Message" value={draft} readOnly={!!pending} onChange={e => setText(e.target.value)} />
           {pending && !pending.busy ? (

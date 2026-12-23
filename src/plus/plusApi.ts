@@ -77,6 +77,7 @@ export function plusErrorText(cause: unknown): string {
     case 'code_dropped': return 'This sign-in can’t take more codes from the browser. Enter the code from the page instead.'
     case 'no_link': return 'This sign-in has ended. Start again.'
     case 'not_linked': return 'This phone isn’t signed in to Mousse ID.'
+    case 'clock_skew': return 'This phone’s clock is wrong. Set the correct time, then try again.'
   }
   const message = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
   return message || 'Something went wrong with Mousse ID.'

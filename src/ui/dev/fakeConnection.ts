@@ -29,7 +29,6 @@ import type {
   ListsHandlers,
   ThreadStatus,
   MousseConnection,
-  OpenProjectResult,
   Project,
   SessionEndReason,
   PendingQuestions,
@@ -53,6 +52,8 @@ import { foldItems } from '../../connection/timelineItems'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
+import { fakeFolders } from './fakeFolders'
+import type { FolderList } from '../../connection/folders'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground } from './fakeBackground'
@@ -146,8 +147,8 @@ function initialThreads(): ThreadSummary[] {
 /** Messages waiting in the showcase thread's queue, for screenshots of the queue at the end of the conversation. */
 function showcaseQueue(): QueuedMessage[] {
   return [
-    { id: 'q-show-1', content: 'Then move the reconnecting pill above the composer, as we discussed.', imageCount: 0, enqueuedAt: BASE_TIME - 60_000, intent: 'normal', state: 'pending' },
-    { id: 'q-show-2', content: 'And add a test for the retry backoff:\n- first retry after 1 s\n- then double up to 30 s', imageCount: 0, enqueuedAt: BASE_TIME - 30_000, intent: 'normal', state: 'pending' }
+    { id: 'q-show-1', content: 'Then move the reconnecting pill above the composer, as we discussed.', enqueuedAt: BASE_TIME - 60_000, intent: 'normal', state: 'pending' },
+    { id: 'q-show-2', content: 'And add a test for the retry backoff:\n- first retry after 1 s\n- then double up to 30 s', enqueuedAt: BASE_TIME - 30_000, intent: 'normal', state: 'pending' }
   ]
 }
 
@@ -463,17 +464,22 @@ export class FakeSession implements ComputerSession {
     return { ...thread }
   }
 
+  async browseFolders(path?: string): Promise<FolderList> {
+    await sleep(this.opts.latencyMs)
+    return fakeFolders(path)
+  }
+
   /** Opens any full path as a project, as a computer would a folder that exists; a relative path is refused. */
-  async openProject(path: string): Promise<OpenProjectResult> {
+  async openProject(path: string): Promise<Project> {
     await sleep(this.opts.latencyMs)
     const trimmed = path.trim().replace(/\/+$/, '')
-    if (!trimmed.startsWith('/') && !trimmed.startsWith('~/')) return { ok: false, error: 'Enter the full path of a folder, starting from the root.' }
+    if (!trimmed.startsWith('/') && !trimmed.startsWith('~/')) throw new NetError('invalid_params', 'Enter the full path of a folder, starting from the root.')
     const existing = this.projects.find((project) => project.path === trimmed)
-    if (existing) return { ok: true, project: { ...existing } }
+    if (existing) return { ...existing }
     const project: Project = { id: `p-new-${this.nextId++}`, name: trimmed.split('/').pop() || trimmed, path: trimmed }
     this.projects.push(project)
     this.emitLists()
-    return { ok: true, project: { ...project } }
+    return { ...project }
   }
 
   openThread(threadId: string, onItems: (items: ChatItem[], state?: ThreadDisplayState) => void): () => void {
@@ -617,7 +623,7 @@ export class FakeSession implements ComputerSession {
    */
   private steerIn(threadId: string, text: string, item?: QueuedMessage): void {
     const queue = this.queues.get(threadId) ?? []
-    const row: QueuedMessage = { ...(item ?? { id: `q${this.nextId++}`, content: text, imageCount: 0, enqueuedAt: Date.now() }), intent: 'steer', state: 'steering' }
+    const row: QueuedMessage = { ...(item ?? { id: `q${this.nextId++}`, content: text, enqueuedAt: Date.now() }), intent: 'steer', state: 'steering' }
     this.setQueue(threadId, item ? queue.map((entry) => (entry.id === row.id ? row : entry)) : [...queue, row])
     this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, steered: true, steerItemId: row.id, createdAt: Date.now(), status: 'done' })
     this.emit(threadId)
@@ -640,7 +646,8 @@ export class FakeSession implements ComputerSession {
       id,
       content,
       ...(options?.mode ? { mode: options.mode } : {}),
-      imageCount: options?.images?.length ?? 0,
+      ...(options?.images?.length ? { images: options.images } : {}),
+      ...(options?.clientRequestId ? { clientRequestId: options.clientRequestId } : {}),
       enqueuedAt: Date.now(),
       intent: 'normal',
       state: 'pending'

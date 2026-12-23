@@ -12,7 +12,7 @@ const STUDIO = 'id-studio'
 
 const pairing = new Set<(event: PairingUpdateEvent) => void>()
 
-function plugin(): MousseNetPluginInterface {
+function plugin(more: object = {}): MousseNetPluginInterface {
   return {
     stop: async () => undefined,
     start: async () => ({ protocol: '1.6', minor: 6, bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } }),
@@ -21,6 +21,7 @@ function plugin(): MousseNetPluginInterface {
       if (name === 'pairingUpdate') pairing.add(listener)
       return { remove: async () => void pairing.delete(listener) }
     },
+    ...more,
   } as unknown as MousseNetPluginInterface
 }
 
@@ -123,5 +124,41 @@ describe('opening a computer again on the connection it is on', () => {
     expect(engine.hellos).toHaveLength(3)
     expect(shown(store)).toBe('open')
     expect(seen.filter((link) => /error|closed/.test(link))).toEqual([])
+  })
+})
+
+describe('the name computers get for this phone', () => {
+  const bytePath = { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 }
+  const named = (deviceName?: string) => ({
+    start: async () => ({ protocol: '1.6', minor: 6, bytePath, ...(deviceName === undefined ? {} : { deviceName }) }),
+    startPairing: vi.fn(async () => ({ attemptId: 'a' })),
+    pairWithIp: vi.fn(async () => ({ attemptId: 'b' })),
+  })
+  async function start(more: ReturnType<typeof named>, deviceName?: string) {
+    const connection = await createNativeEngineConnection({ plugin: plugin(more), ...(deviceName ? { deviceName } : {}) })
+    cleanUp.push(() => connection.stop())
+    const opened = connection.openComputer(STUDIO)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await opened
+    return connection
+  }
+
+  it('is the phone’s model in the hello and in both ways to pair', async () => {
+    const engine = fakeEngine([peer(STUDIO)])
+    const pixel = named('Pixel 8')
+    const connection = await start(pixel)
+    expect(engine.phoneNames).toEqual(['Pixel 8'])
+    await connection.startPairing('mousse://pair#x')
+    await connection.pairWithIp('192.0.2.5', 'ABCDEF123456')
+    expect(pixel.startPairing).toHaveBeenCalledWith(expect.objectContaining({ deviceName: 'Pixel 8' }))
+    expect(pixel.pairWithIp).toHaveBeenCalledWith(expect.objectContaining({ deviceName: 'Pixel 8' }))
+  })
+
+  it('is Phone when the engine says none, and the one given when the app gives one', async () => {
+    const engine = fakeEngine([peer(STUDIO)])
+    await start(named())
+    await start(named(' '))
+    await start(named('Pixel 8'), 'Tablet')
+    expect(engine.phoneNames).toEqual(['Phone', 'Phone', 'Tablet'])
   })
 })

@@ -39,7 +39,7 @@ export interface ComputerView {
   listsError?: string
   /**
    * Set while a link that was open has been reconnecting for longer than `RECONNECTING_HINT_MS`: screens may show a
-   * small "Reconnecting…" line. Shorter blips never set it.
+   * small "Reconnecting…" line. Shorter blips never set it. A tap on Retry sets it at once.
    */
   reconnecting?: true
 }
@@ -234,6 +234,11 @@ export const QUIET_RECONNECT_MS = 45_000
 /** How long a link that was open must stay down before screens hear `reconnecting`, so short blips never show. */
 export const RECONNECTING_HINT_MS = 3_000
 /**
+ * How long a failure told after the app came back, or after the engine started, may still be news from before: it does
+ * not stay on screen once the engine dials.
+ */
+const OLD_NEWS_MS = 3_000
+/**
  * The bot calls that only read, which wait for the link while it reconnects. Sends go through the outbox; every other
  * bot action needs the link open at the moment it is asked for (see `liveApi`).
  */
@@ -282,6 +287,11 @@ function carriesFiles(meta: unknown): boolean {
 
 export class ComputerStore {
   private current: ComputerView
+  /** What screens see: `current`, with `held` over it while the link is connecting. */
+  private shown: ComputerView
+  /** The failed try screens were told of. It stays while the phone dials again, until the link is open. */
+  private held?: Pick<ComputerView, 'link' | 'error' | 'reconnecting'>
+  private holdFrom = 0
   private readonly listeners = new Set<() => void>()
   /** Listeners that follow the view without connecting, such as a list of computers that are offline. */
   private readonly watchers = new Set<() => void>()
@@ -369,7 +379,7 @@ export class ComputerStore {
   private readonly offOutbox: () => void
 
   constructor(private readonly options: ComputerStoreOptions) {
-    this.offNetwork = options.network?.onChange(() => this.resume())
+    this.offNetwork = options.network?.onChange((returned) => this.resume(returned))
     // A send with files that waits for the link, or goes, keeps the app going in the background until it is done.
     this.offOutbox = this.outbox.subscribe(() => {
       const busy = new Set(this.outbox.items().filter((item) => item.state !== 'failed' && carriesFiles(item.meta)).map((item) => item.key))
@@ -380,13 +390,14 @@ export class ComputerStore {
       }
     })
     const saved = options.cache.read(options.accountId, options.nodeId)
-    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', ...(saved ? { lists: saved } : {}) }
+    this.current = this.shown = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', ...(saved ? { lists: saved } : {}) }
     this.offPeer = followPeerState(options.nodeId, (peer, supervised) => this.nativeState(peer, supervised))
   }
 
   private nativeState(peer: PeerConnectionState | undefined, supervised: boolean): void {
     const before = this.peer
     if (!supervised && !this.supervised) return
+    if (supervised && !this.supervised) this.holdFrom = Date.now() + OLD_NEWS_MS
     this.supervised = supervised
     this.peer = peer
     // Route metadata can change while the same session is opening, backing off or refused.
@@ -427,7 +438,7 @@ export class ComputerStore {
 
   /** The same object until something changes, for useSyncExternalStore. */
   view(): ComputerView {
-    return this.current
+    return this.shown
   }
 
   /**
@@ -526,8 +537,13 @@ export class ComputerStore {
     )
   }
 
-  /** Starts over now, with a new session. */
+  /** Starts over now, with a new session, because the person asked: a failure on screen makes way for "Reconnecting…". */
   retry(): void {
+    if (this.held) this.held = { link: 'connecting', reconnecting: true }
+    this.redial()
+  }
+
+  private redial(): void {
     if (this.disposed || this.current.link === 'removed') return
     if (this.supervised) {
       this.triedGeneration = undefined
@@ -550,7 +566,13 @@ export class ComputerStore {
   }
 
   /** Called when the app returns to the foreground or the network changes: reconnect at once if the link dropped. */
-  resume(): void {
+  resume(returned = false): void {
+    // Whatever failed before the app came back says nothing about now.
+    if (returned) {
+      this.holdFrom = Date.now() + OLD_NEWS_MS
+      this.held = undefined
+      this.set({})
+    }
     if (this.supervised) return
     // A refusal for the account's budget is not healed by a network change; each early dial would use more of it.
     if (Date.now() < this.notBefore) return
@@ -561,6 +583,7 @@ export class ComputerStore {
       // Renewed once per drop: frequent network notifications must not keep an unreachable computer quiet forever.
       if (this.quietUntil !== undefined && !this.quietRenewed) {
         this.quietRenewed = true
+        this.held = undefined
         this.quietUntil = Date.now() + (this.options.quietReconnectMs ?? QUIET_RECONNECT_MS)
       }
       this.attempts = 0
@@ -648,7 +671,7 @@ export class ComputerStore {
     if (this.disposed || signal?.aborted) return Promise.reject(this.downError())
     if (this.current.link === 'idle') this.connect()
     else if (retry && (this.current.link === 'error' || this.current.link === 'closed')) {
-      if (this.supervised) this.retry()
+      if (this.supervised) this.redial()
       else this.resume()
     }
     const now = this.current
@@ -956,6 +979,8 @@ export class ComputerStore {
     // flapping stays reported instead of starting a fresh quiet window on its next short open.
     const hold = this.holdForQuota(code)
     this.set({ link: 'closed', session: undefined, error: message, unreachable: reason === 'lost' ? true : undefined })
+    // A drop may heal at once: it stays on screen only when a try fails after it.
+    if (reason === 'lost') this.held = undefined
     this.scheduleRetry(hold)
   }
 
@@ -1067,12 +1092,22 @@ export class ComputerStore {
       next.reconnecting = undefined
     }
     for (const key of Object.keys(next) as Array<keyof ComputerView>) if (next[key] === undefined) delete next[key]
-    const changed = (Object.keys({ ...this.current, ...next }) as Array<keyof ComputerView>).some((key) => this.current[key] !== next[key])
-    if (!changed) return
-    this.current = next
-    for (const listener of [...this.listeners, ...this.watchers]) listener()
+    if (!sameView(this.current, next)) this.current = next
+    const { link, error } = next
+    if (link === 'open' || link === 'removed') this.held = undefined
+    if ((link === 'closed' || link === 'error') && Date.now() >= this.holdFrom) this.held = { link, ...(error ? { error } : {}) }
+    const { reconnecting: _hint, ...dialling } = this.current
+    const shown = link === 'connecting' && this.held ? { ...dialling, ...this.held } : this.current
+    if (!sameView(this.shown, shown)) {
+      this.shown = shown
+      for (const listener of [...this.listeners, ...this.watchers]) listener()
+    }
     this.settleWaiters()
   }
+}
+
+function sameView(a: ComputerView, b: ComputerView): boolean {
+  return (Object.keys({ ...a, ...b }) as Array<keyof ComputerView>).every((key) => a[key] === b[key])
 }
 
 /**

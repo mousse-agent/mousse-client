@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink } from '../../src/ui/lib/mousseLinks'
+import { bareLinkLength, bareLinkStart, linkLabel, parseMousseLink, threadLink } from '../../src/ui/lib/mousseLinks'
 import { launchReady, linkTarget, threadOnComputer, type LinkSource } from '../../src/ui/lib/linkTargets'
+import { agentOriginOf } from '../../src/connection/mousseNotices'
 import { LinksContext, takeLaunchUrlOnce, type LinksValue } from '../../src/ui/links/MousseLinks'
 import { Markdown } from '../../src/ui/timeline/Markdown'
 import type { ComputerLists } from '../../src/connection/types'
@@ -98,6 +99,26 @@ describe('linkTarget', () => {
     expect(launchReady(parseMousseLink(`mousse://thread/${studio}:t-1`)!, proven, true, true)).toBe(true)
     // No pairing proved that id: never guessed from the lists, even when one lists the thread.
     expect(linkTarget(parseMousseLink('mousse://thread/cmp_zzzzzzzzzzzzzzzzzzzzzzzzzz:t-1')!, undefined, 'n1', proven)).toMatchObject({ status: 'Other computer' })
+  })
+
+  it('opens the thread of an agent on another computer that wrote here, by the id that computer proved', () => {
+    const laptop = 'cmp_0123456789abcdefghjkmnpqrs'
+    // The computer's own name for the sender's computer means nothing to the phone.
+    const origin = { kind: 'agent', from: { node: 'nod_7sgqzw1bm3zhskkjv5bza33apt', computer: laptop, thread: 't-far', run: 'r', title: 'Plan the release' } }
+    const agent = agentOriginOf(origin)!
+    const link = threadLink(agent.threadId!, agent.computer)!
+    const paired = (over: Partial<LinkSource>): LinkSource[] => [sources[0]!, { nodeId: 'n2', name: 'Laptop', offline: false, computer: laptop, ...over }]
+    const opens = { label: 'Plan the release', open: { route: { name: 'thread', nodeId: 'n2', threadId: 't-far' } } }
+    // Its lists are not read yet, or keep the thread out of the sidebar.
+    expect(linkTarget(link, 'Plan the release', 'n1', paired({}))).toMatchObject(opens)
+    expect(linkTarget(link, 'Plan the release', 'n1', paired({ lists: lists({ unlisted: [thread('t-far', 'Plan')] }) }))).toMatchObject(opens)
+    // Gone there: it says which computer, not that the phone isn't paired with it.
+    expect(linkTarget(link, 'Plan the release', 'n1', paired({ lists: lists() }))).toMatchObject({ status: "Can't open here", open: { notice: { text: expect.stringContaining('Laptop') } } })
+    // Offline, its saved lists can't tell: it says that, not that the thread is not shared.
+    expect(linkTarget(link, 'Plan the release', 'n1', paired({ offline: true, lists: lists() }))).toMatchObject({ status: 'Offline', open: { notice: { text: expect.stringContaining('Laptop is offline') } } })
+    // A pairing that has not proved its id yet is still found by the thread it lists; without either it is elsewhere.
+    expect(linkTarget(link, 'Plan the release', 'n1', paired({ computer: undefined, lists: lists({ threads: [thread('t-far', 'Plan')] }) }))).toMatchObject(opens)
+    expect(linkTarget({ ...link, node: 'nod_8sgqzw1bm3zhskkjv5bza33apt' }, 'Plan the release', 'n1', paired({ computer: undefined, lists: lists() }))).toMatchObject({ status: 'Other computer' })
   })
 
   it('opens a subagent on the computer that proved the id its row names, whatever the other computer calls it', () => {

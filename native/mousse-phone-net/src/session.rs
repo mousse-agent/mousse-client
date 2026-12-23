@@ -927,13 +927,15 @@ impl MobileSessions {
         self.finder.set_browser(browser);
     }
 
-    /// Look for direct paths to every computer reached through the relay now, with
-    /// a fresh browse: the person asked, or allowed local network access.
-    pub fn look_for_direct(&self) {
+    /// Look for a direct path to `computer` now, with a fresh browse: the person asked.
+    /// The other computers reached through the relay look too, as on a return to the
+    /// app: only an ask offers direct QUIC again to a computer that refused it.
+    pub fn look_for_direct(&self, computer: &str) {
         self.finder.forget();
         let state = self.book.state.lock().unwrap();
-        for worker in state.workers.values() {
-            worker.kick.send_modify(|asks| *asks += 1);
+        for (identity, worker) in &state.workers {
+            let asked = u64::from(identity == computer);
+            worker.kick.send_modify(|asks| *asks += asked);
         }
     }
 
@@ -2196,7 +2198,8 @@ async fn online(
     if kick.has_changed().unwrap_or(false) {
         selector.retry_now();
     }
-    kick.borrow_and_update();
+    // The person's asks so far: kept here, as one can come while a candidate is proven.
+    let mut asks = *kick.borrow_and_update();
     selector.proven(live.way);
     loop {
         let connection = live.app.transport.clone();
@@ -2214,7 +2217,7 @@ async fn online(
                 });
                 std::future::pending::<()>().await;
             } => unreachable!(),
-            moved = climb(peer, pin, live, selector, kick, learned) => moved,
+            moved = climb(peer, pin, live, selector, kick, &mut asks, learned) => moved,
         };
         let (candidate, hello, via) = moved;
         let way = match &via {
@@ -2522,13 +2525,15 @@ const BUSY_RETRY: Duration = Duration::from_secs(2);
 /// The one loop while a path is up: wait for the cheaper ways to come due, try
 /// them (the phone's own routes as one search, then direct QUIC through the
 /// relayed session), and return the first that came up. A failure backs that way
-/// off; nothing runs in the background.
+/// off, and a computer that refuses direct QUIC is not asked again on this connection;
+/// nothing runs in the background.
 async fn climb(
     peer: &Peer,
     pin: PublicKey,
     live: &Live,
     selector: &mut Selector,
     kick: &mut watch::Receiver<u64>,
+    asks: &mut u64,
     learned: &mut Option<Learned>,
 ) -> Found {
     loop {
@@ -2559,7 +2564,13 @@ async fn climb(
                         if changed.is_err() {
                             std::future::pending::<()>().await;
                         }
-                        kick.borrow_and_update();
+                        let now = *kick.borrow_and_update();
+                        // The person asked: also on a way the computer refused before.
+                        // A return to the app alone does not ask again.
+                        if now != *asks {
+                            *asks = now;
+                            selector.set_allowed(ways_of(peer));
+                        }
                         selector.retry_now();
                     }
                 }
@@ -2615,9 +2626,19 @@ async fn climb(
                     // The computer still holds an earlier attempt: wait as it asks.
                     time::sleep(Duration::from_secs(secs.max(1))).await;
                 }
-                Err(PunchMiss::Failed(why) | PunchMiss::Stop(why)) => {
+                Err(PunchMiss::Failed(why)) => {
                     crate::perf::log(&format!("quic: {why}"));
                     failed(peer, selector, &[Way::Quic]);
+                }
+                Err(PunchMiss::Stop(why)) => {
+                    crate::perf::log(&format!("quic: {why}"));
+                    failed(peer, selector, &[Way::Quic]);
+                    // The computer refused, and each offer carries this phone's
+                    // addresses: none again until the next connection, or until the
+                    // person asks.
+                    let mut ways = selector.allowed().to_vec();
+                    ways.retain(|way| *way != Way::Quic);
+                    selector.set_allowed(ways);
                 }
             }
         }
@@ -3664,5 +3685,290 @@ mod route_fix_tests {
         assert!(routes.iter().any(|r| r.kind == "quic"));
         let routes = with_automatic(Vec::new(), RouteLink::Paired);
         assert_eq!(routes.iter().filter(|r| r.kind == "lan").count(), 1);
+    }
+}
+
+#[cfg(all(test, feature = "quic"))]
+mod punch_tests {
+    use super::*;
+    use crate::{
+        identity::tests::Sandbox,
+        quic::loopback_tests::{computer_with, echo, loopback_view, Computer},
+    };
+    use mousse_net_core::{grants::Role, identity::SoftwareKey, route_select::WaySet};
+    use mousse_net_io::{rng::os_rng, Host};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    /// A session on a relayed connection, as [`run_peer`] hands it to [`online`].
+    struct Session {
+        peer: Peer,
+        pin: PublicKey,
+        live: Live,
+        selector: Selector,
+        _stop: watch::Sender<()>,
+        signal: watch::Receiver<()>,
+        kick: watch::Receiver<u64>,
+        lan: std::net::SocketAddr,
+        offers: Arc<AtomicUsize>,
+        sessions: Arc<MobileSessions>,
+        computer: Host,
+        _sandbox: Sandbox,
+    }
+
+    /// A phone in the foreground, on the relay to a computer that lets it in with the
+    /// role `work` (as computers let phones in) on `ways`.
+    async fn on_the_relay(ways: &[Way]) -> Session {
+        let role = Role::new("work").unwrap();
+        let computer = computer_with(role, WaySet::of(ways)).await;
+        let pin = computer.pin();
+        let Computer {
+            host,
+            caller,
+            relayed,
+            lan,
+            offers,
+            ..
+        } = computer;
+        let (sandbox, key) = (Sandbox::new(), SoftwareKey::generate(&mut os_rng()));
+        let quic = Arc::new(DirectQuic::with_view(loopback_view()));
+        quic.set_foreground(true);
+        quic.start();
+        let sessions =
+            MobileSessions::new(sandbox.open(key.public_key(), key), "phone".into(), quic).unwrap();
+        let record = PeerRecord {
+            name: "studio".into(),
+            identity: mousse_net_io::store::hex(pin.as_bytes()),
+            role: "account".into(),
+            routes: Vec::new(),
+            last_route: None,
+            addresses: Vec::new(),
+            offered: Vec::new(),
+            paired_at: 0,
+        };
+        let access: AccountAccess = Arc::new(|_| unreachable!("the relay is up"));
+        let live = Live {
+            may_punch: relayed.can_punch().unwrap_or(false),
+            app: Arc::new(AppConnection::new(relayed, 6)),
+            path: MobileConnectionPath::Relay,
+            way: Way::Relay,
+            since: time::Instant::now(),
+        };
+        let mut up = Link::down(ComputerStatusKind::Online);
+        up.connection = Some(live.app.clone());
+        up.path = Some(MobileConnectionPath::Relay);
+        let link = watch::channel(up).0;
+        let (stop, signal) = watch::channel(());
+        let (ask, kick) = watch::channel(0);
+        {
+            let mut state = sessions.book.state.lock().unwrap();
+            state.foreground = true;
+            state.workers.insert(
+                record.identity.clone(),
+                Worker {
+                    record: record.clone(),
+                    routes: ConfiguredRoutes {
+                        listed: Vec::new(),
+                        blocked: Arc::default(),
+                    },
+                    account: true,
+                    account_access: Some(access.clone()),
+                    refresh: stop.clone(),
+                    kick: ask,
+                    link: link.clone(),
+                },
+            );
+        }
+        let peer = Peer {
+            caller,
+            identity: sessions.identity.clone(),
+            finder: sessions.finder.clone(),
+            quic: sessions.quic.clone(),
+            name: "phone".into(),
+            record,
+            blocked_routes: Arc::default(),
+            access: Some(access),
+            paired: false,
+            link,
+            book: sessions.book.clone(),
+        };
+        Session {
+            selector: Selector::new(ways_of(&peer), Backoff::DEFAULT),
+            peer,
+            pin,
+            live,
+            _stop: stop,
+            signal,
+            kick,
+            lan,
+            offers,
+            sessions,
+            computer: host,
+            _sandbox: sandbox,
+        }
+    }
+
+    impl Session {
+        /// The wake-ups of a second computer, named `another`, on the same phone.
+        fn another_worker(&self) -> watch::Receiver<u64> {
+            let (kick, wakes) = watch::channel(0);
+            let mut state = self.sessions.book.state.lock().unwrap();
+            state.workers.insert(
+                "another".into(),
+                Worker {
+                    record: self.peer.record.clone(),
+                    routes: ConfiguredRoutes {
+                        listed: Vec::new(),
+                        blocked: Arc::default(),
+                    },
+                    account: true,
+                    account_access: None,
+                    refresh: watch::channel(()).0,
+                    kick,
+                    link: watch::channel(Link::down(ComputerStatusKind::Offline)).0,
+                },
+            );
+            wakes
+        }
+
+        /// Run the session's own loop until `done`, which must come within 20 s while it
+        /// is up.
+        async fn until(&mut self, done: impl Future<Output = ()>) {
+            let mut learned = None;
+            tokio::select! {
+                _ = online(&self.peer, self.pin, &mut self.live, &mut self.selector, &mut self.signal, &mut self.kick, &mut learned) => {
+                    panic!("the session ended");
+                }
+                done = time::timeout(Duration::from_secs(20), done) => done.expect("in time"),
+            }
+        }
+    }
+
+    /// Wait until the link looks as `want` says.
+    async fn link_is(link: watch::Sender<Link>, want: impl Fn(&Link) -> bool) {
+        link.subscribe().wait_for(|link| want(link)).await.unwrap();
+    }
+
+    const EVERY_WAY: [Way; 3] = [Way::Lan, Way::Quic, Way::Relay];
+
+    /// Computers let phones in with the role `work`, also with full access: that role
+    /// must not keep the phone on the relay beside them on the same Wi-Fi. The relay
+    /// goes only once the app has greeted the computer on the new path.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phone_that_is_not_the_owner_leaves_the_relay() {
+        let mut session = on_the_relay(&EVERY_WAY).await;
+        let (link, sessions) = (session.peer.link.clone(), session.sessions.clone());
+        let identity = session.peer.record.identity.clone();
+        let relayed = session.live.app.clone();
+        let before = relayed.clone();
+        session
+            .until(async move {
+                link_is(link.clone(), |link| link.candidate.is_some()).await;
+                assert!(
+                    !before.transport.is_closing(),
+                    "left before the new path is proven"
+                );
+                let app = link.borrow().candidate.clone().unwrap();
+                sessions.app_ready(&identity, &app.generation.to_string());
+                link_is(link, |link| link.path == Some(MobileConnectionPath::Direct)).await;
+            })
+            .await;
+        assert_eq!(session.live.way, Way::Quic);
+        assert!(relayed.transport.is_closing());
+        echo(&session.live.app.transport).await;
+        session.computer.close_all(ErrorCode::NoError);
+    }
+
+    /// A new path the app never gets through on leaves the relay as it is, and the way
+    /// is tried again later.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_path_that_is_not_proven_keeps_the_relay() {
+        let mut session = on_the_relay(&EVERY_WAY).await;
+        let link = session.peer.link.clone();
+        session
+            .until(async move {
+                link_is(link.clone(), |link| link.candidate.is_some()).await;
+                link_is(link.clone(), |link| link.candidate.is_none()).await;
+                link_is(link, |link| link.route_failures.contains(&Way::Quic)).await;
+            })
+            .await;
+        assert_eq!(session.live.way, Way::Relay);
+        assert!(session.selector.allows(Way::Quic));
+        echo(&session.live.app.transport).await;
+        session.computer.close_all(ErrorCode::NoError);
+    }
+
+    /// Wait until the computer got `count` offers of direct QUIC in all.
+    async fn offered(offers: Arc<AtomicUsize>, count: usize) {
+        while offers.load(SeqCst) < count {
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A computer that does not let this phone in by direct QUIC keeps it on the relay,
+    /// and is not sent this phone's addresses again and again. The LAN is still tried,
+    /// and so is direct QUIC once the person asks to look for this computer again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_computer_that_refuses_direct_quic_is_asked_once() {
+        let mut session = on_the_relay(&[Way::Lan, Way::Relay]).await;
+        let (offers, sessions) = (session.offers.clone(), session.sessions.clone());
+        let identity = session.peer.record.identity.clone();
+        let other = session.another_worker();
+        let link = session.peer.link.clone();
+        session
+            .until(async move {
+                let refused = |link: &Link| link.route_failures.contains(&Way::Quic);
+                link_is(link, refused).await;
+                // Past the first tries' backoff, and back on screen: looks again, but
+                // not there.
+                time::sleep(Duration::from_secs(3)).await;
+                sessions.look_for_direct("another");
+                time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(offers.load(SeqCst), 1, "asked again");
+                assert_eq!(*other.borrow(), 1, "the one the person asked about");
+
+                sessions.look_for_direct(&identity);
+                offered(offers, 2).await;
+                assert_eq!(*other.borrow(), 1, "a refusal elsewhere stands");
+            })
+            .await;
+        assert!(session.selector.health(Way::Lan).fails > 0, "the LAN too");
+        assert_eq!(session.live.way, Way::Relay);
+        echo(&session.live.app.transport).await;
+        session.computer.close_all(ErrorCode::NoError);
+    }
+
+    /// The computer's address on the LAN, as a browse finds it.
+    struct Nearby(std::net::SocketAddr);
+
+    impl LocalNetworkBrowser for Nearby {
+        fn browse(&self, _wait_ms: u32, results: Arc<direct::LocalNetworkBrowse>) {
+            results.found(vec![self.0.to_string()]);
+            results.finish(direct::LocalNetworkOutcome::Done);
+        }
+    }
+
+    /// The person asks while another new path is still being proven: when that one
+    /// fails, the ask is not lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ask_while_a_path_is_being_proven_is_kept() {
+        let mut session = on_the_relay(&[Way::Lan, Way::Relay]).await;
+        let (offers, sessions) = (session.offers.clone(), session.sessions.clone());
+        let identity = session.peer.record.identity.clone();
+        let nearby = Arc::new(Nearby(session.lan));
+        let link = session.peer.link.clone();
+        session
+            .until(async move {
+                let refused = |link: &Link| link.route_failures.contains(&Way::Quic);
+                link_is(link.clone(), refused).await;
+                sessions.set_local_network_browser(Some(nearby));
+                link_is(link.clone(), |link| link.candidate.is_some()).await;
+                assert_eq!(offers.load(SeqCst), 1);
+                sessions.look_for_direct(&identity);
+                link_is(link, |link| link.candidate.is_none()).await;
+                offered(offers, 2).await;
+            })
+            .await;
+        assert_eq!(session.live.way, Way::Relay);
+        session.computer.close_all(ErrorCode::NoError);
     }
 }

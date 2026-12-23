@@ -737,7 +737,7 @@ export class PipeStream implements EngineStream {
     if (!ok) {
       this.state = 'failed'
       this.queued.length = 0
-      this.rejectReady(new NetError('peer_offline', error || 'refused'))
+      this.rejectReady(new NetError('peer_offline', undefined, { reason: error || 'refused' }))
       this.localDone = true
       this.remoteEnd(error || 'refused')
       return
@@ -762,7 +762,7 @@ export class PipeStream implements EngineStream {
       this.queued.length = 0
       if (this.state === 'opening') {
         this.state = 'failed'
-        this.rejectReady(new NetError('peer_offline', reason))
+        this.rejectReady(new NetError('peer_offline', undefined, { reason }))
       }
     }
     for (const listener of [...this.endListeners]) {

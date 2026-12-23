@@ -57,6 +57,8 @@ export interface ChatNotice {
 export interface ChatAgentOrigin {
   /** Its thread: `<id>` on this computer, or `<node>:<id>` on another of the person's computers. */
   threadId?: string
+  /** That other computer's id, the same on every device: `<node>` is only what the computer of this thread calls it. */
+  computer?: string
   /** Its thread's title when it sent. */
   title?: string
   /** A personal bot's name, when a bot sent it. */
@@ -151,10 +153,11 @@ export function agentOriginOf(value: unknown): ChatAgentOrigin | undefined {
   const node = from ? text(from.node, 200) : undefined
   const remote = from ? text(from.thread, 200) : undefined
   const threadId = node && remote ? `${node}:${remote}` : text(value.threadId, 300)
+  const computer = from ? text(from.computer, 40) : undefined
   const title = (from ? text(from.title, 512) : undefined) || text(value.title, 512)
   const bot = isObject(value.bot) ? text(value.bot.name, 200) : undefined
   if (!threadId && !title && !bot) return undefined
-  return { ...(threadId ? { threadId } : {}), ...(title ? { title } : {}), ...(bot ? { bot } : {}) }
+  return { ...(threadId ? { threadId } : {}), ...(computer ? { computer } : {}), ...(title ? { title } : {}), ...(bot ? { bot } : {}) }
 }
 
 /** Starts and ends a personal bot's message into its owner's thread (mousse/src/shared/agentMessageWords.ts). */

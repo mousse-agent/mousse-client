@@ -2,6 +2,7 @@ import type { AccountComputersApi } from './accountComputers'
 import type { SecretRequestsApi } from './secretRequests'
 import type { SendReceipt, ThreadFilesSupport } from './threadFiles'
 import type { ComputerBots, ListBot } from './bots'
+import type { FolderList } from './folders'
 import type { ThreadTerminals } from './terminals'
 import type { ThreadFiles } from './workspaceFiles'
 import type { ThreadPanelsApi } from './threadPanels'
@@ -283,6 +284,8 @@ export interface ChatItem {
   incomplete?: boolean
   /** A reply with applets, in order; `text` then holds only its text parts. */
   parts?: ChatPart[]
+  /** On a `compaction` row: a person started it (`/compact`), so messages sent meanwhile wait until it ends. */
+  compactionManual?: boolean
   /** Mousse's line that a Stop, a restart or a crash cut the turn off: it shows nothing itself. */
   turnEnd?: TurnEnd
   /** A message of yours sent into a reply already running (Steer): it joins that turn, not a turn of its own. */
@@ -624,7 +627,10 @@ export interface QueuedMessage {
   id: string
   content: string
   mode?: ChatMode
-  imageCount: number
+  /** Its pictures, as the computer lists them: without their bytes (`queuedImage` reads one). */
+  images?: ChatImage[]
+  /** The key of the send that queued it (`SendOptions.clientRequestId`), so the phone that sent it knows its message. */
+  clientRequestId?: string
   enqueuedAt: number
   /** Another thread's agent (or a bot) queued it: who, and its words without the header Mousse wrote around them. */
   agent?: import('./mousseNotices').ChatAgentOrigin
@@ -701,9 +707,6 @@ export function isUnreachable(error: unknown): boolean {
   return value.unreachable === true || (typeof value.code === 'string' && UNREACHABLE.has(value.code))
 }
 
-/** What a computer answered to a request to open a folder as a project. */
-export type OpenProjectResult = { ok: true; project: Project } | { ok: false; error: string }
-
 export interface ComputerSession {
   readonly nodeId: string
   state(): SessionState
@@ -735,9 +738,14 @@ export interface ComputerSession {
   projectBranches?(projectId: string): Promise<ProjectBranches | null>
   /**
    * Asks the computer to open one of its folders, named by its full path, as a project (`projects.open`).
-   * The computer checks the path and answers why it refuses; a failed call throws.
+   * The computer checks the path; its refusal is thrown as a `NetError` in its words.
    */
-  openProject?(path: string): Promise<OpenProjectResult>
+  openProject?(path: string): Promise<Project>
+  /**
+   * The folders in `path` on the computer, or the places to start from without one (`folders.browse`). It needs the
+   * access `openProject` needs, and fails with the computer's refusal as a `NetError`.
+   */
+  browseFolders?(path?: string): Promise<FolderList>
   /**
    * Follows a thread: calls onItems with the full item list and the thread's display state at once, with what the phone
    * has saved of it until the computer answers, and after every change. Returns an unsubscribe.
@@ -809,6 +817,8 @@ export interface ComputerSession {
   replyImage?(threadId: string, messageId: string, src: string): Promise<ThreadPicture>
   /** The image at `index` of a message the thread sent without its bytes (`thread.messageImage`). */
   messageImage?(threadId: string, messageId: string, index: number): Promise<ThreadPicture>
+  /** The image at `index` of a queued message (`thread.messageImage`, by its place in the queue's item). */
+  queuedImage?(threadId: string, itemId: string, index: number): Promise<ThreadPicture>
   /**
    * Reads a file the reply `messageId` hands over (`thread.handedFile`), piece by piece into `sink`, in order. A failed
    * read throws the computer's error.

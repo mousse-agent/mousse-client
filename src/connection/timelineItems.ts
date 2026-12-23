@@ -347,7 +347,7 @@ export function parseUserContent(content: string): { text: string; files: Attach
   return { text: text.replace(/\n{3,}/g, '\n\n').trim(), files, references }
 }
 
-function imagesOf(value: unknown): ChatImage[] {
+export function imagesOf(value: unknown): ChatImage[] {
   if (!Array.isArray(value)) return []
   const out: ChatImage[] = []
   for (const entry of value.slice(0, 32)) {
@@ -521,7 +521,8 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   if (kind === 'progress' || kind === 'warning' || kind === 'context_compaction') {
     const itemKind: ChatItemKind = kind === 'context_compaction' ? 'compaction' : kind
     if (!message.content.trim() && itemKind !== 'compaction') return undefined
-    return { ...base, role: 'system', kind: itemKind, text: message.content, status: streaming ? 'streaming' : 'done' }
+    const manual = itemKind === 'compaction' && isObject(message.compaction) && message.compaction.manual === true
+    return { ...base, role: 'system', kind: itemKind, text: message.content, status: streaming ? 'streaming' : 'done', ...(manual ? { compactionManual: true } : {}) }
   }
 
   // The line a Stop, a restart or a crash wrote as it cut the turn off: a marker the turn's Worked line reads.
