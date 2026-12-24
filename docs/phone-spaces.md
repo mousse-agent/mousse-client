@@ -19,6 +19,14 @@ in its private database and validates signed passes before opening WSS.
   the result is a created Group. Only its owner can delete it.
 - Owners use `groups.delete` and members use `groups.leave`.
 
+While the app is open the engine reads the account's Groups from Plus every
+10 seconds and on each return to the app, and sends `groups.changed` with
+reason `discovery` when they changed. When the quiet reload after that fails,
+the app tries it again, less and less often. In the background nothing starts
+a read. Groups
+from other devices are listed only when Plus says that this device may enroll
+(`3: 1` on `/v1/spaces/list`, set by `PLUS_SPACES_AUTO_BIND_DEVICES`).
+
 ## Prepare the sources
 
 From the repository root, use Node 22 and Git with SHA-256 repository support.

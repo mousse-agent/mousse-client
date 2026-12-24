@@ -539,3 +539,158 @@ fn hosted_sync_and_clear_persist_discovered_and_delete_keystore_aliases() {
 fn access_denied_stays_distinct_from_pass_required() {
     assert_ne!(failure("access_denied"), failure("pass_required"));
 }
+
+/// A `/v1/spaces/list` answer naming `spaces`, from a Plus with enrollment on or off.
+fn spaces_page(spaces: &[Id], enrollment: bool) -> Option<(u16, Vec<u8>)> {
+    use mousse_net_core::cbor::{encode, Value};
+    let rows = spaces
+        .iter()
+        .map(|id| {
+            Value::Map(vec![
+                (1, Value::Bytes(id.to_vec())),
+                (2, Value::Text("active".into())),
+                (3, Value::Text("owner".into())),
+            ])
+        })
+        .collect();
+    let mut fields = vec![(1, Value::Array(rows))];
+    if enrollment {
+        fields.push((3, Value::Uint(1)));
+    }
+    Some((200, encode(&Value::Map(fields))))
+}
+
+async fn listed(profile: &tokio::sync::Mutex<Profile>) -> usize {
+    let mut profile = profile.lock().await;
+    let page = profile.request(Operation::List, "{}").await.unwrap();
+    page["groups"].as_array().unwrap().len()
+}
+
+#[tokio::test]
+async fn discovery_tells_of_a_group_made_elsewhere_once() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let discovery = Discovery::default();
+    let told = |answer: Option<(u16, Vec<u8>)>, current: bool| {
+        let post = move |_| std::future::ready(answer.clone());
+        discovery.sync(&profile, post, move || current, false)
+    };
+
+    // Nothing to tell while enrollment is off, however often it asks.
+    assert!(!told(spaces_page(&[GROUP], false), true).await);
+    assert!(!told(spaces_page(&[GROUP], false), true).await);
+    assert_eq!(listed(&profile).await, 0);
+
+    // Found once enrollment is on, and told once.
+    assert!(told(spaces_page(&[GROUP], true), true).await);
+    assert_eq!(listed(&profile).await, 1);
+    assert!(!told(spaces_page(&[GROUP], true), true).await);
+
+    // No answer, a refusal or another account's session changes nothing.
+    let more = [GROUP, [7; 16]];
+    assert!(!told(None, true).await);
+    assert!(!told(Some((401, Vec::new())), true).await);
+    assert!(!told(spaces_page(&more, true), false).await);
+    assert_eq!(listed(&profile).await, 1);
+
+    // The next answer after a failure is told, and so is a Group that is gone.
+    assert!(told(spaces_page(&more, true), true).await);
+    assert!(told(spaces_page(&[], true), true).await);
+    assert_eq!(listed(&profile).await, 0);
+
+    // Enrollment turned off hides what was only found.
+    assert!(told(spaces_page(&more, true), true).await);
+    assert!(told(spaces_page(&more, false), true).await);
+    assert_eq!(listed(&profile).await, 0);
+}
+
+#[tokio::test]
+async fn a_slow_old_answer_never_replaces_a_newer_one() {
+    // The newer answer brings a Group, or is the one saved already, as when
+    // enrollment was turned off in between.
+    for (old_page, new_page, left) in [
+        (spaces_page(&[], true), spaces_page(&[GROUP], true), 1),
+        (spaces_page(&[GROUP], true), spaces_page(&[GROUP], false), 0),
+    ] {
+        let root = Root::new();
+        let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+        let discovery = Discovery::default();
+        let empty = |_| std::future::ready(spaces_page(&[], false));
+        discovery.sync(&profile, empty, || true, false).await;
+        let (answer, slow) = tokio::sync::oneshot::channel();
+        let mut slow = Some(slow);
+        let old = discovery.sync(
+            &profile,
+            |_| {
+                let slow = slow.take().unwrap();
+                async move { slow.await.unwrap() }
+            },
+            || true,
+            true,
+        );
+        let newer = async {
+            let post = |_| std::future::ready(new_page.clone());
+            discovery.sync(&profile, post, || true, false).await;
+            answer.send(old_page).unwrap();
+        };
+        tokio::join!(old, newer);
+        assert_eq!(listed(&profile).await, left);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_repeats_only_while_the_app_is_open() {
+    let open = tokio::sync::watch::Sender::new(true);
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = || asked.load(std::sync::atomic::Ordering::SeqCst);
+    let going = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let step = {
+        let (asked, going) = (asked.clone(), going.clone());
+        move || {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::ready(going.load(std::sync::atomic::Ordering::SeqCst))
+        }
+    };
+    let task = tokio::spawn(while_open(open.subscribe(), DISCOVERY_INTERVAL, step));
+    let after = |intervals: u32| {
+        tokio::time::sleep(DISCOVERY_INTERVAL * intervals + std::time::Duration::from_secs(1))
+    };
+
+    after(2).await;
+    assert_eq!(count(), 3);
+    open.send_replace(false);
+    after(20).await;
+    assert_eq!(count(), 3);
+    // Back in the app: at once, without waiting for the interval.
+    open.send_replace(true);
+    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    assert_eq!(count(), 4);
+    // The session ended.
+    going.store(false, std::sync::atomic::Ordering::SeqCst);
+    after(1).await;
+    assert!(task.is_finished());
+}
+
+#[tokio::test]
+async fn a_read_stops_when_the_app_closes_under_it() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let discovery = Discovery::default();
+    let open = tokio::sync::watch::Sender::new(true);
+    let step = || {
+        let wanted = open.subscribe();
+        // The app closes while Plus answers.
+        let post = |_| {
+            open.send_replace(false);
+            std::future::ready(spaces_page(&[GROUP], true))
+        };
+        let (discovery, profile) = (&discovery, &profile);
+        async move {
+            let read = discovery.sync(profile, post, || *wanted.borrow(), false);
+            assert!(!read.await);
+            false
+        }
+    };
+    while_open(open.subscribe(), DISCOVERY_INTERVAL, step).await;
+    assert_eq!(listed(&profile).await, 0);
+}
