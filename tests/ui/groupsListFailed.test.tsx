@@ -30,7 +30,7 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
         const { revision, members, bots, channels } = atlas()
         return Promise.resolve({ ...channels[0], groupId: 'atlas', revision, memberIds: members.map(m => m.memberId), botIds: bots.map(b => b.botId), canManage: true, adminsOnly: false, muted: false })
       }
-      if (method === 'groups.open') return Promise.resolve({ ...input, messages: [] })
+      if (method === 'groups.open') return (opens.shift() ?? (() => Promise.resolve({ ...input, messages: [] })))()
       return Promise.reject({ code: 'unavailable' })
     }) as unknown as Request
     return { profileId: 'p', sessionId, writable: true, chat: true, request }
@@ -39,6 +39,8 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
   /** Answers for the next `groups.info`, before the usual one. */
   const infos: List[] = []
   const saves: List[] = []
+  /** Answers for the next `groups.open`, before an empty one. */
+  const opens: List[] = []
   const source: GroupsSource = {
     session,
     listen: async (notify, switched) => {
@@ -53,7 +55,7 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
   }
   render(<Chats />)
   return {
-    session, asked, infos, saves,
+    session, asked, infos, saves, opens,
     changed: () => act(async () => changed({ groupId: 'atlas', state: 'changed' })),
     message: () => act(async () => changed({ groupId: 'atlas', channelId: 'g', reason: 'message', head: '9' } as Changed)),
     discovered: () => act(async () => changed({ groupId: '', reason: 'discovery' })),
@@ -213,4 +215,26 @@ it('keeps the open sheet, and what is typed in it, while a message that came in 
   await act(async () => answer(await works()))
   expect(screen.getByRole('textbox')).toBe(text)
   expect(text).toHaveValue('half a thought')
+})
+
+it('keeps the newest messages when an older read of them ends last, or fails', async () => {
+  const { message, opens } = mount({ lists: [works] })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByRole('textbox')
+  const page = (...texts: string[]) => ({ groupId: 'atlas', channelId: 'g', messages: texts.map((text, i) => ({ messageId: `m${i}`, memberId: 'jo', text, sequence: `${i + 1}` })) })
+  const ends: { resolve(page: unknown): void; reject(reason: unknown): void }[] = []
+  for (let i = 0; i < 4; i++) opens.push(() => new Promise((resolve, reject) => { ends.push({ resolve, reject }) }))
+  await message()
+  await message()
+  const [first, second] = ends.splice(0)
+  await act(async () => second.resolve(page('one', 'two')))
+  await act(async () => first.resolve(page('one')))
+  expect(screen.getByText('two')).toBeVisible()
+  await message()
+  await message()
+  const [third, fourth] = ends.splice(0)
+  await act(async () => fourth.resolve(page('one', 'two', 'three')))
+  await act(async () => third.reject({ code: 'offline' }))
+  expect(screen.getByText('three')).toBeVisible()
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
 })
