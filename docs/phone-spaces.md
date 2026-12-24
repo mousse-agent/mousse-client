@@ -31,6 +31,14 @@ a read. Groups
 from other devices are listed only when Plus says that this device may enroll
 (`3: 1` on `/v1/spaces/list`, set by `PLUS_SPACES_AUTO_BIND_DEVICES`).
 
+A computer on the same Mousse ID says when it made, joined, left or deleted a
+Group: its lists carry `groups`, a random mark that moves then. `useGroupsMarks`
+hears it only from computers in the device list of the account signed in to
+now, and calls `hostedLook()`. The engine then also reads after about 0.5, 4,
+9, 14, 20 and 30 seconds, as the desktop does, because Plus may list a new
+Group later than its computer tells of it. The mark names no Group and gives no
+access.
+
 ## Prepare the sources
 
 From the repository root, use Node 22 and Git with SHA-256 repository support.

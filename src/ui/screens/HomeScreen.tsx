@@ -20,6 +20,7 @@ import { ChevronLeft, CircleGauge, Folder, FolderPlus, MoreHorizontal, Plus, Set
 import { Button, IconButton, MousseLogo, Notice, Spinner, TopBar } from '../components/primitives'
 import { waysIn } from '../groups/GroupsTree'
 import { useGroups } from '../groups/useGroups'
+import { useGroupsMarks } from '../groups/useGroupsMarks'
 import { Sidebar, type RowComputer } from '../sidebar/Sidebar'
 import { HomeDock, TAB_META, type DockAction } from '../sidebar/HomeDock'
 import { NewProjectSheet } from '../sidebar/NewProjectSheet'
@@ -140,6 +141,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // Discover phone Groups even when there is no computer to supply the dock.
   // The Groups tab keeps this same subscription and sheet as computer lists come and go.
   const directory = useGroups(tab === 'groups' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
+  useGroupsMarks(connection, views, plus.link)
   async function signIn() {
     if (plus.api && plusLinked(plus.status)) {
       // Plus no longer takes this link. While it is held, the sign-in screen would see it and say it is done.
