@@ -6,7 +6,9 @@ use mousse_spaces_client::{
     SpaceRecord, SpaceSigner,
 };
 use std::{
+    future::Future,
     path::Path,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, TryLockError},
 };
 
@@ -920,34 +922,7 @@ impl PhoneNetEngine {
                 return Err(failure("closed"));
             }
         }
-        let link = &hosted.link;
-        let request = async {
-            let mut profile = hosted.profile.lock().await;
-            if !current() {
-                return Err(failure("closed"));
-            }
-            let answer = profile
-                .plus_request(&method, &input_json, |path, body| async move {
-                    if !current() {
-                        return None;
-                    }
-                    ask_plus(link, path, body).await
-                })
-                .await?;
-            // Under the profile lock, so a watch starts either before this
-            // was read or from it on.
-            hosted.note_opened(&method, &answer);
-            Ok(answer)
-        };
-        // To open a channel marks its messages as read, up to the newest at
-        // that time. One that still waits when the person leaves is given up.
-        let result: Result<_, SpacesError> = runtime.block_on(async {
-            if method == "groups.open" {
-                while_in_front(self.app_foreground.subscribe(), request).await
-            } else {
-                request.await
-            }
-        });
+        let result = runtime.block_on(self.ask_hosted(&hosted, &method, &input_json));
         if !current() {
             self.drop_if_session(&hosted);
             return Err(failure("closed"));
@@ -997,6 +972,43 @@ impl PhoneNetEngine {
 }
 
 impl PhoneNetEngine {
+    /// The request itself. On the heap and made here: it is large, and the
+    /// threads that the app calls from have a small stack.
+    #[inline(never)]
+    fn ask_hosted<'a>(
+        &'a self,
+        hosted: &'a Hosted,
+        method: &'a str,
+        input: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, SpacesError>> + 'a>> {
+        let current = || hosted.is_current(self);
+        let link = &hosted.link;
+        let request = Box::pin(async move {
+            let mut profile = hosted.profile.lock().await;
+            if !current() {
+                return Err(failure("closed"));
+            }
+            let answer = profile
+                .plus_request(method, input, |path, body| async move {
+                    if !current() {
+                        return None;
+                    }
+                    ask_plus(link, path, body).await
+                })
+                .await?;
+            // Under the profile lock, so a watch starts either before this
+            // was read or from it on.
+            hosted.note_opened(method, &answer);
+            Ok(answer)
+        });
+        if method != "groups.open" {
+            return request;
+        }
+        // To open a channel marks its messages as read, up to the newest at
+        // that time. One that still waits when the person leaves is given up.
+        Box::pin(while_in_front(self.app_foreground.subscribe(), request))
+    }
+
     fn keep_watch(
         &self,
         hosted: &Arc<Hosted>,
@@ -1058,7 +1070,7 @@ impl PhoneNetEngine {
 /// it comes back.
 async fn while_in_front<T>(
     mut front: tokio::sync::watch::Receiver<bool>,
-    work: impl std::future::Future<Output = Result<T, SpacesError>>,
+    work: impl Future<Output = Result<T, SpacesError>>,
 ) -> Result<T, SpacesError> {
     tokio::select! {
         // Looked at before each step of the work, also the first after a wait.
