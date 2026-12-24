@@ -10,6 +10,7 @@ import { FakeBots, demoQuotesOf, fakeUpload } from './fakeBots'
 import { THREAD_FILES_MAX, THREAD_FILES_MAX_BYTES, type ThreadFilesSupport } from '../../connection/threadFiles'
 import type {
   ChatItem,
+  ImageAttachment,
   ComposerOptions,
   TurnSetupStep,
   Computer,
@@ -48,7 +49,8 @@ import { LONG_THREAD_ID, LONG_THREAD_PAGE_MESSAGES, LONG_THREAD_PAGE_TURNS, LONG
 import { SHOWCASE_APPROVAL_THREAD_ID, SHOWCASE_LIVE_THREAD_ID, SHOWCASE_THREAD_ID, answeredItem, showcaseApprovalItems, showcaseApprovalQuestions, showcaseItems, showcaseLiveItems, showcaseQuestions } from './timelineShowcase'
 import { FakeComputerSpeech } from './fakeSpeech'
 import { NetError } from '../../net/errors'
-import { foldItems } from '../../connection/timelineItems'
+import { foldItems, toChatItem } from '../../connection/timelineItems'
+import type { ThreadPicture } from '../../connection/threadPictures'
 import { SessionThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
 import { FakeTerminals } from './fakeTerminals'
 import { FakeFiles } from './fakeFiles'
@@ -94,6 +96,8 @@ export interface FakeConnectionOptions {
    * and the reply starts, in ms (default 0), as a real computer does on a large project.
    */
   startMs?: number
+  /** How long a steer waits before the running reply reads it, in ms (default 2000), as while a command runs. */
+  steerReadMs?: number
   /** How long the read aloud voice takes for each character, in ms (default 0: a moment), so a read lasts as a real one. */
   speakMsPerChar?: number
   /** The Usage limits demo: more computers, one without bots (`fakeUsageLimits.ts`). */
@@ -615,21 +619,41 @@ export class FakeSession implements ComputerSession {
     this.steerIn(threadId, text.trim())
   }
 
-  /** How long a steer's queue row stays `steering` before the running reply reads it, ms. */
-  steerReadMs = 2_000
-
   /**
-   * Like the computer: a steer joins the running turn at once. Its copy is written last in the turn, a steered message
-   * naming its queue row, and the row (`item`, a queued message sent now, or a new one) stays listed as `steering`
-   * until the reply reads it after its current step.
+   * Like the computer: a steer (`item`, a queued message sent now, or a new one) stays listed as `steering` until the
+   * running reply reads it after its current step. Its copy is then written last in the turn, a steered message under
+   * the queued message's own id, with its pictures.
    */
   private steerIn(threadId: string, text: string, item?: QueuedMessage): void {
     const queue = this.queues.get(threadId) ?? []
     const row: QueuedMessage = { ...(item ?? { id: `q${this.nextId++}`, content: text, enqueuedAt: Date.now() }), intent: 'steer', state: 'steering' }
     this.setQueue(threadId, item ? queue.map((entry) => (entry.id === row.id ? row : entry)) : [...queue, row])
-    this.itemsFor(threadId).push({ id: `u${this.nextId++}`, role: 'user', kind: 'message', text, steered: true, steerItemId: row.id, createdAt: Date.now(), status: 'done' })
-    this.emit(threadId)
-    setTimeout(() => this.setQueue(threadId, (this.queues.get(threadId) ?? []).filter((entry) => entry.id !== row.id)), this.steerReadMs)
+    setTimeout(() => {
+      const listed = this.queues.get(threadId) ?? []
+      if (!listed.some((entry) => entry.id === row.id && entry.state === 'steering')) return
+      const images = this.queuedPictures.get(row.id)
+      const copy = toChatItem({ id: row.id, role: 'user', content: row.content, timestamp: new Date().toISOString(), steered: true, ...(images ? { images } : {}) })
+      if (copy) this.itemsFor(threadId).push(copy)
+      this.setQueue(threadId, listed.filter((entry) => entry.id !== row.id))
+    }, this.opts.steerReadMs)
+  }
+
+  /** The pictures of queued messages by the message's id: the queue lists them by name only. */
+  private readonly queuedPictures = new Map<string, ImageAttachment[]>()
+
+  async queuedImage(threadId: string, itemId: string, index: number): Promise<ThreadPicture> {
+    return this.pictureOf(!!this.queues.get(threadId)?.some((item) => item.id === itemId), itemId, index)
+  }
+
+  async messageImage(threadId: string, messageId: string, index: number): Promise<ThreadPicture> {
+    return this.pictureOf(this.itemsFor(threadId).some((item) => item.id === messageId), messageId, index)
+  }
+
+  private async pictureOf(there: boolean, id: string, index: number): Promise<ThreadPicture> {
+    await sleep(this.opts.latencyMs)
+    const picture = there ? this.queuedPictures.get(id)?.[index] : undefined
+    if (!picture) throw new NetError('image_not_found', 'There is no such image.')
+    return { mimeType: picture.mimeType, bytes: Uint8Array.from(atob(picture.data), (char) => char.charCodeAt(0)) }
   }
 
   async threadFiles(): Promise<ThreadFilesSupport> {
@@ -644,11 +668,12 @@ export class FakeSession implements ComputerSession {
     const id = `q${this.nextId++}`
     const files = (options?.files ?? []).map((file) => `${file.name} (${fakeAttachmentPath(threadId, file.name)})`)
     const content = files.length ? `${text}\n\n[Attached files: ${files.join(', ')}]` : text
+    if (options?.images?.length) this.queuedPictures.set(id, options.images)
     this.setQueue(threadId, [...queue, {
       id,
       content,
       ...(options?.mode ? { mode: options.mode } : {}),
-      ...(options?.images?.length ? { images: options.images } : {}),
+      ...(options?.images?.length ? { images: options.images.map(({ name, mimeType }) => ({ name, mimeType })) } : {}),
       ...(options?.clientRequestId ? { clientRequestId: options.clientRequestId } : {}),
       enqueuedAt: Date.now(),
       intent: 'normal',
@@ -849,12 +874,13 @@ export class FakeSession implements ComputerSession {
 
   /** Like the computer: the next queued message runs once the turn ends. */
   private drain(threadId: string): void {
-    // A steer the reply never read is not a turn of its own here.
-    const queue = this.queues.get(threadId)?.filter((item) => item.state !== 'steering')
+    // A steer the reply never read is a message that waits again.
+    const queue = this.queues.get(threadId)?.map((item): QueuedMessage => (item.state === 'steering' ? { ...item, intent: 'normal', state: 'pending' } : item))
     const next = queue?.shift()
     if (queue) this.setQueue(threadId, queue)
     if (!next) return
-    void this.send(threadId, next.content, next.mode ? { mode: next.mode } : undefined)
+    const images = this.queuedPictures.get(next.id)
+    void this.send(threadId, next.content, next.mode || images ? { ...(next.mode ? { mode: next.mode } : {}), ...(images ? { images } : {}) } : undefined)
   }
 
   private itemsFor(threadId: string): ChatItem[] {
@@ -949,6 +975,7 @@ export class FakeMousseConnection implements MousseConnection {
       sendMs: options.sendMs ?? options.latencyMs ?? 250,
       uploadMs: options.uploadMs ?? 0,
       startMs: options.startMs ?? 0,
+      steerReadMs: options.steerReadMs ?? 2_000,
       speakMsPerChar: options.speakMsPerChar ?? 0,
       usageDemo: options.usageDemo ?? false,
       manyProjects: options.manyProjects ?? false,

@@ -39,7 +39,7 @@ const thread = (threadId: string) => [
   { name: 'thread' as const, nodeId: 'node-studio', threadId }
 ]
 
-async function open(threadId = 't-voices', options: { tickMs?: number } = {}) {
+async function open(threadId = 't-voices', options: { tickMs?: number; steerReadMs?: number } = {}) {
   const { connection } = renderApp({ signedIn: true, routes: thread(threadId), ...options })
   await screen.findByLabelText('Message')
   await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
@@ -410,7 +410,7 @@ describe('composer controls', () => {
 
   it('puts a steer straight at the end of the running reply, marked Steering until its copy lands, never in the queue', async () => {
     setSendModeWhileReplying('steer')
-    const { session } = await open('t-voices', { tickMs: 200 })
+    const { session } = await open('t-voices', { tickMs: 200, steerReadMs: 200 })
     type('Long job')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByRole('button', { name: 'Stop' })
@@ -440,15 +440,15 @@ describe('composer controls', () => {
       expect(drawn.closest('.m-tl-steers')).toHaveTextContent('Steering…')
       // Apart from the steer the reply has taken already, until it takes this one too.
       expect(drawn.closest('.m-tl-steers')).not.toHaveTextContent('Later')
-      // The computer's copy takes its place: the time and actions show, and the queue (read again after the steer, while
-      // the computer still lists the steer as moving into the reply) never shows it.
+      // The queue, read again after the steer while the computer still lists it as moving into the reply, never shows it.
+      await waitFor(() => expect(listed).toHaveBeenCalled())
+      expect((await session().listQueue('t-voices')).map((item) => [item.content, item.state])).toContainEqual(['Use the cached icons', 'steering'])
+      // The computer's copy takes its place: the time and actions show.
       await waitFor(() => expect(within(timeline).getByText('Use the cached icons').closest('[data-steering]')).toBeNull())
       // The two steers sent one after another are one block.
       expect(within(screen.getByRole('group', { name: 'Steered messages' })).getByText('Later')).toBeInTheDocument()
       expect(session().sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', 'Use the cached icons'])
-      await waitFor(() => expect(listed).toHaveBeenCalled())
       await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
-      expect((await session().listQueue('t-voices')).map((item) => [item.content, item.state])).toContainEqual(['Use the cached icons', 'steering'])
       watch()
       expect(seenInQueue).toEqual([])
       expect(seenTwice).toEqual([])
@@ -460,7 +460,7 @@ describe('composer controls', () => {
   })
 
   it('shows a queued message sent now in the reply at once, never back in the queue', async () => {
-    const { session } = await open('t-voices', { tickMs: 200 })
+    const { session } = await open('t-voices', { tickMs: 200, steerReadMs: 200 })
     type('Long job')
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await screen.findByRole('button', { name: 'Stop' })

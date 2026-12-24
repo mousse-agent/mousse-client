@@ -4,6 +4,7 @@ import { installMatchMedia, renderApp } from './helpers'
 import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { NetError } from '../../src/net/errors'
 import type { SendOptions } from '../../src/connection/types'
+import { resetPictures } from '../../src/ui/timeline/pictureStore'
 import { sendFailure, type ThreadFilesSupport } from '../../src/connection/threadFiles'
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
@@ -13,6 +14,7 @@ afterEach(() => {
   setSendModeWhileReplying('queue')
   vi.restoreAllMocks()
   resetSendingDrafts()
+  resetPictures()
 })
 
 const MB = 1024 * 1024
@@ -21,7 +23,7 @@ const DRAFT = 'mousse.composer.draft.node-studio.t-voices'
 const takes = (support: Partial<ThreadFilesSupport>) =>
   vi.spyOn(FakeSession.prototype, 'threadFiles').mockResolvedValue({ files: true, videos: true, maxFiles: 10, maxBytes: 18 * MB, ...support })
 
-async function open(threadId = 't-voices', options: { tickMs?: number } = {}) {
+async function open(threadId = 't-voices', options: { tickMs?: number; steerReadMs?: number } = {}) {
   const { connection } = renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId }], ...options })
   await screen.findByRole('button', { name: /^Thread settings: / })
   const session = () => (connection as FakeMousseConnection).lastSession!
@@ -262,6 +264,68 @@ describe('a thread’s attachments', () => {
     expect(within(queue).getAllByText('Unable to enable')).toHaveLength(1)
     fireEvent.click(within(queue).getByRole('button', { name: 'Open shot.png' }))
     expect(within(screen.getByRole('dialog')).getByRole('img', { name: 'shot.png' })).toHaveAttribute('src', 'data:image/png;base64,iVBORwECAw==')
+  })
+
+  it.each([['on its own', ''], ['with words', 'Like this']])('shows a picture sent into the reply (%s) from the tap on, also after the thread was left, and through its copy', async (_, words) => {
+    const { session, leave, returnToThread } = await open('t-voices', { tickMs: 200, steerReadMs: 1500 })
+    // What the message is for the agent when it is pictures alone never shows, whatever draws the message.
+    const placeholder = vi.fn()
+    const observer = new MutationObserver(() => { if (document.body.textContent?.includes('[Image attachment]')) placeholder() })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    try {
+      type('Long job')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await screen.findByRole('button', { name: 'Stop' })
+      pick(png())
+      await screen.findByRole('button', { name: 'Remove shot.png' })
+      if (words) type(words)
+      fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+      const queue = await screen.findByRole('region', { name: 'Queued messages' })
+      const sendNow = await within(queue).findByRole('button', { name: 'Send now' })
+      await waitFor(() => expect(sendNow).toBeEnabled())
+      expect(within(queue).getByRole('img', { name: 'shot.png' })).toBeInTheDocument()
+      fireEvent.click(sendNow)
+      // At the tap, before the computer answers: in the reply, with its picture.
+      const steer = () => screen.getByRole('group', { name: 'Steered message' })
+      expect(within(steer()).getByRole('img', { name: 'shot.png' })).toHaveAttribute('src', 'data:image/png;base64,iVBORwECAw==')
+      expect(steer()).toHaveTextContent(words ? /Like this.*Steering…/ : /^Steered: sent into the reply while it ranSteering…$/)
+      expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+
+      // Left and opened again while it waits: the picture is there with the message.
+      const read = vi.spyOn(session(), 'queuedImage')
+      await leave()
+      await returnToThread()
+      await waitFor(() => expect(steer()).toHaveTextContent('Steering…'))
+      const picture = within(steer()).getByRole('img', { name: 'shot.png' })
+      expect(picture).toHaveAttribute('src', 'data:image/png;base64,iVBORwECAw==')
+      expect(read).not.toHaveBeenCalled()
+
+      // The reply reads it: the computer's copy is the same row, with the picture.
+      const row = picture.closest('.m-tl-user')
+      await waitFor(() => expect(steer()).not.toHaveTextContent('Steering…'), { timeout: 4000 })
+      expect(within(steer()).getByRole('img', { name: 'shot.png' }).closest('.m-tl-user')).toBe(row)
+      expect(session().sent.at(-1)).toMatchObject({ kind: 'steer', text: words || '[Image attachment]' })
+      expect(placeholder).not.toHaveBeenCalled()
+    } finally {
+      observer.disconnect()
+    }
+  })
+
+  it('edits a queued picture that came without words, and adds some', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    pick(png())
+    await screen.findByRole('button', { name: 'Remove shot.png' })
+    fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
+    const queue = await screen.findByRole('region', { name: 'Queued messages' })
+    fireEvent.click(await within(queue).findByRole('button', { name: 'Edit queued message' }))
+    const editor = within(queue).getByLabelText('Edit queued message')
+    expect(editor).toHaveValue('')
+    fireEvent.change(editor, { target: { value: 'Like this' } })
+    fireEvent.click(within(queue).getByRole('button', { name: 'Save' }))
+    await waitFor(async () => expect((await session().listQueue('t-voices'))[0]).toMatchObject({ content: 'Like this', images: [{ name: 'shot.png' }] }))
   })
 
   it('edits a queued message’s words and keeps its files', async () => {

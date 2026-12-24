@@ -25,7 +25,7 @@ import { Spinner } from '../components/primitives'
 import { AttachmentTile, isVideoName } from '../components/AttachmentTile'
 import { ImageLightbox } from './ImageLightbox'
 import { MessageAttachmentImage } from './ReplyImages'
-import { ThreadPicturesContext, isImageFile, type ThreadPictureSource } from './replyImageSources'
+import { ThreadPicturesContext, imageDataUrl, isImageFile, type ThreadPictureSource } from './replyImageSources'
 import { VideoViewer } from './VideoViewer'
 import './sentFiles.css'
 
@@ -59,8 +59,11 @@ function fetchSent(source: ThreadPictureSource, key: string, path: string, name:
 /** Why a file that was tapped did not open, shown under the row. */
 type Problem = { name: string; why: string }
 
-/** A message's pictures, videos and other files, in that order, as one row of tiles; why a file did not open under it. */
-export function SentAttachments({ messageId, images, files }: { messageId: string; images: readonly ChatImage[]; files: readonly AttachedFileEntry[] }) {
+/**
+ * A message's pictures, videos and other files, in that order, as one row of tiles; why a file did not open under it.
+ * `queued`: `messageId` is a message the thread does not have yet, which its computer keeps in the queue.
+ */
+export function SentAttachments({ messageId, queued = false, images, files }: { messageId: string; queued?: boolean; images: readonly ChatImage[]; files: readonly AttachedFileEntry[] }) {
   const source = useContext(ThreadPicturesContext)
   const [viewing, setViewing] = useState<{ src: string; name: string }>()
   const [playing, setPlaying] = useState<{ file: AttachedFileEntry; path: string }>()
@@ -73,12 +76,12 @@ export function SentAttachments({ messageId, images, files }: { messageId: strin
     <>
       <div className="m-tile-row m-tl-user__tiles" role="region" aria-label={count === 1 ? 'Attachment' : 'Attachments'}>
         {images.map((image, index) => {
-          const src = image.data ? `data:${image.mimeType};base64,${image.data}` : undefined
+          const src = imageDataUrl(image)
           return src ? (
             <AttachmentTile key={`i${index}`} kind="picture" name={image.name} src={src} onOpen={() => setViewing({ src, name: image.name })} />
           ) : (
             // Sent by name and type only (an older image of a long thread): read from the computer (ReplyImages.tsx).
-            <MessageAttachmentImage key={`i${index}`} messageId={messageId} index={index} name={image.name} onOpen={(read) => setViewing({ src: read, name: image.name })} />
+            <MessageAttachmentImage key={`i${index}`} messageId={messageId} queued={queued} index={index} name={image.name} onOpen={(read) => setViewing({ src: read, name: image.name })} />
           )
         })}
         {videos.map((file, index) => {

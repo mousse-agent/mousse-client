@@ -9,14 +9,12 @@ import { UploadMark, type UploadPhase } from '../components/UploadMark'
 import { SendingClock } from '../components/SendingClock'
 import { createContext, useContext, useMemo } from 'react'
 import type { ChatItem } from '../../connection/types'
+import { wordsBesideImages } from '../../connection/timelineItems'
 import { removeOutgoing, unshownOutgoing, useOutgoingMessages, type OutgoingMessage } from '../lib/outgoingMessages'
 import type { RowOnTheWay } from '../lib/sendsOnTheWay'
 import { formatTimestamp } from './format'
 import { PersonMarkdown } from './PersonText'
 import './sentFiles.css'
-
-/** The words an image-only message carries for the agent: never shown as the person's. */
-const IMAGE_ONLY = '[Image attachment]'
 
 const plainTail = (text: string) => text
 
@@ -29,7 +27,7 @@ function phaseOf(message: OutgoingMessage): UploadPhase {
 const personTail = (text: string) => <PersonMarkdown text={text} />
 
 export function Outgoing({ scope, message, waiting, onDelete }: { scope: string; message: OutgoingMessage; waiting?: boolean; onDelete?(): void }) {
-  const text = message.text.trim() === IMAGE_ONLY ? '' : message.text.trim()
+  const text = wordsBesideImages(message.text, message.tiles).trim()
   const phase = phaseOf(message)
   const failed = message.state === 'failed'
   const attached = message.tiles.length > 0

@@ -1,6 +1,6 @@
 import type { ChatAgentOrigin } from '../../connection/mousseNotices'
-import type { ChatItem, QueuedMessage, SteerWait, TurnPhase } from '../../connection/types'
-import { parseUserContent } from '../../connection/timelineItems'
+import type { ChatImage, ChatItem, QueuedMessage, SteerWait, TurnPhase } from '../../connection/types'
+import { shownContent } from '../../connection/timelineItems'
 
 /**
  * A steer sent from this phone that the thread does not show yet (the desktop's `steersOnTheWay.ts`). It is drawn at
@@ -11,6 +11,9 @@ export interface SteerOnTheWay {
   key: string
   /** The words as the thread shows the computer's copy (trimmed, without the markers a message may carry). */
   text: string
+  /** Its pictures and other files, as the thread shows them. A picture without its bytes is read by `itemId`. */
+  images?: ChatImage[]
+  files?: ChatItem['files']
   /** The queued message it is, when known: the computer's copy names it (`steerItemId`). */
   itemId?: string
   /** Another thread's agent (or a bot) sent it, not the person. */
@@ -38,6 +41,17 @@ export interface SteerOnTheWay {
 /** A row drawn for a steer on its way. `pending:` rows are not selectable (Timeline.tsx `selectableItem`). */
 export const STEER_ROW_PREFIX = 'pending:steer:'
 
+/** The key of a steer that is the queued message `itemId`. */
+export const steerKeyOf = (itemId: string): string => `item:${itemId}`
+
+const ITEM_ROW = `${STEER_ROW_PREFIX}${steerKeyOf('')}`
+
+/**
+ * What a row stays the same row by. The computer writes a steer's copy under the queued message's own id, so the copy
+ * takes the drawn row's place without drawing it, or its pictures, anew.
+ */
+export const steerRowKey = (id: string): string => (id.startsWith(ITEM_ROW) ? id.slice(ITEM_ROW.length) : id)
+
 /**
  * How long a steer that left the queue stays drawn when its copy does not arrive (the desktop's `SENT_NOW_HIDE_MS`): a
  * reply run by another process, or a copy lost.
@@ -58,10 +72,15 @@ export function replyTakesSteer(active: boolean, phase: TurnPhase | undefined): 
 /** A message of the person's the computer wrote (not one drawn here). */
 const isCopy = (item: ChatItem): boolean => item.role === 'user' && !item.id.startsWith(STEER_ROW_PREFIX)
 
-/** A message's words as the thread shows its copy: without the markers it may carry, trimmed. */
-function shownWords(content: string): string {
-  return (content.includes('[') ? parseUserContent(content).text : content).trim()
+/** A message as the thread shows its copy: its words (trimmed, without the markers it may carry), pictures and files. */
+function shownMessage(content: string, images?: ChatImage[]): Pick<SteerOnTheWay, 'text' | 'images' | 'files'> {
+  const { text, files } = shownContent(content, images)
+  return { text: text.trim(), ...(images?.length ? { images } : {}), ...(files.length ? { files } : {}) }
 }
+
+/** Whether a copy says the same as a message, when no id tells: the same words, with as many pictures. */
+const saysTheSame = (item: ChatItem, message: Pick<SteerOnTheWay, 'text' | 'images'>): boolean =>
+  item.text.trim() === message.text && (item.images?.length ?? 0) === (message.images?.length ?? 0)
 
 /** The queued message a copy says it is of: the one a turn started from, or (an older computer) a steer taken. */
 const copiedItem = (item: ChatItem): string | undefined => item.queueItemId ?? item.steerItemId
@@ -91,34 +110,37 @@ function unreadSteers(listed: readonly QueuedMessage[], rows: readonly ChatItem[
   return moving.filter((item) => {
     if (copies.some((copy) => isCopyOf(copy, item.id))) return false
     if (item.state !== 'steering') return true
-    const words = listedWords(item).text
-    const copy = copies.find((entry) => entry.steered && !taken.has(entry.id) && entry.createdAt >= item.enqueuedAt && entry.text.trim() === words)
+    const message = listedMessage(item)
+    const copy = copies.find((entry) => entry.steered && !taken.has(entry.id) && entry.createdAt >= item.enqueuedAt && saysTheSame(entry, message))
     if (copy) taken.add(copy.id)
     return !copy
   })
 }
 
-/** A listed message's words, without the header Mousse wrote around an agent's, and that agent. */
-function listedWords(item: QueuedMessage): { text: string; agent?: ChatAgentOrigin } {
-  const agent = item.agent
-  return agent ? { text: shownWords(item.agentWords ?? item.content), agent } : { text: shownWords(item.content) }
-}
+/** What shows of a listed message: an agent's without the header Mousse wrote around its words. */
+const listedMessage = (item: QueuedMessage) => shownMessage(item.agentWords ?? item.content, item.images)
 
-/** A steer the computer lists as unread (`unreadSteers`), to draw in the reply. Undefined when it has no words to draw. */
+/** Whether there is anything to draw of a message. */
+export const hasContent = ({ text, images, files }: Pick<SteerOnTheWay, 'text' | 'images' | 'files'>): boolean => !!(text || images?.length || files?.length)
+
+/** A steer the computer lists as unread (`unreadSteers`), to draw in the reply. Undefined when there is nothing to draw. */
 function listedSteer(item: QueuedMessage, rows: readonly ChatItem[]): SteerOnTheWay | undefined {
-  const { text, agent } = listedWords(item)
+  const message = listedMessage(item)
   // None of the thread's messages is its copy.
-  return text ? { key: `item:${item.id}`, text, itemId: item.id, ...(agent ? { agent } : {}), at: item.enqueuedAt, since: item.enqueuedAt, known: rows.filter(isCopy).map((row) => row.id) } : undefined
+  return hasContent(message) ? { key: steerKeyOf(item.id), ...message, itemId: item.id, ...(item.agent ? { agent: item.agent } : {}), at: item.enqueuedAt, since: item.enqueuedAt, known: rows.filter(isCopy).map((row) => row.id) } : undefined
 }
 
-/** `itemId`: the queued message it is (Send now), and the agent that sent it. `queued`: the queue as it is when it is sent. */
-export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], extra: { itemId?: string; agent?: ChatAgentOrigin; queued?: readonly QueuedMessage[] } = {}): SteerOnTheWay {
-  const text = shownWords(content)
+/**
+ * `itemId`: the queued message it is (Send now), with its pictures and the agent that sent it. `queued`: the queue as it
+ * is when it is sent.
+ */
+export function steerOnTheWay(key: string, content: string, items: readonly ChatItem[], extra: { itemId?: string; images?: ChatImage[]; agent?: ChatAgentOrigin; queued?: readonly QueuedMessage[] } = {}): SteerOnTheWay {
+  const message = shownMessage(content, extra.images)
   const rows = items.filter((item) => !item.id.startsWith(STEER_ROW_PREFIX))
   const last = rows.at(-1)
   return {
     key,
-    text,
+    ...message,
     ...(extra.itemId ? { itemId: extra.itemId } : {}),
     ...(extra.agent ? { agent: extra.agent } : {}),
     at: Date.now(),
@@ -126,7 +148,7 @@ export function steerOnTheWay(key: string, content: string, items: readonly Chat
     since: rows.reduce((latest, item) => Math.max(latest, item.createdAt), 0),
     // Copies already in the thread when it was sent are never its own: by its words, or (sent now again after an earlier
     // try came back to the queue) by its queue item.
-    known: rows.filter((item) => isCopy(item) && (item.text.trim() === text || (!!extra.itemId && isCopyOf(item, extra.itemId)))).map((item) => item.id),
+    known: rows.filter((item) => isCopy(item) && (saysTheSame(item, message) || (!!extra.itemId && isCopyOf(item, extra.itemId)))).map((item) => item.id),
     ...(extra.queued ? { queuedBefore: extra.queued.map((item) => item.id), ahead: extra.queued.filter(movesIntoReply).map((item) => item.id) } : {}),
   }
 }
@@ -158,7 +180,7 @@ export function landedSteerCopies(steers: readonly SteerOnTheWay[], items: reado
     const start = steer.after ? items.findIndex((item) => item.id === steer.after) : -1
     settle(steer, copies.find(({ item, index }) =>
       !taken.has(item.id) &&
-      item.text.trim() === steer.text &&
+      saysTheSame(item, steer) &&
       !steer.known.includes(item.id) &&
       (start >= 0 ? index > start : item.createdAt >= steer.since) &&
       (!copiedItem(item) || copiedItem(item) === steer.itemId || (!steer.itemId && !named.has(copiedItem(item)!)))))
@@ -193,7 +215,7 @@ export interface TurnSteers {
  */
 export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTheWay[], { steerWait, steersTaken }: TurnSteers = {}): ChatItem[] {
   const landed = landedSteers(steers, items)
-  const drawn = steers.filter((steer) => steer.text && !landed.has(steer.key))
+  const drawn = steers.filter((steer) => !landed.has(steer.key))
   if (!drawn.length) return items
   const hasIt = (steer: SteerOnTheWay): boolean => !!steer.itemId && !!steersTaken?.includes(steer.itemId)
   const shown = [...drawn.filter(hasIt), ...drawn.filter((steer) => !hasIt(steer))]
@@ -203,7 +225,7 @@ export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTh
     ...items,
     ...shown.map((steer): ChatItem => {
       last = Math.max(last + 1, steer.at)
-      return { id: `${STEER_ROW_PREFIX}${steer.key}`, role: 'user', kind: 'message', text: steer.text, createdAt: last, status: 'done', steered: true, ...(hasIt(steer) ? {} : { steering: true, ...waitOf(steer) }), ...(steer.agent ? { agent: steer.agent } : {}) }
+      return { id: `${STEER_ROW_PREFIX}${steer.key}`, role: 'user', kind: 'message', text: steer.text, ...(steer.images ? { images: steer.images } : {}), ...(steer.files ? { files: steer.files } : {}), ...(steer.itemId ? { queueItemId: steer.itemId } : {}), createdAt: last, status: 'done', steered: true, ...(hasIt(steer) ? {} : { steering: true, ...waitOf(steer) }), ...(steer.agent ? { agent: steer.agent } : {}) }
     }),
   ]
 }
@@ -218,7 +240,7 @@ function listedItems(sent: readonly SteerOnTheWay[], listed: readonly QueuedMess
   for (const steer of [...sent].reverse()) {
     const item = steer.itemId
       ? listed.find((entry) => entry.id === steer.itemId)
-      : listed.filter((entry) => !taken.has(entry.id) && !steer.queuedBefore?.includes(entry.id) && shownWords(entry.content) === steer.text).at(-1)
+      : listed.filter((entry) => !taken.has(entry.id) && !steer.queuedBefore?.includes(entry.id) && listedMessage(entry).text === steer.text).at(-1)
     if (!item) continue
     found.set(steer.key, item)
     taken.add(item.id)

@@ -233,7 +233,7 @@ describe('a message image sent without its bytes', () => {
       </ThreadPicturesContext.Provider>,
     )
     fireEvent.click(await screen.findByRole('button', { name: 'Open shot.jpg' }))
-    expect(messageImage).toHaveBeenCalledWith('u1', 0)
+    expect(messageImage).toHaveBeenCalledWith('u1', 0, false)
     expect(onOpen).toHaveBeenCalledWith('blob:picture-0')
   })
 

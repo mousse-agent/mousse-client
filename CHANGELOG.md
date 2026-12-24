@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - Groups have their own tab now, next to Bots. Its round button makes a Group or joins one.
 - Usage limits open from the gauge next to Settings: one line per limit, and each account once across your computers.
+- A picture you send into a running reply shows at once and stays, with or without words.
 - A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
