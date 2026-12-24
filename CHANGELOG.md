@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Archive a thread and its row slides away while the ones below move up. If your computer says no, it slides back.
+- When a thread can't be archived because something is left in it, the phone says what, and you can hide it instead.
+- Swipe back while you pick threads and the picking ends. It no longer closes the app. A search ends the same way.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - When Groups can’t load, the phone says why. Trying again really starts over, and signed out it offers to sign in.
 - Groups have their own tab now, next to Bots. Its round button makes a Group or joins one.

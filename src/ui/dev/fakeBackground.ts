@@ -7,6 +7,9 @@ import { backgroundJobs, subagentReader, type BackgroundAccess, type BackgroundJ
 
 interface Picture { subagents: unknown[]; removed?: unknown[]; work: { items: unknown[]; providerWork: boolean; providerTasks?: unknown[]; jobs?: unknown[] } }
 
+/** What an archive would stop, as the desktop names it (`archiveBlockers`). */
+export interface FakeBlocker { kind: string; label: string; at?: string }
+
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 const ahead = (ms: number) => new Date(Date.now() + ms).toISOString()
 
@@ -52,6 +55,18 @@ export class FakeBackground implements ThreadBackgroundApi {
   constructor(private readonly latencyMs = 0) {
     this.pictures.set('t-redesign', seed())
     this.pictures.set(SHOWCASE_THREAD_ID, showcaseSeed())
+  }
+
+  /** The long demo list's two threads with work left (`manyThreads`). */
+  addLongListWork(): void {
+    this.set('t-long-0', { work: { providerWork: false, items: [{ id: 'wake-report', kind: 'wake', description: 'Write the report', startedAt: ago(600_000), until: ahead(3_600_000) }] } })
+    this.set('t-long-1', { work: { providerWork: false, items: [{ id: 'bg-dev', kind: 'background', description: 'npm run dev', command: 'npm run dev', startedAt: ago(600_000), until: ahead(3_600_000) }] } })
+  }
+
+  /** What an archive of the thread would stop. */
+  blockers(threadId: string): FakeBlocker[] {
+    return (this.picture(threadId).work.items as { kind: string; description: string; until: string }[])
+      .map((item) => item.kind === 'wake' ? { kind: 'wake', label: 'Wake-up', at: item.until } : { kind: 'command', label: item.description })
   }
 
   private wait(): Promise<void> {

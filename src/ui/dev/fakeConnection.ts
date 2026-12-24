@@ -61,7 +61,7 @@ import { fakeFolders } from './fakeFolders'
 import type { FolderList } from '../../connection/folders'
 import { FakeThreadPanels } from './fakePanels'
 import { FakeQuickActions } from './fakeQuickActions'
-import { FakeBackground } from './fakeBackground'
+import { FakeBackground, type FakeBlocker } from './fakeBackground'
 import { sentFilesDemoItems } from './sentFilesDemo'
 import { fakeSpeedEngine } from './fakeSpeed'
 
@@ -109,6 +109,8 @@ export interface FakeConnectionOptions {
   usageDemo?: boolean
   /** Each computer has 14 projects, for a long Project sheet. */
   manyProjects?: boolean
+  /** Studio Mac has 300 more threads; "Weekly report" has a wake-up set and "Dev server" runs a command, so neither archives. */
+  manyThreads?: boolean
   /** The Plus account's computers (`fakeAccounts.ts`). */
   accounts?: AccountComputersApi
 }
@@ -156,6 +158,18 @@ function initialThreads(): ThreadSummary[] {
     { id: LIMIT_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit pause', updatedAt: BASE_TIME - 82 * 3_600_000 },
     { id: LIMIT_OLD_THREAD_ID, projectId: 'p-mousse', title: 'Usage limit from an older computer', updatedAt: BASE_TIME - 83 * 3_600_000 }
   ]
+}
+
+const LONG_LIST_TITLES = ['Weekly report', 'Dev server', 'Fix the sign-in button', 'Shorter onboarding', 'Dark mode colours', 'Search by date', 'Export to CSV', 'Faster first load', 'Rename the tabs', 'Clean up old flags', 'Print view for recipes', 'Holiday opening hours']
+
+/** `manyThreads`: a long list, the newest a minute old. */
+function longList(): ThreadSummary[] {
+  return Array.from({ length: 300 }, (_, i) => ({
+    id: `t-long-${i}`,
+    projectId: PROJECTS[i % PROJECTS.length]!.id,
+    title: LONG_LIST_TITLES[i] ?? `${LONG_LIST_TITLES[2 + (i % (LONG_LIST_TITLES.length - 2))]!} ${i}`,
+    updatedAt: BASE_TIME - (i + 1) * 60_000,
+  }))
 }
 
 /** Messages waiting in the showcase thread's queue, for screenshots of the queue at the end of the conversation. */
@@ -369,11 +383,12 @@ export class FakeSession implements ComputerSession {
     this.speech = new FakeComputerSpeech(5, opts.speakMsPerChar)
     this.bots = new FakeBots(() => this.emitLists(), undefined, opts.usageDemo && USAGE_DEMO_BOTLESS.has(nodeId))
     if (opts.usageDemo) this.usageLimits = new FakeUsageLimits(nodeId, opts.latencyMs)
-    this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId))
+    this.threadMenu = new FakeThreadMenu(threads, menuSupport, opts.latencyMs, () => this.emitLists(), (threadId) => this.done.delete(threadId), (threadId) => this.isActive(threadId), (threadId) => this.background.blockers(threadId))
     this.files = new FakeFiles(opts.latencyMs)
     this.panels = new FakeThreadPanels(opts.latencyMs)
     this.quickActions = new FakeQuickActions(opts.latencyMs)
     this.background = new FakeBackground(opts.latencyMs)
+    if (opts.manyThreads && nodeId === 'node-studio') this.background.addLongListWork()
     this.terminals = new FakeTerminals(opts.latencyMs, [{ threadId: 't-redesign', history: '$ npm test\r\n Test Files  64 passed (64)\r\n      Tests  551 passed (551)\r\n' }])
     this.bots.uploadMs = opts.uploadMs
     this.bots.lostAnswers = opts.lostBotAnswers
@@ -1012,6 +1027,7 @@ export class FakeMousseConnection implements MousseConnection {
       speakMsPerChar: options.speakMsPerChar ?? 0,
       usageDemo: options.usageDemo ?? false,
       manyProjects: options.manyProjects ?? false,
+      manyThreads: options.manyThreads ?? false,
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,
       botSendDownMs: options.botSendDownMs ?? 0,
@@ -1059,7 +1075,7 @@ export class FakeMousseConnection implements MousseConnection {
     if (!computer.online) throw new Error(`${computer.name} is offline.`)
     if (!computer.enrolled) throw new Error(`Add this phone to ${computer.name} first.`)
     let threads = this.threadsByNode.get(nodeId)
-    if (!threads) this.threadsByNode.set(nodeId, (threads = initialThreads()))
+    if (!threads) this.threadsByNode.set(nodeId, (threads = [...initialThreads(), ...(this.opts.manyThreads && nodeId === 'node-studio' ? longList() : [])]))
     this.lastSession = new FakeSession(nodeId, threads, this.opts, this.menuSupport.get(nodeId))
     this.sessions.set(nodeId, this.lastSession)
     return this.lastSession
@@ -1092,9 +1108,9 @@ const DEMO_TITLES = ['Tidy the thread list', 'Hold a thread for its options', 'P
 export class FakeThreadMenu extends SessionThreadActions {
   /** Every change asked of the computer, for tests (net.info is left out). */
   readonly calls: Array<{ method: string; threadId: string; value?: unknown; force?: true }> = []
-  /** The next change fails with this message, for tests. */
+  /** The next change fails with this message, for tests; as `outcome_uncertain`, nobody knows whether it happened. */
   failNext?: string
-  /** Threads the computer finds still running something though the list shows them idle (a background command), for tests. */
+  /** Threads that still run a background command though the list shows them idle, for tests. */
   readonly busyAlso = new Set<string>()
   /** The next change happens, but its answer is lost (`outcome_uncertain`), for tests. */
   uncertainNext = false
@@ -1111,6 +1127,8 @@ export class FakeThreadMenu extends SessionThreadActions {
     private readonly seen: (threadId: string) => void = () => undefined,
     /** Whether the thread still runs something, which an unforced archive refuses. */
     private readonly busy: (threadId: string) => boolean = () => false,
+    /** What else an unforced archive would stop: background commands and wake-ups. */
+    private readonly background: (threadId: string) => FakeBlocker[] = () => [],
   ) {
     super((method, params) => this.answer(method, params))
   }
@@ -1161,7 +1179,7 @@ export class FakeThreadMenu extends SessionThreadActions {
     if (this.failNext) {
       const message = this.failNext
       this.failNext = undefined
-      throw new Error(message)
+      throw message === 'outcome_uncertain' ? new NetError(message) : new Error(message)
     }
     const thread = this.threads.find((entry) => entry.id === threadId)
     const refuse = (code: string, message: string) => (routed ? { ok: false, error: { code, message } } : { ok: false, error: message })
@@ -1179,9 +1197,14 @@ export class FakeThreadMenu extends SessionThreadActions {
       case 'threads.pin': thread.pinned = params.pinned === true; return done()
       case 'threads.settle': thread.settled = params.settled === true; return done()
       case 'threads.archive':
-        // The computer's `thread_busy` reaches a phone as `outcome_uncertain`: a change it refused, unnamed.
-        if (params.archived === true && params.force !== true && !thread.settled && (this.busy(threadId) || this.busyAlso.has(threadId)))
-          throw new NetError('outcome_uncertain')
+        if (params.archived === true && params.force !== true && !thread.settled) {
+          const blockers = [
+            ...(this.busy(threadId) ? [{ kind: 'turn', label: 'A turn is running' }] : []),
+            ...(this.busyAlso.has(threadId) ? [{ kind: 'command', label: 'npm run dev' }] : []),
+            ...this.background(threadId),
+          ]
+          if (blockers.length) throw new NetError('thread_busy', `Not archived: ${blockers[0]!.kind === 'wake' ? 'a wake-up is still set' : `${blockers[0]!.label} is still running`}`, { details: { blockers } })
+        }
         thread.settled = params.archived === true
         return done()
       case 'routed.threads.markSeen': this.seen(threadId); return done({ seen: true })

@@ -103,6 +103,27 @@ function OptionRow({ icon, title, detail, onClick, disabled, busy, danger, subme
   )
 }
 
+/** How long to hide a thread: for a time, until a reply, or for good. */
+export function HideChoices({ disabled, onHide }: { disabled?: boolean; onHide(hide: ThreadHide): void }) {
+  return (
+    <>
+      {HIDE_DURATION_PRESETS.map((preset) => (
+        <OptionRow key={preset.id} icon={<Clock size={16} />} title={preset.label} disabled={disabled} onClick={() => onHide({ mode: 'until', until: new Date(Date.now() + preset.ms).toISOString() })} />
+      ))}
+      <div className="m-options__separator" role="separator" />
+      <OptionRow icon={<Reply size={16} />} title="Until reply" disabled={disabled} onClick={() => onHide({ mode: 'until_reply' })} />
+      <OptionRow icon={<InfinityIcon size={16} />} title="Forever" disabled={disabled} onClick={() => onHide({ mode: 'forever' })} />
+    </>
+  )
+}
+
+/** What follows a hidden thread's name in the toast: " until reply", " for 4 hours", or nothing for good. */
+export function hideTail(hide: ThreadHide): string {
+  if (hide.mode === 'forever') return ''
+  if (hide.mode === 'until_reply') return ' until reply'
+  return ` ${(hiddenLabel({ hide }, 'long') ?? '').replace(/^Hidden /, '').toLowerCase()}`
+}
+
 const message = (error: unknown) => (error instanceof Error && error.message ? error.message : 'The computer couldn’t do this.')
 
 export function ThreadOptionsSheet({ thread, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose, onSelect, onChange, onArchive }: ThreadOptionsSheetProps) {
@@ -168,14 +189,10 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
       quick({ hide: undefined }, (a) => a.setHide(thread.id, null))
       return
     }
-    const toast =
-      hide.mode === 'until_reply' ? `Hid “${thread.title}” until reply.`
-      : hide.mode === 'forever' ? `Hid “${thread.title}”.`
-      : `Hid “${thread.title}” ${(hiddenLabel({ hide }, 'long') ?? '').replace(/^Hidden /, '').toLowerCase()}.`
     quick(
       { hide },
       (a) => a.setHide(thread.id, hide),
-      { message: toast, undo: () => void actions?.setHide(thread.id, null).catch((failure: unknown) => onResult({ error: message(failure) })) },
+      { message: `Hid “${thread.title}”${hideTail(hide)}.`, undo: () => void actions?.setHide(thread.id, null).catch((failure: unknown) => onResult({ error: message(failure) })) },
     )
   }
   const toggleArchive = () => {
@@ -238,12 +255,7 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
       <div className="m-options" role="menu" aria-label="Hide">
         <OptionRow icon={<ChevronLeft size={16} />} title="Hide" detail="Back to the thread's options" disabled={!!busy} onClick={() => { setView('menu'); setError(undefined) }} />
         {detail && <p className="m-sheet__lead">{detail}.</p>}
-        {HIDE_DURATION_PRESETS.map((preset) => (
-          <OptionRow key={preset.id} icon={<Clock size={16} />} title={preset.label} disabled={off || !!busy} onClick={() => applyHide({ mode: 'until', until: new Date(Date.now() + preset.ms).toISOString() })} />
-        ))}
-        <div className="m-options__separator" role="separator" />
-        <OptionRow icon={<Reply size={16} />} title="Until reply" disabled={off || !!busy} onClick={() => applyHide({ mode: 'until_reply' })} />
-        <OptionRow icon={<InfinityIcon size={16} />} title="Forever" disabled={off || !!busy} onClick={() => applyHide({ mode: 'forever' })} />
+        <HideChoices disabled={off || !!busy} onHide={applyHide} />
         {isHidden && <OptionRow icon={<Eye size={16} />} title="Unhide" disabled={off || !!busy} onClick={() => applyHide(null)} />}
         {error && <Notice>{error}</Notice>}
       </div>

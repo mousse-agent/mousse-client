@@ -1,24 +1,27 @@
 // The Threads tab's selection mode and swipe to archive: pin or unpin, mark read and archive or unarchive several
 // threads at once, each on the computer that runs it. Archiving a working thread stops it, so it happens only after the
-// person confirms it: for threads the list shows working, and for any thread the computer refuses as still running
-// something (`thread_busy`). Only a confirmed thread is sent with `force`. Pins and archives of a computer out of reach
+// person confirms it: for threads the list shows working, and for any thread the computer refuses because something is
+// left in it (`thread_busy`). The same question offers to hide them instead, which stops nothing. Only a confirmed
+// thread is sent with `force`. Pins and archives of a computer out of reach
 // wait on the phone (`threadChanges.ts`).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
-import { OLDER_ARCHIVE, ThreadBusyError } from '../../connection/threadActions'
+import { OLDER_ARCHIVE, ThreadBusyError, type ArchiveBlocker, type ThreadActionSupport } from '../../connection/threadActions'
+import { isThreadUserHidden } from '../../connection/lists'
 import { limiter } from '../../connection/turns'
-import type { ComputerLists, ListThread } from '../../connection/types'
+import type { ComputerLists, ListThread, ThreadHide } from '../../connection/types'
 import { Archive, ArchiveRestore, MailOpen, MoreHorizontal, Pin, PinOff, X } from '../components/icons'
 import { Button } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { useConnectionContext } from '../hooks/connection'
 import { useLongPress } from '../hooks/useLongPress'
+import { useBackLayer } from '../state/backLayers'
 import { useToastFloor } from '../toast/ToastHost'
 import { dismissToast } from '../toast/toastStore'
 import { archivePlan, batchTargets, outcomeText, pinPlan, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
 import { withoutUnknownWork } from './model'
 import type { RowComputer } from './Sidebar'
-import type { ThreadOptionsResult } from './ThreadOptionsSheet'
+import { HideChoices, hideTail, type ThreadOptionsResult } from './ThreadOptionsSheet'
 
 type Result = ThreadOptionsResult | { error: string }
 
@@ -81,15 +84,15 @@ function BarButton({ name, label, action, className = 'm-select-bar__action', on
 
 const failureText = (error: unknown) => (error instanceof Error && error.message ? error.message : 'The computer couldn’t do this.')
 
-/** Which computers offer `routed.threads.markSeen`, read once per open session. */
-function useMarkSeenSupport(views: ReadonlyMap<string, ComputerView>): ReadonlySet<string> {
-  const [supported, setSupported] = useState<ReadonlySet<string>>(() => new Set())
+/** What each open computer's thread menu offers, read once per open session. */
+function useMenuSupport(views: ReadonlyMap<string, ComputerView>): ReadonlyMap<string, ThreadActionSupport> {
+  const [supported, setSupported] = useState<ReadonlyMap<string, ThreadActionSupport>>(() => new Map())
   const menus = [...views.values()].flatMap((view) => (view.link === 'open' && view.session?.threadMenu ? [[view.nodeId, view.session.threadMenu] as const] : []))
   const key = menus.map(([nodeId]) => nodeId).join(',')
   useEffect(() => {
     let live = true
-    void Promise.all(menus.map(([nodeId, menu]) => menu.support().then((support) => (support.markSeen ? nodeId : undefined), () => undefined))).then((ids) => {
-      if (live) setSupported(new Set(ids.filter((id): id is string => !!id)))
+    void Promise.all(menus.map(([nodeId, menu]) => menu.support().then((support) => [[nodeId, support] as const], () => []))).then((read) => {
+      if (live) setSupported(new Map(read.flat()))
     })
     return () => { live = false }
     // The sessions change only with the set of open computers.
@@ -98,26 +101,48 @@ function useMarkSeenSupport(views: ReadonlyMap<string, ComputerView>): ReadonlyS
   return supported
 }
 
-/** What the archive confirmation is about: threads that archive either way, and working ones that would stop. */
+/** A thread the computer would not archive, with what it still has when the computer said. */
+type BusyTarget = BatchTarget & { blockers?: readonly ArchiveBlocker[] }
+
+/** What the archive question is about: threads that archive either way, and those it would stop something in. */
 interface ArchiveAsk {
   idle: BatchTarget[]
-  working: BatchTarget[]
+  working: BusyTarget[]
   /** The computer's reason to ask, when it gave one (an older computer, or a turn found running now). */
   note?: string
+  /** Hide instead was picked, for these: the sheet asks for how long. */
+  hiding?: BatchTarget[]
+}
+
+/** The most of what is left in a thread that the archive question names. */
+const BLOCKERS_NAMED = 3
+
+/** What archiving a thread would stop, in a few words: "Wake-up at 3:00 PM, npm run dev and 2 more". */
+function blockersText(blockers: readonly ArchiveBlocker[]): string {
+  const named = blockers.slice(0, BLOCKERS_NAMED).map(({ label, at }) => {
+    const time = at ? new Date(at) : undefined
+    if (!time || Number.isNaN(time.getTime())) return label
+    const today = time.toDateString() === new Date().toDateString()
+    return `${label} at ${time.toLocaleString([], { ...(today ? {} : { weekday: 'short', day: 'numeric', month: 'short' }), hour: 'numeric', minute: '2-digit' })}`
+  })
+  const more = blockers.length - named.length
+  return `${named.join(', ')}${more ? ` and ${more} more` : ''}`
 }
 
 interface Outcome {
   done: BatchTarget[]
   /** The reason of each refused target. */
   failures: string[]
-  /** Refused as still running something: they may be archived with a Stop once confirmed. */
-  busy: BatchTarget[]
+  /** Refused as something is left in them: they may be archived with a Stop once confirmed. */
+  busy: BusyTarget[]
   /** Why the first busy one was refused. */
   busyNote?: string
 }
 
-export function useThreadBatch({ lists: given, views, computerOf, onResult, onOptions }: {
+export function useThreadBatch({ lists: given, inView = true, views, computerOf, onResult, onOptions }: {
   lists?: ComputerLists
+  /** Whether the list is on screen; off it, Back is not selection mode's. */
+  inView?: boolean
   views: ReadonlyMap<string, ComputerView>
   computerOf(key: string): RowComputer | undefined
   /** Says what a change did; returns the id of the toast that says it, when there is one. */
@@ -129,8 +154,13 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
   // As the rows show them: whether a thread of an offline computer still works is not known, so nothing asks about it.
   const lists = useMemo(() => given && withoutUnknownWork(given, (key) => computerOf(key)?.offline === true), [given, computerOf])
   const [selection, setSelection] = useState<ReadonlySet<string>>()
-  const [ask, setAsk] = useState<ArchiveAsk>()
-  const markSeen = useMarkSeenSupport(views)
+  // One question at a time: a refusal that comes while another is open waits until that one is answered.
+  const [asks, setAsks] = useState<readonly ArchiveAsk[]>([])
+  const ask = asks[0]
+  const askAlso = useCallback((next: ArchiveAsk) => setAsks((list) => [...list, next]), [])
+  const closeAsk = useCallback(() => setAsks((list) => list.slice(1)), [])
+  const support = useMenuSupport(views)
+  const marksSeen = useCallback((nodeId: string) => support.get(nodeId)?.markSeen === true, [support])
   // Undo runs later: it reads the computers as they are then, not as they were when the change was made.
   const latest = useRef({ views, computerOf, lists })
   latest.current = { views, computerOf, lists }
@@ -143,6 +173,7 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
 
   const start = useCallback(() => setSelection(new Set()), [])
   const stop = useCallback(() => setSelection(undefined), [])
+  useBackLayer(!!selection && inView, stop)
   const toggle = useCallback((thread: ListThread) => setSelection((current) => {
     if (!current) return current
     const next = new Set(current)
@@ -174,7 +205,7 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
     return {
       done: outcomes.filter((entry) => !('failure' in entry)).map((entry) => entry.target),
       failures: outcomes.flatMap((entry) => ('failure' in entry && !(entry.failure instanceof ThreadBusyError) ? [failureText(entry.failure)] : [])),
-      busy: outcomes.flatMap((entry) => ('failure' in entry && entry.failure instanceof ThreadBusyError ? [entry.target] : [])),
+      busy: outcomes.flatMap((entry) => ('failure' in entry && entry.failure instanceof ThreadBusyError ? [{ ...entry.target, blockers: entry.failure.blockers }] : [])),
       ...(firstBusy && 'failure' in firstBusy ? { busyNote: (firstBusy.failure as Error).message } : {}),
     }
   }, [])
@@ -192,11 +223,11 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
   useEffect(() => withdrawUndo, [withdrawUndo])
 
   /** Says what changed, keeping Undo for the threads that did, and groups the failures by reason. */
-  const report = useCallback((verb: string, outcome: Outcome, undo?: () => void) => {
+  const report = useCallback((verb: string, outcome: Outcome, undo?: () => void, tail = '') => {
     // One thread is named; a batch is counted, its failures grouped by reason.
     const single = outcome.done.length + outcome.failures.length === 1
     const text = single
-      ? outcome.done[0] ? `${verb} “${outcome.done[0].thread.title}”.` : outcome.failures[0]!
+      ? outcome.done[0] ? `${verb} “${outcome.done[0].thread.title}”${tail}.` : outcome.failures[0]!
       : outcomeText(verb, outcome.done.length, outcome.failures)
     if (!text) return
     if (!outcome.done.length) {
@@ -230,9 +261,9 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
       await computer(target.nodeId).threadChanges.change(target.threadId, 'settled', true, forced)
     })
     report('Archived', outcome, outcome.done.length && newest() ? () => void unarchive(outcome.done) : undefined)
-    // The computer found these still running something: ask before stopping them.
-    if (outcome.busy.length) setAsk({ idle: [], working: outcome.busy, ...(outcome.busyNote ? { note: outcome.busyNote } : {}) })
-  }, [run, report, unarchive, begin, computer, menuOf])
+    // The computer found something left in these: ask before stopping it.
+    if (outcome.busy.length) askAlso({ idle: [], working: outcome.busy, ...(outcome.busyNote ? { note: outcome.busyNote } : {}) })
+  }, [run, report, unarchive, begin, computer, menuOf, askAlso])
   archiveRef.current = archive
 
   const pin = useCallback(async () => {
@@ -242,7 +273,7 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
   }, [targets, run, report, stop, computer])
 
   const markRead = useCallback(async () => {
-    const list = unreadTargets(targets, (nodeId) => markSeen.has(nodeId))
+    const list = unreadTargets(targets, marksSeen)
     stop()
     // The Done clears at once and comes back if the computer refuses.
     report('Marked read', await run(list, async (target) => {
@@ -256,7 +287,26 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
     }))
     // `limitFor` reads a ref-held map.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targets, markSeen, run, report, stop, computer, menuOf])
+  }, [targets, marksSeen, run, report, stop, computer, menuOf])
+
+  /** Hides threads that stay as they are otherwise (`hide` null shows them again); each shows at once and comes back if refused. */
+  const hide = useCallback(async (list: BatchTarget[], how: ThreadHide | null) => {
+    const outcome = await run(list, async (target) => {
+      const restore = computer(target.nodeId).updateThread(target.threadId, { hide: how ?? undefined })
+      try {
+        await limitFor(target.nodeId)(() => menuOf(target).setHide(target.threadId, how))
+      } catch (failure) {
+        restore()
+        throw failure
+      }
+    })
+    if (how) report('Hid', outcome, () => void hideRef.current(outcome.done, null), hideTail(how))
+    else if (outcome.failures.length) report('Unhid', outcome)
+    // `limitFor` reads a ref-held map.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run, report, computer, menuOf])
+  const hideRef = useRef(hide)
+  hideRef.current = hide
 
   const unarchiveSelected = useCallback(() => {
     const list = unarchiveTargets(targets)
@@ -267,9 +317,9 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
   const archiveSelected = useCallback(() => {
     const plan = archivePlan(targets)
     stop()
-    if (plan.working.length) setAsk(plan)
+    if (plan.working.length) askAlso(plan)
     else void archive(plan.idle, new Set())
-  }, [targets, archive, stop])
+  }, [targets, archive, stop, askAlso])
 
   /** Archives one thread (a swipe, or Archive in its options), or unarchives an archived one; a working thread asks first. */
   const archiveThread = useCallback((thread: ListThread) => {
@@ -277,15 +327,15 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
     const [target] = batchTargets(new Set([thread.id]), lists)
     if (!target) return
     if (target.thread.settled) void unarchive([target])
-    else if (target.state === 'processing') setAsk({ idle: [], working: [target] })
+    else if (target.state === 'processing') askAlso({ idle: [], working: [target] })
     else void archive([target], new Set())
-  }, [lists, archive, unarchive])
+  }, [lists, archive, unarchive, askAlso])
 
   // Each action shows only when it has threads to act on, so the bar never holds a button that does nothing. Archived
   // threads have no Pin on the desktop; there Archive turns into Unarchive.
   const pinTargets = pinPlan(targets)
   const pinLabel = pinTargets.pinned ? 'Pin' : 'Unpin'
-  const unread = unreadTargets(targets, (nodeId) => markSeen.has(nodeId))
+  const unread = unreadTargets(targets, marksSeen)
   const toArchive = archivePlan(targets)
   const archiving = [...toArchive.idle, ...toArchive.working]
   const unarchiving = unarchiveTargets(targets)
@@ -334,32 +384,66 @@ export function useThreadBatch({ lists: given, views, computerOf, onResult, onOp
     </div>
   ) : null
 
-  const working = ask?.working.length ?? 0
-  const answer = (which: 'all' | 'idle') => {
-    const next = ask
-    setAsk(undefined)
-    if (!next) return
-    if (which === 'idle') {
-      // A thread may have started working while the sheet was open: it is asked about again, never stopped unasked.
-      const now = latest.current.lists ? archivePlan(batchTargets(new Set(next.idle.map((target) => target.key)), latest.current.lists)) : { idle: next.idle, working: [] }
-      void archive(now.idle, new Set())
-      if (now.working.length) setAsk({ idle: [], working: now.working })
-    }
-    // Only the threads the person just confirmed go with a Stop.
-    else void archive([...next.idle, ...next.working], new Set(next.working.map((target) => target.key)))
+  // The question keeps its words while its sheet slides away.
+  const asked = useRef<ArchiveAsk>({ idle: [], working: [] })
+  if (ask) asked.current = ask
+  const { idle, working, note, hiding } = asked.current
+  /** What the computer named; without any, the sheet only says that the threads still work. */
+  const named = working.filter((target) => target.blockers?.length)
+  const canHide = (target: BatchTarget) => support.get(target.nodeId)?.hide === true && !isThreadUserHidden(target.thread)
+  const hideable = working.filter(canHide)
+  /** Archives the threads nothing would stop in. One may have started working while the sheet was open: it is asked about again, never stopped unasked. */
+  const archiveIdle = () => {
+    const now = latest.current.lists ? archivePlan(batchTargets(new Set(idle.map((target) => target.key)), latest.current.lists)) : { idle, working: [] }
+    if (now.idle.length) void archive(now.idle, new Set())
+    return now.working
   }
+  const answer = (which: 'all' | 'idle' | 'hide') => {
+    if (!ask) return
+    closeAsk()
+    // Only the threads the person just confirmed go with a Stop.
+    if (which === 'all') return void archive([...idle, ...working], new Set(working.map((target) => target.key)))
+    const started = archiveIdle()
+    if (which === 'hide') setAsks((list) => [{ idle: [], working, hiding: [...hideable, ...started.filter(canHide)] }, ...list])
+    else if (started.length) askAlso({ idle: [], working: started })
+  }
+  const title = hiding
+    ? hiding.length === 1 ? `Hide “${hiding[0]!.thread.title}”` : `Hide ${threadCount(hiding.length)}`
+    : named.length ? (working.length === 1 ? 'Not archived' : `${threadCount(working.length)} not archived`)
+    : note === OLDER_ARCHIVE ? 'Stop and archive?' : working.length === 1 ? 'This thread is still working' : `${working.length} threads are still working`
   const confirm = (
-    <Sheet open={!!ask} title={ask?.note === OLDER_ARCHIVE ? 'Stop and archive?' : working === 1 ? 'This thread is still working' : `${working} threads are still working`} onClose={() => setAsk(undefined)}>
-      <p className="m-sheet__lead">
-        {ask?.note ?? (working === 1 ? `Archiving “${ask?.working[0]?.thread.title}” stops what runs in it.` : 'Archiving them stops what runs in them.')}
-      </p>
-      <div className="m-sheet__actions">
-        <Button variant="danger" onClick={() => answer('all')}>
-          {working === 1 && !ask?.idle.length ? 'Archive and stop' : `Archive all and stop ${threadCount(working)}`}
-        </Button>
-        {!!ask?.idle.length && <Button onClick={() => answer('idle')}>{`Archive ${threadCount(ask.idle.length)}, keep working ones`}</Button>}
-        <Button variant="ghost" onClick={() => setAsk(undefined)}>Cancel</Button>
-      </div>
+    <Sheet open={!!ask} title={title} onClose={closeAsk}>
+      {hiding ? (
+        <div className="m-options" role="menu" aria-label="Hide">
+          <HideChoices onHide={(how) => { closeAsk(); void hide(hiding, how) }} />
+        </div>
+      ) : (
+        <>
+          <p className="m-sheet__lead">
+            {named.length === 1 && working.length === 1
+              ? `Archiving “${named[0]!.thread.title}” stops: ${blockersText(named[0]!.blockers!)}.`
+              : named.length ? 'Archiving them stops what is left in them:'
+              : note ?? (working.length === 1 ? `Archiving “${working[0]!.thread.title}” stops what runs in it.` : 'Archiving them stops what runs in them.')}
+          </p>
+          {named.length > 0 && working.length > 1 && (
+            <ul className="m-sheet__list">
+              {named.map((target) => <li key={target.key}>{`${target.thread.title}: ${blockersText(target.blockers!)}`}</li>)}
+            </ul>
+          )}
+          <div className="m-sheet__actions">
+            {hideable.length > 0 && (
+              <Button variant="primary" onClick={() => answer('hide')}>
+                {idle.length ? `Archive ${threadCount(idle.length)}, hide working ones` : 'Hide instead'}
+              </Button>
+            )}
+            <Button variant="danger" onClick={() => answer('all')}>
+              {working.length === 1 && !idle.length ? 'Archive and stop' : `Archive all and stop ${threadCount(working.length)}`}
+            </Button>
+            {idle.length > 0 && <Button onClick={() => answer('idle')}>{`Archive ${threadCount(idle.length)}, keep working ones`}</Button>}
+            <Button variant="ghost" onClick={closeAsk}>Cancel</Button>
+          </div>
+        </>
+      )}
     </Sheet>
   )
 

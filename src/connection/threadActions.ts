@@ -28,12 +28,20 @@ export interface ThreadActionSupport {
 }
 
 /**
- * Archiving would stop what the thread still runs: the computer asks for a Stop and archive. Over a phone's call
- * the computer's `thread_busy` arrives as `outcome_uncertain` (a refused change it cannot name to a phone), so an
- * unforced archive answered that way is taken as this too; the person then decides, and the list shows the truth.
+ * One thing an archive would stop, in the computer's few words: "A turn is running", "npm test", "Wake-up", "1 queued
+ * message" (mousse/src/shared/archiveBlockers.ts). `at` is a wake-up's time (ISO).
  */
+export interface ArchiveBlocker {
+  label: string
+  at?: string
+}
+
+/** The computer refused to archive (`thread_busy`): it would stop what the thread still runs, waits for or has set. */
 export class ThreadBusyError extends Error {
   readonly code = 'thread_busy'
+  constructor(message: string, readonly blockers: readonly ArchiveBlocker[] = []) {
+    super(message)
+  }
 }
 
 export interface ThreadActions {
@@ -64,6 +72,15 @@ type Rpc = (method: string, params: Record<string, unknown>, options?: { idem?: 
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** What a refused archive would stop, as the refusal's details name it; whatever has another shape is left out. */
+function blockersOf(error: unknown): ArchiveBlocker[] {
+  const details = isObject(error) ? error.details : undefined
+  const list = isObject(details) && Array.isArray(details.blockers) ? details.blockers : []
+  return list.flatMap((entry) => (isObject(entry) && typeof entry.label === 'string' && entry.label
+    ? [{ label: entry.label, ...(typeof entry.at === 'string' ? { at: entry.at } : {}) }]
+    : []))
+}
 
 /** A thread id no computer has, to ask whether mark seen is let through without touching a thread. */
 const MARK_SEEN_PROBE = 'mousse-phone-probe'
@@ -222,9 +239,10 @@ export class SessionThreadActions implements ThreadActions {
     try {
       await this.rpc('threads.archive', { threadId, archived, ...(confirmed ? { force: true } : {}) }, { idem: crypto.randomUUID() })
     } catch (error) {
-      if ((error as { code?: unknown } | undefined)?.code !== 'outcome_uncertain') throw plainThreadError(error)
-      // The computer can't say whether it happened (a refusal to stop work reaches a phone this way too): ask it how
-      // the thread is now, and decide from that.
+      const code = (error as { code?: unknown } | undefined)?.code
+      if (code === 'thread_busy') throw new ThreadBusyError((error as Error).message, blockersOf(error))
+      if (code !== 'outcome_uncertain') throw plainThreadError(error)
+      // Whether it happened is not known: ask the computer how the thread is now, and decide from that.
       const now = await this.freshState(threadId)
       if (now?.archived === archived) return
       if (archived && !confirmed && now?.working) throw new ThreadBusyError('This thread is still working. Archiving it stops its turn.')

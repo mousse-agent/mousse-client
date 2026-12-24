@@ -455,6 +455,9 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 }
 
 .m-sb-swipe { position: relative; overflow: hidden; touch-action: pan-y; }
+/* Rows on their way out (RowMotion.tsx), over the list and out of its flow. */
+.m-sidebar__panel { position: relative; }
+.m-sb-leaving { position: absolute; inset: 0; pointer-events: none; }
 .m-sb-swipe__reveal {
   position: absolute;
   top: 0;
