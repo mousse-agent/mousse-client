@@ -16,8 +16,8 @@ export function forgetUnconfirmedSends() { unconfirmed.clear() }
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, hear, writable }: {
-  group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; writable: boolean
+export function ChannelChat({ group, channel, request, hear, recount, writable }: {
+  group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean
 }) {
   const { groupId } = group, { channelId } = channel
   const [messages, setMessages] = useState<Message[]>()
@@ -62,8 +62,13 @@ export function ChannelChat({ group, channel, request, hear, writable }: {
   useEffect(() => { void load() }, [load])
 
   // A message told of is read at once, without the list. What comes during that read is one more after it.
-  const latest = useRef(load)
-  latest.current = load
+  // Each read is followed by the counts, also one that failed, and also while more messages come.
+  const readNow = async () => {
+    await load()
+    if (live.current) recount?.(groupId)
+  }
+  const latest = useRef(readNow)
+  latest.current = readNow
   useEffect(() => {
     let state: 'idle' | 'reading' | 'again' = 'idle'
     async function read() {
@@ -74,8 +79,8 @@ export function ChannelChat({ group, channel, request, hear, writable }: {
       state = 'idle'
     }
     return hear?.(groupId, channelId, () => {
-      if (state === 'idle') return read()
-      state = 'again'
+      if (state === 'idle') void read()
+      else state = 'again'
     })
   }, [hear, groupId, channelId])
 
@@ -100,7 +105,7 @@ export function ChannelChat({ group, channel, request, hear, writable }: {
   const draft = pending?.input.text ?? text
   return (
     <div className="mg-stack">
-      {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void load()}>Reload messages</Button></>}
+      {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
       {!messages && !loadFailed && <p role="status">Loading messages…</p>}
       {messages && (
         <ol className="mg-card mg-messages" aria-label="Messages">

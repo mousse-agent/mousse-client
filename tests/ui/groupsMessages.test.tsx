@@ -86,8 +86,8 @@ it('reads the open channel twice at the most for a burst, and never the list', a
   state.messages = ['one', 'two', 'three']
   await read.answer(page(['one', 'two']))
   expect(screen.getByText('three')).toBeVisible()
-  // Then the counts, once.
-  expect(since()).toEqual(['open', 'info atlas'])
+  // The counts after each of them.
+  expect(since().sort()).toEqual(['info atlas', 'info atlas', 'open'])
 })
 
 it('shows nothing that was read before access was removed', async () => {
@@ -171,6 +171,46 @@ it('reads a list that failed before with the next message, and shows that messag
   expect(since()).toEqual(['open', 'info atlas'])
 })
 
+it('reads an owed list and the counts also while messages never stop', async () => {
+  const { state, next, message, tell, since, openGeneral, page } = await mount()
+  await openGeneral()
+  next['groups.list'] = [() => Promise.reject({ code: 'offline' })]
+  await tell({ reason: 'discovery', groupId: '' })
+  const reads = Array.from({ length: 5 }, held)
+  next['groups.open'] = reads.map(read => read.asked)
+  since()
+  await message()
+  // The next message always comes before the read of the last one ends.
+  await message()
+  await reads[0].answer(page())
+  expect(since()).toContain('list')
+  await message()
+  state.groups[0].channels[1].unread = 7
+  await reads[1].answer(page())
+  expect(since()).toContain('info atlas')
+  await message()
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(screen.getByLabelText('7 unread')).toBeVisible()
+})
+
+it('counts after the person reloads the messages, and does not go round when the counts cannot be read', async () => {
+  const { state, next, message, tell, since, openGeneral } = await mount()
+  await openGeneral()
+  next['groups.open'] = [() => Promise.reject({ code: 'offline' })]
+  state.groups[0].channels[0].unread = 1
+  await message()
+  state.groups[0].channels[0].unread = 0
+  since()
+  fireEvent.click(screen.getByRole('button', { name: 'Reload messages' }))
+  await act(async () => {})
+  expect(since()).toEqual(['open', 'info atlas'])
+  // Every read of the counts fails. One list, what it loads anew, and no more.
+  next['groups.info'] = Array.from({ length: 20 }, () => () => Promise.reject({ code: 'unavailable' }))
+  await tell({ reason: 'message', groupId: 'beacon', channelId: 'g', head: '3' })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+  expect(since().filter(call => call === 'list')).toHaveLength(1)
+})
+
 it('goes on with one read of the channel when a list comes during it', async () => {
   const { next, message, tell, since, openGeneral, page } = await mount()
   await openGeneral()
@@ -183,7 +223,7 @@ it('goes on with one read of the channel when a list comes during it', async () 
   await message()
   expect(since()).toEqual([])
   await read.answer(page())
-  expect(since()).toEqual(['open', 'info atlas'])
+  expect(since().filter(call => call !== 'info atlas')).toEqual(['open'])
 })
 
 it.each([

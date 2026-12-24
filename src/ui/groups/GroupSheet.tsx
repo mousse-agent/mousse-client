@@ -219,7 +219,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           )}
         </div>
         {channel && directory.session.chat && (
-          <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} writable={directory.status === 'ready'} />
+          <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
         )}
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
