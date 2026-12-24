@@ -24,12 +24,16 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
     const request = ((method: string, input: { groupId?: string }) => {
       asked.push([sessionId, method])
       if (method === 'groups.list') return next(lists)
-      if (method === 'groups.info' && input.groupId === 'atlas') return Promise.resolve(atlas())
+      if (method === 'groups.info' && input.groupId === 'atlas') return infos.length ? infos.shift()!() : Promise.resolve(atlas())
+      if (method === 'groups.rename') return saves.shift()!()
       return Promise.reject({ code: 'unavailable' })
     }) as unknown as Request
-    return { profileId: 'p', sessionId, writable: false, chat: true, request }
+    return { profileId: 'p', sessionId, writable: true, chat: true, request }
   })
   const asked: [string, string][] = []
+  /** Answers for the next `groups.info`, before the usual one. */
+  const infos: List[] = []
+  const saves: List[] = []
   const source: GroupsSource = {
     session,
     listen: async (notify, switched) => {
@@ -44,7 +48,7 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
   }
   render(<Chats />)
   return {
-    session, asked,
+    session, asked, infos, saves,
     changed: () => act(async () => changed({ groupId: 'atlas', state: 'changed' })),
     discovered: () => act(async () => changed({ groupId: '', reason: 'discovery' })),
     reset: () => act(async () => reset()),
@@ -155,4 +159,39 @@ it('says why in an open channel whose Group can no longer be reached, and comes 
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
   await waitFor(() => expect(screen.queryByText(/can’t be opened/)).toBeNull())
   expect(screen.getByRole('heading', { name: 'Channel info' })).toBeVisible()
+})
+
+it.each(['no_capacity', 'access_denied'])('shows nothing of an open Group found out of reach (%s) until it is read again', async unreachable => {
+  let info!: (group: unknown) => void
+  const gone = async () => ({ groups: [{ ...beacon, groupId: 'atlas', name: 'Atlas', unreachable }] })
+  const { discovered, asked, infos } = mount({ lists: [works, gone, works] })
+  fireEvent.click(await screen.findByRole('button', { name: 'Group info for Atlas' }))
+  expect(await screen.findByText(/2 people/)).toBeVisible()
+  await discovered()
+  expect(await screen.findByText(/Atlas can’t be opened right now/)).toBeVisible()
+  expect(screen.queryByText(/2 people/)).toBeNull()
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+  const before = asked.length
+  infos.push(() => new Promise(resolve => { info = resolve }))
+  await discovered()
+  // Back in the list, but not read yet: nothing from before.
+  expect(asked.slice(before).map(([, method]) => method)).toEqual(['groups.list', 'groups.info'])
+  expect(screen.queryByText(/can’t be opened/)).toBeNull()
+  expect(screen.queryByText(/2 people/)).toBeNull()
+  await act(async () => info(atlas()))
+  expect(screen.getByText(/2 people/)).toBeVisible()
+})
+
+it('can be closed again after a change that a quiet reload overtook', async () => {
+  const { discovered, saves } = mount({ lists: [works] })
+  let fail!: () => void
+  saves.push(() => new Promise((_, reject) => { fail = () => reject({ code: 'offline' }) }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Group info for Atlas' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Manage Group' }))
+  fireEvent.change(screen.getByLabelText('Group name'), { target: { value: 'Atlas two' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Rename Group' }))
+  await discovered()
+  await act(async () => fail())
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })

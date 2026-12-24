@@ -55,10 +55,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const { request } = directory.session
   const hosted = directory.session.creation?.port.kind === 'hosted'
   const writable = directory.canWrite()
-  const [data, setData] = useState<Details>()
+  const [loaded, setData] = useState<Details>()
   const [editing, setEditing] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [failed, setError] = useState('')
   const [deniedTerminal, setDeniedTerminal] = useState(false)
   const [retry, setRetry] = useState<() => void>()
   const pending = useRef(false)
@@ -73,6 +73,11 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     setError('')
   }
   const current = () => live.current && directory.current()
+  // A quiet reload can find the Group out of reach while it is open here. Nothing of it stays then: what was read
+  // before may no longer be this device's to see. It is read again once the Group is back.
+  const { unreachable } = summary
+  const data = unreachable ? undefined : loaded
+  const error = unreachable ? `${summary.name} can’t be opened right now. ${whyFailed(unreachable)}` : failed
   useLayoutEffect(() => {
     live.current = true
     return () => { live.current = false }
@@ -93,7 +98,13 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   useEffect(() => {
     let active = true
     setDeniedTerminal(false)
-    if (summary.unreachable) return setError(`${summary.name} can’t be opened right now. ${whyFailed(summary.unreachable)}`)
+    if (summary.unreachable) {
+      setData(undefined)
+      setEditing(false)
+      setError('')
+      setRetry(undefined)
+      return
+    }
     if (summary.discovered) {
       // Opening a discovered-only Group enrolls a hardware device key on demand.
       // Terminal access_denied stops cleanly without retrying.
@@ -151,7 +162,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         } else failure(reason)
       } finally {
         pending.current = false
-        if (current()) setBusy(false)
+        // Also when a quiet reload replaced the list meanwhile: a busy sheet cannot be closed.
+        if (live.current) setBusy(false)
       }
     }
     void submit()
