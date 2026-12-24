@@ -11,6 +11,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group you make or join on another device shows on the phone by itself, within a few seconds.
 - Groups with more than 256 people or bots open on the phone.
 - When a Group's server needs an update to show all new messages by itself, the phone says so.
+- Archive a thread and its row slides away while the ones below move up. If your computer says no, it slides back.
+- When a thread can't be archived because something is left in it, the phone says what, and you can hide it instead.
+- Swipe back while you pick threads and the picking ends. It no longer closes the app. A search ends the same way.
+- Undo on a short message at the bottom now works wherever you tap it. Taps on its right side used to do nothing.
 - Usage limits show what you can use now: each account on one line, its 5-hour and weekly limits side by side.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - When Groups can’t load, the phone says why. Trying again really starts over, and signed out it offers to sign in.
@@ -21,6 +25,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
 - Pin, archive or rename a thread while its computer is offline. The computer gets it when it is back.
 - Opening or closing the keyboard no longer flashes a white or black block at the bottom of the screen.
+- Voice chat reads the last line an agent writes before it goes on working. Before, it waited for the agent's next words.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - When a bot sets a reminder or an automation, its chat shows it in one line. Pause, cancel or undo right there.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
