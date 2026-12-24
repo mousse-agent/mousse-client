@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Changed, GroupInfo, GroupsSource, Request } from '../../src/ui/groups/contract'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
@@ -16,7 +17,7 @@ const held = () => {
 }
 
 /** Atlas with #general and #plans, and Beacon. `next` answers the next call of a method; after that the usual answer. */
-async function mount() {
+async function mount(tapAtOnce = false) {
   let changed!: (event: Changed) => void
   let reset!: () => void
   let sessions = 0
@@ -47,6 +48,8 @@ async function mount() {
   }
   function Chats() {
     const directory = useGroups(true, source)
+    // Before the effects of the first list ran.
+    useLayoutEffect(() => { if (tapAtOnce && directory?.status === 'ready') document.querySelector<HTMLElement>('[aria-label="Open #general"]')!.click() }, [directory?.status])
     return directory ? <GroupsTree directory={directory} /> : null
   }
   render(<Chats />)
@@ -78,6 +81,11 @@ it('shows a message of the open channel while the list is still being read', asy
   expect(screen.getByText('two')).toBeVisible()
   expect(since()).toEqual(['list', 'open'])
   expect(screen.getByRole('textbox')).toBe(text)
+})
+
+it('opens a channel that is tapped the moment the list is there', async () => {
+  await mount(true)
+  expect(await screen.findByText('one')).toBeVisible()
 })
 
 it('reads the open channel twice at the most for a burst, and never the list', async () => {
