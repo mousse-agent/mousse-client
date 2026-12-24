@@ -154,6 +154,8 @@ export interface ComputerLists {
   bots: ListBot[]
   /** Run status of the threads that are not idle, their subagents counted, by thread id. */
   status: Record<string, ThreadStatus>
+  /** Another value once the computer made, joined, left or deleted a Group (`ListsState.groups`). */
+  groups?: string
   receivedAt: number
 }
 

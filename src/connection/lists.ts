@@ -248,6 +248,7 @@ export function parseLists(value: unknown, receivedAt = Date.now()): ComputerLis
     chats: chatsOf(value.chats),
     bots: botsIn(value.bots),
     status: rolledUp(threads, statuses),
+    ...(text(value.groups) ? { groups: value.groups as string } : {}),
     receivedAt,
   }
 }
