@@ -22,6 +22,8 @@ struct Node {
     heads: BTreeMap<String, u64>,
     reads: BTreeMap<String, u64>,
     revision: u64,
+    /// An older server: only so many channels in one watch.
+    limit: Option<usize>,
     /// The newest message of c1 that the app has read.
     opened: u64,
     /// The revision of the Group that the app has read.
@@ -62,7 +64,10 @@ impl Node {
         if input["revision"].as_str().is_some_and(|r| r.parse::<u64>().unwrap() > self.revision) {
             return Err(failure("reset_required"));
         }
-        let ids: Vec<String> = serde_json::from_value(input["channelIds"].clone()).unwrap();
+        let mut ids: Vec<String> = serde_json::from_value(input["channelIds"].clone()).unwrap();
+        let others = ids.split_off(self.limit.unwrap_or(ids.len()).min(ids.len()));
+        // The one before is closed first, or it would take one of the places.
+        assert!(self.watching.iter().all(|(_, events)| events.is_closed()));
         let mut channels = Vec::new();
         for id in &ids {
             let head = *self.heads.get(id).ok_or_else(|| failure("access_denied"))?;
@@ -76,7 +81,11 @@ impl Node {
             channels.push(json!({"channelId": id, "head": head.to_string(), "maxRead": read.to_string()}));
         }
         self.watching.push((ids, events));
-        Ok(json!({"groupId": GROUP, "channels": channels, "revision": self.revision.to_string()}))
+        let mut ack = json!({"groupId": GROUP, "channels": channels, "revision": self.revision.to_string()});
+        if !others.is_empty() {
+            ack["notLive"] = json!({"channelIds": others, "reason": "server_update"});
+        }
+        Ok(ack)
     }
 }
 
@@ -191,7 +200,9 @@ impl Phone {
 
     /// What the app was told since the last look, in short.
     fn told(&self) -> Vec<String> {
-        let events = std::mem::take(&mut *self.told.lock().unwrap());
+        let mut told = self.told.lock().unwrap();
+        let (coverage, events) = std::mem::take(&mut *told).into_iter().partition(|event| event["reason"] == "coverage");
+        *told = coverage;
         let short = events.iter().map(|event| {
             assert_eq!((&event["ev"], &event["groupId"]), (&json!("groups.changed"), &json!(GROUP)));
             let of = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
@@ -199,6 +210,14 @@ impl Phone {
             format!("{} {}{at}", of("reason"), of("channelId")).trim_end().to_owned()
         });
         short.collect()
+    }
+
+    /// The channels that are not live, each time the app was told since the last look.
+    fn coverage(&self) -> Vec<Vec<String>> {
+        let mut told = self.told.lock().unwrap();
+        let (coverage, events): (Vec<_>, _) = std::mem::take(&mut *told).into_iter().partition(|event| event["reason"] == "coverage");
+        *told = events;
+        coverage.iter().map(|event| serde_json::from_value(event["notLive"].clone()).unwrap()).collect()
     }
 
     fn connections(&self) -> usize {
@@ -466,6 +485,62 @@ async fn channels_that_come_or_go_change_the_watch() {
     phone.channels.send_replace(names(10).split_off(1));
     settle().await;
     assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned(), "message c26".to_owned()], 1));
+}
+
+/// A server from before watches of any size takes the first eight.
+#[tokio::test(start_paused = true)]
+async fn on_an_older_server_the_channel_on_screen_is_live() {
+    let first = |id: &str| {
+        let mut ids = names(9);
+        ids.sort_by_key(|other| other != id);
+        ids
+    };
+    let phone = Phone::start(5, |node| node.limit = Some(8)).await;
+    assert_eq!(phone.coverage(), [["c9"]]);
+    phone.sends("c9");
+    settle().await;
+    assert_eq!((phone.told().len(), phone.counts().0), (0, 1));
+
+    // It is opened: it takes the place of another, and what it missed is not lost.
+    phone.channels.send_replace(first("c9"));
+    settle().await;
+    assert_eq!((phone.coverage(), phone.counts().0, phone.connections()), (vec![vec!["c8".to_owned()]], 2, 1));
+    phone.sends("c9");
+    settle().await;
+    assert_eq!(phone.told(), ["message c97"]);
+    // One that is live already changes nothing, and no timer asks for the others.
+    phone.channels.send_replace(first("c1"));
+    sleep(LONG).await;
+    assert_eq!((phone.coverage().len(), phone.counts().0), (0, 2));
+
+    // Another network: the same channels are left out, and the app knows it.
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!((phone.coverage(), phone.counts().0), (vec![vec!["c9".to_owned()]], 3));
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!((phone.coverage().len(), phone.counts().0), (0, 4));
+
+    // The server is updated. The next connection has them all, and what c9 missed.
+    phone.node().limit = None;
+    phone.sends("c9");
+    phone.breaks("unavailable");
+    settle().await;
+    assert_eq!((phone.coverage(), phone.told()), (vec![vec![]], vec!["message c98".to_owned()]));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_is_not_tried_again_for_a_channel_that_was_not_live() {
+    let phone = Phone::start(5, |node| node.limit = Some(8)).await;
+    phone.node().refuses = Some("access_denied");
+    phone.breaks("access_denied");
+    settle().await;
+    let starts = phone.counts().0;
+    let mut ids = names(9);
+    ids.reverse();
+    phone.channels.send_replace(ids);
+    sleep(LONG).await;
+    assert_eq!(phone.counts().0, starts);
 }
 
 #[tokio::test(start_paused = true)]

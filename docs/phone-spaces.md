@@ -41,6 +41,9 @@ It renews its pass once for each start and in place while it is up. Only a lost
 connection is tried again after a wait, from 1 to 30 seconds. A refusal waits
 until Plus tells of a change or the app comes back to the front. The app hears
 `ended` with the reason, and `resumed` when it must read everything again.
+A server that is not updated yet watches only the first 8 channels. The one on
+screen is asked for first, and `coverage` names those that are not live
+(`notLive`). The app says so until the next connection covers them.
 
 ## Prepare the sources
 

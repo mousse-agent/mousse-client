@@ -42,14 +42,17 @@ pub(crate) struct Signals {
     pub(crate) session: watch::Receiver<()>,
     /// Plus told of the account's Groups: a refusal may be over.
     pub(crate) word: watch::Receiver<()>,
-    /// The channels the app shows.
+    /// The channels the app shows, the one on screen first.
     pub(crate) channels: watch::Receiver<Vec<String>>,
 }
 
 /// Up to where the app was told.
 #[derive(Default)]
 struct Place {
-    channels: BTreeSet<String>,
+    /// In the order they are asked for: an older server takes only the first.
+    channels: Vec<String>,
+    /// Those of them that the server does not watch, as it said last.
+    not_live: BTreeSet<String>,
     seen: BTreeMap<String, u64>,
     read: BTreeMap<String, u64>,
     revision: Option<u64>,
@@ -63,9 +66,20 @@ fn number(value: &Value) -> Option<u64> {
 
 impl Place {
     fn show(&mut self, channels: &[String]) {
-        self.channels = channels.iter().cloned().collect();
+        self.channels.clear();
+        for id in channels {
+            if !self.channels.contains(id) {
+                self.channels.push(id.clone());
+            }
+        }
         self.seen.retain(|id, _| self.channels.contains(id));
         self.read.retain(|id, _| self.channels.contains(id));
+    }
+
+    /// Whether these are the same channels, in any order.
+    fn shows(&self, channels: &[String]) -> bool {
+        let set = |ids: &[String]| ids.iter().cloned().collect::<BTreeSet<_>>();
+        set(channels) == set(&self.channels)
     }
 
     fn forget(&mut self) {
@@ -94,6 +108,8 @@ impl Place {
     /// a read mark that moved meanwhile is only in this answer: the changes to
     /// tell the app of.
     fn started(&mut self, input: &Value, ack: &Value) -> Vec<Value> {
+        let ids = ack["notLive"]["channelIds"].as_array().into_iter().flatten();
+        self.not_live = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
         let mut moved = Vec::new();
         for channel in ack["channels"].as_array().into_iter().flatten() {
             let Some(id) = channel["channelId"].as_str() else {
@@ -132,12 +148,16 @@ impl Place {
                     ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect()
                 };
                 for id in ids("channelsRemoved") {
-                    self.channels.remove(&id);
+                    self.channels.retain(|channel| *channel != id);
                     self.seen.remove(&id);
                     self.read.remove(&id);
                 }
                 let before = self.channels.len();
-                self.channels.extend(ids("channelsAdded"));
+                for id in ids("channelsAdded") {
+                    if !self.channels.contains(&id) {
+                        self.channels.push(id);
+                    }
+                }
                 return self.channels.len() > before;
             }
             _ => {}
@@ -234,6 +254,8 @@ pub(crate) async fn keep<W, S, R>(
     let mut wait = Duration::ZERO;
     // Why the watch ended, as the app was told.
     let mut ended: Option<String> = None;
+    // The channels that are not live, as the app was told.
+    let mut not_live: Option<BTreeSet<String>> = None;
     place.show(&signals.channels.borrow_and_update());
     'watch: loop {
         tokio::select! {
@@ -258,6 +280,10 @@ pub(crate) async fn keep<W, S, R>(
                 if ended.take().is_some() {
                     moved = vec![json!({"reason": "resumed"})];
                 }
+                if not_live.as_ref() != Some(&place.not_live) {
+                    moved.push(json!({"reason": "coverage", "notLive": place.not_live}));
+                    not_live = Some(place.not_live.clone());
+                }
                 for mut change in moved {
                     change["ev"] = json!("groups.changed");
                     change["groupId"] = json!(group);
@@ -281,8 +307,11 @@ pub(crate) async fn keep<W, S, R>(
                             }
                             changed = signals.channels.changed() => {
                                 let shown = signals.channels.borrow_and_update().clone();
-                                if changed.is_err() || shown.iter().cloned().collect::<BTreeSet<_>>() != place.channels {
-                                    place.show(&shown);
+                                // One that is not live has to take the place of another.
+                                let first = shown.first().is_some_and(|id| place.not_live.contains(id));
+                                let anew = changed.is_err() || first || !place.shows(&shown);
+                                place.show(&shown);
+                                if anew {
                                     break 'live None;
                                 }
                             }
@@ -357,10 +386,11 @@ pub(crate) async fn keep<W, S, R>(
                     }
                     let shown = signals.channels.borrow_and_update().clone();
                     // The same ones would be refused as before.
-                    if shown.iter().cloned().collect::<BTreeSet<_>>() == place.channels {
+                    let same = place.shows(&shown);
+                    place.show(&shown);
+                    if same {
                         continue;
                     }
-                    place.show(&shown);
                 }
                 _ = signals.session.changed() => return,
             }
