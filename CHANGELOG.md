@@ -13,6 +13,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A picture you send into a running reply shows at once and stays, with or without words.
 - With Steer on, a message with pictures goes into the running reply too, instead of waiting for the next one.
 - A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
+- Pin, archive or rename a thread while its computer is offline. The computer gets it when it is back.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
 - When a thread's agent needs you to sign in or solve a captcha, a card shows it. Tap Done and it goes on by itself.

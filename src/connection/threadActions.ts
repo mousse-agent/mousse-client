@@ -7,7 +7,7 @@
 // call shows the computer lets it through. Its answer is `{ ok: true, result }` or `{ ok: false, error }`.
 // Deleting is not here: only the computer that runs a thread deletes it.
 import { isRoutedEnvelope } from './terminals'
-import type { ThreadHide } from './types'
+import { unreachable, type ThreadHide } from './types'
 
 /** Which of the menu's actions a computer offers phones, from its `net.info`. Rename, pin and archive are always there. */
 export interface ThreadActionSupport {
@@ -97,7 +97,7 @@ export function plainThreadError(error: unknown): Error {
     case 'deadline_exceeded':
     case 'unavailable':
     case 'offline':
-      return new Error('Couldn’t reach the computer. Try again.')
+      return unreachable(new Error('Couldn’t reach the computer. Try again.'))
   }
   return error instanceof Error ? error : new Error('The computer couldn’t do this.')
 }
@@ -212,7 +212,8 @@ export class SessionThreadActions implements ThreadActions {
     const confirmed = force && archived
     // Bringing a thread back stops nothing: any route will do.
     if (!archived && this.route !== 'archive') return this.call('threads.settle', { threadId, settled: false })
-    if (this.route === 'unknown') throw new Error('Couldn’t check what Mousse on the computer can do. Try again.')
+    // What it offers could not be read (`support`): it was not reached.
+    if (this.route === 'unknown') throw unreachable(new Error('Couldn’t check what Mousse on the computer can do. Try again.'))
     if (this.route === 'settle') {
       // An older computer archives, and stops whatever runs, without checking: only with the person's say-so.
       if (!confirmed) throw new ThreadBusyError(OLDER_ARCHIVE)
@@ -227,7 +228,9 @@ export class SessionThreadActions implements ThreadActions {
       const now = await this.freshState(threadId)
       if (now?.archived === archived) return
       if (archived && !confirmed && now?.working) throw new ThreadBusyError('This thread is still working. Archiving it stops its turn.')
-      throw new Error('The computer couldn’t confirm this. Check the thread list, then try again.')
+      const unsure = new Error('The computer couldn’t confirm this. Check the thread list, then try again.')
+      // Not a word about the thread either: the link went with the answer.
+      throw now ? unsure : unreachable(unsure)
     }
   }
 

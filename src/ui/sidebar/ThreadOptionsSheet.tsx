@@ -2,6 +2,7 @@
 // as a bottom sheet, opened by pressing and holding a thread in the Threads or Projects tab. Each action goes to the
 // computer that runs the thread; Delete stays on that computer, as it does for another computer on the desktop.
 import { useEffect, useState, type ReactNode } from 'react'
+import type { ThreadChange } from '../../connection/threadChanges'
 import type { ListThread, ThreadHide } from '../../connection/types'
 import { isThreadUserHidden } from '../../connection/lists'
 import { THREAD_NAME_MAX, type ThreadActions, type ThreadActionSupport } from '../../connection/threadActions'
@@ -55,7 +56,7 @@ export interface ThreadOptionsSheetProps {
   showComputer?: boolean
   /** The computer's thread actions; absent while it cannot be reached. */
   actions?: ThreadActions
-  /** Why the actions are off, such as the computer being offline. */
+  /** Why `actions` are off, such as the computer being offline; pin, archive and rename work without them. */
   unavailable?: string
   /** Shows a change on the list at once; returns how to put the row back if the computer refuses it. */
   showLocally(threadId: string, patch: Partial<Omit<ListThread, 'id'>>): () => void
@@ -64,8 +65,10 @@ export interface ThreadOptionsSheetProps {
   onClose(): void
   /** Starts selecting several threads, this one first. */
   onSelect?(): void
-  /** Archives or unarchives the thread, asking first where that would stop it; without it the sheet archives itself. */
-  onArchive?(): void
+  /** Pins or renames the thread, now or once its computer is back; rejects when the computer refuses. */
+  onChange<K extends 'pinned' | 'title'>(threadId: string, field: K, value: NonNullable<ThreadChange[K]>): Promise<void>
+  /** Archives or unarchives the thread, asking first where that would stop it. */
+  onArchive(): void
 }
 
 type View = 'menu' | 'rename' | 'expiry' | 'hide'
@@ -102,7 +105,7 @@ function OptionRow({ icon, title, detail, onClick, disabled, busy, danger, subme
 
 const message = (error: unknown) => (error instanceof Error && error.message ? error.message : 'The computer couldn’t do this.')
 
-export function ThreadOptionsSheet({ thread, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose, onSelect, onArchive }: ThreadOptionsSheetProps) {
+export function ThreadOptionsSheet({ thread, computerName, showComputer = false, actions, unavailable, showLocally, onResult, onClose, onSelect, onChange, onArchive }: ThreadOptionsSheetProps) {
   const [view, setView] = useState<View>('menu')
   const [support, setSupport] = useState<ThreadActionSupport>()
   const [busy, setBusy] = useState<string>()
@@ -128,7 +131,7 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
   const off = !actions || !!unavailable
   const close = () => { if (!busy) onClose() }
 
-  /** Pin and archive close the menu at once, as on the desktop; the row changes now and comes back if refused. */
+  /** Mute and hide close the menu at once, as on the desktop; the row changes now and comes back if refused. */
   const quick = (patch: Partial<ListThread>, run: (actions: ThreadActions) => Promise<void>, done?: ThreadOptionsResult) => {
     if (!actions) return
     const restore = showLocally(thread.id, patch)
@@ -139,12 +142,12 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
     )
   }
   /** Rename, regenerate and the expiry stay open with the row busy, and say why they failed in the sheet. */
-  const inSheet = async (key: string, run: (actions: ThreadActions) => Promise<void>, after?: () => void) => {
-    if (!actions || busy) return
+  const inSheet = async (key: string, run: () => Promise<void> | undefined, after?: () => void) => {
+    if (busy) return
     setBusy(key)
     setError(undefined)
     try {
-      await run(actions)
+      await run()
       after?.()
       setBusy(undefined)
       onClose()
@@ -154,7 +157,10 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
     }
   }
 
-  const togglePin = () => quick({ pinned: !thread.pinned }, (a) => a.pin(thread.id, !thread.pinned))
+  const togglePin = () => {
+    onClose()
+    onChange(thread.id, 'pinned', !thread.pinned).catch((failure: unknown) => onResult({ error: message(failure) }))
+  }
   const toggleMute = () => quick({ muted: !thread.muted }, (a) => a.setMute(thread.id, !thread.muted))
   const isHidden = isThreadUserHidden(thread)
   const applyHide = (hide: ThreadHide | null) => {
@@ -173,17 +179,8 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
     )
   }
   const toggleArchive = () => {
-    if (onArchive) {
-      onClose()
-      onArchive()
-      return
-    }
-    const settled = !thread.settled
-    quick(
-      { settled },
-      (a) => a.archive(thread.id, settled),
-      settled ? { message: `Archived “${thread.title}”.`, undo: () => void actions?.archive(thread.id, false).catch((failure: unknown) => onResult({ error: message(failure) })) } : undefined,
-    )
+    onClose()
+    onArchive()
   }
   const submitRename = () => {
     const next = name.trim()
@@ -192,11 +189,11 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
       else setError('Write a name first.')
       return
     }
-    void inSheet('rename', (a) => a.rename(thread.id, next), () => showLocally(thread.id, { title: next }))
+    void inSheet('rename', () => onChange(thread.id, 'title', next))
   }
   const setExpiry = (ms: number | null) => {
     const at = ms === null ? null : new Date(Date.now() + ms).toISOString()
-    void inSheet(`expiry:${ms}`, (a) => a.setExpiry(thread.id, at, thread.expiryStopsRun === true), () =>
+    void inSheet(`expiry:${ms}`, () => actions?.setExpiry(thread.id, at, thread.expiryStopsRun === true), () =>
       showLocally(thread.id, at ? { expiresAt: at } : { expiresAt: undefined, expiryStopsRun: undefined }),
     )
   }
@@ -258,7 +255,7 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
         {showComputer && <p className="m-options__heading">On {computerName}</p>}
         {unavailable && <Notice tone="info">{unavailable}</Notice>}
         {!thread.settled && (
-          <OptionRow icon={thread.pinned ? <PinOff size={16} /> : <Pin size={16} />} title={thread.pinned ? 'Unpin' : 'Pin'} disabled={off || !!busy} onClick={togglePin} />
+          <OptionRow icon={thread.pinned ? <PinOff size={16} /> : <Pin size={16} />} title={thread.pinned ? 'Unpin' : 'Pin'} disabled={!!busy} onClick={togglePin} />
         )}
         {!thread.settled && support?.mute && (
           <OptionRow icon={thread.muted ? <Bell size={16} /> : <BellOff size={16} />} title={thread.muted ? 'Unmute' : 'Mute'} disabled={off || !!busy} onClick={toggleMute} />
@@ -276,18 +273,18 @@ export function ThreadOptionsSheet({ thread, computerName, showComputer = false,
             onClick={() => { setError(undefined); setView('hide') }}
           />
         )}
-        <OptionRow icon={thread.settled ? <ArchiveRestore size={16} /> : <Archive size={16} />} title={thread.settled ? 'Unarchive' : 'Archive'} disabled={off || !!busy} onClick={toggleArchive} />
+        <OptionRow icon={thread.settled ? <ArchiveRestore size={16} /> : <Archive size={16} />} title={thread.settled ? 'Unarchive' : 'Archive'} disabled={!!busy} onClick={toggleArchive} />
         {support?.regenerateTitle && (
           <OptionRow
             icon={<RefreshCw size={16} />}
             title={busy === 'title' ? 'Writing a new title…' : 'Regenerate title'}
             busy={busy === 'title'}
             disabled={off || !!busy}
-            onClick={() => void inSheet('title', (a) => a.regenerateTitle(thread.id))}
+            onClick={() => void inSheet('title', () => actions?.regenerateTitle(thread.id))}
           />
         )}
-        {onSelect && <OptionRow icon={<Check size={16} />} title="Select" detail="Pick more threads to change together" disabled={off || !!busy} onClick={onSelect} />}
-        <OptionRow icon={<Pencil size={16} />} title="Rename" disabled={off || !!busy} onClick={() => { setName(thread.title); setError(undefined); setView('rename') }} />
+        {onSelect && <OptionRow icon={<Check size={16} />} title="Select" detail="Pick more threads to change together" disabled={!!busy} onClick={onSelect} />}
+        <OptionRow icon={<Pencil size={16} />} title="Rename" disabled={!!busy} onClick={() => { setName(thread.title); setError(undefined); setView('rename') }} />
         {support?.expiry && !thread.settled && (
           <OptionRow
             icon={<Clock size={16} />}

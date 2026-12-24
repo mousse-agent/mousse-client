@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { ComputerLists, ListProject, ListThread, RunState } from '../../src/connection/types'
 import { rolledUp } from '../../src/connection/lists'
-import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, unarchiveTargets, unreadTargets } from '../../src/ui/sidebar/batch'
+import { limiter, serializer } from '../../src/connection/turns'
+import { archivePlan, batchTargets, outcomeText, pinPlan, unarchiveTargets, unreadTargets } from '../../src/ui/sidebar/batch'
 import { mergeLists, threadsAtWork, triageCounts, triageMatches, TRIAGE_FILTERS, withoutUnknownWork, type TriageFilter } from '../../src/ui/sidebar/model'
 import { matchingGroups, placeFor, projectGroups } from '../../src/ui/lib/newThread'
 
