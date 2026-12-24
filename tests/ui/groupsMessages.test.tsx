@@ -1,0 +1,280 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { Changed, GroupInfo, GroupsSource, Request } from '../../src/ui/groups/contract'
+import { GroupsTree } from '../../src/ui/groups/GroupsTree'
+import { useGroups } from '../../src/ui/groups/useGroups'
+import { atlas } from './atlas'
+
+afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks() })
+
+type Answer = () => Promise<unknown>
+const held = () => {
+  let answer!: (value: unknown) => void
+  let refuse!: (reason: unknown) => void
+  const promise = new Promise((resolve, reject) => { answer = resolve; refuse = reject })
+  return { asked: () => promise, answer: (value: unknown) => act(async () => answer(value)), refuse: (code: string) => act(async () => refuse({ code })) }
+}
+
+/** Atlas with #general and #plans, and Beacon. `next` answers the next call of a method; after that the usual answer. */
+async function mount() {
+  let changed!: (event: Changed) => void
+  let reset!: () => void
+  let sessions = 0
+  const group = (): GroupInfo => {
+    const info = atlas()
+    info.channels = [{ ...info.channels[0], unread: 0 }, { channelId: 'p', name: 'plans', isGeneral: false, unread: 0 }]
+    return info
+  }
+  const state = { groups: [group(), { ...group(), groupId: 'beacon', name: 'Beacon' }], messages: ['one'] }
+  const asked: string[] = []
+  const next: Record<string, Answer[]> = {}
+  const page = (texts = state.messages) => ({ groupId: 'atlas', channelId: 'g', head: String(texts.length), messages: texts.map((text, i) => ({ messageId: text, memberId: 'jo', text, sequence: `${i + 1}` })) })
+  const request = ((method: string, input: { groupId: string; channelId: string }) => {
+    asked.push(method === 'groups.info' ? `info ${input.groupId}` : method.replace('groups.', ''))
+    const answer = next[method]?.shift()
+    if (answer) return answer()
+    const found = state.groups.find(g => g.groupId === input.groupId)
+    if (method === 'groups.list') return Promise.resolve({ groups: structuredClone(state.groups) })
+    if (!found) return Promise.reject({ code: 'access_denied' })
+    if (method === 'groups.info') return Promise.resolve(structuredClone(found))
+    if (method === 'groups.open') return Promise.resolve(page())
+    const channel = found.channels.find(c => c.channelId === input.channelId)!
+    return Promise.resolve({ ...channel, groupId: found.groupId, revision: found.revision, memberIds: found.members.map(m => m.memberId), botIds: [], canManage: true, adminsOnly: false, muted: false })
+  }) as unknown as Request
+  const source: GroupsSource = {
+    session: async () => ({ profileId: 'p', sessionId: `s${++sessions}`, writable: true, chat: true, request }),
+    listen: async (notify, signedIn) => { changed = notify; reset = signedIn; return () => {} },
+  }
+  function Chats() {
+    const directory = useGroups(true, source)
+    return directory ? <GroupsTree directory={directory} /> : null
+  }
+  render(<Chats />)
+  await screen.findByRole('region', { name: 'Atlas' })
+  const tell = (event: object) => act(async () => changed({ groupId: 'atlas', ...event } as Changed))
+  return {
+    state, next, tell, page,
+    switched: () => act(async () => reset()),
+    since: () => asked.splice(0),
+    message: (channelId = 'g', groupId = 'atlas') => tell({ reason: 'message', groupId, channelId, head: '9' }),
+    async openGeneral() {
+      fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+      await screen.findByText('one')
+      asked.length = 0
+      return screen.getByRole('textbox')
+    },
+  }
+}
+
+it('shows a message of the open channel while the list is still being read', async () => {
+  const { state, next, message, tell, since, openGeneral } = await mount()
+  const text = await openGeneral()
+  const list = held()
+  next['groups.list'] = [list.asked]
+  await tell({ reason: 'discovery', groupId: '' })
+  state.messages = ['one', 'two']
+  await message()
+  expect(screen.getByText('two')).toBeVisible()
+  expect(since()).toEqual(['list', 'open'])
+  expect(screen.getByRole('textbox')).toBe(text)
+})
+
+it('reads the open channel twice at the most for a burst, and never the list', async () => {
+  const { state, next, message, since, openGeneral, page } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  for (let i = 0; i < 10; i++) await message()
+  expect(since()).toEqual(['open'])
+  state.messages = ['one', 'two', 'three']
+  await read.answer(page(['one', 'two']))
+  expect(screen.getByText('three')).toBeVisible()
+  // The counts after each of them.
+  expect(since().sort()).toEqual(['info atlas', 'info atlas', 'open'])
+})
+
+it('shows nothing that was read before access was removed', async () => {
+  const { state, next, message, tell, openGeneral, page } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  state.groups = state.groups.slice(1)
+  await tell({ reason: 'ended', error: 'access_denied' })
+  await read.answer(page(['one', 'secret']))
+  expect(screen.queryByText('one')).toBeNull()
+  expect(screen.queryByText('secret')).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Atlas' })).toBeNull()
+})
+
+it('reads only the counts of the Group for a message elsewhere, and leaves the open sheet alone', async () => {
+  const { state, next, message, since, openGeneral } = await mount()
+  const text = await openGeneral()
+  fireEvent.change(text, { target: { value: 'half a thought' } })
+  state.groups[0].channels[1].unread = 1
+  await message('p')
+  expect(since()).toEqual(['info atlas'])
+  // One at a time, and one more for each Group for all that came during it.
+  const counts = held()
+  next['groups.info'] = [counts.asked]
+  for (let i = 0; i < 5; i++) { await message('p'); await message('g', 'beacon') }
+  expect(since()).toEqual(['info atlas'])
+  state.groups[0].channels[1].unread = 6
+  state.groups[1].channels[0].unread = 5
+  await counts.answer(structuredClone(state.groups[0]))
+  expect(since().sort()).toEqual(['info atlas', 'info beacon'])
+  expect(screen.getByRole('textbox')).toBe(text)
+  expect(text).toHaveValue('half a thought')
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(screen.getByLabelText('6 unread')).toBeVisible()
+  expect(screen.getByLabelText('5 unread')).toBeVisible()
+})
+
+it('takes the counts after the read of a message, and not the list', async () => {
+  const { state, tell, since, openGeneral } = await mount()
+  state.groups[0].channels[0].unread = 3
+  await tell({ reason: 'message', channelId: 'g', head: '9' })
+  expect(screen.getByLabelText('3 unread')).toBeVisible()
+  await openGeneral()
+  state.groups[0].channels[0].unread = 0
+  await tell({ reason: 'read', channelId: 'g', maxRead: '9' })
+  expect(since()).toEqual(['info atlas'])
+  expect(screen.queryByLabelText('3 unread')).toBeNull()
+})
+
+it('counts a message of the open channel that could not be read', async () => {
+  const { state, next, message, openGeneral } = await mount()
+  await openGeneral()
+  next['groups.open'] = [() => Promise.reject({ code: 'offline' })]
+  state.groups[0].channels[0].unread = 1
+  await message()
+  expect(screen.getByText('Could not load messages.')).toBeVisible()
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(screen.getByLabelText('1 unread')).toBeVisible()
+})
+
+it('reads a list that failed before with the next message, and shows that message without waiting for it', async () => {
+  const { state, next, message, tell, since, openGeneral } = await mount()
+  await openGeneral()
+  next['groups.list'] = [() => Promise.reject({ code: 'offline' })]
+  state.groups.push({ ...state.groups[0], groupId: 'new', name: 'New' })
+  await tell({ reason: 'discovery', groupId: '' })
+  expect(since()).toEqual(['list'])
+  const list = held()
+  next['groups.list'] = [list.asked]
+  state.messages = ['one', 'two']
+  await message()
+  expect(screen.getByText('two')).toBeVisible()
+  expect(since()).toEqual(['open', 'list'])
+  await list.answer({ groups: structuredClone(state.groups) })
+  expect(document.querySelector('[aria-label="New"]')).not.toBeNull()
+  // Paid.
+  since()
+  await message()
+  expect(since()).toEqual(['open', 'info atlas'])
+})
+
+it('counts a message whose read fails after the sheet was closed', async () => {
+  const { state, next, message, openGeneral } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  fireEvent.click(screen.getByLabelText('Close'))
+  state.groups[0].channels[0].unread = 1
+  await read.refuse('offline')
+  expect(screen.getByLabelText('1 unread')).toBeVisible()
+})
+
+it('asks nothing for a read that ends after another person signed in', async () => {
+  const { next, message, since, openGeneral, switched, page } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  await switched()
+  since()
+  await read.answer(page())
+  expect(since()).toEqual([])
+})
+
+it('reads an owed list and the counts also while messages never stop', async () => {
+  const { state, next, message, tell, since, openGeneral, page } = await mount()
+  await openGeneral()
+  next['groups.list'] = [() => Promise.reject({ code: 'offline' })]
+  await tell({ reason: 'discovery', groupId: '' })
+  const reads = Array.from({ length: 5 }, held)
+  next['groups.open'] = reads.map(read => read.asked)
+  since()
+  await message()
+  // The next message always comes before the read of the last one ends.
+  await message()
+  await reads[0].answer(page())
+  expect(since()).toContain('list')
+  await message()
+  state.groups[0].channels[1].unread = 7
+  await reads[1].answer(page())
+  expect(since()).toContain('info atlas')
+  await message()
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(screen.getByLabelText('7 unread')).toBeVisible()
+})
+
+it('counts after the person reloads the messages, and does not go round when the counts cannot be read', async () => {
+  const { state, next, message, tell, since, openGeneral } = await mount()
+  await openGeneral()
+  next['groups.open'] = [() => Promise.reject({ code: 'offline' })]
+  state.groups[0].channels[0].unread = 1
+  await message()
+  state.groups[0].channels[0].unread = 0
+  since()
+  fireEvent.click(screen.getByRole('button', { name: 'Reload messages' }))
+  await act(async () => {})
+  expect(since()).toEqual(['open', 'info atlas'])
+  // Every read of the counts fails. One list, what it loads anew, and no more.
+  next['groups.info'] = Array.from({ length: 20 }, () => () => Promise.reject({ code: 'unavailable' }))
+  await tell({ reason: 'message', groupId: 'beacon', channelId: 'g', head: '3' })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+  expect(since().filter(call => call === 'list')).toHaveLength(1)
+})
+
+it('goes on with one read of the channel when a list comes during it', async () => {
+  const { next, message, tell, since, openGeneral, page } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  await tell({ reason: 'discovery', groupId: '' })
+  since()
+  await message()
+  await message()
+  expect(since()).toEqual([])
+  await read.answer(page())
+  expect(since().filter(call => call !== 'info atlas')).toEqual(['open'])
+})
+
+it.each([
+  ['is refused', () => Promise.reject({ code: 'access_denied' })],
+  ['is of a newer Group', async () => ({ ...atlas(), revision: '9007199254740999' })],
+  ['is of another Group', async () => ({ ...atlas(), groupId: 'other' })],
+] as [string, Answer][])('reads the list when the answer with the counts %s', async (_, answer) => {
+  const { next, message, since } = await mount()
+  since()
+  next['groups.info'] = [answer]
+  await message('p')
+  expect(since()).toEqual(['info atlas', 'list'])
+})
+
+it('drops counts that a newer list in view overtook', async () => {
+  const { state, next, message, tell } = await mount()
+  const old = structuredClone(state.groups[0])
+  old.channels[1].unread = 1
+  const counts = held()
+  next['groups.info'] = [counts.asked]
+  await message('p')
+  state.groups[0].channels[1].unread = 4
+  await tell({ reason: 'revision', revision: '1' })
+  expect(screen.getByLabelText('4 unread')).toBeVisible()
+  await counts.answer(old)
+  expect(screen.getByLabelText('4 unread')).toBeVisible()
+})

@@ -19,6 +19,10 @@ export type Directory = {
   problem?: string
   current(): boolean
   canWrite(): boolean
+  /** Calls back for each message told of in a channel on screen, which then reads it by itself. Returns how to stop. */
+  hear?(groupId: string, channelId: string, heard: () => void): () => void
+  /** Read the unread counts of a Group, after such a read. Never after one that a new list started: that could go on forever. */
+  recount?(groupId: string): void
   refresh(): void
   revalidate(): Promise<Directory | undefined>
 }
@@ -96,8 +100,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let readGeneration = 0
     /** A quiet reload failed, and nobody saw it. It runs again when Plus can be reached, or with any later reload. */
     let owed = false
-    /** The quiet reload under way. */
-    let quiet: { again: boolean } | undefined
+    /** What is still to be read quietly: the list, or only the counts of some Groups. Set while one read is under way. */
+    let quiet: { list: boolean; groups: Set<string> } | undefined
+    /** The last list that was read whole. */
+    let listed: Directory | undefined
+    const channels = new Map<string, () => void>()
+    const channelKey = (groupId: string, channelId: string) => JSON.stringify([groupId, channelId])
+    function hear(groupId: string, channelId: string, heard: () => void) {
+      const key = channelKey(groupId, channelId)
+      channels.set(key, heard)
+      return () => { if (channels.get(key) === heard) channels.delete(key) }
+    }
     let notLive: ReadonlyMap<string, readonly string[]> = new Map()
     let sessionVersion = 0
     let stop: (() => void) | undefined
@@ -127,39 +140,80 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (opened) void reload()
     }
 
-    // One quiet reload at a time. Whatever comes during it is one more after it, or a busy channel would start them
+    // One quiet read at a time. Whatever comes during it is one more after it, or a busy channel would start them
     // faster than they end.
-    function silentRefresh(bumpRead = false) {
-      if (bumpRead) ++readGeneration
+    function silentRefresh(groupId?: string) {
       if (!opened) return
-      if (quiet) quiet.again = true
-      else void runQuiet()
+      const run = quiet ?? { list: false, groups: new Set<string>() }
+      // A list that failed before is read first: nothing else may come to pay for it.
+      if (groupId && !owed) run.groups.add(groupId)
+      else run.list = true
+      if (!quiet) void runQuiet(quiet = run)
     }
 
-    async function runQuiet() {
-      const run = quiet = { again: false }
-      do {
-        run.again = false
-        await reload(true)
-      } while (live && opened && quiet === run && run.again)
+    async function runQuiet(run: NonNullable<typeof quiet>) {
+      while (live && opened && quiet === run && (run.list || run.groups.size)) {
+        if (run.list) {
+          run.list = false
+          run.groups.clear()
+          await reload(true)
+          continue
+        }
+        const [groupId] = run.groups
+        run.groups.delete(groupId)
+        // Anything but new counts is for the list to say.
+        if (!await recount(groupId)) run.list = true
+      }
       if (quiet === run) quiet = undefined
+    }
+
+    /** Read the unread counts of one Group. False when the whole list has to be read instead. */
+    async function recount(groupId: string): Promise<boolean> {
+      const owner = session
+      const view = listed
+      const before = view?.groups.find(group => group.groupId === groupId)
+      if (!owner || !view?.current() || !before || before.unreachable || before.discovered) return false
+      try {
+        const now = await owner.request('groups.info', { groupId })
+        // A list in view that began meanwhile has it.
+        if (!live || !view.current()) return true
+        const unread = new Map(now.channels.map(channel => [channel.channelId, channel.unread]))
+        if (now.groupId !== groupId || now.revision !== before.revision || now.myMemberId !== before.myMemberId || !readable(now)
+          || unread.size !== before.channels.length || !before.channels.every(channel => unread.has(channel.channelId))) return false
+        setDirectory(shown => shown?.current === view.current ? {
+          ...shown,
+          groups: shown.groups.map(group => group.groupId === groupId
+            ? { ...group, channels: group.channels.map(channel => ({ ...channel, unread: unread.get(channel.channelId) ?? channel.unread })) }
+            : group),
+        } : shown)
+        return true
+      } catch {
+        return false
+      }
     }
 
     function onChanged(event?: Changed) {
       if (!live) return
-      if (event?.reason === 'read') return silentRefresh(true)
-      // Quiet, or each new message would close what the person has open. `ended` and `resumed` are the live watch
-      // of a Group that stopped, and why the list says so, or went on.
-      if (event?.reason && ['discovery', 'message', 'ended', 'resumed'].includes(event.reason)) return silentRefresh(false)
-      if (event?.reason === 'connected') return owed ? silentRefresh(false) : undefined
+      if (event?.reason === 'message' || event?.reason === 'read') {
+        if (event.reason === 'read') ++readGeneration
+        const reads = event.reason === 'message' && event.channelId && channels.get(channelKey(event.groupId, event.channelId))
+        // The channel on screen reads what came, and then asks for the counts itself.
+        if (reads) reads()
+        else silentRefresh(event.groupId || undefined)
+        return
+      }
+      // Quiet, or it would close what the person has open. `ended` and `resumed` are the live watch of a Group that
+      // stopped, and why the list says so, or went on.
+      if (event?.reason && ['discovery', 'ended', 'resumed'].includes(event.reason)) return silentRefresh()
+      if (event?.reason === 'connected') return owed ? silentRefresh() : undefined
       if (event?.reason === 'coverage') {
-        const channels = event.notLive ?? []
+        const left = event.notLive ?? []
         const before = notLive.get(event.groupId) ?? []
-        if (before.join() === channels.join()) return
-        notLive = new Map(notLive).set(event.groupId, channels)
+        if (before.join() === left.join()) return
+        notLive = new Map(notLive).set(event.groupId, left)
         setDirectory(shown => shown && { ...shown, notLive })
         // What came in a channel before it was live is told of by nobody: its count is read.
-        if (before.some(id => !channels.includes(id))) silentRefresh(false)
+        if (before.some(id => !left.includes(id))) silentRefresh(event.groupId)
         return
       }
       refresh()
@@ -191,6 +245,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const directory = {
         session: scopedSession(false), sessionVersion, version, readVersion, groups: [], current,
         canWrite: () => false,
+        hear,
+        // Not for another sign-in than the one that read.
+        recount: (groupId: string) => { if (live && session?.sessionId === sourceSession.sessionId) silentRefresh(groupId) },
         refresh: () => { if (current()) refresh() },
         revalidate: async () => current() && !!sourceSession.creation ? reload() : undefined,
       }
@@ -204,6 +261,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready' }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = false
+        listed = ready
         setDirectory(ready)
         return ready
       } catch (error) {

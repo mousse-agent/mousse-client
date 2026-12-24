@@ -3,6 +3,7 @@ import { Button, Notice } from '../components/primitives'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
 import { mentionedBots } from './mentions'
 import { codeOf } from './problems'
+import type { Directory } from './useGroups'
 
 // The person may no longer read the channel. Anything else is about the connection or the server.
 const REFUSED = new Set(['access_denied', 'not_found', 'signed_out', 'closed'])
@@ -15,8 +16,8 @@ export function forgetUnconfirmedSends() { unconfirmed.clear() }
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
-export function ChannelChat({ group, channel, request, writable }: {
-  group: GroupInfo; channel: ChannelInfo; request: Request; writable: boolean
+export function ChannelChat({ group, channel, request, hear, recount, writable }: {
+  group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean
 }) {
   const { groupId } = group, { channelId } = channel
   const [messages, setMessages] = useState<Message[]>()
@@ -60,6 +61,29 @@ export function ChannelChat({ group, channel, request, writable }: {
   }, [request, groupId, channelId])
   useEffect(() => { void load() }, [load])
 
+  // A message told of is read at once, without the list. What comes during that read is one more after it.
+  // Each read is followed by the counts, also one that failed, while more messages come, or when the sheet closed.
+  const readNow = async () => {
+    await load()
+    recount?.(groupId)
+  }
+  const latest = useRef(readNow)
+  latest.current = readNow
+  useEffect(() => {
+    let state: 'idle' | 'reading' | 'again' = 'idle'
+    async function read() {
+      do {
+        state = 'reading'
+        await latest.current()
+      } while (live.current && (state as string) === 'again')
+      state = 'idle'
+    }
+    return hear?.(groupId, channelId, () => {
+      if (state === 'idle') void read()
+      else state = 'again'
+    })
+  }, [hear, groupId, channelId])
+
   async function send(input: Send) {
     setPending({ input, busy: true })
     try {
@@ -81,7 +105,7 @@ export function ChannelChat({ group, channel, request, writable }: {
   const draft = pending?.input.text ?? text
   return (
     <div className="mg-stack">
-      {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void load()}>Reload messages</Button></>}
+      {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
       {!messages && !loadFailed && <p role="status">Loading messages…</p>}
       {messages && (
         <ol className="mg-card mg-messages" aria-label="Messages">

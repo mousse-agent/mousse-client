@@ -204,13 +204,13 @@ it('can be closed again after a change that a quiet reload overtook', async () =
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-it('keeps the open sheet, and what is typed in it, while a message that came in is read', async () => {
+it('keeps the open sheet, and what is typed in it, while a list that changed is read', async () => {
   let answer!: (page: unknown) => void
-  const { message } = mount({ lists: [works, () => new Promise(resolve => { answer = resolve })] })
+  const { discovered } = mount({ lists: [works, () => new Promise(resolve => { answer = resolve })] })
   fireEvent.click(await screen.findByLabelText('Open #general'))
   const text = await screen.findByRole('textbox')
   fireEvent.change(text, { target: { value: 'half a thought' } })
-  await message()
+  await discovered()
   expect(screen.getByRole('textbox')).toBe(text)
   await act(async () => answer(await works()))
   expect(screen.getByRole('textbox')).toBe(text)
@@ -218,20 +218,21 @@ it('keeps the open sheet, and what is typed in it, while a message that came in 
 })
 
 it('keeps the newest messages when an older read of them ends last, or fails', async () => {
-  const { message, opens } = mount({ lists: [works] })
+  const { message, discovered, opens } = mount({ lists: [works] })
   fireEvent.click(await screen.findByLabelText('Open #general'))
   await screen.findByRole('textbox')
   const page = (...texts: string[]) => ({ groupId: 'atlas', channelId: 'g', messages: texts.map((text, i) => ({ messageId: `m${i}`, memberId: 'jo', text, sequence: `${i + 1}` })) })
   const ends: { resolve(page: unknown): void; reject(reason: unknown): void }[] = []
   for (let i = 0; i < 6; i++) opens.push(() => new Promise((resolve, reject) => { ends.push({ resolve, reject }) }))
+  // The read of a message, and the one that a new list starts.
   await message()
-  await message()
+  await discovered()
   const [first, second] = ends.splice(0)
   await act(async () => second.resolve(page('one', 'two')))
   await act(async () => first.resolve(page('one')))
   expect(screen.getByText('two')).toBeVisible()
   await message()
-  await message()
+  await discovered()
   const [third, fourth] = ends.splice(0)
   await act(async () => fourth.resolve(page('one', 'two', 'three')))
   await act(async () => third.reject({ code: 'offline' }))
@@ -239,7 +240,7 @@ it('keeps the newest messages when an older read of them ends last, or fails', a
   expect(screen.queryByText('Could not load messages.')).toBeNull()
   // The newest failed: an older answer is shown, and does not hide that.
   await message()
-  await message()
+  await discovered()
   const [fifth, sixth] = ends.splice(0)
   await act(async () => sixth.reject({ code: 'offline' }))
   await act(async () => fifth.resolve(page('one', 'two', 'three', 'four')))
@@ -248,7 +249,7 @@ it('keeps the newest messages when an older read of them ends last, or fails', a
 })
 
 it('takes the messages away once access is refused, and no older answer brings them back', async () => {
-  const { message, opens } = mount({ lists: [works] })
+  const { message, discovered, opens } = mount({ lists: [works] })
   const page = (text: string) => ({ groupId: 'atlas', channelId: 'g', messages: [{ messageId: text, memberId: 'jo', text, sequence: '1' }] })
   opens.push(async () => page('one'))
   fireEvent.click(await screen.findByLabelText('Open #general'))
@@ -256,7 +257,7 @@ it('takes the messages away once access is refused, and no older answer brings t
   const ends: { resolve(page: unknown): void; reject(reason: unknown): void }[] = []
   for (let i = 0; i < 3; i++) opens.push(() => new Promise((resolve, reject) => { ends.push({ resolve, reject }) }))
   await message()
-  await message()
+  await discovered()
   await act(async () => ends[1].reject({ code: 'access_denied' }))
   expect(screen.queryByText('one')).toBeNull()
   expect(screen.getByText('Could not load messages.')).toBeVisible()

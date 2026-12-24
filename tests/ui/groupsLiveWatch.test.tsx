@@ -129,8 +129,8 @@ it('asks for the channel on screen first, and says which ones an older server le
   // The server is updated.
   await tell({ reason: 'coverage', notLive: [] })
   expect(screen.queryByText(some)).toBeNull()
-  // One for the message, and one each time a channel became live.
-  expect(list).toHaveBeenCalledTimes(reads + 3)
+  // Only the counts of the Group were read.
+  expect(list).toHaveBeenCalledTimes(reads)
   expect(text).not.toBeInTheDocument()
 })
 
@@ -148,7 +148,7 @@ it('counts what came in a channel before it was live, once it is', async () => {
   expect(list).toHaveBeenCalledTimes(reads)
   has({ ...two, channels: [two.channels[0], { ...channel('plans'), unread: 4 }] })
   await tell({ reason: 'coverage', notLive: [] })
-  expect(list).toHaveBeenCalledTimes(reads + 1)
+  expect(list).toHaveBeenCalledTimes(reads)
   fireEvent.click(screen.getByLabelText('Close'))
   expect(screen.getByLabelText('4 unread')).toBeVisible()
 })
