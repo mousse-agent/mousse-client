@@ -374,6 +374,11 @@ export interface PendingQuestion {
   allowMultiple?: boolean
   /** Not a question but a step the agent asks the person to do in its browser, on this tab: its one option says it is done. */
   browser?: { tabId: string }
+  /**
+   * A step of a workflow that waits for the person: `allow` is allowed or refused with its two options, `ask` takes one
+   * of its options, else typed text. Dismissing the first refuses the step; dismissing the second stops the workflow.
+   */
+  workflow?: 'allow' | 'ask'
 }
 
 /** What the computer says about an approval it saved (the desktop's PendingApprovalInfo). */

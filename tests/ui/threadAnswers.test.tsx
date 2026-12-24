@@ -175,6 +175,35 @@ describe('the approval card', () => {
     expect(onDismiss).toHaveBeenCalledWith('b1')
   })
 
+  it('a workflow step is allowed or refused with two buttons, and one that asks takes an answer or is stopped', async () => {
+    const read = (question: Record<string, unknown>) => pendingQuestionsOf([{ requestId: 'w1', threadId: 't1', wait: false, questions: [{ id: 'step', ...question }] }], 't1')![0]!
+    const onAnswer = vi.fn(async () => undefined)
+    const onDismiss = vi.fn(async () => undefined)
+    const allow = read({ prompt: 'Workflow “N” wants to run a script (step s).', options: [{ id: 'allow', label: 'Allow' }, { id: 'refuse', label: 'Refuse' }], workflow: 'allow' })
+    const { rerender } = render(<QuestionPrompt key="allow" pending={allow} onAnswer={onAnswer} onDismiss={onDismiss} />)
+    expect(screen.getByText('A workflow waits for you')).toBeVisible()
+    expect(screen.getAllByRole('button').map((button) => button.textContent)).toEqual(['Refuse', 'Allow'])
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Refuse' }))
+    expect(onAnswer).toHaveBeenLastCalledWith('w1', { step: 'refuse' })
+
+    const ask = read({ prompt: 'Workflow “N” asks (step q): Which?', options: [{ id: '0', label: 'May' }, { id: '1', label: 'June' }], workflow: 'ask' })
+    rerender(<QuestionPrompt key="ask" pending={ask} onAnswer={onAnswer} onDismiss={onDismiss} />)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: /June/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(onAnswer).toHaveBeenLastCalledWith('w1', { step: '1' })
+
+    rerender(<QuestionPrompt key="text" pending={{ ...ask, questions: [{ ...ask.questions[0]!, options: [] }] }} onAnswer={onAnswer} onDismiss={onDismiss} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'July' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(onAnswer).toHaveBeenLastCalledWith('w1', { step: 'July' })
+    // The answer on its way settles first.
+    await act(async () => undefined)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop workflow' }))
+    expect(onDismiss).toHaveBeenCalledWith('w1')
+  })
+
   it('says "Sending…" on Send for questions', () => {
     const question: PendingQuestions = { requestId: 'q1', questions: [{ id: 'pick', prompt: 'Which one?', options: [{ id: 'a', label: 'Alpha' }] }] }
     render(<QuestionPrompt pending={question} onAnswer={async () => undefined} status={{ sending: true }} computerName="animatrix-k" />)

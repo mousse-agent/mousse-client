@@ -1,10 +1,11 @@
 // Questions the computer is waiting on (an approval is ApprovalDock.tsx), answered like the desktop's
 // ComposerQuestionModal: one question at a time, options as A/B/C choices, a typed answer,
 // Back / Next / Submit, and dismiss. Answers use option ids, or the typed text. A step the agent needs done in its
-// browser is the same card with two buttons: open the page, and say it is done.
+// browser is the same card with two buttons: open the page, and say it is done. A workflow's step that waits is allowed or
+// refused with two buttons, or takes one answer; only its own buttons end it.
 import { useEffect, useState } from 'react'
 import type { PendingQuestion, QuestionAnswers } from '../../connection/types'
-import { Check, Globe, MessageQuestion, X } from './icons'
+import { Check, Globe, MessageQuestion, Workflow, X } from './icons'
 import { Spinner } from './ToolCards'
 import { AnswerNotice, useAnswer, type RequestProps } from './useAnswer'
 
@@ -54,6 +55,9 @@ export function QuestionPrompt({ onOpenBrowser, ...request }: RequestProps & { o
   if (!question) return null
   const last = index >= total - 1
   const canAnswer = !!onAnswer
+  const flow = question.workflow
+  /** Answered with one press: nothing to choose or type first. */
+  const onePress = !!question.browser || flow === 'allow'
 
   const choose = (optionId: string) => {
     if (question.allowMultiple) {
@@ -77,8 +81,8 @@ export function QuestionPrompt({ onOpenBrowser, ...request }: RequestProps & { o
   return (
     <section className="m-tl-question" data-testid="question-prompt" aria-label="Questions from the computer">
       <header className="m-tl-question__header">
-        {question.browser ? <Globe size={16} /> : <MessageQuestion size={16} />}
-        <span className="m-tl-question__title">{question.browser ? 'Your turn in the browser' : 'Question'}</span>
+        {question.browser ? <Globe size={16} /> : flow ? <Workflow size={16} /> : <MessageQuestion size={16} />}
+        <span className="m-tl-question__title">{question.browser ? 'Your turn in the browser' : flow ? 'A workflow waits for you' : 'Question'}</span>
         {total > 1 && (
           <span className="m-tl-question__steps" aria-label={`Question ${index + 1} of ${total}`}>
             {pending.questions.map((entry, at) => (
@@ -93,14 +97,14 @@ export function QuestionPrompt({ onOpenBrowser, ...request }: RequestProps & { o
             <span className="m-tl-question__count">{index + 1} of {total}</span>
           </span>
         )}
-        {onDismiss && (
+        {onDismiss && !flow && (
           <button type="button" className="m-tl-question__close" aria-label="Dismiss" onClick={() => void onDismiss(pending.requestId)}>
             <X size={16} />
           </button>
         )}
       </header>
       <p className="m-tl-question__prompt">{question.prompt}</p>
-      {!question.browser && question.options.length > 0 && (
+      {!onePress && question.options.length > 0 && (
         <div className="m-tl-question__options" role={question.allowMultiple ? 'group' : 'radiogroup'}>
           {question.options.map((option, at) => (
             <button
@@ -118,7 +122,7 @@ export function QuestionPrompt({ onOpenBrowser, ...request }: RequestProps & { o
           ))}
         </div>
       )}
-      {!question.browser && <input
+      {!onePress && !(flow && question.options.length) && <input
         className="m-tl-question__custom"
         type="text"
         placeholder={question.options.length ? 'Or type your own answer' : 'Type your answer'}
@@ -137,7 +141,17 @@ export function QuestionPrompt({ onOpenBrowser, ...request }: RequestProps & { o
             Open page
           </button>
         )}
-        {question.browser ? (
+        {flow === 'ask' && onDismiss && (
+          <button type="button" className="m-tl-question__back" disabled={busy} onClick={() => void onDismiss(pending.requestId)}>
+            Stop workflow
+          </button>
+        )}
+        {flow === 'allow' && question.options[1] && (
+          <button type="button" className="m-tl-question__back" disabled={!canAnswer || busy} onClick={() => void submit({ [question.id]: question.options[1]!.id })}>
+            {question.options[1].label}
+          </button>
+        )}
+        {onePress ? (
           <button
             type="button"
             className="m-tl-question__submit"
