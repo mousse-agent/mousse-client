@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
+- When Groups can’t load, the phone says why. Trying again really starts over, and signed out it offers to sign in.
 - Groups have their own tab now, next to Bots. Its round button makes a Group or joins one.
 - Usage limits open from the gauge next to Settings: one line per limit, and each account once across your computers.
 - A picture you send into a running reply shows at once and stays, with or without words.

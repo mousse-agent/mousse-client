@@ -11,6 +11,8 @@ export type GroupSummary = {
   membersCanInvite: boolean
   channels: ChannelSummary[]
   discovered?: boolean
+  /** Why this Group cannot be read right now (a code). Nothing else about it is known then but its last name. */
+  unreachable?: string
   spaceId?: string
   owned?: boolean
   epoch?: number

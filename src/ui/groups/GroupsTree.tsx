@@ -9,6 +9,7 @@ import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
 import { GroupSheet, type Target } from './GroupSheet'
 import { Portrait } from './Roster'
+import { shortly, whyFailed } from './problems'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
 import type { Directory } from './useGroups'
 import './groups.css'
@@ -78,9 +79,10 @@ export const waysIn = ({ creation, manage }: Session): Way[] =>
 
 /**
  * `add`: a button elsewhere adds Groups (the dock's), so the tree lists no buttons for it; a new number is a tap on it.
+ * `onSignIn`: signs in with Mousse ID, for a list that failed because this phone no longer is.
  * `children`: other Groups, listed after these.
  */
-type TreeProps = { directory: Directory; needle?: string; add?: number; children?: ReactNode }
+type TreeProps = { directory: Directory; needle?: string; add?: number; onSignIn?(): void; children?: ReactNode }
 
 export function GroupsTree(props: TreeProps) {
   const { session, sessionVersion } = props.directory
@@ -105,7 +107,7 @@ type Creation = {
   failed?: boolean
 }
 
-function SessionTree({ directory, needle = '', add, children }: TreeProps) {
+function SessionTree({ directory, needle = '', add, onSignIn, children }: TreeProps) {
   const [adding, setAdding] = useState<Way | 'pick'>()
   const added = useRef(add)
   useEffect(() => {
@@ -214,6 +216,7 @@ function SessionTree({ directory, needle = '', add, children }: TreeProps) {
       return
     }
     if (!active) setTarget(undefined)
+    else if (active.unreachable) return
     else if (target?.channelId && !active.channels.some(c => c.channelId === target.channelId)) {
       setTarget({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
     } else if (target?.create && !canCreate(active)) setTarget(undefined)
@@ -265,7 +268,18 @@ function SessionTree({ directory, needle = '', add, children }: TreeProps) {
     </>
   )
   if (status === 'loading') return <>{adder}<p className="m-sb-empty" role="status">Loading Groups…</p>{children}</>
-  if (status === 'failed') return <>{adder}<Button onClick={directory.refresh}>Try loading Groups again</Button>{children}</>
+  if (status === 'failed') return (
+    <>
+      {adder}
+      <div className="mg-stack">
+        <Notice>{whyFailed(directory.problem ?? 'unknown')}</Notice>
+        {directory.problem === 'signed_out' && onSignIn
+          ? <Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>
+          : <Button onClick={directory.refresh}>Try loading Groups again</Button>}
+      </div>
+      {children}
+    </>
+  )
 
   return (
     <>
@@ -278,26 +292,28 @@ function SessionTree({ directory, needle = '', add, children }: TreeProps) {
       )}
       <div className="mg-tree" onKeyDown={arrows}>
         {matchingGroups(directory, needle).map(group => {
-          const { groupId, name, discovered } = group
-          const label = name || `Group ${(group.spaceId ?? groupId).slice(0, 6)}`
-          const channels = discovered ? [] : visibleChannels(group)
+          const { groupId, name: label, unreachable } = group
+          const problem = unreachable && shortly(unreachable)
+          const closed = group.discovered || !!problem
+          const channels = visibleChannels(group)
           const unread = channels.reduce((sum, c) => sum + c.unread, 0)
           const { expanded, selected } = choice(group)
           return (
             <section key={groupId} aria-label={label}>
               <div className="mg-line">
-                <button className="mg-link" aria-label={`Group info for ${label}`} onClick={() => show({ groupId })}>
+                <button className="mg-link" aria-label={`Group info for ${label}${problem ? `, not reachable right now: ${problem}` : ''}`} onClick={() => show({ groupId })}>
                   <Portrait name={label} group>#</Portrait><strong>{label}</strong>
-                  {!discovered && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
+                  {problem && <small className="mg-off">{problem}</small>}
+                  {!closed && !expanded && unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
                 </button>
-                {!discovered && (
+                {!closed && (
                   <IconButton label={`${expanded ? 'Collapse' : 'Expand'} ${label}`} aria-expanded={expanded}
                     onClick={() => remember(group, { expanded: !expanded })}>
                     {expanded ? <ChevronDown /> : <ChevronRight />}
                   </IconButton>
                 )}
               </div>
-              {!discovered && expanded && (
+              {!closed && expanded && (
                 <div className="mg-branches">
                   {channels.map(({ channelId, name, isGeneral, unread }) => (
                     <div key={channelId} className="mg-line" data-active={(selected ?? channels[0].channelId) === channelId}>
@@ -328,7 +344,7 @@ function SessionTree({ directory, needle = '', add, children }: TreeProps) {
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>
         </Sheet>
-      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || active.unreachable || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
         <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
           retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
           create={create} summary={active} directory={directory} target={target} show={show}

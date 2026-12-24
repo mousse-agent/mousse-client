@@ -212,3 +212,20 @@ it.each([false, true])('says what Groups are and what to do where there is nothi
   fireEvent.click(signIn!)
   expect(onSignIn).toHaveBeenCalledOnce()
 })
+
+it.each([true, false])('signs in again from a list that failed because Plus no longer takes the sign-in (unlink works: %s)', async works => {
+  groupsTab()
+  const { request } = phone()
+  request.mockRejectedValue({ code: 'signed_out' })
+  const plus = createFakePlus({ linked: true })
+  if (!works) vi.spyOn(plus, 'unlink').mockRejectedValue({ code: 'offline' })
+  renderApp({ signedIn: true, plus })
+  fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Mousse ID' }))
+  expect(screen.queryByRole('button', { name: 'Try loading Groups again' })).toBeNull()
+  if (!works) {
+    expect(await screen.findByText(/^Couldn’t sign in/)).toBeInTheDocument()
+    return expect(plus.calls).not.toContain('linkStart')
+  }
+  await waitFor(() => expect(plus.calls).toContain('linkStart'))
+  expect(plus.calls.filter(call => ['unlink', 'linkStart'].includes(call))).toEqual(['unlink', 'linkStart'])
+})

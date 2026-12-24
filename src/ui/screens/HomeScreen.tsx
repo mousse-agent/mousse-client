@@ -48,6 +48,7 @@ import { MarkdownWebLinkOpener } from '../timeline/Markdown'
 import { openLink } from '../timeline/actions'
 import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
 import { plusLinked } from '../../net/engine/contract'
+import { plusErrorText } from '../../plus/plusApi'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -139,6 +140,18 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // Discover phone Groups even when there is no computer to supply the dock.
   // The Groups tab keeps this same subscription and sheet as computer lists come and go.
   const directory = useGroups(tab === 'groups' || (!!computers.data && !lists), undefined, plusLinked(plus.status))
+  async function signIn() {
+    if (plus.api && plusLinked(plus.status)) {
+      // Plus no longer takes this link. While it is held, the sign-in screen would see it and say it is done.
+      try {
+        await plus.api.unlink(plus.status?.url)
+      } catch (cause) {
+        return showToast({ key: 'plus-sign-in', tone: 'error', message: `Couldn’t sign in: ${plusErrorText(cause)}` })
+      }
+      await plus.refresh()
+    }
+    router.push({ name: 'plusSignIn' })
+  }
   const showDock = !!lists || !!directory?.session.creation
   const connected = enrolled.filter((computer) => views.get(computer.nodeId)?.link === 'open').map((computer) => computer.nodeId).join('\n')
   const storeOf = useRef(useConnectionContext().computer)
@@ -282,7 +295,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         projectIcons={projectIcons}
         onSwapView={swapView}
         addGroup={addGroup}
-        {...(plus.api && plus.status && !plusLinked(plus.status) ? { onSignIn: () => router.push({ name: 'plusSignIn' }) } : {})}
+        {...(plus.api && plus.status && (!plusLinked(plus.status) || directory?.problem === 'signed_out') ? { onSignIn: () => void signIn() } : {})}
       />
     </ErrorBoundary>
   )

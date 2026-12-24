@@ -153,10 +153,10 @@ fn enrolled_profile_dispatches_all_five_operations_without_a_webview() {
         profile.request("groups.list".into(), cursor).unwrap(),
         r#"{"groups":[]}"#
     );
-    assert_eq!(
-        profile.request("groups.list".into(), "{}".into()),
-        Err(failure("trust_failed"))
-    );
+    // A server that fails the pin marks its Group. The list still answers.
+    let page = profile.request("groups.list".into(), "{}".into()).unwrap();
+    let page: serde_json::Value = serde_json::from_str(&page).unwrap();
+    assert_eq!(page["groups"][0]["unreachable"], "trust_failed");
     let channel = "01010101010101010101010101010101";
     let check = |operation, input: serde_json::Value, code| {
         assert_eq!(
