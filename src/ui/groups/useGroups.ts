@@ -154,9 +154,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'connected') return owed ? silentRefresh(false) : undefined
       if (event?.reason === 'coverage') {
         const channels = event.notLive ?? []
-        if ((notLive.get(event.groupId) ?? []).join() === channels.join()) return
+        const before = notLive.get(event.groupId) ?? []
+        if (before.join() === channels.join()) return
         notLive = new Map(notLive).set(event.groupId, channels)
-        return setDirectory(shown => shown && { ...shown, notLive })
+        setDirectory(shown => shown && { ...shown, notLive })
+        // What came in a channel before it was live is told of by nobody: its count is read.
+        if (before.some(id => !channels.includes(id))) silentRefresh(false)
+        return
       }
       refresh()
     }

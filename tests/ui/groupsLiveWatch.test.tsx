@@ -129,8 +129,28 @@ it('asks for the channel on screen first, and says which ones an older server le
   // The server is updated.
   await tell({ reason: 'coverage', notLive: [] })
   expect(screen.queryByText(some)).toBeNull()
-  expect(list).toHaveBeenCalledTimes(reads + 1)
+  // One for the message, and one each time a channel became live.
+  expect(list).toHaveBeenCalledTimes(reads + 3)
   expect(text).not.toBeInTheDocument()
+})
+
+it('counts what came in a channel before it was live, once it is', async () => {
+  const { list, has, tell } = await mount()
+  const two = atlas()
+  two.channels = [{ ...two.channels[0], unread: 0 }, channel('plans')]
+  has(two)
+  await tell({ reason: 'revision', revision: '1' })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByRole('textbox')
+  const reads = list.mock.calls.length
+  await tell({ reason: 'coverage', notLive: ['plans'] })
+  await tell({ reason: 'coverage', notLive: ['plans'] })
+  expect(list).toHaveBeenCalledTimes(reads)
+  has({ ...two, channels: [two.channels[0], { ...channel('plans'), unread: 4 }] })
+  await tell({ reason: 'coverage', notLive: [] })
+  expect(list).toHaveBeenCalledTimes(reads + 1)
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(screen.getByLabelText('4 unread')).toBeVisible()
 })
 
 it('hands the phone each watch only after the one before it', async () => {
