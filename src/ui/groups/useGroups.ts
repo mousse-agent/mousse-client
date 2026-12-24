@@ -233,7 +233,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         session: scopedSession(false), sessionVersion, version, readVersion, groups: [], current,
         canWrite: () => false,
         hear,
-        recount: (groupId: string) => { if (live) silentRefresh(groupId) },
+        // Not for another sign-in than the one that read.
+        recount: (groupId: string) => { if (live && session?.sessionId === sourceSession.sessionId) silentRefresh(groupId) },
         refresh: () => { if (current()) refresh() },
         revalidate: async () => current() && !!sourceSession.creation ? reload() : undefined,
       }

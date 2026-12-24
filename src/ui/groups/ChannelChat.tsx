@@ -62,10 +62,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   useEffect(() => { void load() }, [load])
 
   // A message told of is read at once, without the list. What comes during that read is one more after it.
-  // Each read is followed by the counts, also one that failed, and also while more messages come.
+  // Each read is followed by the counts, also one that failed, while more messages come, or when the sheet closed.
   const readNow = async () => {
     await load()
-    if (live.current) recount?.(groupId)
+    recount?.(groupId)
   }
   const latest = useRef(readNow)
   latest.current = readNow

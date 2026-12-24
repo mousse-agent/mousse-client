@@ -18,6 +18,8 @@ const held = () => {
 /** Atlas with #general and #plans, and Beacon. `next` answers the next call of a method; after that the usual answer. */
 async function mount() {
   let changed!: (event: Changed) => void
+  let reset!: () => void
+  let sessions = 0
   const group = (): GroupInfo => {
     const info = atlas()
     info.channels = [{ ...info.channels[0], unread: 0 }, { channelId: 'p', name: 'plans', isGeneral: false, unread: 0 }]
@@ -40,8 +42,8 @@ async function mount() {
     return Promise.resolve({ ...channel, groupId: found.groupId, revision: found.revision, memberIds: found.members.map(m => m.memberId), botIds: [], canManage: true, adminsOnly: false, muted: false })
   }) as unknown as Request
   const source: GroupsSource = {
-    session: async () => ({ profileId: 'p', sessionId: 's', writable: true, chat: true, request }),
-    listen: async notify => { changed = notify; return () => {} },
+    session: async () => ({ profileId: 'p', sessionId: `s${++sessions}`, writable: true, chat: true, request }),
+    listen: async (notify, signedIn) => { changed = notify; reset = signedIn; return () => {} },
   }
   function Chats() {
     const directory = useGroups(true, source)
@@ -52,6 +54,7 @@ async function mount() {
   const tell = (event: object) => act(async () => changed({ groupId: 'atlas', ...event } as Changed))
   return {
     state, next, tell, page,
+    switched: () => act(async () => reset()),
     since: () => asked.splice(0),
     message: (channelId = 'g', groupId = 'atlas') => tell({ reason: 'message', groupId, channelId, head: '9' }),
     async openGeneral() {
@@ -169,6 +172,30 @@ it('reads a list that failed before with the next message, and shows that messag
   since()
   await message()
   expect(since()).toEqual(['open', 'info atlas'])
+})
+
+it('counts a message whose read fails after the sheet was closed', async () => {
+  const { state, next, message, openGeneral } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  fireEvent.click(screen.getByLabelText('Close'))
+  state.groups[0].channels[0].unread = 1
+  await read.refuse('offline')
+  expect(screen.getByLabelText('1 unread')).toBeVisible()
+})
+
+it('asks nothing for a read that ends after another person signed in', async () => {
+  const { next, message, since, openGeneral, switched, page } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  await switched()
+  since()
+  await read.answer(page())
+  expect(since()).toEqual([])
 })
 
 it('reads an owed list and the counts also while messages never stop', async () => {
