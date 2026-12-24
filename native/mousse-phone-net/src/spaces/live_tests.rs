@@ -411,6 +411,16 @@ async fn a_revision_or_read_mark_that_moved_meanwhile_is_told() {
     settle().await;
     assert_eq!(phone.told(), ["message c13"]);
 
+    // The start after a reset is cut short: the app is still told.
+    phone.node().revision = 0;
+    phone.node().opened = 3;
+    phone.network.send_modify(|_| {});
+    sleep(Duration::from_millis(7)).await;
+    assert_eq!(phone.connections(), 0);
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
+
     // Also when only a page read before is ahead of it, at the first start.
     let phone = Phone::start(9, |_| {}).await;
     assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));

@@ -53,6 +53,8 @@ struct Place {
     seen: BTreeMap<String, u64>,
     read: BTreeMap<String, u64>,
     revision: Option<u64>,
+    /// The server did not know the place, and the app was not told yet.
+    reset: bool,
 }
 
 fn number(value: &Value) -> Option<u64> {
@@ -70,6 +72,7 @@ impl Place {
         self.seen.clear();
         self.read.clear();
         self.revision = None;
+        self.reset = true;
     }
 
     fn input(&self, group: &str) -> Value {
@@ -180,17 +183,17 @@ where
     S: Future<Output = Result<(Value, Value, W), SpacesError>>,
     R: Future<Output = Result<(), SpacesError>>,
 {
-    let (mut renewed, mut reset) = (false, false);
+    let mut renewed = false;
     loop {
         let mut input = place.input(group);
-        if reset {
+        if place.reset {
             // From the newest there is: pages read before may be ahead of it.
             input["cursors"] = Value::Null;
         }
         match start(input).await {
             Ok((input, ack, live)) => {
                 let mut moved = place.started(&input, &ack);
-                if reset {
+                if std::mem::take(&mut place.reset) {
                     moved = vec![json!({"reason": "resumed"})];
                 }
                 return Ok((live, moved));
@@ -199,8 +202,7 @@ where
                 renewed = true;
                 renew().await?;
             }
-            Err(error) if is(&error, "reset_required") && !reset => {
-                reset = true;
+            Err(error) if is(&error, "reset_required") && !place.reset => {
                 place.forget();
             }
             Err(error) => return Err(error),
