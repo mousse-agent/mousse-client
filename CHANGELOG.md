@@ -16,6 +16,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
 - Pin, archive or rename a thread while its computer is offline. The computer gets it when it is back.
 - Opening or closing the keyboard no longer flashes a white or black block at the bottom of the screen.
+- Voice chat reads the last line an agent writes before it goes on working. Before, it waited for the agent's next words.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - When a bot sets a reminder or an automation, its chat shows it in one line. Pause, cancel or undo right there.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
