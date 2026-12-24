@@ -25,10 +25,10 @@ describe('usage.limits shared vector', () => {
     // As cards: one account per provider kind, the proxy's two sign-ins apart, the budget, and the rest as notes.
     const view = usageView([{ nodeId: 'node-a', computer: 'Studio Mac', usage: parsed!, fetchedAt: receivedAt }], receivedAt)
     expect(view.cards.map((card) => [card.name, card.email ?? null, card.limits.length])).toEqual([
-      ['ChatGPT', 'dev@example.com', 1],
-      ['OpenRouter', null, 0],
       ['Claude', 'Sam.Rivera@example.com', 3],
+      ['ChatGPT', 'dev@example.com', 1],
       ['Claude', 'first@example.com', 1],
+      ['OpenRouter', null, 0],
       ['Claude', null, 1],
     ])
     expect(view.noLimits).toEqual(['Gemini', 'xAI'])
