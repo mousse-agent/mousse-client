@@ -18,6 +18,7 @@ import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
 import { liveApi } from './liveApi'
 import { accessEnded, viewFailed } from './liveViews'
+import { keptThreadChanges, ThreadChanges, type KeptThreadChanges } from './threadChanges'
 
 export type LinkState = 'idle' | 'connecting' | 'open' | 'closed' | 'removed' | 'error'
 
@@ -59,14 +60,20 @@ export function isOrdinaryThreadSend(text: string, options?: SendOptions): boole
 export interface ListsCache {
   read(accountId: string, nodeId: string): ComputerLists | undefined
   write(accountId: string, nodeId: string, lists: ComputerLists): void
+  /** Forgets the lists and the changes. */
   remove(accountId: string, nodeId: string): void
   clearAccount(accountId: string): void
+  /** Changes to threads that the computer does not have yet (`threadChanges.ts`). */
+  readChanges(accountId: string, nodeId: string): KeptThreadChanges
+  writeChanges(accountId: string, nodeId: string, changes: KeptThreadChanges): void
 }
 
 const PREFIX = 'mousse.lists.v2'
 /** Lists saved by the app before live views: removed, never read. */
 const OLD_PREFIX = 'mousse.lists.v1:'
 const keyOf = (accountId: string, nodeId: string) => `${PREFIX}:${accountId}:${nodeId}`
+const CHANGES_PREFIX = 'mousse.threadChanges.v1'
+const changesKeyOf = (accountId: string, nodeId: string) => `${CHANGES_PREFIX}:${accountId}:${nodeId}`
 
 function validLists(value: unknown): value is ComputerLists {
   if (typeof value !== 'object' || value === null) return false
@@ -189,11 +196,30 @@ export function storageListsCache(storage: Storage | undefined = safeLocalStorag
     remove(accountId, nodeId) {
       try {
         storage?.removeItem(keyOf(accountId, nodeId))
+        storage?.removeItem(changesKeyOf(accountId, nodeId))
       } catch {
         // Nothing to clean up.
       }
     },
-    clearAccount: (accountId) => removeAll(`${PREFIX}:${accountId}:`),
+    clearAccount: (accountId) => {
+      removeAll(`${PREFIX}:${accountId}:`)
+      removeAll(`${CHANGES_PREFIX}:${accountId}:`)
+    },
+    readChanges(accountId, nodeId) {
+      try {
+        return keptThreadChanges(JSON.parse(storage?.getItem(changesKeyOf(accountId, nodeId)) ?? '{}'))
+      } catch {
+        return {}
+      }
+    },
+    writeChanges(accountId, nodeId, changes) {
+      try {
+        if (Object.keys(changes).length) storage?.setItem(changesKeyOf(accountId, nodeId), JSON.stringify(changes))
+        else storage?.removeItem(changesKeyOf(accountId, nodeId))
+      } catch {
+        // Full or unavailable storage: they last as long as the app runs.
+      }
+    },
   }
 }
 
@@ -208,13 +234,19 @@ function safeLocalStorage(): Storage | undefined {
 /** A cache that forgets on reload, for tests and for when storage is unavailable. */
 export function memoryListsCache(): ListsCache {
   const entries = new Map<string, ComputerLists>()
+  const changes = new Map<string, KeptThreadChanges>()
   return {
     read: (accountId, nodeId) => entries.get(keyOf(accountId, nodeId)),
     write: (accountId, nodeId, lists) => void entries.set(keyOf(accountId, nodeId), lists),
-    remove: (accountId, nodeId) => void entries.delete(keyOf(accountId, nodeId)),
-    clearAccount: (accountId) => {
-      for (const key of [...entries.keys()]) if (key.startsWith(`${PREFIX}:${accountId}:`)) entries.delete(key)
+    remove: (accountId, nodeId) => {
+      entries.delete(keyOf(accountId, nodeId))
+      changes.delete(keyOf(accountId, nodeId))
     },
+    clearAccount: (accountId) => {
+      for (const map of [entries, changes]) for (const key of [...map.keys()]) if (key.startsWith(`${PREFIX}:${accountId}:`)) map.delete(key)
+    },
+    readChanges: (accountId, nodeId) => changes.get(keyOf(accountId, nodeId)) ?? {},
+    writeChanges: (accountId, nodeId, kept) => void changes.set(keyOf(accountId, nodeId), kept),
   }
 }
 
@@ -287,7 +319,7 @@ function carriesFiles(meta: unknown): boolean {
 
 export class ComputerStore {
   private current: ComputerView
-  /** What screens see: `current`, with `held` over it while the link is connecting. */
+  /** What screens see: `current`, with `held` over it while the link is connecting, and `threadChanges` over its lists. */
   private shown: ComputerView
   /** The failed try screens were told of. It stays while the phone dials again, until the link is open. */
   private held?: Pick<ComputerView, 'link' | 'error' | 'reconnecting'>
@@ -377,6 +409,8 @@ export class ComputerStore {
    */
   private readonly uploadHolds = new Map<string, () => void>()
   private readonly offOutbox: () => void
+  /** Pins, archives and renames: shown at once, sent now or once the computer is back. */
+  readonly threadChanges: ThreadChanges
 
   constructor(private readonly options: ComputerStoreOptions) {
     this.offNetwork = options.network?.onChange((returned) => this.resume(returned))
@@ -390,7 +424,16 @@ export class ComputerStore {
       }
     })
     const saved = options.cache.read(options.accountId, options.nodeId)
-    this.current = this.shown = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', ...(saved ? { lists: saved } : {}) }
+    this.threadChanges = new ThreadChanges({
+      saved: options.cache.readChanges(options.accountId, options.nodeId),
+      save: (changes) => options.cache.writeChanges(options.accountId, options.nodeId, changes),
+      menu: () => (this.current.link === 'open' && !this.disposed ? this.current.session?.threadMenu : undefined),
+      lists: () => this.current.lists,
+      taken: (threadId, change) => void this.updateThread(threadId, change),
+      changed: () => this.set({}),
+    })
+    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', ...(saved ? { lists: saved } : {}) }
+    this.shown = saved ? { ...this.current, lists: this.threadChanges.over(saved) } : this.current
     this.offPeer = followPeerState(options.nodeId, (peer, supervised) => this.nativeState(peer, supervised))
   }
 
@@ -646,6 +689,7 @@ export class ComputerStore {
     this.flushSave()
     this.detach()
     this.unfollowLists()
+    this.threadChanges.dispose()
     this.answers.cancelAll()
     this.secrets.cancelAll()
     this.outbox.clear(new LinkDownError())
@@ -912,6 +956,8 @@ export class ComputerStore {
           : state === 'refused' ? 'update Mousse on it.' : viewFailed(error) ? 'it could not read them.' : undefined,
         ...(gone ? { lists: undefined } : {}),
       })
+      // Only over lists the computer gave just now, which say what became of the threads meanwhile.
+      if (state === 'live') void this.threadChanges.flush()
     },
   }
   private stopLists?: () => void
@@ -945,6 +991,7 @@ export class ComputerStore {
     dirtyStores.delete(this)
     this.confirmed = undefined
     this.older = []
+    this.threadChanges.clear()
     this.options.cache.remove(this.options.accountId, this.options.nodeId)
   }
 
@@ -1097,7 +1144,9 @@ export class ComputerStore {
     if (link === 'open' || link === 'removed') this.held = undefined
     if ((link === 'closed' || link === 'error') && Date.now() >= this.holdFrom) this.held = { link, ...(error ? { error } : {}) }
     const { reconnecting: _hint, ...dialling } = this.current
-    const shown = link === 'connecting' && this.held ? { ...dialling, ...this.held } : this.current
+    const linked = link === 'connecting' && this.held ? { ...dialling, ...this.held } : this.current
+    const lists = this.current.lists && this.threadChanges.over(this.current.lists)
+    const shown = lists === linked.lists ? linked : { ...linked, lists }
     if (!sameView(this.shown, shown)) {
       this.shown = shown
       for (const listener of [...this.listeners, ...this.watchers]) listener()

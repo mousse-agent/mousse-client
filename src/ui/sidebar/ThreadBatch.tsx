@@ -1,10 +1,12 @@
 // The Threads tab's selection mode and swipe to archive: pin or unpin, mark read and archive or unarchive several
 // threads at once, each on the computer that runs it. Archiving a working thread stops it, so it happens only after the
 // person confirms it: for threads the list shows working, and for any thread the computer refuses as still running
-// something (`thread_busy`). Only a confirmed thread is sent with `force`.
+// something (`thread_busy`). Only a confirmed thread is sent with `force`. Pins and archives of a computer out of reach
+// wait on the phone (`threadChanges.ts`).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ComputerView } from '../../connection/computerStore'
-import { OLDER_ARCHIVE, ThreadBusyError, type ThreadActions } from '../../connection/threadActions'
+import { OLDER_ARCHIVE, ThreadBusyError } from '../../connection/threadActions'
+import { limiter } from '../../connection/turns'
 import type { ComputerLists, ListThread } from '../../connection/types'
 import { Archive, ArchiveRestore, MailOpen, MoreHorizontal, Pin, PinOff, X } from '../components/icons'
 import { Button } from '../components/primitives'
@@ -13,13 +15,14 @@ import { useConnectionContext } from '../hooks/connection'
 import { useLongPress } from '../hooks/useLongPress'
 import { useToastFloor } from '../toast/ToastHost'
 import { dismissToast } from '../toast/toastStore'
-import { archivePlan, batchTargets, limiter, outcomeText, pinPlan, serializer, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
+import { archivePlan, batchTargets, outcomeText, pinPlan, threadCount, unarchiveTargets, unreadTargets, type BatchTarget } from './batch'
+import { withoutUnknownWork } from './model'
 import type { RowComputer } from './Sidebar'
 import type { ThreadOptionsResult } from './ThreadOptionsSheet'
 
 type Result = ThreadOptionsResult | { error: string }
 
-/** Changes in flight at once on one computer; its session holds at most 64 requests. */
+/** Threads marked read at once on one computer; its session holds at most 64 requests. */
 export const BATCH_PER_COMPUTER = 8
 
 /** How long a held bar button's name stays up. */
@@ -113,7 +116,7 @@ interface Outcome {
   busyNote?: string
 }
 
-export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }: {
+export function useThreadBatch({ lists: given, views, computerOf, onResult, onOptions }: {
   lists?: ComputerLists
   views: ReadonlyMap<string, ComputerView>
   computerOf(key: string): RowComputer | undefined
@@ -123,13 +126,14 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
   onOptions?(thread: ListThread): void
 }) {
   const { computer } = useConnectionContext()
+  // As the rows show them: whether a thread of an offline computer still works is not known, so nothing asks about it.
+  const lists = useMemo(() => given && withoutUnknownWork(given, (key) => computerOf(key)?.offline === true), [given, computerOf])
   const [selection, setSelection] = useState<ReadonlySet<string>>()
   const [ask, setAsk] = useState<ArchiveAsk>()
   const markSeen = useMarkSeenSupport(views)
   // Undo runs later: it reads the computers as they are then, not as they were when the change was made.
   const latest = useRef({ views, computerOf, lists })
   latest.current = { views, computerOf, lists }
-  const inTurn = useRef(serializer()).current
   const limits = useRef(new Map<string, ReturnType<typeof limiter>>()).current
   const limitFor = (nodeId: string) => {
     let limit = limits.get(nodeId)
@@ -148,33 +152,19 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
 
   const targets = useMemo(() => (selection && lists ? batchTargets(selection, lists) : []), [selection, lists])
 
-  /**
-   * Runs one change on each target's computer, in turn after any earlier change to the same thread and a few at a
-   * time per computer. The change shows on the list when its turn comes (`show` returns how to put it back), so a
-   * refused change is undone before the next one on that thread is shown: two refused changes in a row end where
-   * the thread started.
-   */
-  const run = useCallback(async (
-    list: readonly BatchTarget[],
-    show: ((target: BatchTarget) => () => void) | undefined,
-    change: (menu: ThreadActions, target: BatchTarget) => Promise<void>,
-  ): Promise<Outcome> => {
+  /** The thread actions of the target's computer now; throws while it is out of reach. */
+  const menuOf = useCallback((target: BatchTarget) => {
+    const view = latest.current.views.get(target.nodeId)
+    const menu = view?.link === 'open' ? view.session?.threadMenu : undefined
+    if (!menu) throw new Error(`${latest.current.computerOf(target.key)?.name ?? 'The computer'} can’t be reached right now.`)
+    return menu
+  }, [])
+
+  /** Makes one change to each target, and says which were made and why the others were not. */
+  const run = useCallback(async (list: readonly BatchTarget[], change: (target: BatchTarget) => Promise<void>): Promise<Outcome> => {
     const outcomes = await Promise.all(list.map(async (target) => {
       try {
-        await inTurn(target.key, async () => {
-          const restore = show?.(target)
-          try {
-            await limitFor(target.nodeId)(async () => {
-              const view = latest.current.views.get(target.nodeId)
-              const menu = view?.link === 'open' ? view.session?.threadMenu : undefined
-              if (!menu) throw new Error(`${latest.current.computerOf(target.key)?.name ?? 'The computer'} can’t be reached right now.`)
-              await change(menu, target)
-            })
-          } catch (failure) {
-            restore?.()
-            throw failure
-          }
-        })
+        await change(target)
         return { target }
       } catch (failure) {
         return { target, failure }
@@ -187,9 +177,7 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
       busy: outcomes.flatMap((entry) => ('failure' in entry && entry.failure instanceof ThreadBusyError ? [entry.target] : [])),
       ...(firstBusy && 'failure' in firstBusy ? { busyNote: (firstBusy.failure as Error).message } : {}),
     }
-    // `limitFor` reads a ref-held map.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [inTurn])
+  }, [])
 
   // Only the newest archive or unarchive can be undone. Starting one takes back every Undo offered before it; its own
   // Undo shows once it has finished, and only if no newer one started meanwhile. Leaving the list (withdrawUndo) takes
@@ -226,36 +214,49 @@ export function useThreadBatch({ lists, views, computerOf, onResult, onOptions }
     return () => latestChange.current === mine
   }, [withdrawUndo])
 
-  const showPatch = useCallback((patch: Partial<Omit<ListThread, 'id'>>) => (target: BatchTarget) => computer(target.nodeId).updateThread(target.threadId, patch), [computer])
-
   // The archive and its Undo refer to each other.
   const archiveRef = useRef<(list: BatchTarget[], force: ReadonlySet<string>) => Promise<void>>(async () => undefined)
   const unarchive = useCallback(async (list: BatchTarget[]) => {
     const newest = begin()
-    const outcome = await run(list, showPatch({ settled: false }), (menu, target) => menu.archive(target.threadId, false))
+    const outcome = await run(list, (target) => computer(target.nodeId).threadChanges.change(target.threadId, 'settled', false))
     report('Unarchived', outcome, outcome.done.length && newest() ? () => void archiveRef.current(outcome.done, new Set()) : undefined)
-  }, [run, report, showPatch, begin])
+  }, [run, report, begin, computer])
   const archive = useCallback(async (list: BatchTarget[], force: ReadonlySet<string>) => {
     const newest = begin()
-    const outcome = await run(list, showPatch({ settled: true }), (menu, target) => menu.archive(target.threadId, true, force.has(target.key)))
+    const outcome = await run(list, async (target) => {
+      const forced = force.has(target.key)
+      // What a Stop ends is what the person saw running: it goes now or not at all.
+      if (forced) menuOf(target)
+      await computer(target.nodeId).threadChanges.change(target.threadId, 'settled', true, forced)
+    })
     report('Archived', outcome, outcome.done.length && newest() ? () => void unarchive(outcome.done) : undefined)
     // The computer found these still running something: ask before stopping them.
     if (outcome.busy.length) setAsk({ idle: [], working: outcome.busy, ...(outcome.busyNote ? { note: outcome.busyNote } : {}) })
-  }, [run, report, showPatch, unarchive, begin])
+  }, [run, report, unarchive, begin, computer, menuOf])
   archiveRef.current = archive
 
   const pin = useCallback(async () => {
     const plan = pinPlan(targets)
     stop()
-    report(plan.pinned ? 'Pinned' : 'Unpinned', await run(plan.targets, showPatch({ pinned: plan.pinned }), (menu, target) => menu.pin(target.threadId, plan.pinned)))
-  }, [targets, run, report, stop, showPatch])
+    report(plan.pinned ? 'Pinned' : 'Unpinned', await run(plan.targets, (target) => computer(target.nodeId).threadChanges.change(target.threadId, 'pinned', plan.pinned)))
+  }, [targets, run, report, stop, computer])
 
   const markRead = useCallback(async () => {
     const list = unreadTargets(targets, (nodeId) => markSeen.has(nodeId))
     stop()
     // The Done clears at once and comes back if the computer refuses.
-    report('Marked read', await run(list, (target) => computer(target.nodeId).updateStatus(target.threadId, undefined), (menu, target) => menu.markSeen(target.threadId)))
-  }, [targets, markSeen, run, report, stop, computer])
+    report('Marked read', await run(list, async (target) => {
+      const restore = computer(target.nodeId).updateStatus(target.threadId, undefined)
+      try {
+        await limitFor(target.nodeId)(() => menuOf(target).markSeen(target.threadId))
+      } catch (failure) {
+        restore()
+        throw failure
+      }
+    }))
+    // `limitFor` reads a ref-held map.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targets, markSeen, run, report, stop, computer, menuOf])
 
   const unarchiveSelected = useCallback(() => {
     const list = unarchiveTargets(targets)

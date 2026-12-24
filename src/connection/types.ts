@@ -122,6 +122,8 @@ export interface ListThread {
   automationManager?: boolean
   /** How many secret requests are still open, including one the agent stopped waiting for; absent when none. */
   openSecretRequests?: number
+  /** Pinned, archived or renamed on this phone, and its computer does not have that yet (`threadChanges.ts`). */
+  unsent?: true
 }
 
 /** A conversation with agents (the desktop's Chats tab). Its messages live in a backing thread. */

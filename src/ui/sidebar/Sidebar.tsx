@@ -17,6 +17,7 @@ import {
   BellOff,
   ChevronDown,
   ChevronRight,
+  Clock,
   Check,
   CircleAlert,
   CircleCheck,
@@ -240,6 +241,7 @@ function ThreadCard({ thread, projectName, projectIcon, status: runStatus, activ
         <span className="m-sb-card__meta">
           <span className="m-sb-card__project">{projectName ?? 'No project'}</span>
           <span className="m-sb-card__end" data-tone={tone}>
+            {thread.unsent && <Clock size={14} strokeWidth={1.5} className="m-sb-card__unsent" aria-label="Not on its computer yet" />}
             {thread.pinned && <Pin size={14} strokeWidth={1.5} className="m-sb-card__pin" aria-label="Pinned" />}
             {thread.muted && <BellOff size={14} strokeWidth={1.5} className="m-sb-card__muted" aria-label="Muted" />}
             <CardStatus status={status} />
@@ -281,6 +283,7 @@ function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { t
       {thread.pinned && <Pin size={12} strokeWidth={2} className="m-sb-row__pin" aria-label="Pinned" />}
       <span className="m-sb-row__title">{thread.title}</span>
       <span className="m-sb-row__trailing">
+        {thread.unsent && <Clock size={13} className="m-faint" aria-label="Not on its computer yet" />}
         {thread.muted && <BellOff size={13} className="m-sb-row__muted" aria-label="Muted" />}
         <StatusIcon status={status} />
         {thread.worktree && <GitBranch size={13} className="m-faint" aria-label="Worktree" />}

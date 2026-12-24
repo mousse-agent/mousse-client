@@ -476,7 +476,7 @@ describe('when File waits for the context', () => {
       read: (_account, nodeId) => nodeId === first.nodeId ? undefined : ({ projects: [], chats: [], bots: [], status: {}, receivedAt: 0,
         threads: [{ id: 'synthetic-thread', title: privateTitle, createdAt: 0, updatedAt: 0, order: 0, pinned: false, settled: true, started: true }],
       }),
-      write: () => undefined, remove: () => undefined, clearAccount: () => undefined,
+      readChanges: () => ({}), writeChanges: () => undefined, write: () => undefined, remove: () => undefined, clearAccount: () => undefined,
     })
     act(() => reportError({ title: privateTitle, message: 'Synthetic failure', surface: 'thread' }))
     const sheet = await screen.findByRole('dialog', { name: 'Report a problem' })

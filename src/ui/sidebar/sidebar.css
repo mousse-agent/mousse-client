@@ -199,7 +199,7 @@ html[data-theme='light'] .m-sb-avatar:not(.m-sb-avatar--image):not(.m-sb-avatar-
 .m-sb-card__end[data-tone='waiting'] { color: var(--status-waiting); }
 .m-sb-card__end[data-tone='done'] { color: var(--status-done); }
 .m-sb-card__end[data-tone='error'] { color: var(--status-error); }
-.m-sb-card__pin { color: var(--m-text-muted); margin-right: 2px; }
+.m-sb-card__pin, .m-sb-card__unsent { color: var(--m-text-muted); margin-right: 2px; }
 .m-sb-card__muted { color: var(--m-text-muted); margin-right: 2px; opacity: 0.8; }
 .m-sb-card__provider { display: inline-flex; margin-left: 2px; }
 .m-sb-card__title {

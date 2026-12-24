@@ -425,15 +425,34 @@ describe('threads of several computers', () => {
     localStorage.setItem('mousse.lists.v2::node-laptop', JSON.stringify(lists))
   }
 
-  it('shows an offline computer’s options off, with the reason', async () => {
+  it('archives, pins and renames a thread of an offline computer, and says on the row that it waits', async () => {
     saveLaptopLists()
     renderApp({ signedIn: true })
     await screen.findByText('Hotel wifi notes')
     await options(card('Hotel wifi notes'))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('On Travel laptop')).toBeInTheDocument()
-    expect(within(dialog).getByText('Travel laptop is offline. Change this thread when it is back.')).toBeInTheDocument()
-    for (const item of within(dialog).getAllByRole('menuitem')) expect(item).toBeDisabled()
+    expect(within(dialog).getByText('Travel laptop is offline. Pin, archive and rename go through when it is back.')).toBeInTheDocument()
+    expect(within(dialog).getAllByRole('menuitem').map((item) => (item as HTMLButtonElement).disabled)).toEqual([false, false, false, false])
+    expect(within(card('Hotel wifi notes')).queryByLabelText('Not on its computer yet')).toBeNull()
+
+    fireEvent.click(option('Pin'))
+    await waitFor(() => expect(within(card('Hotel wifi notes')).getByLabelText('Pinned')).toBeInTheDocument())
+    expect(within(card('Hotel wifi notes')).getByLabelText('Not on its computer yet')).toBeInTheDocument()
+
+    await options(card('Hotel wifi notes'))
+    fireEvent.click(option('Rename'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), { target: { value: 'Hotel notes' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    await options(card('Hotel notes'))
+    fireEvent.click(option('Archive'))
+    expect(await screen.findByText('Archived “Hotel notes”.')).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem('mousse.threadChanges.v1::node-laptop')!)).toEqual({ 't-hotel': { title: 'Hotel notes', settled: true, seen: expect.any(Number) } })
+    // Undo before the computer is back: nothing about the archive is left to send.
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('mousse.threadChanges.v1::node-laptop')!)).toEqual({ 't-hotel': { title: 'Hotel notes' } }))
   })
 
   it('sends each change to the computer that runs the thread', async () => {
