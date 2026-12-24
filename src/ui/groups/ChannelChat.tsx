@@ -2,11 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
 import { mentionedBots } from './mentions'
-import { codeOf } from './problems'
+import { codeOf, isRefusal } from './problems'
 import type { Directory } from './useGroups'
 
-// The person may no longer read the channel. Anything else is about the connection or the server.
-const REFUSED = new Set(['access_denied', 'not_found', 'signed_out', 'closed'])
+// The person may no longer read the channel.
+const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
 
 // Unconfirmed sends by Group and channel. Module scope keeps the client
 // message ID across sheet remounts, so a retry can never post twice.
@@ -51,7 +51,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       setMessages(page.messages)
     } catch (reason) {
       if (!live.current || read < shown.current) return
-      if (REFUSED.has(codeOf(reason))) {
+      if (refused(codeOf(reason))) {
         // Nothing read before it stays or comes back.
         shown.current = read
         setMessages(undefined)
@@ -61,7 +61,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   }, [request, groupId, channelId])
   useEffect(() => { void load() }, [load])
 
-  // A message told of is read at once, without the list. What comes during that read is one more after it.
+  // A message told of is read at once, without the list. What comes during that read is one more after it, unless the
+  // person left the app meanwhile: reading marks as read, and the return reads everything anew.
   // Each read is followed by the counts, also one that failed, while more messages come, or when the sheet closed.
   const readNow = async () => {
     await load()
@@ -75,7 +76,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       do {
         state = 'reading'
         await latest.current()
-      } while (live.current && (state as string) === 'again')
+      } while (live.current && (state as string) === 'again' && document.visibilityState === 'visible')
       state = 'idle'
     }
     return hear?.(groupId, channelId, () => {

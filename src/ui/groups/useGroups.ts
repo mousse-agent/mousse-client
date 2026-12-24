@@ -2,7 +2,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
 import { nativeGroups } from './native'
-import { codeOf } from './problems'
+import { codeOf, isRefusal } from './problems'
 
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
@@ -112,6 +112,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       return () => { if (channels.get(key) === heard) channels.delete(key) }
     }
     let notLive: ReadonlyMap<string, readonly string[]> = new Map()
+    /** By Group: the last list that had begun when access was refused. That one, and those before it, may still have it. */
+    const refused = new Map<string, number>()
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -140,10 +142,21 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (opened) void reload()
     }
 
+    // Access to a Group was refused. What was read of it is taken away at once: the list that says more may fail.
+    function refuse(groupId: string) {
+      refused.set(groupId, started)
+      setDirectory(shown => shown && { ...shown, groups: withoutRefused(shown.groups, 0) })
+    }
+
+    function withoutRefused(groups: GroupSummary[], version: number): GroupSummary[] {
+      return groups.map(group => (refused.get(group.groupId) ?? -1) < version || group.discovered ? group
+        : { ...group, unreachable: 'access_denied', channels: [], revision: '0', myMemberId: '', role: 'member' as const })
+    }
+
     // One quiet read at a time. Whatever comes during it is one more after it, or a busy channel would start them
     // faster than they end.
     function silentRefresh(groupId?: string) {
-      if (!opened) return
+      if (!opened || document.visibilityState !== 'visible') return
       const run = quiet ?? { list: false, groups: new Set<string>() }
       // A list that failed before is read first: nothing else may come to pay for it.
       if (groupId && !owed) run.groups.add(groupId)
@@ -153,7 +166,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
 
     async function runQuiet(run: NonNullable<typeof quiet>) {
       while (live && opened && quiet === run && (run.list || run.groups.size)) {
-        if (run.list) {
+        // Also when a list failed while this waited.
+        if (run.list || owed) {
           run.list = false
           run.groups.clear()
           await reload(true)
@@ -172,7 +186,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const owner = session
       const view = listed
       const before = view?.groups.find(group => group.groupId === groupId)
-      if (!owner || !view?.current() || !before || before.unreachable || before.discovered) return false
+      if (!owner || !view?.current() || !before || before.unreachable || before.discovered || refused.has(groupId)) return false
       try {
         const now = await owner.request('groups.info', { groupId })
         // A list in view that began meanwhile has it.
@@ -187,13 +201,18 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
             : group),
         } : shown)
         return true
-      } catch {
+      } catch (reason) {
+        if (live && view.current() && isRefusal(codeOf(reason))) refuse(groupId)
         return false
       }
     }
 
     function onChanged(event?: Changed) {
       if (!live) return
+      if (event?.reason === 'ended' && isRefusal(event.error ?? '')) refuse(event.groupId)
+      // Nothing is read while the person is elsewhere, or a message counts as read that nobody saw. The return to the
+      // app reads everything anew.
+      if (event?.reason && event.reason !== 'coverage' && document.visibilityState !== 'visible') return
       if (event?.reason === 'message' || event?.reason === 'read') {
         if (event.reason === 'read') ++readGeneration
         const reads = event.reason === 'message' && event.channelId && channels.get(channelKey(event.groupId, event.channelId))
@@ -208,12 +227,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'connected') return owed ? silentRefresh() : undefined
       if (event?.reason === 'coverage') {
         const left = event.notLive ?? []
-        const before = notLive.get(event.groupId) ?? []
-        if (before.join() === left.join()) return
-        notLive = new Map(notLive).set(event.groupId, left)
-        setDirectory(shown => shown && { ...shown, notLive })
-        // What came in a channel before it was live is told of by nobody: its count is read.
-        if (before.some(id => !left.includes(id))) silentRefresh(event.groupId)
+        if ((notLive.get(event.groupId) ?? []).join() !== left.join()) {
+          notLive = new Map(notLive).set(event.groupId, left)
+          setDirectory(shown => shown && { ...shown, notLive })
+        }
+        // Told when a watch begins, and when it covers other channels. What came in one before that is told of by
+        // nobody: the counts are read.
+        silentRefresh(event.groupId)
         return
       }
       refresh()
@@ -255,9 +275,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         setDirectory({ ...directory, status: 'loading' })
       }
       try {
-        const groups = await list(sourceSession, wanted)
+        const groups = withoutRefused(await list(sourceSession, wanted), version)
         if (!wanted()) return
         generation = version
+        for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
         const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready' }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = false
@@ -287,6 +308,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       quiet = undefined
       // The next watch says it again.
       notLive = new Map()
+      refused.clear()
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: [], notLive, canWrite: () => false })
       } else {

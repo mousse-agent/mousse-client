@@ -121,6 +121,8 @@ export type Changed = Group & {
   unread?: number
   channelId?: string
   reason?: string
+  /** With `ended`: why the live watch stopped (a code). */
+  error?: string
   /** With `coverage`: the channels of the open Group whose messages are not told of, because its server needs an update. */
   notLive?: string[]
   head?: string

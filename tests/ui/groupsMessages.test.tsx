@@ -108,6 +108,115 @@ it('shows nothing that was read before access was removed', async () => {
   expect(screen.queryByRole('region', { name: 'Atlas' })).toBeNull()
 })
 
+const offline = () => Promise.reject({ code: 'offline' })
+const gone = /can’t be opened right now\. This device is no longer allowed in this Group\./
+
+it('takes everything of the Group away once its watch ends refused, also when no list can be read', async () => {
+  const { state, next, message, tell, since, openGeneral, page } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  next['groups.list'] = [offline]
+  state.groups = state.groups.slice(1)
+  since()
+  await tell({ reason: 'ended', error: 'access_denied' })
+  expect(since()).toEqual(['list'])
+  expect(screen.queryByText('one')).toBeNull()
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(screen.getByText(gone)).toBeVisible()
+  await read.answer(page(['one', 'secret']))
+  expect(screen.queryByText('secret')).toBeNull()
+  // A lost connection takes nothing away.
+  expect(screen.getByRole('region', { name: 'Beacon' })).toBeInTheDocument()
+})
+
+it('keeps it away when a list from before the refusal ends after it, and brings it back with a newer one', async () => {
+  const { state, next, tell, openGeneral } = await mount()
+  await openGeneral()
+  const old = held()
+  next['groups.list'] = [old.asked, offline]
+  await tell({ reason: 'discovery', groupId: '' })
+  await tell({ reason: 'ended', error: 'access_denied' })
+  await old.answer({ groups: structuredClone(state.groups) })
+  expect(screen.queryByText('one')).toBeNull()
+  expect(screen.getByText(gone)).toBeVisible()
+  await tell({ reason: 'connected', groupId: '' })
+  expect(await screen.findByText('one')).toBeVisible()
+  expect(screen.queryByText(gone)).toBeNull()
+})
+
+it('takes it away when a read of it is refused, whatever the word for that', async () => {
+  for (const code of ['access_denied', 'not_found', 'unknown_operation']) {
+    const { next, message, openGeneral } = await mount()
+    await openGeneral()
+    const refused = () => Promise.reject({ code })
+    next['groups.open'] = [refused]
+    next['groups.info'] = [refused]
+    next['groups.list'] = [offline]
+    await message()
+    expect(screen.queryByText('one')).toBeNull()
+    expect(screen.getByText(gone)).toBeVisible()
+    cleanup()
+  }
+})
+
+it('keeps what is shown when the watch ends for a lost connection', async () => {
+  const { next, tell, openGeneral } = await mount()
+  await openGeneral()
+  next['groups.list'] = [offline]
+  await tell({ reason: 'ended', error: 'unavailable' })
+  expect(screen.getByText('one')).toBeVisible()
+})
+
+it('reads nothing while the person is in another app, so no message counts as read unseen', async () => {
+  const { next, message, tell, since, openGeneral, page } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  await message()
+  since()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  // The read under way ends, and the one that waited for it is not begun.
+  await read.answer(page())
+  await message()
+  await message('p')
+  await tell({ reason: 'read', channelId: 'g', maxRead: '3' })
+  await tell({ reason: 'discovery', groupId: '' })
+  await tell({ reason: 'coverage', notLive: [] })
+  expect(since()).toEqual([])
+  // Access that ends is not waited with.
+  next['groups.list'] = [offline]
+  await tell({ reason: 'ended', error: 'access_denied' })
+  expect(screen.queryByText('one')).toBeNull()
+  // The return reads everything anew.
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(since()).toContain('list')
+})
+
+it('reads the list again when it failed while a message elsewhere waited for it', async () => {
+  const { next, message, tell, since } = await mount()
+  since()
+  const list = held()
+  next['groups.list'] = [list.asked]
+  await tell({ reason: 'discovery', groupId: '' })
+  await message('g', 'beacon')
+  await list.refuse('offline')
+  expect(since()).toEqual(['list', 'list'])
+})
+
+it('reads the counts when a watch begins, for what came between the list and it', async () => {
+  const { state, tell, since, openGeneral } = await mount()
+  await openGeneral()
+  state.groups[0].channels[1].unread = 2
+  await tell({ reason: 'coverage', notLive: [] })
+  expect(since()).toEqual(['info atlas'])
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(screen.getByLabelText('2 unread')).toBeVisible()
+})
+
 it('reads only the counts of the Group for a message elsewhere, and leaves the open sheet alone', async () => {
   const { state, next, message, since, openGeneral } = await mount()
   const text = await openGeneral()

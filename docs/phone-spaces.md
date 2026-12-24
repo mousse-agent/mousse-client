@@ -26,7 +26,9 @@ in its private database and validates signed passes before opening WSS.
 While the app is in front, the engine holds a stream to Plus
 (`/v1/account/events`) that says when the account's Groups changed. It then
 reads them once and sends `groups.changed` with reason `discovery`. No timer
-asks. In the background there is no stream. Each return to the app and each
+asks. In the background there is no stream, except while the engine is held for
+an upload or a voice chat. The app reads nothing then: a message that nobody
+saw must not count as read. Each return to the app and each
 change of network starts a new one, whose first number says whether anything
 was missed. A read or a quiet reload that failed stays owed until the next
 event, connection (`connected`) or return. Where no stream comes up, from an
@@ -36,11 +38,15 @@ Plus says that this device may enroll (`3: 1` on `/v1/spaces/list`).
 
 While a Group is open and the app is in front, the engine keeps one live watch
 of all its channels (`spaces/live.rs`). Whatever ends it, it goes on from the
-last message, revision and read mark it had, so nothing in between is missed.
+last message, revision and read mark it had, so no message in between is
+missed. An older server does not say what else changed in between; the counts
+are read when each watch begins.
 It renews its pass once for each start and in place while it is up. Only a lost
 connection is tried again after a wait, from 1 to 30 seconds. A refusal waits
 until Plus tells of a change or the app comes back to the front. The app hears
 `ended` with the reason, and `resumed` when it must read everything again.
+When access was refused, the app takes away what it shows of the Group at
+once, before it asks anything.
 A server that is not updated yet watches only the first 8 channels. The one on
 screen is asked for first, and `coverage` names those that are not live
 (`notLive`). The app says so until the next connection covers them.
