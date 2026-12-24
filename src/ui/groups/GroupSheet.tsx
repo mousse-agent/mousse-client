@@ -95,6 +95,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     else setError('Could not complete that change. Check your connection and try again.')
   }
 
+  const channelIds = summary.channels.map(c => c.channelId).sort().join()
+  const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, summary.discovered, channelIds])
   useEffect(() => {
     let active = true
     setDeniedTerminal(false)
@@ -128,14 +130,14 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       else setError('Could not load these details.')
     })
     return () => { active = false }
-  }, [directory.current, summary, target])
+    // New unread counts change nothing here.
+  }, [directory.current, facts, target])
 
   // One live watch of all its channels for as long as the Group is open here. The engine keeps it up and goes on
   // where it was, so a list that was read again changes it only when the channels did.
   const { watch, unwatch } = directory.session
   // Only once the sheet is loaded: each message reads the list again, and that starts the loading over.
   const watchable = !target.create && !summary.discovered && !!data
-  const channelIds = summary.channels.map(c => c.channelId).sort().join()
   useEffect(() => {
     if (watchable && channelIds) void watch?.(groupId, channelIds.split(',')).catch(() => {})
   }, [directory.sessionVersion, groupId, watchable, channelIds])
@@ -217,7 +219,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           )}
         </div>
         {channel && directory.session.chat && (
-          <ChannelChat group={group} channel={channel} request={request} writable={directory.status === 'ready'} />
+          <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} writable={directory.status === 'ready'} />
         )}
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
