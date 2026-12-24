@@ -663,7 +663,13 @@ async fn discovery_repeats_only_while_the_app_is_open() {
             std::future::ready(going.load(std::sync::atomic::Ordering::SeqCst))
         }
     };
-    let task = tokio::spawn(while_open(open.subscribe(), DISCOVERY_INTERVAL, step));
+    let heard = tokio::sync::watch::Sender::new(None);
+    let task = tokio::spawn(while_open(
+        open.subscribe(),
+        DISCOVERY_INTERVAL,
+        heard.subscribe(),
+        step,
+    ));
     let after = |intervals: u32| {
         tokio::time::sleep(DISCOVERY_INTERVAL * intervals + std::time::Duration::from_secs(1))
     };
@@ -704,6 +710,94 @@ async fn a_read_stops_when_the_app_closes_under_it() {
             false
         }
     };
-    while_open(open.subscribe(), DISCOVERY_INTERVAL, step).await;
+    let never = tokio::sync::watch::Sender::new(None);
+    while_open(open.subscribe(), DISCOVERY_INTERVAL, never.subscribe(), step).await;
     assert_eq!(listed(&profile).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_heard_from_a_computer_is_looked_for_soon_and_a_few_times() {
+    use tokio::time::{sleep, Duration, Instant};
+    let start = Instant::now();
+    let open = tokio::sync::watch::Sender::new(true);
+    let heard = tokio::sync::watch::Sender::new(None);
+    let looks = Arc::new(Mutex::new(Vec::new()));
+    let step = {
+        let looks = looks.clone();
+        move || {
+            looks.lock().unwrap().push(start.elapsed().as_millis());
+            std::future::ready(true)
+        }
+    };
+    tokio::spawn(while_open(
+        open.subscribe(),
+        DISCOVERY_INTERVAL,
+        heard.subscribe(),
+        step,
+    ));
+    let taken = || std::mem::take(&mut *looks.lock().unwrap());
+    let near = |looks: Vec<u128>, times: &[u128]| {
+        assert_eq!(looks.len(), times.len(), "{looks:?}");
+        for (look, time) in looks.iter().zip(times) {
+            assert!(look.abs_diff(*time) < 50, "{looks:?}");
+        }
+    };
+
+    sleep(Duration::from_secs(3)).await;
+    near(taken(), &[0]);
+    heard.send_replace(Some(Instant::now()));
+    sleep(Duration::from_secs(41)).await;
+    // Then the usual times again.
+    near(taken(), &[3_500, 7_000, 12_000, 17_000, 23_000, 33_000, 43_000]);
+
+    // Many at once are one, and a stream of them never stops the usual look.
+    for _ in 0..200 {
+        heard.send_replace(Some(Instant::now()));
+        sleep(Duration::from_millis(100)).await;
+    }
+    near(taken(), &[53_000, 63_000]);
+
+    // Heard in the background: nothing until the return, then at once and as before.
+    open.send_replace(false);
+    sleep(Duration::from_millis(100)).await;
+    taken();
+    heard.send_replace(Some(Instant::now()));
+    let at = start.elapsed().as_millis();
+    sleep(Duration::from_secs(5)).await;
+    near(taken(), &[]);
+    open.send_replace(true);
+    sleep(Duration::from_secs(5)).await;
+    near(taken(), &[at + 5_000, at + 9_000]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_look_and_a_late_session_keep_the_rest_of_the_times() {
+    use tokio::time::{sleep, Duration, Instant};
+    let start = Instant::now();
+    let open = tokio::sync::watch::Sender::new(true);
+    // Heard 6 seconds before the session opens.
+    let heard = tokio::sync::watch::Sender::new(Some(start));
+    sleep(Duration::from_secs(6)).await;
+    let looks = Arc::new(Mutex::new(Vec::new()));
+    let step = {
+        let looks = looks.clone();
+        move || {
+            looks.lock().unwrap().push(start.elapsed().as_secs());
+            // Plus takes 7 seconds to answer.
+            async {
+                sleep(Duration::from_secs(7)).await;
+                true
+            }
+        }
+    };
+    tokio::spawn(while_open(
+        open.subscribe(),
+        DISCOVERY_INTERVAL,
+        heard.subscribe(),
+        step,
+    ));
+    sleep(Duration::from_secs(70)).await;
+    // One time missed is made up for once, and each look waits for the last.
+    let looks = looks.lock().unwrap().clone();
+    assert_eq!(looks, [6, 13, 20, 30, 47, 64]);
 }

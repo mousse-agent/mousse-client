@@ -313,6 +313,8 @@ pub struct PhoneNetEngine {
     hosted_generation: Arc<std::sync::atomic::AtomicU64>,
     hosted_key_store: Mutex<Option<Arc<dyn spaces::PlatformHostedKeyStore>>>,
     groups_listener: Mutex<Option<Arc<dyn spaces::GroupsEvents>>>,
+    /// When a computer of the account last said that its Groups changed.
+    groups_heard: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
 }
 
 fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
@@ -585,6 +587,7 @@ impl PhoneNetEngine {
             hosted_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             hosted_key_store: Mutex::new(None),
             groups_listener: Mutex::new(None),
+            groups_heard: tokio::sync::watch::Sender::new(None),
         }))
     }
 

@@ -532,20 +532,51 @@ impl Discovery {
     }
 }
 
-/// Run `step` now, every `interval` and on each return to the app, until it
-/// says to stop. No step starts while the app is in the background.
+/// When to ask after a computer of the account said that its Groups changed.
+/// Plus lists a new Group only once its host has settled it, up to 15 seconds
+/// later. The desktop asks at the same times.
+const HEARD_LOOKS_MS: [u64; 6] = [500, 4_000, 9_000, 14_000, 20_000, 30_000];
+
+/// The next look after the one that started at `last`: at `usual`, or sooner
+/// after `heard`.
+fn next_look(
+    last: tokio::time::Instant,
+    usual: tokio::time::Instant,
+    heard: Option<tokio::time::Instant>,
+) -> tokio::time::Instant {
+    HEARD_LOOKS_MS
+        .iter()
+        .filter_map(|ms| Some(heard? + std::time::Duration::from_millis(*ms)))
+        .find(|look| *look > last)
+        .map_or(usual, |look| look.min(usual))
+}
+
+/// Run `step` now, every `interval`, sooner after `heard`, and on each return
+/// to the app, until it says to stop. No step starts while the app is in the
+/// background.
 async fn while_open<F, Fut>(
     mut open: tokio::sync::watch::Receiver<bool>,
     interval: std::time::Duration,
+    mut heard: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
     mut step: F,
 ) where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    while open.wait_for(|open| *open).await.is_ok() && step().await {
-        tokio::select! {
-            _ = tokio::time::sleep(interval) => {}
-            _ = open.changed() => {}
+    while open.wait_for(|open| *open).await.is_ok() {
+        // From its start: what is heard during a step may be too new for it.
+        let last = tokio::time::Instant::now();
+        if !step().await {
+            return;
+        }
+        let usual = tokio::time::Instant::now() + interval;
+        loop {
+            let look = next_look(last, usual, *heard.borrow_and_update());
+            tokio::select! {
+                _ = tokio::time::sleep_until(look) => break,
+                _ = open.changed() => break,
+                changed = heard.changed() => if changed.is_err() { return },
+            }
         }
     }
 }
@@ -660,6 +691,7 @@ impl PhoneNetEngine {
         let Ok(runtime) = crate::pairing::runtime() else {
             return;
         };
+        let heard = self.groups_heard.subscribe();
         // Held only during a read, so an ended session frees its database.
         let hosted = Arc::downgrade(hosted);
         let plus = self.plus.clone();
@@ -708,6 +740,7 @@ impl PhoneNetEngine {
         runtime.spawn(while_open(
             self.app_foreground.subscribe(),
             DISCOVERY_INTERVAL,
+            heard,
             step,
         ));
     }
@@ -882,6 +915,14 @@ impl PhoneNetEngine {
             return Err(failure("closed"));
         }
         Ok(result?.to_string())
+    }
+
+    /// A computer of this account said that its Groups changed: ask Plus soon,
+    /// and a few times more. It names no Group and gives no access. A session
+    /// that opens within that time takes over what is left of it.
+    pub fn hosted_look(&self) {
+        self.groups_heard
+            .send_replace(Some(tokio::time::Instant::now()));
     }
 
     /// Start a non-blocking live watch for `group_id` with `readSync: true`.
