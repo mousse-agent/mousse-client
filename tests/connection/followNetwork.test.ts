@@ -32,3 +32,18 @@ it('reports sustained loss and restores connectivity immediately despite a late 
   network.changed(mobile)
   expect(redial).toHaveBeenCalledTimes(2)
 })
+
+it.each([
+  ['before its status', [undefined, mobile, mobile]],
+  ['after its status', [mobile, undefined, mobile]],
+  ['while Android still checks it', [undefined, lost, mobile, mobile]],
+  ['after a loss', [lost, undefined, mobile]],
+])('redials once when a network of the same kind replaces the last one, named %s', (_when, events) => {
+  vi.useFakeTimers()
+  const redial = vi.fn()
+  const network = followNetwork(redial)
+  network.seed(mobile)
+  for (const status of events) status ? network.changed(status) : network.replaced()
+  vi.runAllTimers()
+  expect(redial).toHaveBeenCalledOnce()
+})
