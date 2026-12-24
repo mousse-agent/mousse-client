@@ -939,11 +939,10 @@ impl MobileSessions {
         if std::panic::catch_unwind(quic).is_err() {
             crate::perf::log("network change: direct QUIC failed");
         }
-        let state = self.book.state.lock().unwrap();
-        if state.foreground {
-            for worker in state.workers.values() {
-                worker.refresh.send_replace(());
-            }
+        // In the background too: nothing dials there, and on return each computer
+        // starts over on the new network ([`until_foreground`]).
+        for worker in self.book.state.lock().unwrap().workers.values() {
+            worker.refresh.send_replace(());
         }
     }
 
@@ -3969,7 +3968,7 @@ mod network_change_tests {
         quic.start();
         let identity = sandbox.open(key.public_key(), key);
         let sessions = MobileSessions::new(identity, "phone".into(), quic.clone()).unwrap();
-        let (refresh, looks) = watch::channel(());
+        let (refresh, mut looks) = watch::channel(());
         {
             let mut state = sessions.book.state.lock().unwrap();
             state.foreground = true;
@@ -3994,6 +3993,11 @@ mod network_change_tests {
             );
         }
         quic.break_down();
+        sessions.network_changed();
+        assert!(looks.has_changed().unwrap());
+        // One that comes in the background is not lost: the return starts over.
+        looks.borrow_and_update();
+        sessions.book.state.lock().unwrap().foreground = false;
         sessions.network_changed();
         assert!(looks.has_changed().unwrap());
     }
