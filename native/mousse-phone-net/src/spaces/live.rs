@@ -72,11 +72,7 @@ impl Place {
         self.revision = None;
     }
 
-    fn known(&self) -> bool {
-        self.revision.is_some() || !self.seen.is_empty() || !self.read.is_empty()
-    }
-
-    fn input(&self, group: &str) -> String {
+    fn input(&self, group: &str) -> Value {
         let text = |marks: &BTreeMap<String, u64>| -> Value {
             let marks = marks.iter().map(|(id, at)| (id.clone(), json!(at.to_string())));
             Value::Object(marks.collect())
@@ -88,19 +84,19 @@ impl Place {
         if let Some(revision) = self.revision {
             input["revision"] = json!(revision.to_string());
         }
-        input.to_string()
+        input
     }
 
-    /// The watch is up. Messages after the place come as events. A revision or
+    /// The watch asked for with `input` is up. Messages after its cursors come as events. A revision or
     /// a read mark that moved meanwhile is only in this answer: the changes to
     /// tell the app of.
-    fn started(&mut self, ack: &Value) -> Vec<Value> {
+    fn started(&mut self, input: &Value, ack: &Value) -> Vec<Value> {
         let mut moved = Vec::new();
         for channel in ack["channels"].as_array().into_iter().flatten() {
             let Some(id) = channel["channelId"].as_str() else {
                 continue;
             };
-            if let Some(head) = number(&channel["head"]) {
+            if let Some(head) = number(&input["cursors"][id]).or(number(&channel["head"])) {
                 self.seen.entry(id.into()).or_insert(head);
             }
             if let Some(read) = number(&channel["maxRead"]) {
@@ -145,6 +141,21 @@ impl Place {
     }
 }
 
+/// Begin each channel that has no cursor yet after the newest message the app
+/// has read of it. Call it while no page of the Group can be read, right
+/// before the watch starts: a message between the two is then told of.
+pub(crate) fn after_opened(input: &mut Value, opened: impl Fn(&str) -> Option<u64>) {
+    if input["cursors"].is_null() {
+        return;
+    }
+    let ids = input["channelIds"].as_array().cloned().unwrap_or_default();
+    for id in ids.iter().filter_map(Value::as_str) {
+        if let (true, Some(at)) = (input["cursors"][id].is_null(), opened(id)) {
+            input["cursors"][id] = json!(at.to_string());
+        }
+    }
+}
+
 /// Nobody refused: the connection, or the way to Plus, was lost.
 fn lost(error: &SpacesError) -> bool {
     let SpacesError::Failed { code } = error;
@@ -162,18 +173,23 @@ fn is(error: &SpacesError, wanted: &str) -> bool {
 async fn begin<W, S, R>(
     group: &str,
     place: &mut Place,
-    start: &mut impl FnMut(String) -> S,
+    start: &mut impl FnMut(Value) -> S,
     renew: &mut impl FnMut() -> R,
 ) -> Result<(W, Vec<Value>), SpacesError>
 where
-    S: Future<Output = Result<(Value, W), SpacesError>>,
+    S: Future<Output = Result<(Value, Value, W), SpacesError>>,
     R: Future<Output = Result<(), SpacesError>>,
 {
     let (mut renewed, mut reset) = (false, false);
     loop {
-        match start(place.input(group)).await {
-            Ok((ack, live)) => {
-                let mut moved = place.started(&ack);
+        let mut input = place.input(group);
+        if reset {
+            // From the newest there is: pages read before may be ahead of it.
+            input["cursors"] = Value::Null;
+        }
+        match start(input).await {
+            Ok((input, ack, live)) => {
+                let mut moved = place.started(&input, &ack);
                 if reset {
                     moved = vec![json!({"reason": "resumed"})];
                 }
@@ -183,7 +199,7 @@ where
                 renewed = true;
                 renew().await?;
             }
-            Err(error) if is(&error, "reset_required") && place.known() => {
+            Err(error) if is(&error, "reset_required") && !reset => {
                 reset = true;
                 place.forget();
             }
@@ -192,20 +208,18 @@ where
     }
 }
 
-/// Watch `group` for one session while the app is in front. `opened` gives the
-/// newest message the app has read of a channel, so none after it is missed.
-/// `start` opens a watch, `renew` asks Plus for a pass once, and `tell` hands
-/// an event to the app.
+/// Watch `group` for one session while the app is in front. `start` opens a
+/// watch and gives the input it used, the answer and the watch. `renew` asks
+/// Plus for a pass once, and `tell` hands an event to the app.
 pub(crate) async fn keep<W, S, R>(
     group: String,
     mut signals: Signals,
-    opened: impl Fn(&str) -> Option<u64>,
-    mut start: impl FnMut(String) -> S,
+    mut start: impl FnMut(Value) -> S,
     mut renew: impl FnMut() -> R,
     mut tell: impl FnMut(Value),
 ) where
     W: Live,
-    S: Future<Output = Result<(Value, W), SpacesError>>,
+    S: Future<Output = Result<(Value, Value, W), SpacesError>>,
     R: Future<Output = Result<(), SpacesError>>,
 {
     let mut place = Place::default();
@@ -222,11 +236,6 @@ pub(crate) async fn keep<W, S, R>(
         signals.word.mark_unchanged();
         if signals.channels.has_changed().unwrap_or(false) {
             place.show(&signals.channels.borrow_and_update());
-        }
-        for id in &place.channels {
-            if let (false, Some(at)) = (place.seen.contains_key(id), opened(id)) {
-                place.seen.insert(id.clone(), at);
-            }
         }
         let begun = tokio::select! {
             begun = begin(&group, &mut place, &mut start, &mut renew) => begun,
@@ -301,11 +310,9 @@ pub(crate) async fn keep<W, S, R>(
                 }
                 match end {
                     None => continue,
-                    // Also when its pass ran out: the next start renews it.
-                    Some(error) => {
-                        let again = !is(&error, "access_denied");
-                        (error, again)
-                    }
+                    // Whatever it says: a pass that ran out reads as a denial
+                    // too. The next start tells which it was.
+                    Some(error) => (error, true),
                 }
             }
             Err(error) => {
@@ -321,27 +328,35 @@ pub(crate) async fn keep<W, S, R>(
             tell(json!({"ev": "groups.changed", "groupId": group, "reason": "ended", "error": code}));
             ended = Some(code);
         }
-        let pause = async {
+        let delay = wait;
+        let pause = async move {
             if again {
-                sleep(wait).await;
+                sleep(delay).await;
             } else {
                 std::future::pending::<()>().await;
             }
         };
-        tokio::select! {
-            () = pause => wait = (wait * 2).clamp(FIRST_WAIT, LAST_WAIT),
-            _ = signals.open.changed() => {}
-            _ = signals.network.changed(), if again => {}
-            _ = signals.word.changed() => {}
-            changed = signals.channels.changed() => {
-                if changed.is_err() {
-                    return;
+        let mut pause = pin!(pause);
+        loop {
+            tokio::select! {
+                () = &mut pause => wait = (wait * 2).clamp(FIRST_WAIT, LAST_WAIT),
+                _ = signals.open.changed() => {}
+                _ = signals.network.changed(), if again => {}
+                _ = signals.word.changed() => {}
+                changed = signals.channels.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let shown = signals.channels.borrow_and_update().clone();
+                    // The same ones would be refused as before.
+                    if shown.iter().cloned().collect::<BTreeSet<_>>() == place.channels {
+                        continue;
+                    }
+                    place.show(&shown);
                 }
-                let shown = signals.channels.borrow_and_update().clone();
-                place.show(&shown);
+                _ = signals.session.changed() => return,
             }
-            _ = signals.session.changed() => return,
+            continue 'watch;
         }
-        continue 'watch;
     }
 }

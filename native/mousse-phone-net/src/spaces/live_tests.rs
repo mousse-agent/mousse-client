@@ -22,6 +22,8 @@ struct Node {
     heads: BTreeMap<String, u64>,
     reads: BTreeMap<String, u64>,
     revision: u64,
+    /// The newest message of c1 that the app has read.
+    opened: u64,
     /// No start succeeds: the reason.
     refuses: Option<&'static str>,
     /// The phone has a pass, and whether Plus gives another.
@@ -45,7 +47,7 @@ impl Node {
         });
     }
 
-    fn watch(&mut self, input: &str, events: Events) -> Result<Value, SpacesError> {
+    fn watch(&mut self, input: &Value, events: Events) -> Result<Value, SpacesError> {
         self.starts += 1;
         if let Some(code) = self.refuses {
             return Err(failure(code));
@@ -53,7 +55,6 @@ impl Node {
         if !self.pass {
             return Err(failure("pass_required"));
         }
-        let input: Value = serde_json::from_str(input).unwrap();
         assert_eq!((&input["groupId"], &input["readSync"]), (&json!(GROUP), &json!(true)));
         let known = |key: &str, id: &str| -> Option<u64> { input[key][id].as_str()?.parse().ok() };
         if input["revision"].as_str().is_some_and(|r| r.parse::<u64>().unwrap() > self.revision) {
@@ -107,7 +108,7 @@ fn names(count: usize) -> Vec<String> {
 impl Phone {
     /// Nine channels at message 5, of which the app read c1 up to `opened`.
     async fn start(opened: u64, change: impl FnOnce(&mut Node)) -> Self {
-        let mut node = Node { revision: 3, pass: true, ..Node::default() };
+        let mut node = Node { revision: 3, opened, pass: true, ..Node::default() };
         node.heads = names(9).into_iter().map(|id| (id, 5)).collect();
         change(&mut node);
         let node = Arc::new(Mutex::new(node));
@@ -123,13 +124,16 @@ impl Phone {
         };
         let start = {
             let node = node.clone();
-            move |input: String| {
+            move |mut input: Value| {
                 let node = node.clone();
                 async move {
                     sleep(Duration::from_millis(5)).await;
                     let (events, stream) = mpsc::unbounded_channel();
-                    let ack = node.lock().unwrap().watch(&input, events)?;
-                    Ok((ack, Stream(stream)))
+                    let mut node = node.lock().unwrap();
+                    let opened = node.opened;
+                    live::after_opened(&mut input, |id| (id == "c1").then_some(opened));
+                    let ack = node.watch(&input, events)?;
+                    Ok((input, ack, Stream(stream)))
                 }
             }
         };
@@ -157,8 +161,7 @@ impl Phone {
             let told = told.clone();
             move |event| told.lock().unwrap().push(event)
         };
-        let opened = move |id: &str| (id == "c1").then_some(opened);
-        let task = tokio::spawn(live::keep(GROUP.into(), signals, opened, start, renew, tell));
+        let task = tokio::spawn(live::keep(GROUP.into(), signals, start, renew, tell));
         let phone = Self { node, told, open, network, session: Some(session), word, channels, task };
         settle().await;
         phone
@@ -295,6 +298,43 @@ async fn a_start_without_a_good_pass_renews_it_once() {
     assert_eq!(phone.told(), ["ended unavailable", "ended pass_required"]);
 }
 
+/// The node closes with a policy reason then, which reads as a denial.
+#[tokio::test(start_paused = true)]
+async fn a_pass_that_ran_out_is_no_denial() {
+    let phone = Phone::start(5, |node| node.plus = Some("offline")).await;
+    // The renewal in place fails, and then the pass is over.
+    phone.node().push(json!({"ev": "pass.needed", "purpose": "open", "groupId": GROUP}));
+    settle().await;
+    phone.node().pass = false;
+    phone.breaks("access_denied");
+    phone.sends("c1");
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(phone.told(), ["ended offline"]);
+    // Plus can be reached again, and nothing says so.
+    phone.node().plus = None;
+    sleep(Duration::from_secs(31)).await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned(), "message c16".to_owned()], 1));
+}
+
+/// The app reads a page while the watch starts. What comes after that page is told.
+#[tokio::test(start_paused = true)]
+async fn a_page_read_while_the_watch_starts_is_where_it_begins() {
+    let node = Arc::new(Mutex::new(Node { opened: 5, ..Node::default() }));
+    let mut input = json!({"channelIds": ["c1", "c2", "c3"], "cursors": {"c2": "4"}});
+    let opened = |id: &str| (id != "c3").then(|| node.lock().unwrap().opened);
+    live::after_opened(&mut input, opened);
+    assert_eq!(input["cursors"], json!({"c1": "5", "c2": "4"}));
+
+    // It breaks before the missed one was told: the next start still has it.
+    let phone = Phone::start(3, |node| node.refuses = Some("access_denied")).await;
+    assert_eq!(phone.told(), ["ended access_denied"]);
+    phone.node().opened = 4;
+    phone.node().refuses = None;
+    phone.word.send_replace(());
+    settle().await;
+    assert_eq!(phone.told(), ["resumed", "message c15"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_pass_is_renewed_while_messages_go_on() {
     let phone = Phone::start(5, |node| node.takes = Duration::from_secs(4)).await;
@@ -313,7 +353,7 @@ async fn removed_access_is_told_and_waits_for_a_word() {
     phone.node().refuses = Some("access_denied");
     phone.breaks("access_denied");
     sleep(LONG).await;
-    assert_eq!((phone.told(), phone.counts()), (vec!["ended access_denied".to_owned()], (1, 0)));
+    assert_eq!((phone.told(), phone.counts()), (vec!["ended access_denied".to_owned()], (2, 0)));
     // Still refused after a word, and after a return: tried once each, told no more.
     phone.word.send_replace(());
     settle().await;
@@ -321,7 +361,10 @@ async fn removed_access_is_told_and_waits_for_a_word() {
     settle().await;
     phone.open.send_replace(true);
     sleep(LONG).await;
-    assert_eq!((phone.told().len(), phone.counts()), (0, (3, 0)));
+    // The same channels again are no reason either.
+    phone.channels.send_replace(names(9));
+    settle().await;
+    assert_eq!((phone.told().len(), phone.counts()), (0, (4, 0)));
     phone.node().refuses = None;
     phone.word.send_replace(());
     settle().await;
@@ -367,6 +410,10 @@ async fn a_revision_or_read_mark_that_moved_meanwhile_is_told() {
     phone.sends("c1");
     settle().await;
     assert_eq!(phone.told(), ["message c13"]);
+
+    // Also when only a page read before is ahead of it, at the first start.
+    let phone = Phone::start(9, |_| {}).await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
 }
 
 #[tokio::test(start_paused = true)]

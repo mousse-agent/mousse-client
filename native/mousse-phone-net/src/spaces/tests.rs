@@ -788,7 +788,13 @@ async fn an_open_app_asks_for_groups_only_when_plus_tells_of_a_change() {
 
     // Made on another device: one read, and it is there.
     phone.plus.has(&[GROUP, [7; 16]]);
+    // Whoever tells the app of it also wakes a watch that waits.
+    let mut word = phone.discovery.word.subscribe();
     assert!(phone.discovery.take_untold());
+    assert!(word.has_changed().unwrap());
+    word.mark_unchanged();
+    assert!(!phone.discovery.take_untold());
+    assert!(!word.has_changed().unwrap());
     phone.at(6).await;
     assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 2));
     assert!(phone.discovery.take_untold());

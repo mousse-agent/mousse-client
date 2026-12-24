@@ -230,8 +230,6 @@ pub(crate) struct Hosted {
     watches: Mutex<std::collections::HashMap<String, Watched>>,
     /// The newest message of each channel that the app has read, by Group and channel.
     opened: Mutex<std::collections::HashMap<(String, String), u64>>,
-    /// Plus told of the account's Groups, or can be reached again.
-    word: tokio::sync::watch::Sender<()>,
     discovery: Discovery,
     /// Dropped with the session, which ends its stream.
     alive: tokio::sync::watch::Sender<()>,
@@ -497,6 +495,9 @@ struct Discovery {
     /// A change was saved that the app was not told of yet. A list of the app
     /// may save one too, and then be dropped for a newer list that missed it.
     untold: std::sync::atomic::AtomicBool,
+    /// Plus told of a change, or can be reached again: what it refused before
+    /// may be allowed now.
+    word: tokio::sync::watch::Sender<()>,
     marks: Arc<follow::Marks>,
 }
 
@@ -559,9 +560,14 @@ impl Discovery {
         }
     }
 
-    /// Whether there is a change to tell the app of. True once for each.
+    /// Whether there is a change to tell the app of. True once for each, and
+    /// then a watch that waits hears of it too.
     fn take_untold(&self) -> bool {
-        self.untold.swap(false, std::sync::atomic::Ordering::SeqCst)
+        let untold = self.untold.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if untold {
+            self.word.send_replace(());
+        }
+        untold
     }
 }
 
@@ -682,7 +688,7 @@ impl PhoneNetEngine {
         };
         let marks = hosted.discovery.marks.clone();
         let link = hosted.link.clone();
-        let word = hosted.word.clone();
+        let word = hosted.discovery.word.clone();
         // Held only during a read, so an ended session frees its database.
         let hosted = Arc::downgrade(hosted);
         let plus = self.plus.clone();
@@ -711,7 +717,6 @@ impl PhoneNetEngine {
                     .sync(&hosted.profile, spaces_list(&hosted.link), wanted, false)
                     .await;
                 if wanted() && hosted.discovery.take_untold() {
-                    hosted.word.send_replace(());
                     tell(&listener, "discovery");
                 }
             }
@@ -864,7 +869,6 @@ impl PhoneNetEngine {
                 generation,
                 watches: Mutex::new(std::collections::HashMap::new()),
                 opened: Mutex::new(std::collections::HashMap::new()),
-                word: tokio::sync::watch::Sender::new(()),
                 discovery: Discovery::default(),
                 alive: tokio::sync::watch::Sender::new(()),
             });
@@ -965,7 +969,7 @@ impl PhoneNetEngine {
             open: self.app_foreground.subscribe(),
             network: self.network_changes.subscribe(),
             session: hosted.alive.subscribe(),
-            word: hosted.word.subscribe(),
+            word: hosted.discovery.word.subscribe(),
             channels: channels.subscribe(),
         };
         let task = runtime.spawn(self.keep_watch(&hosted, group_id.clone(), signals));
@@ -1002,22 +1006,19 @@ impl PhoneNetEngine {
                     })
             })
         };
-        let opened = {
-            let (current, group) = (current.clone(), group.clone());
-            move |channel: &str| {
-                let opened = current()?;
-                let opened = opened.opened.lock().ok()?;
-                opened.get(&(group.clone(), channel.to_owned())).copied()
-            }
-        };
         let start = {
-            let current = current.clone();
-            move |input: String| {
-                let hosted = current();
+            let (current, group) = (current.clone(), group.clone());
+            move |mut input: serde_json::Value| {
+                let (hosted, group) = (current(), group.clone());
                 async move {
                     let hosted = hosted.ok_or_else(|| failure("closed"))?;
-                    let started = hosted.profile.lock().await.watch(&input).await;
-                    Ok(started?)
+                    let mut profile = hosted.profile.lock().await;
+                    live::after_opened(&mut input, |channel| {
+                        let opened = hosted.opened.lock().ok()?;
+                        opened.get(&(group.clone(), channel.to_owned())).copied()
+                    });
+                    let (ack, watch) = profile.watch(&input.to_string()).await?;
+                    Ok((input, ack, watch))
                 }
             }
         };
@@ -1038,7 +1039,7 @@ impl PhoneNetEngine {
                 listener.groups_changed(event.to_string());
             }
         };
-        live::keep(group, signals, opened, start, renew, tell)
+        live::keep(group, signals, start, renew, tell)
     }
 }
 
