@@ -6,6 +6,11 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- New messages in an open Group show in about a second, and keep coming after the connection drops or you were away.
+- A new message no longer closes what you have open in a Group, or loses what you were typing.
+- A Group you make or join on another device shows on the phone by itself, within a few seconds.
+- Groups with more than 256 people or bots open on the phone.
+- When a Group's server needs an update to show all new messages by itself, the phone says so.
 - Usage limits show what you can use now: each account on one line, its 5-hour and weekly limits side by side.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - When Groups can’t load, the phone says why. Trying again really starts over, and signed out it offers to sign in.
