@@ -338,6 +338,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const emojiPanelId = useId()
   const wrap = useRef<HTMLDivElement>(null)
   const [images, setImages] = useState<PendingImage[]>([])
+  /** Picks of pictures still being read off the phone: Send waits for them. */
+  const [readingPictures, setReadingPictures] = useState(0)
   const [files, setFiles] = useState<PendingFile[]>([])
   // Shared files from another app while they are read ("Getting it ready…"), below with the rest of sharing.
   const [readying, setReadying] = useState<Array<{ id: string; item: SharedFile; read: number }>>([])
@@ -572,11 +574,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   // Words in the text, as Send counts them: spaces alone are none. The microphone steps aside on the same test, so the
   // two never disagree; a reply quote, a picture or a file alone leaves the text empty.
   const hasText = text.trim().length > 0
-  const hasContent = hasText || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0
-  // Shared files still getting ready hold Send (the button and Enter) until each is added, refused or removed.
-  const canSend = !disabled && hasContent && readying.length === 0
-  // Steer applies while a reply runs, to text alone, and in a thread to files too: pictures and skills still queue.
+  const hasContent = hasText || images.length > 0 || files.length > 0 || quotes.length > 0 || readying.length > 0 || readingPictures > 0
+  // Shared files still getting ready and picked pictures still being read hold Send (the button and Enter) until each is
+  // added, refused or removed: the message never goes without them.
+  const canSend = !disabled && hasContent && readying.length === 0 && readingPictures === 0
+  // Steer applies while a reply runs, to a message with pictures and files too. One with a skill still queues.
   const steers = active && sendMode === 'steer' && !!onSteer
+  /** Whether Send puts this message into the running reply. `invert`: the key that does the other one was pressed. */
+  const goesIntoReply = (invert = false) => active && !!onSteer && !skill && steers !== invert
 
   const openSkills = (query: string) => {
     setSkillQuery(query)
@@ -641,7 +646,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       const handled = await runCommand(command)
       if (handled) return
     }
-    if (active && onSteer && !images.length && !files.length && !skill && steers !== invert) {
+    const steer = goesIntoReply(invert)
+    if (steer && onSteer && !images.length && !files.length) {
       setText('')
       setQuotes([])
       setError(undefined)
@@ -650,13 +656,14 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
     // A thread's message with files keeps its saved draft until the computer answers (`sendingDrafts`).
     if (threadFiles && files.length && draftKey) {
-      sendHeld(draftKey, typed, draft, sentQuotes, sentTokens, invert)
+      sendHeld(draftKey, typed, draft, sentQuotes, sentTokens, steer)
       return
     }
     const sentImages = images
     const sentFiles = files
     const sentSkill = skill
-    const payload = extras()
+    // Pictures go with the message through the queue, and from there into the reply (the steer call takes words alone).
+    const payload: SendExtras = { ...extras(), ...(steer ? { steer: true } : {}) }
     setText('')
     setQuotes([])
     setImages([])
@@ -697,7 +704,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
    * as sent until the computer answers: taken, it is cleared; not taken, the message comes back (`offer`). A composer
    * that opens meanwhile finds it the same way, and one that opens after the app restarted finds the draft itself.
    */
-  function sendHeld(key: string, typed: string, draft: string, sentQuotes: ComposerQuote[], sentTokens: BotToken[], invert: boolean) {
+  function sendHeld(key: string, typed: string, draft: string, sentQuotes: ComposerQuote[], sentTokens: BotToken[], steer: boolean) {
     // One message with files at a time: the saved draft holds it until it is taken or put back.
     if (keepSaved) {
       setNote({ tone: 'info', parts: sending
@@ -706,8 +713,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       return
     }
     const sentDraft: SentDraft = { text: typed, quotes: sentQuotes, tokens: sentTokens, ...(skill ? { skill } : {}), images, files: files.map(({ refusal: _refusal, ...entry }) => entry) }
-    // With Steer a message with files and no pictures goes into the running reply (queued, then moved there).
-    const payload: SendExtras = { ...extras(), ...(active && onSteer && !images.length && !skill && steers !== invert ? { steer: true } : {}) }
+    const payload: SendExtras = { ...extras(), ...(steer ? { steer: true } : {}) }
     saveDraftSending(key, true)
     pausedSaves.current = true
     // The attachments as sent are saved before the send goes: an earlier save may still be on its way.
@@ -909,7 +915,9 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     if (!files.length) return undefined
     const room = MAX_IMAGES - images.length
     if (room <= 0) { setError(`Up to ${MAX_IMAGES} images per message.`); return plainNote(`Up to ${MAX_IMAGES} images per message.`) }
+    setReadingPictures((count) => count + 1)
     const read = await Promise.allSettled(files.slice(0, room).map(readImage))
+    setReadingPictures((count) => count - 1)
     if (alive && !alive()) return undefined
     const ok = read.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
     const failed = read.find((result): result is PromiseRejectedResult => result.status === 'rejected')
@@ -1278,9 +1286,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     take(pasted)
   }
 
-  // A thread's files steer too (queued, then moved into the reply); pictures and a skill always queue.
-  const steersText = steers && !skill && !images.length && (!files.length || !!threadFiles)
-  const actionLabel = hasContent ? (active ? (steersText ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
+  const actionLabel = hasContent ? (active ? (goesIntoReply() ? 'Steer message' : 'Queue message') : 'Send') : active ? 'Stop' : 'Send'
   const shownPlaceholder = placeholder ?? (active ? (steers ? 'Steer the reply' : 'Queue a message') : 'Message')
   // The microphone sits left of send while the text is empty, keyboard up or down, with a reply quote or files waiting,
   // and while a reply runs too: the words then go as typed text does, queued or steered by the send setting. Once the
