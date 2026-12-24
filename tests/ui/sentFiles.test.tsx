@@ -270,7 +270,7 @@ describe('queued messages with files', () => {
       steer: noop,
       steersOnTheWay: [],
       beginSteer: noop,
-      endSteer: noop,
+      endSteer: noop, sendSteersNow: async () => false,
       remove: noop,
       move: noop,
       startEdit: noop,

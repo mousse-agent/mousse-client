@@ -26,7 +26,14 @@ function steerWaitOf(value: unknown): SteerWait | undefined {
   const messageIds = idsOf(value.messageIds)
   if (!messageIds.length || !STEER_WAITS.has(kind)) return undefined
   const calls: unknown[] = kind === 'tool' && Array.isArray(value.reason.calls) ? value.reason.calls : []
-  return { messageIds, kind, tools: calls.map((call) => (isObject(call) && typeof call.name === 'string' ? call.name : '')) }
+  const tools = calls.map((call) => {
+    const detail = isObject(call) && typeof call.detail === 'string' ? call.detail.trim().split('\n')[0] : ''
+    return { name: isObject(call) && typeof call.name === 'string' ? call.name : '', ...(detail ? { detail } : {}) }
+  })
+  const since = typeof value.since === 'string' ? Date.parse(value.since) : NaN
+  const { runId, waitRev } = value
+  const sendNow = value.reason.interruptible === true && typeof runId === 'string' && runId && typeof waitRev === 'number' ? { runId, waitRev } : undefined
+  return { messageIds, kind, tools, ...(Number.isFinite(since) ? { since } : {}), ...(sendNow ? { sendNow } : {}) }
 }
 
 /** The desktop's ChatMessage (shared/types.ts), as far as the phone reads it. Every field is untrusted. */

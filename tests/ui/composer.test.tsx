@@ -39,7 +39,7 @@ const thread = (threadId: string) => [
   { name: 'thread' as const, nodeId: 'node-studio', threadId }
 ]
 
-async function open(threadId = 't-voices', options: { tickMs?: number; steerReadMs?: number } = {}) {
+async function open(threadId = 't-voices', options: { tickMs?: number; steerReadMs?: number; steerWaitsFor?: string } = {}) {
   const { connection } = renderApp({ signedIn: true, routes: thread(threadId), ...options })
   await screen.findByLabelText('Message')
   await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading thread' })).not.toBeInTheDocument())
@@ -574,6 +574,26 @@ describe('composer controls', () => {
     expect(screen.queryByText(/queued to go next/)).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   }, 15_000)
+
+  it('says what a steer waits for, and Send now ends the wait; a try that fails says so and leaves it waiting', async () => {
+    const { session } = await open('t-voices', { tickMs: 200, steerReadMs: 60_000, steerWaitsFor: 'npm test' })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    act(() => setSendModeWhileReplying('steer'))
+    type('Use the cache')
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    const steer = () => screen.getByRole('group', { name: 'Steered message' })
+    await waitFor(() => expect(steer()).toHaveTextContent('Waiting for Bash: npm test'))
+    vi.spyOn(session(), 'sendSteersNow').mockRejectedValueOnce(new Error('The computer did not answer.'))
+    fireEvent.click(within(steer()).getByRole('button', { name: 'Stop and send now' }))
+    expect(await screen.findByText('The computer did not answer.')).toBeInTheDocument()
+    await waitFor(() => expect(within(steer()).getByRole('button', { name: 'Stop and send now' })).toBeEnabled())
+    fireEvent.click(within(steer()).getByRole('button', { name: 'Stop and send now' }))
+    await waitFor(() => expect(steer()).not.toHaveTextContent('Waiting for'))
+    expect(steer()).toHaveTextContent('Use the cache')
+    expect(within(steer()).queryByRole('button', { name: /send/i })).not.toBeInTheDocument()
+  })
 
   it('sends the other way with Ctrl+Enter or Cmd+Enter on a hardware keyboard, whichever way Settings says', async () => {
     installMatchMedia((query) => query.includes('pointer: fine'))

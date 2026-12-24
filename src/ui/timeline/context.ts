@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { SteerWaitRef } from '../../connection/types'
 
 export interface TimelineActions {
   /** Sends the plan approval, like the desktop plan card's Approve. Missing when sending is not possible. */
@@ -9,6 +10,8 @@ export interface TimelineActions {
   approvedPlans: ReadonlySet<string>
   /** Adds text to the end of the message being written, like the desktop's applet requests. */
   addToDraft?: (text: string) => void
+  /** Send now on the steers the reply waits to take. Missing when there is no computer to ask. Resolves whether it did. */
+  sendSteersNow?: (wait: SteerWaitRef) => Promise<boolean>
 }
 
 export const TimelineActionsContext = createContext<TimelineActions>({ busy: false, approvedPlans: new Set() })

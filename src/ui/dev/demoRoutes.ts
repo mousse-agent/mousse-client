@@ -22,6 +22,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &uploadMs=4000  (a message’s pictures and files take that long to go up, to see the upload’s progress)
  *   &startMs=8000  (a new thread's first turn takes that long to set up on the computer, as making a worktree does)
  *   &steerReadMs=8000  (a steered message waits that long before the running reply reads it, as while a command runs)
+ *   &steerWaitsFor=npm+test  (with it, a waiting steer says it waits for that command, and Send now ends the wait)
  *   &tickMs=600  (a reply writes its next words that often, 60 by default, so one can be watched for longer)
  *   &latencyMs=600  (each call to the computer takes that long; 250 by default)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)

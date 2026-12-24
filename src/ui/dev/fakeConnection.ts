@@ -24,6 +24,8 @@ import type {
   SendOptions,
   SteerOptions,
   SteerQueued,
+  SteerWait,
+  SteerWaitRef,
   ThreadDetails,
   ListChat,
   ListThread,
@@ -98,6 +100,8 @@ export interface FakeConnectionOptions {
   startMs?: number
   /** How long a steer waits before the running reply reads it, in ms (default 2000), as while a command runs. */
   steerReadMs?: number
+  /** The command a steer waits for, as the computer says it; without it a steer waits and nothing is said of why. */
+  steerWaitsFor?: string
   /** How long the read aloud voice takes for each character, in ms (default 0: a moment), so a read lasts as a real one. */
   speakMsPerChar?: number
   /** The Usage limits demo: more computers, one without bots (`fakeUsageLimits.ts`). */
@@ -627,15 +631,32 @@ export class FakeSession implements ComputerSession {
   private steerIn(threadId: string, text: string, item?: QueuedMessage): void {
     const queue = this.queues.get(threadId) ?? []
     const row: QueuedMessage = { ...(item ?? { id: `q${this.nextId++}`, content: text, enqueuedAt: Date.now() }), intent: 'steer', state: 'steering' }
+    const since = queue.some((entry) => entry.state === 'steering') ? this.steerWaits.get(threadId)?.since : undefined
+    if (this.opts.steerWaitsFor) this.steerWaits.set(threadId, { waitRev: this.nextId++, since: since ?? Date.now() })
     this.setQueue(threadId, item ? queue.map((entry) => (entry.id === row.id ? row : entry)) : [...queue, row])
-    setTimeout(() => {
-      const listed = this.queues.get(threadId) ?? []
-      if (!listed.some((entry) => entry.id === row.id && entry.state === 'steering')) return
-      const images = this.queuedPictures.get(row.id)
-      const copy = toChatItem({ id: row.id, role: 'user', content: row.content, timestamp: new Date().toISOString(), steered: true, ...(images ? { images } : {}) })
-      if (copy) this.itemsFor(threadId).push(copy)
-      this.setQueue(threadId, listed.filter((entry) => entry.id !== row.id))
-    }, this.opts.steerReadMs)
+    setTimeout(() => this.readSteer(threadId, row), this.opts.steerReadMs)
+  }
+
+  /** The running reply reads a waiting steer. */
+  private readSteer(threadId: string, row: QueuedMessage): void {
+    const listed = this.queues.get(threadId) ?? []
+    if (!listed.some((entry) => entry.id === row.id && entry.state === 'steering')) return
+    const images = this.queuedPictures.get(row.id)
+    const copy = toChatItem({ id: row.id, role: 'user', content: row.content, timestamp: new Date().toISOString(), steered: true, ...(images ? { images } : {}) })
+    if (copy) this.itemsFor(threadId).push(copy)
+    this.setQueue(threadId, listed.filter((entry) => entry.id !== row.id))
+  }
+
+  /** Each thread's newest wait of its steers (`steerWaitsFor`). */
+  private readonly steerWaits = new Map<string, { waitRev: number; since: number }>()
+
+  /** Like the computer: Send now counts only for the wait it was shown for, and hands every waiting steer over. */
+  async sendSteersNow(threadId: string, wait: SteerWaitRef): Promise<boolean> {
+    await sleep(this.opts.latencyMs)
+    const waiting = (this.queues.get(threadId) ?? []).filter((entry) => entry.state === 'steering')
+    if (!waiting.length || this.steerWaits.get(threadId)?.waitRev !== wait.waitRev || this.runIds.get(threadId) !== wait.runId) return false
+    for (const row of waiting) this.readSteer(threadId, row)
+    return true
   }
 
   /** The pictures of queued messages by the message's id: the queue lists them by name only. */
@@ -815,7 +836,11 @@ export class FakeSession implements ComputerSession {
     if (setting) return { questions: [], phase: 'queued', runId: setting.runId, ...(setting.setup ? { setup: setting.setup } : {}) }
     const older = threadId === LONG_THREAD_ID ? this.longThreadOlder : 0
     const runId = this.isActive(threadId) ? this.runIds.get(threadId) : undefined
-    const run = runId ? { runId } : {}
+    const wait = this.steerWaits.get(threadId)
+    const messageIds = (this.queues.get(threadId) ?? []).flatMap((item) => (item.state === 'steering' ? [item.id] : []))
+    const steerWait: SteerWait | undefined = runId && wait && messageIds.length
+      ? { messageIds, kind: 'tool', tools: [{ name: 'Bash', detail: this.opts.steerWaitsFor }], since: wait.since, sendNow: { runId, waitRev: wait.waitRev } } : undefined
+    const run = runId ? { runId, ...(steerWait ? { steerWait } : {}) } : {}
     if (older > 0) return { questions: this.questions.get(threadId) ?? [], earlier: { count: older, loadable: true }, ...run }
     if (threadId === LIMIT_THREAD_ID && !this.limitResumed) {
       return { questions: [], phase: 'paused', pause: { runId: 'run-limit', until: Date.now() + 2 * 3_600_000, estimated: false, autoResume: true, provider: 'claude', limitKind: 'five_hour' } }
@@ -976,6 +1001,7 @@ export class FakeMousseConnection implements MousseConnection {
       uploadMs: options.uploadMs ?? 0,
       startMs: options.startMs ?? 0,
       steerReadMs: options.steerReadMs ?? 2_000,
+      steerWaitsFor: options.steerWaitsFor ?? '',
       speakMsPerChar: options.speakMsPerChar ?? 0,
       usageDemo: options.usageDemo ?? false,
       manyProjects: options.manyProjects ?? false,

@@ -615,6 +615,12 @@ button.m-applet__name:focus-visible { outline: 2px solid var(--accent); outline-
 .m-tl-toolbar--user { justify-content: flex-end; }
 .m-tl-toolbar__time { margin-right: 4px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--an-foreground-muted); }
 .m-tl-steering { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* How long a steer waits, and Send now: a long command is cut, these never are. */
+.m-tl-steer-since { flex: none; }
+.m-tl-steer-now { flex: none; min-height: 36px; margin: -4px 0; padding: 0 4px; border: 0; border-radius: 6px; background: none; color: var(--accent-text); font: inherit; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.m-tl-steer-now:active { opacity: .7; }
+.m-tl-steer-now:disabled { color: var(--an-foreground-muted); }
+.m-tl-steer-now:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .m-tl-action {
   display: inline-flex;
   align-items: center;

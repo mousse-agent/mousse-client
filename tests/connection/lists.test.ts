@@ -232,6 +232,7 @@ class StubSession implements ComputerSession {
   reorderQueue = vi.fn()
   editQueued = vi.fn()
   steerQueued = vi.fn()
+  sendSteersNow = vi.fn()
   resolveUncertain = vi.fn()
   contextUsage = vi.fn()
   watchLists(handlers: ListsHandlers) { this.handlers.add(handlers); return () => { this.handlers.delete(handlers) } }

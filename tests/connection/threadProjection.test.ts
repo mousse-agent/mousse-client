@@ -294,7 +294,16 @@ describe('thread display state', () => {
     projection.replace({ messages: [], activeTurn: { active: true }, turnState: { phase: 'thinking', turnId: 'run-1', steersTaken: ['q1'], steerWait: wait('compaction') } })
     expect(projection.state()).toMatchObject({ steersTaken: ['q1'], steerWait: { messageIds: ['q2'], kind: 'compaction', tools: [] } })
     projection.change({ type: 'turn.state', data: { phase: 'tool_running', steerWait: wait('tool', { calls: [{ callId: 'c1', name: 'Bash' }, { callId: 'c2', name: 7 }, null] }) } })
-    expect(projection.state().steerWait).toEqual({ messageIds: ['q2'], kind: 'tool', tools: ['Bash', '', ''] })
+    const since = Date.parse('2026-01-01T00:00:00.000Z')
+    expect(projection.state().steerWait).toEqual({ messageIds: ['q2'], kind: 'tool', tools: [{ name: 'Bash' }, { name: '' }, { name: '' }], since })
+    // What it runs, its first line; and Send now, only for a wait the computer says it can cut short and can name.
+    const bash = { calls: [{ callId: 'c1', name: 'Bash', detail: ' npm test\nnpm run build' }] }
+    const steerWait = (value: unknown) => { projection.change({ type: 'turn.state', data: { phase: 'tool_running', steerWait: value } }); return projection.state().steerWait }
+    expect(steerWait({ ...wait('tool', { ...bash, interruptible: true }), waitRev: 7 }))
+      .toEqual({ messageIds: ['q2'], kind: 'tool', tools: [{ name: 'Bash', detail: 'npm test' }], since, sendNow: { runId: 'run-1', waitRev: 7 } })
+    for (const extra of [{ waitRev: undefined }, { waitRev: '7' }, { runId: undefined }, { runId: '' }]) expect(steerWait({ ...wait('tool', { ...bash, interruptible: true }), ...extra })).not.toHaveProperty('sendNow')
+    expect(steerWait({ ...wait('turn_end'), since: 'soon' })).toEqual({ messageIds: ['q2'], kind: 'turn_end', tools: [] })
+    projection.change({ type: 'turn.state', data: { phase: 'thinking' } })
     expect(projection.state().steersTaken).toBeUndefined()
 
     // Anything else says nothing: a reason this app does not know, or fields of another shape.

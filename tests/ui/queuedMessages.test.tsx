@@ -12,7 +12,7 @@ function show(items: QueuedMessage[]) {
   const noop = () => undefined
   const queue: ThreadQueue = {
     items, busyIds: new Set(), clearError: noop, hold: null, refresh: noop, enqueue: async () => true, has: () => false, steer: vi.fn(), steersOnTheWay: [],
-    beginSteer: noop, endSteer: noop, remove: vi.fn(), move: vi.fn(), startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
+    beginSteer: noop, endSteer: noop, sendSteersNow: async () => false, remove: vi.fn(), move: vi.fn(), startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
   }
   const { container } = render(<QueuedMessages queue={queue} />)
   const rows = [...container.querySelectorAll<HTMLElement>('.m-queued__item')].map((row) => within(row))
@@ -88,7 +88,7 @@ describe('a double tap on Edit', () => {
     const noop = () => undefined
     const queue: ThreadQueue = {
       items: [message('a', 'First'), message('b', 'Second')], busyIds: new Set(), clearError: noop, hold: null, refresh: noop, enqueue: async () => true, has: () => false, steer: noop, steersOnTheWay: [],
-      beginSteer: noop, endSteer: noop, remove: noop, move: noop, saveEdit: noop, editDraft,
+      beginSteer: noop, endSteer: noop, sendSteersNow: async () => false, remove: noop, move: noop, saveEdit: noop, editDraft,
       startEdit: (item) => setEditDraft({ itemId: item.id, base: item.content, draft: item.content }),
       updateEdit: (patch) => setEditDraft((draft) => (draft ? { ...draft, ...patch } : draft)),
       closeEdit: () => setEditDraft(undefined),
