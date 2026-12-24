@@ -94,6 +94,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let readGeneration = 0
     /** A quiet reload failed, and nobody saw it. It runs again when Plus can be reached, or with any later reload. */
     let owed = false
+    /** The quiet reload under way. */
+    let quiet: { again: boolean } | undefined
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -121,9 +123,22 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (opened) void reload()
     }
 
+    // One quiet reload at a time. Whatever comes during it is one more after it, or a busy channel would start them
+    // faster than they end.
     function silentRefresh(bumpRead = false) {
       if (bumpRead) ++readGeneration
-      if (opened) void reload(true)
+      if (!opened) return
+      if (quiet) quiet.again = true
+      else void runQuiet()
+    }
+
+    async function runQuiet() {
+      const run = quiet = { again: false }
+      do {
+        run.again = false
+        await reload(true)
+      } while (live && opened && quiet === run && run.again)
+      if (quiet === run) quiet = undefined
     }
 
     function onChanged(event?: Changed) {
@@ -196,6 +211,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const prior = previous.current
       session = undefined
       owed = false
+      // One of the session before holds up nothing.
+      quiet = undefined
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: [], canWrite: () => false })
       } else {
