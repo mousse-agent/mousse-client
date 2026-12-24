@@ -412,7 +412,7 @@ export function useThreadBatch({ lists: given, inView = true, views, computerOf,
     : named.length ? (working.length === 1 ? 'Not archived' : `${threadCount(working.length)} not archived`)
     : note === OLDER_ARCHIVE ? 'Stop and archive?' : working.length === 1 ? 'This thread is still working' : `${working.length} threads are still working`
   const confirm = (
-    <Sheet open={!!ask} title={title} onClose={closeAsk}>
+    <Sheet open={!!ask} title={title} onClose={closeAsk} toastsAbove>
       {hiding ? (
         <div className="m-options" role="menu" aria-label="Hide">
           <HideChoices onHide={(how) => { closeAsk(); void hide(hiding, how) }} />
