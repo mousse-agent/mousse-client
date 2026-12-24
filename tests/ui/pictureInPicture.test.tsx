@@ -3,6 +3,7 @@ import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/re
 import { Capacitor } from '@capacitor/core'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { enterPip, followForeground, inPictureInPicture, onPipChange, pictureInPictureForTests, pipSupported, setAutoPip, setImmersive, useInPictureInPicture } from '../../src/ui/lib/pictureInPicture'
+import { applyAppearance, canvasColor } from '../../src/ui/theme/appearance'
 import { browserMenuHas, browserMenuItem, installMatchMedia, renderApp } from './helpers'
 
 const browserPage = [
@@ -20,6 +21,7 @@ function fakePlugin() {
     enterPictureInPicture: vi.fn(async (options: unknown) => { calls.push({ method: 'enter', options }); return { supported: true } }),
     setAutoEnterPictureInPicture: vi.fn(async (options: { enabled: boolean }) => { calls.push({ method: 'auto', options }); return { supported: true } }),
     setImmersive: vi.fn(async () => undefined),
+    setBackground: vi.fn(async (_options: { color: string }) => undefined),
     addListener: vi.fn(async () => ({ remove: async () => undefined })),
   }
 }
@@ -33,6 +35,23 @@ afterEach(() => {
   act(() => pictureInPictureForTests.change(false))
   pictureInPictureForTests.usePlugin()
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+})
+
+describe('the window behind the page', () => {
+  it('has the page’s colour in each theme, so a keyboard that opens or closes shows no block of another colour', () => {
+    const plugin = fakePlugin()
+    pictureInPictureForTests.usePlugin(plugin)
+    applyAppearance({ theme: 'mousse-dark', accentColor: '#5b8def' }, document.createElement('html'))
+    expect(plugin.setBackground).toHaveBeenLastCalledWith({ color: '#000000' })
+    const root = document.createElement('html')
+    root.style.background = '#000'
+    applyAppearance({ theme: 'light', accentColor: '#5b8def' }, root)
+    const seen = document.createElement('html')
+    seen.style.background = canvasColor('light', '#5b8def')
+    expect(root.style.background).toBe(seen.style.background)
+    expect(plugin.setBackground).toHaveBeenLastCalledWith({ color: canvasColor('light', '#5b8def') })
+    expect(canvasColor('light', '#5b8def')).toMatch(/^#[0-9a-f]{6}$/i)
+  })
 })
 
 describe('picture-in-picture bridge', () => {

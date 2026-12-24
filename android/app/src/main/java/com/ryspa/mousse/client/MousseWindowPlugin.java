@@ -3,6 +3,8 @@ package com.ryspa.mousse.client;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.util.Log;
 import android.util.Rational;
@@ -17,7 +19,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 /**
  * The app's window: picture-in-picture for the thread's Browser screen (a small floating window of the live page while
- * the person uses other apps), and immersive mode (system bars hidden, a swipe from the edge shows them for a moment).
+ * the person uses other apps), immersive mode (system bars hidden, a swipe from the edge shows them for a moment), and the
+ * colour behind the page.
  * A phone without PiP answers { supported: false } and nothing else happens. MainActivity passes it the activity's PiP
  * changes and the moment the person leaves the app.
  */
@@ -146,6 +149,22 @@ public class MousseWindowPlugin extends Plugin {
             } else {
                 controller.show(WindowInsetsCompat.Type.systemBars());
             }
+            call.resolve();
+        });
+    }
+
+    /** The colour that shows wherever the page is not drawn, such as behind a keyboard that opens. */
+    @PluginMethod
+    public void setBackground(PluginCall call) {
+        int color;
+        try {
+            color = Color.parseColor(call.getString("color", ""));
+        } catch (RuntimeException e) {
+            call.reject("Not a colour");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            getActivity().getWindow().setBackgroundDrawable(new ColorDrawable(color));
             call.resolve();
         });
     }

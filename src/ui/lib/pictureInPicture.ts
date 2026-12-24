@@ -15,6 +15,7 @@ interface MousseWindowPlugin {
   enterPictureInPicture(options: { aspectWidth: number; aspectHeight: number }): Promise<{ supported: boolean }>
   setAutoEnterPictureInPicture(options: { enabled: boolean; aspectWidth: number; aspectHeight: number }): Promise<{ supported: boolean }>
   setImmersive(options: { on: boolean }): Promise<void>
+  setBackground(options: { color: string }): Promise<void>
   addListener(event: 'pictureInPictureChanged', listener: (event: { active: boolean; started?: boolean }) => void): Promise<PluginListenerHandle>
 }
 
@@ -86,6 +87,11 @@ export async function setAutoPip(on: boolean, aspect?: PipAspect): Promise<void>
 /** Hides (on) or shows the phone's status and navigation bars; a swipe from the edge shows them for a moment. */
 export async function setImmersive(on: boolean): Promise<void> {
   await native()?.setImmersive({ on }).catch(() => undefined)
+}
+
+/** Gives the window behind the page this colour (`#rrggbb`): it shows wherever Android has not drawn the page. */
+export async function setWindowBackground(color: string): Promise<void> {
+  await native()?.setBackground({ color }).catch(() => undefined)
 }
 
 /** Calls `listener` with whether the app is in picture-in-picture each time that changes. Returns the stop. */
