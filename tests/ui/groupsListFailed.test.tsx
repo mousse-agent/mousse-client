@@ -26,6 +26,11 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
       if (method === 'groups.list') return next(lists)
       if (method === 'groups.info' && input.groupId === 'atlas') return infos.length ? infos.shift()!() : Promise.resolve(atlas())
       if (method === 'groups.rename') return saves.shift()!()
+      if (method === 'groups.channels.info') {
+        const { revision, members, bots, channels } = atlas()
+        return Promise.resolve({ ...channels[0], groupId: 'atlas', revision, memberIds: members.map(m => m.memberId), botIds: bots.map(b => b.botId), canManage: true, adminsOnly: false, muted: false })
+      }
+      if (method === 'groups.open') return Promise.resolve({ ...input, messages: [] })
       return Promise.reject({ code: 'unavailable' })
     }) as unknown as Request
     return { profileId: 'p', sessionId, writable: true, chat: true, request }
@@ -50,6 +55,7 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
   return {
     session, asked, infos, saves,
     changed: () => act(async () => changed({ groupId: 'atlas', state: 'changed' })),
+    message: () => act(async () => changed({ groupId: 'atlas', channelId: 'g', reason: 'message', head: '9' } as Changed)),
     discovered: () => act(async () => changed({ groupId: '', reason: 'discovery' })),
     reset: () => act(async () => reset()),
   }
@@ -194,4 +200,17 @@ it('can be closed again after a change that a quiet reload overtook', async () =
   await act(async () => fail())
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+it('keeps the open sheet, and what is typed in it, while a message that came in is read', async () => {
+  let answer!: (page: unknown) => void
+  const { message } = mount({ lists: [works, () => new Promise(resolve => { answer = resolve })] })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  const text = await screen.findByRole('textbox')
+  fireEvent.change(text, { target: { value: 'half a thought' } })
+  await message()
+  expect(screen.getByRole('textbox')).toBe(text)
+  await act(async () => answer(await works()))
+  expect(screen.getByRole('textbox')).toBe(text)
+  expect(text).toHaveValue('half a thought')
 })
