@@ -921,7 +921,7 @@ impl PhoneNetEngine {
             }
         }
         let link = &hosted.link;
-        let result: Result<_, SpacesError> = runtime.block_on(async {
+        let request = async {
             let mut profile = hosted.profile.lock().await;
             if !current() {
                 return Err(failure("closed"));
@@ -938,6 +938,15 @@ impl PhoneNetEngine {
             // was read or from it on.
             hosted.note_opened(&method, &answer);
             Ok(answer)
+        };
+        // To open a channel marks its messages as read, up to the newest at
+        // that time. One that still waits when the person leaves is given up.
+        let result: Result<_, SpacesError> = runtime.block_on(async {
+            if method == "groups.open" {
+                while_in_front(self.app_foreground.subscribe(), request).await
+            } else {
+                request.await
+            }
         });
         if !current() {
             self.drop_if_session(&hosted);
@@ -1042,6 +1051,20 @@ impl PhoneNetEngine {
             }
         };
         live::keep(group, signals, start, renew, tell)
+    }
+}
+
+/// Do `work` only while the app is in front. The app opens everything anew when
+/// it comes back.
+async fn while_in_front<T>(
+    mut front: tokio::sync::watch::Receiver<bool>,
+    work: impl std::future::Future<Output = Result<T, SpacesError>>,
+) -> Result<T, SpacesError> {
+    tokio::select! {
+        // Looked at before each step of the work, also the first after a wait.
+        biased;
+        _ = front.wait_for(|front| !front) => Err(failure("offline")),
+        done = work => done,
     }
 }
 

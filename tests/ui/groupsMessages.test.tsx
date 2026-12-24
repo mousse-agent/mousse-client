@@ -216,6 +216,24 @@ it('reads no message when a list that began before the person left ends while th
   expect(screen.getByText('two')).toBeVisible()
 })
 
+it('reads nothing in a sheet that is about to close for a message right after a new revision', async () => {
+  const { state, next, tell, since, openGeneral } = await mount()
+  await openGeneral()
+  since()
+  const lists = [held(), held()]
+  next['groups.list'] = lists.map(list => list.asked)
+  await act(async () => {
+    void tell({ reason: 'revision', revision: '2' })
+    void tell({ reason: 'message', channelId: 'g', head: '9' })
+  })
+  expect(since()).not.toContain('open')
+  // The sheet is back with the new list, and reads what it shows.
+  state.messages = ['one', 'two']
+  for (const list of lists) await list.answer({ groups: structuredClone(state.groups) })
+  expect(since()).toContain('open')
+  expect(screen.getByText('two')).toBeVisible()
+})
+
 it('reads nothing in the old view for a message that comes just as the person returns', async () => {
   const { tell, since, openGeneral } = await mount()
   await openGeneral()

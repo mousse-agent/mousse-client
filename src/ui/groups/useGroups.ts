@@ -115,8 +115,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     /** By Group: the last list that had begun when access was refused. That one, and those before it, may still have it. */
     const refused = new Map<string, number>()
     let sessionVersion = 0
-    /** Counts each time it is asked anew who is signed in. */
-    let identity = 0
+    /** Counts each time what is on screen is about to be replaced, before React does it. */
+    let screen = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
     let opened = !optIn
@@ -133,6 +133,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           if (!live || !opened || sessionVersion !== ownerVersion) return
           opened = false
           quiet = undefined
+          ++screen
           if (session) generation = ++started
           else setEntry(undefined)
           setDirectory(undefined)
@@ -249,7 +250,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const current = () => live && version === generation
       const wanted = () => live && version >= generation
       const sourceSession = session
-      const sourceIdentity = identity
+      if (!silent) ++screen
+      const sourceScreen = screen
       const canWrite = () => current() && session?.writable === true
       // Bind even a captured request function to this list generation. Only a
       // completed list gets a writable session, never a loading or failed view.
@@ -262,7 +264,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
             const managed = sourceSession.manage === true && MANAGED.has(method)
             if ('opId' in input && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })
             // To read messages marks them as read. Not while nobody sees them, nor in a view that is about to close.
-            if (method === 'groups.open' && (identity !== sourceIdentity || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
+            if (method === 'groups.open' && (screen !== sourceScreen || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
             return sourceSession.request(method, input)
           },
         }
@@ -306,7 +308,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
 
     function identify(foreground = false) {
       const version = generation = ++started
-      ++identity
+      ++screen
       const prior = previous.current
       session = undefined
       owed = false
