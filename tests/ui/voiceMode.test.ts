@@ -626,7 +626,7 @@ describe('voice chat', () => {
 
     it('answers nothing without voice chat, or when the phone cannot keep it', async () => {
       const ctx = await asked()
-      const full = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full') })
+      const full = vi.spyOn(Object.getPrototypeOf(localStorage) as Storage, 'setItem').mockImplementation(() => { throw new Error('full') })
       await expect(ctx.voice.takeAsk({ askId: 'a1', set: { speed: 2 } })).rejects.toThrow('full')
       full.mockRestore()
       await ctx.voice.takeAsk({ askId: 'a2' })
