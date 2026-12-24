@@ -155,7 +155,8 @@ html[data-theme='light'] .m-toaster {
 .m-toast__action::after { content: ''; position: absolute; inset: -6px -4px; }
 .m-toast__action:active { background: var(--ui-pressed); border-color: var(--ui-line-strong); }
 
-/* × shows once the stack is open, or a keyboard reaches it. Closed, it takes no room (the action keeps the card's edge)
+/* × shows once the stack is open, or a keyboard reaches it (not on a touch's focus: it would push the action from under
+   the finger, and the tap would miss it). Closed, it takes no room (the action keeps the card's edge)
    yet can still be focused. */
 .m-toast__close {
   position: relative;
@@ -178,7 +179,7 @@ html[data-theme='light'] .m-toaster {
 }
 .m-toast__close::after { content: ''; position: absolute; inset: -6px; }
 .m-toaster.is-open .m-toast__close,
-.m-toast:focus-within .m-toast__close { width: 36px; margin-left: 0; overflow: visible; opacity: 1; pointer-events: auto; }
+.m-toast:has(:focus-visible) .m-toast__close { width: 36px; margin-left: 0; overflow: visible; opacity: 1; pointer-events: auto; }
 .m-toast__close:active { background: var(--ui-pressed); color: var(--text-primary); }
 
 .m-toaster__head { position: absolute; z-index: 10; right: 0; }

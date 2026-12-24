@@ -77,6 +77,8 @@ import './sidebar.css'
 import { shownStatus } from '../../connection/lists'
 import { SECRET_WAIT } from '../lib/linkTargets'
 import { Collapse } from '../components/Collapse'
+import { useBackLayer } from '../state/backLayers'
+import { RowMotion, type ThreadPlaces } from './RowMotion'
 
 /** How often the threads archived long ago are read again while Archived or a search shows them. */
 export const ARCHIVED_REFRESH_MS = 60_000
@@ -218,7 +220,7 @@ function ThreadCard({ thread, projectName, projectIcon, status: runStatus, activ
   const hiddenText = showHidden ? hiddenLabel(thread, 'short', now) : undefined
   const third = secret || !!computer || !!thread.worktree || !!thread.prCount || !!hiddenText
   return (
-    <div className="m-sb-swipe">
+    <div className="m-sb-swipe" data-thread={thread.id}>
     {swipe.offset > 0 && <span className="m-sb-swipe__reveal" style={{ width: swipe.offset }} data-ready={swipe.offset >= SWIPE_COMMIT_PX ? '' : undefined} aria-hidden="true">{thread.settled ? <ArchiveRestore size={24} strokeWidth={1.75} /> : <Archive size={24} strokeWidth={1.75} />}</span>}
     <button
       type="button"
@@ -279,7 +281,7 @@ function ThreadRow({ thread, status: runStatus, active, onOpen, onOptions }: { t
   const hold = useLongPress(onOptions)
   return (
     <>
-    <button type="button" className={`m-sb-row${active ? ' is-active' : ''}`} aria-current={active ? 'true' : undefined} aria-keyshortcuts={onOptions ? 'Shift+F10' : undefined} onClick={onOpen} {...hold}>
+    <button type="button" data-thread={thread.id} className={`m-sb-row${active ? ' is-active' : ''}`} aria-current={active ? 'true' : undefined} aria-keyshortcuts={onOptions ? 'Shift+F10' : undefined} onClick={onOpen} {...hold}>
       {thread.pinned && <Pin size={12} strokeWidth={2} className="m-sb-row__pin" aria-label="Pinned" />}
       <span className="m-sb-row__title">{thread.title}</span>
       <span className="m-sb-row__trailing">
@@ -735,8 +737,15 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
   const [workingOpen, setWorkingOpen] = useState(savedWorkingOpen)
   const now = useNow()
   const model = useMemo(() => scopedModel(sidebarModel(lists, query, order, now), scope), [lists, query, order, scope, now])
+  const places = useMemo((): ThreadPlaces => new Map([
+    ...model.threads.map((thread) => [thread.id, 'listed'] as const),
+    ...model.settled.map((thread) => [thread.id, 'archived'] as const),
+    ...model.hidden.map((thread) => [thread.id, 'hidden'] as const),
+  ]), [model])
 
   const searching = !!query.trim()
+  // Back leaves a search before it leaves the app. With a thread or bot open beside the list, Back is theirs.
+  useBackLayer(!!query && !selectedId && !selectedBotId, () => setQuery(''))
   const wantsArchived = tab === 'threads' && (settledOpen || searching)
   // The live lists leave out threads archived long ago, so they do not say when one of those is deleted: read again while they show.
   useEffect(() => {
@@ -888,7 +897,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
           {...(tab === 'threads' ? { byStatus, onByStatus: (on: boolean) => { setByStatus(on); saveGroupByStatus(on); setFilterOpen(false) } } : {})}
         />
       )}
-      <div className="m-sidebar__panel" role="tabpanel" id={`m-sidebar-panel-${tab}`} aria-labelledby={`m-sidebar-tab-${dockTabOf(tab)}`}>
+      <RowMotion id={`m-sidebar-panel-${tab}`} labelledBy={`m-sidebar-tab-${dockTabOf(tab)}`} places={places} view={JSON.stringify([tab, filter, needle, scope, byStatus])}>
         {tab === 'projects' && scopeChips.length > 0 && <ScopeChips chips={scopeChips} />}
         {tab === 'projects' && (
           <>
@@ -1049,7 +1058,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
             )}
           </>
         )}
-      </div>
+      </RowMotion>
     </div>
   )
 }

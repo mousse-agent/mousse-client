@@ -5,6 +5,7 @@ import { LONG_PRESS_MS, SELECT_PRESS_MS } from '../../src/ui/hooks/useLongPress'
 import { BAR_TIP_MS } from '../../src/ui/sidebar/ThreadBatch'
 import { installMatchMedia, renderApp } from './helpers'
 import { currentToasts } from '../../src/ui/toast/toastStore'
+import { takeBack } from '../../src/ui/state/router'
 
 /** A working localStorage: Node's own global hides jsdom's when it has no storage file. */
 function memoryStorage(): Storage {
@@ -457,6 +458,161 @@ describe('swipe to archive', () => {
   })
 })
 
+describe('a thread the computer will not archive', () => {
+  const feed = () => within(document.querySelector<HTMLElement>('.m-sidebar__panel > .m-sb-feed')!)
+
+  it('says what is left in it and hides it instead, for as long as picked, with Undo', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    const at = new Date()
+    at.setHours(23, 59, 0, 0)
+    session.background.set('t-landing', { work: { providerWork: false, items: [{ id: 'w', kind: 'wake', description: 'Check', until: at.toISOString() }] } })
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Not archived' })
+    expect(dialog).toHaveTextContent(`Archiving “Landing page copy” stops: Wake-up at ${at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`)
+    expect(feed().getByText('Landing page copy')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hide instead' }))
+    const hide = screen.getByRole('dialog', { name: 'Hide “Landing page copy”' })
+    expect(within(hide).getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['For 1 hour', 'For 4 hours', 'For 1 day', 'For 1 week', 'Until reply', 'Forever'])
+    fireEvent.click(within(hide).getByRole('menuitem', { name: 'Until reply' }))
+    expect(await screen.findByText('Hid “Landing page copy” until reply.')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(feed().queryByText('Landing page copy')).toBeNull()
+    expect(session.threadMenu.calls).toEqual([
+      { method: 'threads.archive', threadId: 't-landing', value: true },
+      { method: 'threads.setHide', threadId: 't-landing', value: { mode: 'until_reply' } },
+    ])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(feed().getByText('Landing page copy')).toBeInTheDocument())
+    expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.setHide', threadId: 't-landing', value: null })
+  })
+
+  it('leaves the thread as it was when either step is closed, one Back each', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    session.threadMenu.busyAlso.add('t-landing')
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    expect(await screen.findByRole('dialog', { name: 'Not archived' })).toHaveTextContent('stops: npm run dev.')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide instead' }))
+    act(() => { expect(takeBack()).toBe(true) })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(takeBack()).toBe(false)
+    expect(feed().getByText('Landing page copy')).toBeInTheDocument()
+    expect(session.threadMenu.calls).toHaveLength(1)
+  })
+
+  it('archives the picked threads that can be and offers to hide the refused ones together', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    session.threadMenu.busyAlso.add('t-landing').add('t-relay')
+    await holdCard('Landing page copy')
+    fireEvent.click(card('Relay reconnect backoff'))
+    fireEvent.click(card('Scratch notes'))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive 3 threads' }))
+    const dialog = await screen.findByRole('dialog', { name: '2 threads not archived' })
+    expect(within(dialog).getAllByRole('listitem').map((item) => item.textContent)).toEqual(titles().filter((title) => ['Landing page copy', 'Relay reconnect backoff'].includes(title)).map((title) => `${title}: npm run dev`))
+    expect(await screen.findByText('Archived “Scratch notes”.')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Hide instead' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Hide 2 threads' })).getByRole('menuitem', { name: 'Forever' }))
+    expect(await screen.findByText('Hid: 2 threads.')).toBeInTheDocument()
+    expect(session.threadMenu.calls.filter((call) => call.method === 'threads.setHide').map((call) => call.threadId).sort()).toEqual(['t-landing', 't-relay'])
+  })
+
+  it('offers to hide a thread that shows working too, and archives the others', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    await holdCard('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: /^Working · / }))
+    fireEvent.click(card('Phone app redesign'))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive 2 threads' }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'This thread is still working' })).getByRole('button', { name: 'Archive 1 thread, hide working ones' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Hide “Phone app redesign”' })).getByRole('menuitem', { name: 'For 1 hour' }))
+    await waitFor(() => expect(session.threadMenu.calls).toHaveLength(2))
+    expect(session.threadMenu.calls).toEqual(expect.arrayContaining([
+      { method: 'threads.archive', threadId: 't-landing', value: true },
+      expect.objectContaining({ method: 'threads.setHide', threadId: 't-redesign' }),
+    ]))
+  })
+
+  it('asks about one refusal at a time', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    session.threadMenu.busyAlso.add('t-landing').add('t-scratch')
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Scratch notes' }))
+    await waitFor(() => expect(session.threadMenu.calls).toHaveLength(2))
+    expect(await screen.findByRole('dialog', { name: 'Not archived' })).toHaveTextContent('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide instead' }))
+    // The second refusal does not take the sheet from under a finger.
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Hide “Landing page copy”' })).getByRole('menuitem', { name: 'Forever' }))
+    expect(await screen.findByRole('dialog', { name: 'Not archived' })).toHaveTextContent('Scratch notes')
+  })
+
+  it('shows the thread again, with the reason, when the computer refuses to hide it', async () => {
+    const connection = renderFake()
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    session.threadMenu.busyAlso.add('t-landing')
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Hide instead' }))
+    session.threadMenu.failNext = 'Disk full'
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Forever' }))
+    expect(await screen.findByText('Disk full')).toBeInTheDocument()
+    expect(feed().getByText('Landing page copy')).toBeInTheDocument()
+  })
+
+  it('does not offer Hide where the computer has none', async () => {
+    const connection = renderFake()
+    connection.setThreadMenuSupport('node-studio', { regenerateTitle: true, expiry: true, markSeen: false, archiveGuard: true, mute: true, hide: false })
+    await screen.findByText('Landing page copy')
+    const session = await studio(connection)
+    session.threadMenu.busyAlso.add('t-landing')
+    fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Not archived' })
+    expect(within(dialog).queryByRole('button', { name: 'Hide instead' })).toBeNull()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Archive and stop' }))
+    await waitFor(() => expect(session.threadMenu.calls.at(-1)).toEqual({ method: 'threads.archive', threadId: 't-landing', value: true, force: true }))
+  })
+})
+
+describe('Back on the list', () => {
+  const back = () => { let took = false; act(() => { took = takeBack() }); return took }
+
+  it('ends selection first, after a sheet open over it, and only then leaves', async () => {
+    renderFake()
+    await screen.findByText('Landing page copy')
+    expect(back()).toBe(false)
+    await holdCard('Landing page copy')
+    fireEvent.click(screen.getByRole('button', { name: 'Filter threads' }))
+    expect(back()).toBe(true)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('toolbar', { name: '1 thread selected' })).toBeInTheDocument()
+    expect(back()).toBe(true)
+    expect(screen.queryByRole('toolbar')).toBeNull()
+    expect(back()).toBe(false)
+  })
+
+  it('leaves a search before it leaves the app', async () => {
+    renderFake()
+    await screen.findByText('Landing page copy')
+    fireEvent.change(screen.getByPlaceholderText('Search threads'), { target: { value: 'landing' } })
+    await holdCard('Landing page copy')
+    expect(back()).toBe(true)
+    expect(screen.queryByRole('toolbar')).toBeNull()
+    expect(screen.getByPlaceholderText('Search threads')).toHaveValue('landing')
+    expect(back()).toBe(true)
+    expect(screen.getByPlaceholderText('Search threads')).toHaveValue('')
+    expect(back()).toBe(false)
+  })
+})
+
 describe('new thread, project first', () => {
   it('lists every computer’s projects and moves to the computer that has the one picked', async () => {
     const at = Date.now() - 60_000
@@ -488,8 +644,7 @@ describe('archive safeguards and results', () => {
     const connection = renderFake()
     await screen.findByText('Landing page copy')
     const session = await studio(connection)
-    // The computer refuses to stop a background command; a phone only hears that the outcome is uncertain.
-    session.threadMenu.busyAlso.add('t-landing')
+    session.threadMenu.failNext = 'outcome_uncertain'
     fireEvent.click(screen.getByRole('button', { name: 'Archive Landing page copy' }))
     expect(await screen.findByText('The computer couldn’t confirm this. Check the thread list, then try again.')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).toBeNull()

@@ -172,6 +172,12 @@ describe('RoutedSessionLink', () => {
     await expect(link.rpc('threads.get', { threadId: 'x' })).rejects.toMatchObject({ code: 'not_found', reason: 'not_found', message: 'That thread is gone.' })
   })
 
+  it('keeps what an archive the computer refused would stop', async () => {
+    const blockers = [{ kind: 'wake', label: 'Wake-up', at: '2026-12-24T15:00:00.000Z' }]
+    const { link } = make((stream) => stream.send({ t: 'result', result: { ok: false, error: { code: 'thread_busy', message: 'Not archived: a wake-up is still set', details: { blockers } } } }))
+    await expect(link.rpc('threads.archive', { threadId: 't1', archived: true })).rejects.toMatchObject({ code: 'thread_busy', details: { blockers } })
+  })
+
   it('keeps the reason a refusal gives, such as a phone without the grant', async () => {
     const { link } = make((stream) => stream.send({ t: 'result', result: { ok: false, error: { code: 'forbidden', message: 'forbidden', reason: 'capability' } } }))
     await expect(link.rpc('routed.pty.list', { threadId: 'x' })).rejects.toMatchObject({ code: 'forbidden', reason: 'capability' })

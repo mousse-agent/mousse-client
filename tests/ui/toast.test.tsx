@@ -4,6 +4,7 @@ import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
+import { Sheet } from '../../src/ui/components/Sheet'
 import { ToastHost, useToastFloor } from '../../src/ui/toast/ToastHost'
 import {
   ACTION_TOAST_MS,
@@ -392,6 +393,28 @@ describe('the toast host', () => {
     rerender(<><Floor /><ToastHost /></>)
     await waitFor(() => expect(region()).toHaveAttribute('data-floored'))
     vi.restoreAllMocks()
+  })
+
+  it('sits on top of a sheet that asks for it while that is open, and leaves the others alone', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('m-sheet__panel') ? new DOMRect(0, window.innerHeight - 300, 400, 300) : new DOMRect(0, 0, 0, 0)
+    })
+    const page = (open: boolean, toastsAbove: boolean) => <><Sheet open={open} title="Not archived" onClose={() => undefined} toastsAbove={toastsAbove}>Words</Sheet><ToastHost /></>
+    const { rerender } = render(page(false, true))
+    act(() => { showToast({ message: 'Archived “Fix tests”.' }) })
+    expect(region().style.bottom).toBe('')
+    rerender(page(true, true))
+    expect(parseFloat(region().style.bottom)).toBeGreaterThan(300)
+    rerender(page(false, true))
+    expect(region().style.bottom).toBe('')
+    rerender(page(true, false))
+    expect(region().style.bottom).toBe('')
+  })
+
+  it('keeps the action where it is under a touch: only a keyboard brings × into a closed stack', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/ui/toast/toast.css'), 'utf8')
+    expect(css).toMatch(/\.m-toast:has\(:focus-visible\) \.m-toast__close \{ width: 36px/)
+    expect(css).not.toMatch(/:focus-within[^{]*\.m-toast__close/)
   })
 
   it('moves Go to latest and the bot chat’s pills up by the stack’s height, and respects reduced motion', () => {

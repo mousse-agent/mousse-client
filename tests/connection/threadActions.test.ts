@@ -109,6 +109,14 @@ describe('archive and mark seen as a desktop takes them from a phone', () => {
     await expect(uncertain('unreadable').menu.archive('t1', true)).rejects.toThrow('The computer couldn’t confirm this.')
   })
 
+  it('says what an archive the computer refused would stop', async () => {
+    const blockers = [{ kind: 'wake', label: 'Wake-up', at: '2026-12-24T15:00:00.000Z' }, { kind: 'command', label: 'npm run dev' }, { kind: 'odd' }]
+    const { menu } = desktop(() => { throw new NetError('thread_busy', 'Not archived: a wake-up is still set, and 1 more', { details: { blockers } }) })
+    const refused = await menu.archive('t1', true).catch((caught: unknown) => caught)
+    expect(refused).toBeInstanceOf(ThreadBusyError)
+    expect(refused).toMatchObject({ blockers: [{ label: 'Wake-up', at: '2026-12-24T15:00:00.000Z' }, { label: 'npm run dev' }] })
+  })
+
   it('never asks again after a confirmed Stop and archive it could not confirm', async () => {
     const after = uncertain({ archived: false, working: true })
     await expect(after.menu.archive('t1', true, true)).rejects.toThrow('The computer couldn’t confirm this.')
