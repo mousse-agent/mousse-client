@@ -60,6 +60,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - "Lost the connection" stays until your computer is back, instead of going away for a moment at each try.
 - When something goes wrong, the app says it in plain words and never shows an internal code like "peer_offline".
 - In voice chat, a reply can put an email or other long text in the chat without reading it aloud.
+- In voice chat, stop a spoken reply halfway and the agent knows what you missed. It decides what to say again.
 - When an agent asks to run a command, it shows in color where you type, with Allow and Reject under your thumb.
 - Applets no longer stop with "Unknown Mousse icon", and they draw the same icons as on the computer.
 - On Android, read aloud keeps going when you leave the app or lock the phone, with pause and stop on the lock screen.

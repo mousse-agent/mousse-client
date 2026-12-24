@@ -20,7 +20,7 @@ import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer } from '../lib/steerRetry'
 import { showToast } from '../toast/toastStore'
 import { useRouter } from '../state/router'
-import { sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
+import { returnToComposer, sendModeWhileReplying, subscribeSendMode } from '../lib/composerPrefs'
 import { offerComposerSend } from '../lib/composerSend'
 import { keepPastedKey, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
@@ -322,12 +322,17 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   }), [thread.items])
   // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
   const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
-    steering: active && !!options && sendMode === 'steer',
+    // A steer needs the link; without it the words go through the outbox, which keeps them until it is back.
+    steering: active && !!options && sendMode === 'steer' && (connected || !store),
     steer: (words, steerOptions) => {
       movedOn()
       return steerNow(words, steerOptions)
     },
     send: (words, voiceOptions) => send(words, voiceOptions).then((sent) => sent === true),
+  }).then((sent) => {
+    // Not sent, or not known to be: they go back to the message box, as typed text does, and never again by themselves.
+    if (!sent) returnToComposer(scope, text)
+    return sent
   })
   const voice = useVoiceChat(speech, {
     working: active || thread.sending,
@@ -335,6 +340,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     messages: voiceMessages,
     send: sendSpoken,
     stop: () => void thread.stop(),
+    noteHeard: (parts) => (connected ? session.noteHeard?.(threadId, parts) : Promise.reject(new LinkDownError())) ?? Promise.resolve(),
   }, scope)
 
   const draftLength = useCallback((length: number) => {

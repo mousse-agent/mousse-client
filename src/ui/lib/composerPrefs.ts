@@ -1,6 +1,7 @@
 import type { ComposerSkill, ModelChoice, PermissionMode } from '../../connection/types'
 import { isModelChoice } from './modelChoice'
 import { remapBotTokens, type BotToken } from './composerText'
+import { appendSharedText } from './sharedItems'
 // Composer choices kept on this phone, like the desktop keeps them per profile: unsent drafts per
 // thread, and favourite models per computer. The thread's model and
 // effort live on the computer (the thread record), not here.
@@ -28,6 +29,20 @@ export function loadDraft(key: string): string {
 
 export function saveDraft(key: string, text: string): void {
   write(`mousse.composer.draft.${key}`, text ? text : null)
+}
+
+/** Words handed back to the message box with this draft key; the composer on screen takes them (`returnToComposer`). */
+export const COMPOSER_RETURN_EVENT = 'mousse:composer-return'
+export interface ReturnedWords { draftKey: string; text: string }
+
+/**
+ * Puts words that were not sent after whatever the message box holds: the one on screen, else its saved draft, which it
+ * opens with. The person sends them again, never the app.
+ */
+export function returnToComposer(draftKey: string, text: string): void {
+  const event = new CustomEvent<ReturnedWords>(COMPOSER_RETURN_EVENT, { detail: { draftKey, text }, cancelable: true })
+  globalThis.dispatchEvent?.(event)
+  if (!event.defaultPrevented) saveDraft(draftKey, appendSharedText(loadDraft(draftKey), text))
 }
 
 const UNSENT = 'mousse.composer.unsent.'

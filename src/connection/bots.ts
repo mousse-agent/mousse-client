@@ -18,6 +18,7 @@ import { blobBytes, stagedFileOf } from '../net/engine/stagedFiles'
 import { jpegLocationRanges, withoutLocation } from './photoLocation'
 
 import { replyWords } from './chatOnly'
+import type { HeardPart } from './heardReply'
 import type { BotChatCacheScope } from './botChatCache'
 import { SessionBotBrowsers, type BotBrowsers, type OpenBotView } from './botBrowser'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
@@ -890,6 +891,11 @@ export interface ComputerBots {
    * `maxFileBytes`), else what its version of the send takes.
    */
   fileLimit?(): Promise<number>
+  /**
+   * Tells the computer what the person did not hear of the bot's replies in voice chat (`HeardPart`): the bot reads that
+   * with their next words. Does nothing on a computer from before the call.
+   */
+  noteHeard?(botId: string, parts: readonly HeardPart[]): Promise<void>
   stop(botId: string): Promise<void>
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
@@ -2744,6 +2750,11 @@ export class SessionBots implements ComputerBots {
     }
     if (stage === undefined) throw new Error(`${name} is empty.`)
     return stage
+  }
+
+  async noteHeard(botId: string, parts: readonly HeardPart[]): Promise<void> {
+    const version = (await this.botVersions())['bots.chat.heard']
+    if (typeof version === 'number' && version >= 1) await this.call('bots.chat.heard', { botId, parts }, false)
   }
 
   async stop(botId: string): Promise<void> {

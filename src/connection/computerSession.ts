@@ -25,6 +25,7 @@ import type { ThreadCacheScope } from './threadCache'
 import type { BotChatCacheScope } from './botChatCache'
 import { BotReadAhead } from './botReadAhead'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
+import type { HeardPart } from './heardReply'
 import type {
   ProjectBranches,
   ComposerOptions,
@@ -1069,6 +1070,12 @@ export class RealComputerSession implements ComputerSession {
     if (!this.leaf.routedVersion) return false
     const version = await this.leaf.routedVersion(method).catch(() => 0)
     return version >= SPOKEN_SINCE[method]
+  }
+
+  /** An older computer has no row for the call (nor has a v1 link): it is never asked, so nothing is refused. */
+  async noteHeard(threadId: string, parts: readonly HeardPart[]): Promise<void> {
+    if (!this.leaf.routedVersion || (await this.leaf.routedVersion('threads.noteHeard')) < 1) return
+    refusal(await this.leaf.rpc('threads.noteHeard', { threadId, parts }, { idem: crypto.randomUUID() }))
   }
 
   /** The images as the routed send's staged `images` value. */

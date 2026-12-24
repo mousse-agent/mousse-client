@@ -94,6 +94,9 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   nothing keeps them going (iOS, the web build), leaving the app pauses read aloud and ends voice chat. Voice chat ends
   by itself after 10 minutes with nothing said and no reply on its way (`QUIET_END_MS`), so a forgotten one lets the
   microphone and the connection go.
+  A spoken reply that stops before its end is told to the computer just before the person's next words
+  (`threads.noteHeard`, `bots.chat.heard`). The words wait for that at most 1.5 seconds (`NOTE_HEARD_WAIT_MS`), and go
+  at once when the link drops, voice chat ends or the app leaves the screen. The note itself never shows an error.
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
   is down. After a real failure what the computer was last doing may be over, so nothing shows it as going on: a
   running reply reads "Was working when Studio Mac went offline" and nothing counts up (`OfflineComputerContext` in a

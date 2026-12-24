@@ -2,6 +2,7 @@
 // open ask, a piece of work, a reminder, pictures, and replies that arrive a moment after a message. Juno also shows
 // what only a person answers: a folder ask, a server ask, a memory export ask, a kept command and held bot messages.
 import { replyWords } from '../../connection/chatOnly'
+import type { HeardPart } from '../../connection/heardReply'
 import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoBotChat, replyDemoOn } from './replyDemo'
 import { appletSourceHash } from '../../connection/applets'
 import { endUpload, reportUpload } from '../../connection/uploadProgress'
@@ -265,6 +266,8 @@ export class FakeBots implements ComputerBots {
   private seq = replyDemoOn() ? 1000 : 100
   /** Every message sent, for tests. */
   readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[] }> = []
+  /** What voice chat told was not heard of a bot's replies, for tests. */
+  readonly heardNotes: Array<{ botId: string; parts: readonly HeardPart[] }> = []
 
   /** How long a message's files take to go up, in ms. */
   uploadMs = 0
@@ -372,6 +375,10 @@ export class FakeBots implements ComputerBots {
     if (!this.lostAnswers) return message
     await new Promise((resolve) => setTimeout(resolve, LOST_ANSWER_DEADLINE_MS))
     throw new NetError('deadline_exceeded', 'The computer didn’t answer.')
+  }
+
+  async noteHeard(botId: string, parts: readonly HeardPart[]): Promise<void> {
+    this.heardNotes.push({ botId, parts })
   }
 
   async stop(botId: string): Promise<void> {

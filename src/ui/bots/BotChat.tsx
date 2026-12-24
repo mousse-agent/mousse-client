@@ -34,7 +34,8 @@ import { withoutSecret, type SecretAnswerSender } from '../../connection/secretR
 import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
 import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
-import { isLinkDown } from '../../connection/types'
+import type { HeardPart } from '../../connection/heardReply'
+import { isLinkDown, isUnreachable } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
 import { RECONNECTING_HINT_MS } from '../../connection/computerStore'
 import { failedOnItsWay, type Outbox, type OutboxItem } from '../../connection/outbox'
@@ -1564,23 +1565,26 @@ export function BotChat({
       // Through the outbox the message stays in the chat while it waits, and if it fails it stays there too, with why,
       // Retry and Delete (`failedSends`), also after the chat closes. The composer is free for the next message.
       const drop = () => setPending((current) => current.filter((message) => message.id !== local.id))
-      void sending.then(
+      const settled = sending.then(
         (sent) => {
           drop()
           put([sent])
+          return true
         },
         (failure: unknown) => {
           drop()
           // Refused before it reached the outbox: nothing keeps it, so it comes back here.
           const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
           if (!kept) forgetFiles(admission.clientRequestId)
-          if (kept) return
+          if (kept) return isLinkDown(failure) || isUnreachable(failure)
           unsent(failure)
           // Its words go back to the end of the draft, after anything written since.
           if (content) setAddition((last) => ({ text: content, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true }))
+          return false
         },
       )
-      return true
+      // Voice chat hears whether the bot's computer refused the words: the reply they cut off then plays on.
+      return options?.spoken ? settled : true
     }
     try {
       const sent = await sending
@@ -1894,7 +1898,8 @@ export function BotChat({
     if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
     return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text }] : []
   }), [messages, pending])
-  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop }, `bot:${bot.id}`)
+  const noteHeard = useCallback((parts: readonly HeardPart[]) => bots.noteHeard?.(bot.id, parts) ?? Promise.resolve(), [bot.id, bots])
+  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard }, `bot:${bot.id}`)
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const lastRow = shown.at(-1)

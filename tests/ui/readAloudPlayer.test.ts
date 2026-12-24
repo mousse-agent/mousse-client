@@ -131,6 +131,26 @@ describe('the clip player between clips', () => {
     expect(played).toHaveLength(3)
   })
 
+  it('says how much of each clip came out of the speaker, also once it has stopped', async () => {
+    vi.useFakeTimers()
+    const { played, ended } = stubAudio()
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn() })
+    for (let count = 0; count < 3; count++) player.push(clip())
+    await vi.advanceTimersByTimeAsync(0)
+    // Fetched and queued is not heard.
+    expect(player.played()).toEqual([{ share: 0 }, { share: 0 }, { share: 0 }])
+    ended(0)
+    await vi.advanceTimersByTimeAsync(0)
+    const { audio } = played[1]!
+    Object.defineProperty(audio, 'duration', { configurable: true, value: 8 })
+    Object.defineProperty(audio, 'currentTime', { configurable: true, value: 2 })
+    expect(player.played()).toEqual([{ share: 1 }, { share: 0.25, seconds: 8 }, { share: 0 }])
+    Object.defineProperty(audio, 'currentTime', { configurable: true, value: 6 })
+    player.pause()
+    player.stop()
+    expect(player.played()).toEqual([{ share: 1 }, { share: 0.75, seconds: 8 }, { share: 0 }])
+  })
+
   it('drops the loading clip and its pause on stop', async () => {
     vi.useFakeTimers()
     const { played, ended } = stubAudio()

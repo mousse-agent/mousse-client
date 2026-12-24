@@ -3,6 +3,7 @@ import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } fr
 import { errorMessage } from '../hooks/useAsync'
 import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
+import type { ClipPlayed } from './heardReply'
 import { offerSpeech, type BackgroundSpeech, type SpeechSource } from './backgroundVoice'
 import './speech.css'
 
@@ -99,6 +100,15 @@ function load(clip: SpeechClip): LoadedClip {
   return { clip, audio, url }
 }
 
+/** Notes how far a clip has played, from the sound itself. */
+function listenedTo({ audio, sound }: { audio: HTMLAudioElement; sound: ClipPlayed }): void {
+  const { currentTime, duration } = audio
+  const known = Number.isFinite(duration) && duration > 0
+  if (known) sound.seconds = duration
+  // Of a clip whose length the phone cannot read, only that it was begun is known.
+  if (sound.share < 1 && currentTime > 0) sound.share = known ? Math.min(1, currentTime / duration) : 0.5
+}
+
 function unload({ audio, url }: LoadedClip): void {
   audio.onended = null
   audio.onerror = null
@@ -116,11 +126,13 @@ function unload({ audio, url }: LoadedClip): void {
  * playback when the caller handles `failed`, and is skipped otherwise.
  */
 export class ClipPlayer implements Playback {
-  private readonly queue: { clip: SpeechClip; gapMs: number }[] = []
+  private readonly queue: { clip: SpeechClip; gapMs: number; sound: ClipPlayed }[] = []
+  /** What came out of the speaker of each clip, in the order they were pushed. */
+  private readonly sounds: ClipPlayed[] = []
   /** Clips taken from the queue to play so far. */
   private started = 0
   private readonly waiters = new Set<() => void>()
-  private current: LoadedClip | null = null
+  private current: (LoadedClip & { sound: ClipPlayed }) | null = null
   /** The next clip in the queue, loading while the one before plays. */
   private prepared: LoadedClip | null = null
   /** The pause before the next clip, while it runs. */
@@ -137,7 +149,9 @@ export class ClipPlayer implements Playback {
 
   push(clip: SpeechClip, gapMs = 0): void {
     if (this.stopped) return
-    this.queue.push({ clip, gapMs })
+    const sound: ClipPlayed = { share: 0 }
+    this.sounds.push(sound)
+    this.queue.push({ clip, gapMs, sound })
     if (!this.current && !this.gap && !this.paused) this.next()
     else if (this.current || this.gap) this.prepare()
   }
@@ -179,6 +193,12 @@ export class ClipPlayer implements Playback {
     for (const wake of this.waiters) wake()
   }
 
+  /** How much of each clip has played, in the order they were pushed; it stays readable after `stop`. */
+  played(): readonly ClipPlayed[] {
+    if (this.current) listenedTo(this.current)
+    return this.sounds
+  }
+
   /**
    * Resolves once `count` clips have started playing, or it has nothing left to play, or it
    * stopped, or `signal` aborted.
@@ -208,6 +228,7 @@ export class ClipPlayer implements Playback {
     this.current = null
     if (!current) return
     this.endedAt = Date.now()
+    listenedTo(current)
     unload(current)
   }
 
@@ -245,9 +266,13 @@ export class ClipPlayer implements Playback {
     const loaded = this.prepared?.clip === head.clip ? this.prepared : load(head.clip)
     this.prepared = null
     const { audio } = loaded
-    this.current = loaded
+    const { sound } = head
+    this.current = { ...loaded, sound }
     this.prepare()
-    audio.onended = () => this.next()
+    audio.onended = () => {
+      sound.share = 1
+      this.next()
+    }
     audio.onerror = () => this.skip(new Error('The audio from the computer could not be played.'))
     if (this.events.held) {
       // A pause this player did not ask for, and not the one at the clip's end, is the phone's.
