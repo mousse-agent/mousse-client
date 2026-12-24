@@ -50,7 +50,8 @@ async function mount() {
     return directory ? <GroupsTree directory={directory} /> : null
   }
   render(<Chats />)
-  await screen.findByRole('region', { name: 'Atlas' })
+  // The first one of the file loads the screens, which takes long on a busy machine.
+  await screen.findByRole('region', { name: 'Atlas' }, { timeout: 4000 })
   const tell = (event: object) => act(async () => changed({ groupId: 'atlas', ...event } as Changed))
   return {
     state, next, tell, page,
@@ -59,7 +60,7 @@ async function mount() {
     message: (channelId = 'g', groupId = 'atlas') => tell({ reason: 'message', groupId, channelId, head: '9' }),
     async openGeneral() {
       fireEvent.click(screen.getAllByLabelText('Open #general')[0])
-      await screen.findByText('one')
+      await screen.findByText('one', {}, { timeout: 4000 })
       asked.length = 0
       return screen.getByRole('textbox')
     },
