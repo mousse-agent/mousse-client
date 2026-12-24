@@ -1145,6 +1145,29 @@ describe('voice chat on the phone', () => {
     await waitFor(() => expect(fake.lastSession!.sent.map((entry) => entry.text)).toEqual([words]), { timeout: 15_000 })
   }, 40_000)
 
+  it('changes the speed the agent of the open thread asks for, for read aloud too, and tells it so', async () => {
+    onTestFinished(() => {
+      localStorage.removeItem('mousse.voice.values')
+      resetVoicePrefs()
+    })
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    micLevel = 0
+    const session = await open('t-voice-chat')
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await screen.findByText('Voice chat: Listening')
+    act(() => session.askVoice('another-thread', { askId: 'a1', set: { speed: 3 } }))
+    act(() => session.askVoice('t-voice-chat', { askId: 'a2', set: { speed: 1.5 } }))
+    await waitFor(() => expect(session.voiceAnswers).toEqual([{ threadId: 't-voice-chat', askId: 'a2', values: { speed: 1.5, processingCues: true, endOfTurnMs: 800 } }]))
+    act(() => session.askVoice('t-voice-chat', { askId: 'a3', end: true }))
+    await waitFor(() => expect(screen.queryByText('Voice chat: Listening')).not.toBeInTheDocument())
+    act(() => readAloud.toggle(session.speech, 'm1', 'Read this.'))
+    await waitFor(() => expect(session.speech.speeds).toEqual([1.5]))
+  }, 20_000)
+
   it('puts words back in the message box when their steer does not get through, after what is written there', async () => {
     vi.stubGlobal('AudioContext', FakeAudioContext)
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())

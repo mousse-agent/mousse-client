@@ -35,6 +35,7 @@ import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
 import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import type { HeardPart } from '../../connection/heardReply'
+import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
 import { RECONNECTING_HINT_MS } from '../../connection/computerStore'
@@ -1899,7 +1900,9 @@ export function BotChat({
     return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text }] : []
   }), [messages, pending])
   const noteHeard = useCallback((parts: readonly HeardPart[]) => bots.noteHeard?.(bot.id, parts) ?? Promise.resolve(), [bot.id, bots])
-  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard }, `bot:${bot.id}`)
+  const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => bots.onVoiceAsk?.(bot.id, listener) ?? (() => undefined), [bot.id, bots])
+  const voiceAnswer = useCallback((askId: string, values: VoiceValues) => bots.voiceAnswer?.(bot.id, askId, values) ?? Promise.resolve(), [bot.id, bots])
+  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const lastRow = shown.at(-1)

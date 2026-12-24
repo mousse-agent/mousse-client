@@ -71,7 +71,7 @@ export class VoiceCues {
     return this.cache.size
   }
 
-  /** The voice the computer reads with: phrases kept for another voice are let go. */
+  /** The voice the computer reads with, and the speed asked of it: phrases kept for another are let go. */
   setVoice(key: string): void {
     if (key !== this.voice) this.cache.clear()
     this.voice = key

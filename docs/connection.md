@@ -97,6 +97,10 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   A spoken reply that stops before its end is told to the computer just before the person's next words
   (`threads.noteHeard`, `bots.chat.heard`). The words wait for that at most 1.5 seconds (`NOTE_HEARD_WAIT_MS`), and go
   at once when the link drops, voice chat ends or the app leaves the screen. The note itself never shows an error.
+  When the agent changes how voice chat speaks or listens, or ends it, the computer asks this phone with a notice on the
+  thread's or bot's live view (`voice.ask`, `src/connection/voiceAsk.ts`). Voice chat does it, keeps it on the phone
+  (`voiceValues`), and answers with its values (`threads.voiceAnswer`, `bots.chat.voiceAnswer`). Not done means not
+  answered, and the agent is told so. A speed kept this way goes with every read aloud request.
 - **The notice.** `ConnectionNotice` (`src/ui/components/ConnectionNotice.tsx`) is the one way a screen says the link
   is down. After a real failure what the computer was last doing may be over, so nothing shows it as going on: a
   running reply reads "Was working when Studio Mac went offline" and nothing counts up (`OfflineComputerContext` in a

@@ -19,6 +19,7 @@ import { jpegLocationRanges, withoutLocation } from './photoLocation'
 
 import { replyWords } from './chatOnly'
 import type { HeardPart } from './heardReply'
+import { voiceAsksTo, type VoiceAsk, type VoiceValues } from './voiceAsk'
 import type { BotChatCacheScope } from './botChatCache'
 import { SessionBotBrowsers, type BotBrowsers, type OpenBotView } from './botBrowser'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
@@ -896,6 +897,10 @@ export interface ComputerBots {
    * with their next words. Does nothing on a computer from before the call.
    */
   noteHeard?(botId: string, parts: readonly HeardPart[]): Promise<void>
+  /** Hears what the bot asks of the voice chat here, while something follows its chat. */
+  onVoiceAsk?(botId: string, listener: (ask: VoiceAsk) => void): () => void
+  /** Answers such an ask with how voice chat is set on this phone now. */
+  voiceAnswer?(botId: string, askId: string, values: VoiceValues): Promise<void>
   stop(botId: string): Promise<void>
   stopWork(botId: string, workId: string): Promise<void>
   markRead(botId: string, seq: number): Promise<void>
@@ -2755,6 +2760,14 @@ export class SessionBots implements ComputerBots {
   async noteHeard(botId: string, parts: readonly HeardPart[]): Promise<void> {
     const version = (await this.botVersions())['bots.chat.heard']
     if (typeof version === 'number' && version >= 1) await this.call('bots.chat.heard', { botId, parts }, false)
+  }
+
+  onVoiceAsk(botId: string, listener: (ask: VoiceAsk) => void): () => void {
+    return this.views?.hear({ kind: 'bot', botId }, voiceAsksTo(listener)) ?? (() => undefined)
+  }
+
+  async voiceAnswer(botId: string, askId: string, values: VoiceValues): Promise<void> {
+    await this.call('bots.chat.voiceAnswer', { botId, askId, values }, false)
   }
 
   async stop(botId: string): Promise<void> {

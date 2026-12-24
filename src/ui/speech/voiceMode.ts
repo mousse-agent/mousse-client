@@ -5,8 +5,9 @@
 // it pauses the voice until the words decide (bargeIn): it plays on after noise or one stray word.
 import { fencedBlocks, type FencedBlock } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
+import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
-import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip, type SpeechKind } from '../../connection/speech'
+import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { bargeInOutcome, withoutEcho } from './bargeIn'
@@ -16,6 +17,7 @@ import { VoiceCues, type CueTiming } from './voiceCues'
 import type { VoiceMic } from './voiceMic'
 import { microphoneError, NO_SPEECH_MESSAGE } from './useDictation'
 import { steadyInterval } from '../lib/steadyTimer'
+import { setVoiceValues, voiceValues } from '../lib/voicePrefs'
 
 /** `ended`: it stopped by itself after a long quiet, and says so until it is closed or started again. */
 export type VoicePhase = 'off' | 'starting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'ended' | 'error'
@@ -62,6 +64,10 @@ export interface VoiceConversation {
   stop(): void
   /** Tells the agent's computer what was not heard of its replies; the agent reads it with the next words. */
   noteHeard?(parts: readonly HeardPart[]): Promise<void>
+  /** Hears what the agent asks of this voice chat (`VoiceModeController.takeAsk`). */
+  onVoiceAsk?(listener: (ask: VoiceAsk) => void): () => void
+  /** Tells the agent how voice chat is set on this phone now, as the answer to such an ask. */
+  voiceAnswer?(askId: string, values: VoiceValues): Promise<void>
 }
 
 export interface VoicePlayer {
@@ -118,7 +124,7 @@ export const NOTE_HEARD_WAIT_MS = 1500
 /** Stop reply waits this long at most for words still on their way, so it does not overtake them; then it goes anyway. */
 export const STOP_WAIT_MS = 2000
 
-/** The desktop's default pause that ends a spoken turn (pill.voice.endOfTurnMs). */
+/** The desktop's default pause that ends a spoken turn (pill.voice.endOfTurnMs), until the person asks for another. */
 export const END_OF_TURN_MS = 800
 
 /**
@@ -306,6 +312,10 @@ export class VoiceModeController {
   /** When something last went on: a reply was made or spoken, or the person tapped a control. */
   private activeAt = 0
   private readonly cues: VoiceCues | null
+  /** The voice the computer reads with, once voice chat started. */
+  private voice: readonly string[] = []
+  /** The agent closes voice chat (`takeAsk`): nothing more is heard, and it ends once the reply is spoken. */
+  private endAfterReply = false
   /** Replies whose voice stopped, until the agent's computer is told what was not heard of them. */
   private stopped: ReplyTurn[] = []
   /** The reply the words being transcribed cut off: it plays on if they are refused. */
@@ -330,7 +340,7 @@ export class VoiceModeController {
     this.state = OFF
     this.cues = deps.cues === false
       ? null
-      : new VoiceCues({ speak: (text, options) => deps.speech.speak(text, options), createPlayer: deps.createPlayer, timing: deps.cues, now: this.now })
+      : new VoiceCues({ speak: this.speak, createPlayer: deps.createPlayer, timing: deps.cues, now: this.now })
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -339,6 +349,9 @@ export class VoiceModeController {
   }
 
   get = (): VoiceState => this.state
+
+  /** Every word of voice chat is asked for at the person's own speed, or the computer's when they have none. */
+  private readonly speak = (text: string, options: SpeakOptions): Promise<void> => this.deps.speech.speak(text, { ...options, speed: voiceValues().speed })
 
   /** The microphone's band levels, for the wave. */
   get levels() {
@@ -407,7 +420,8 @@ export class VoiceModeController {
       }
       if (!readAloud.selection) return this.set({ chooser: 'readAloud' })
       const { source, providerId, modelId } = readAloud.selection
-      this.cues?.setVoice(JSON.stringify([source, providerId ?? '', modelId, readAloud.voice ?? '']))
+      this.voice = [source, providerId ?? '', modelId, readAloud.voice ?? '']
+      this.followValues()
     } catch (cause) {
       if (id === this.session) this.fail(errorMessage(cause))
       return
@@ -426,6 +440,46 @@ export class VoiceModeController {
     this.activeAt = this.now()
     this.ticker = steadyInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
     this.listen()
+  }
+
+  /** Takes over how the person asked voice chat to speak and listen, also in the turn going on. */
+  private followValues(): void {
+    const { speed, endOfTurnMs, processingCues = true } = voiceValues()
+    this.endpointer.silenceEndMs = endOfTurnMs ?? this.deps.endpointer?.silenceEndMs ?? END_OF_TURN_MS
+    this.cues?.setVoice(JSON.stringify([...this.voice, speed ?? '']))
+    if (!processingCues) this.cues?.stop()
+    else if (this.state.phase === 'thinking' && this.turn && !this.turn.waiting) this.awaitReply(this.turn)
+  }
+
+  /** Spoken updates fill the wait for `turn`'s reply. A reply already being voiced (it came before the send was confirmed) needs none. */
+  private awaitReply(turn: ReplyTurn): void {
+    if (!turn.player && !this.endAfterReply && (voiceValues().processingCues ?? true)) this.cues?.wait()
+  }
+
+  /**
+   * Does what the agent's voice tool asks of this voice chat, kept on this phone, and answers with how it is set now.
+   * Without voice chat, or when it cannot be kept, nothing is answered and the agent hears that.
+   */
+  takeAsk = async ({ askId, set, end }: VoiceAsk): Promise<void> => {
+    const { conversation } = this
+    if (!this.mic || !conversation?.voiceAnswer) return
+    if (set) {
+      setVoiceValues(set)
+      this.followValues()
+    }
+    if (end) this.requestEnd()
+    const { speed, processingCues = true, endOfTurnMs = END_OF_TURN_MS } = voiceValues()
+    await conversation.voiceAnswer(askId, { speed: speed ?? (await this.deps.speech.options('readAloud')).speed ?? 1, processingCues, endOfTurnMs })
+  }
+
+  /** Voice chat ends once the reply is spoken. What the person is saying now still goes, and is answered first. */
+  private requestEnd(): void {
+    this.endAfterReply = true
+    this.cues?.stop()
+    if (this.state.phase === 'listening') {
+      if (this.state.heard) void this.endTurn()
+      else this.exit()
+    } else if (this.state.phase === 'speaking') this.mic?.discard()
   }
 
   /** The chooser for a missing model was closed with nothing chosen. */
@@ -463,6 +517,7 @@ export class VoiceModeController {
   private listen(): void {
     const mic = this.mic
     if (!mic) return
+    if (this.endAfterReply) return this.exit()
     this.held = null
     this.spokenOver = null
     this.verifying = false
@@ -491,7 +546,7 @@ export class VoiceModeController {
   private armBargeIn(): void {
     const mic = this.mic
     this.bargeIn.reset()
-    if (!mic || this.state.muted) return
+    if (!mic || this.state.muted || this.endAfterReply) return
     try {
       mic.discard()
       mic.record()
@@ -554,7 +609,7 @@ export class VoiceModeController {
     if (!mic) return
     const now = this.now()
     if (this.telling && now >= this.telling.until) this.stopWaiting(this.telling)
-    if (this.endedByQuiet(now) || this.state.muted) return
+    if (this.endedByQuiet(now) || this.state.muted || this.endAfterReply) return
     const level = mic.loudness()
     if (this.state.phase === 'listening') {
       const event = this.endpointer.push(level, now)
@@ -672,8 +727,7 @@ export class VoiceModeController {
       return
     }
     this.watchAdmission(turn)
-    // A reply already being voiced (it came before the send was confirmed) needs no cue.
-    if (!turn.player) this.cues?.wait()
+    this.awaitReply(turn)
     this.followReply()
   }
 
@@ -890,7 +944,7 @@ export class VoiceModeController {
     // The reply is being voiced: a cue never holds the computer's voice ahead of it.
     this.cues?.replyComing()
     const { signal } = turn.controller
-    this.deps.speech.speak(piece.text, {
+    this.speak(piece.text, {
       onClip: (clip) => {
         if (this.turn !== turn) return
         this.cues?.noteRate(clip.rate)
@@ -1010,6 +1064,7 @@ export class VoiceModeController {
     this.held = null
     this.spokenOver = null
     this.verifying = false
+    this.endAfterReply = false
     this.cues?.stop()
     // Words still waiting for their note go before anything here ends.
     this.releaseWords()

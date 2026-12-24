@@ -63,6 +63,11 @@ export class Endpointer {
     this.options = { ...DEFAULT_ENDPOINTER, ...options }
   }
 
+  /** The quiet that ends an utterance, from now on. */
+  set silenceEndMs(ms: number) {
+    this.options.silenceEndMs = ms
+  }
+
   /** True while loudness that may become speech is being heard, before it counts. */
   get pending(): boolean {
     return this.loudSince !== null

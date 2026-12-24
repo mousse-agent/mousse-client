@@ -8,6 +8,7 @@ import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_
 import type { SpeechClip } from '../../src/connection/speech'
 import { LinkDownError } from '../../src/connection/types'
 import type { HeardPart } from '../../src/connection/heardReply'
+import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
 import { RealComputerSession } from '../../src/connection/computerSession'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
@@ -539,6 +540,100 @@ describe('voice chat', () => {
     expect(cue.stopped).toBe(true)
     expect(ctx.players).toHaveLength(2)
     ctx.voice.exit()
+  })
+
+  describe('what the agent asks', () => {
+    afterEach(() => {
+      localStorage.clear()
+      resetVoicePrefs()
+    })
+    const CUES: CueTiming = { initialDelayMs: 5, followUpMs: [10], longAfterMs: 60_000 }
+    /** Voice chat with an agent that asks, and what it was answered. */
+    const asked = async (options: Parameters<typeof setup>[0] = {}) => {
+      const ctx = setup(options)
+      const answers: unknown[] = []
+      ctx.change({ voiceAnswer: async (askId, values) => { answers.push([askId, values]) } })
+      await ctx.voice.start()
+      return { ...ctx, answers }
+    }
+
+    it('says how it is set, with the computer\'s own speed until the person asks for another', async () => {
+      const ctx = await asked()
+      await ctx.voice.takeAsk({ askId: 'a1' })
+      expect(ctx.answers).toEqual([['a1', { speed: 1, processingCues: true, endOfTurnMs: 800 }]])
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.speech.speeds).toEqual([undefined]))
+      ctx.voice.exit()
+    })
+
+    it('speaks and waits as asked from then on, also in the next voice chat', async () => {
+      const ctx = await asked()
+      await ctx.voice.takeAsk({ askId: 'a1', set: { speed: 1.5, endOfTurnMs: 1000 } })
+      expect(ctx.answers).toEqual([['a1', { speed: 1.5, processingCues: true, endOfTurnMs: 1000 }]])
+      ctx.mic.level = 0.9
+      await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+      ctx.mic.level = 0
+      await pause(40)
+      // The pause was 20 ms before.
+      expect(ctx.voice.get()).toMatchObject({ phase: 'listening', heard: true })
+      ctx.clock.ahead += 1000
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('thinking'))
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.speech.speeds).toEqual([1.5]))
+      ctx.voice.exit()
+
+      resetVoicePrefs()
+      const next = await asked()
+      await next.voice.takeAsk({ askId: 'a2' })
+      expect(next.answers).toEqual([['a2', { speed: 1.5, processingCues: true, endOfTurnMs: 1000 }]])
+      next.voice.exit()
+    })
+
+    it('turns its spoken updates off and on while a reply is awaited', async () => {
+      const ctx = await asked({ cues: CUES })
+      await speakTurn(ctx)
+      await ctx.voice.takeAsk({ askId: 'a1', set: { processingCues: false } })
+      const said = ctx.speech.spoken.length
+      await pause(60)
+      expect(ctx.speech.spoken).toHaveLength(said)
+      await ctx.voice.takeAsk({ askId: 'a2', set: { processingCues: true } })
+      await waitFor(() => expect(ctx.speech.spoken.length).toBeGreaterThan(said))
+      ctx.voice.exit()
+    })
+
+    it('closes once the reply is spoken, and hears nothing more until then', async () => {
+      const ctx = await asked({ lasting: true })
+      await speakTurn(ctx)
+      ctx.reply('r1', 'Closing voice', true)
+      await ctx.voice.takeAsk({ askId: 'a1', end: true })
+      ctx.reply('r1', 'Closing voice chat.', false)
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.mic.level = 0.9
+      await pause(30)
+      expect(ctx.players[0].paused).toBe(false)
+      expect(ctx.mic.closed).toBe(false)
+      ctx.players[0].lasting = false
+      ctx.players[0].end()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('off'))
+      expect(ctx.mic.closed).toBe(true)
+      expect(ctx.sent).toEqual([FAKE_TRANSCRIPT])
+      // The next one is not closing.
+      await ctx.voice.start()
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    it('answers nothing without voice chat, or when the phone cannot keep it', async () => {
+      const ctx = await asked()
+      const full = vi.spyOn(Object.getPrototypeOf(localStorage) as Storage, 'setItem').mockImplementation(() => { throw new Error('full') })
+      await expect(ctx.voice.takeAsk({ askId: 'a1', set: { speed: 2 } })).rejects.toThrow('full')
+      full.mockRestore()
+      await ctx.voice.takeAsk({ askId: 'a2' })
+      ctx.voice.exit()
+      await ctx.voice.takeAsk({ askId: 'a3', set: { speed: 2 } })
+      expect(ctx.answers).toEqual([['a2', { speed: 1, processingCues: true, endOfTurnMs: 800 }]])
+    })
   })
 
   it('does not take the reply\'s own words at the start of the recording for the person\'s', async () => {

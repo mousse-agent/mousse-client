@@ -155,6 +155,14 @@ describe('computer speech client', () => {
     ])
   })
 
+  it('asks for the speed the person chose, and says which one the computer has', async () => {
+    const { rpc, calls } = fakeRpc((call) => (call.method === 'speech.options' ? { ok: true, selection: null, speed: 1.25 } : { ok: true, clips: 0 }))
+    const speech = new LeafComputerSpeech(rpc)
+    await speech.speak('Hi', { onClip: () => undefined, speed: 2 })
+    expect(calls[0].params).toEqual({ text: 'Hi', speed: 2 })
+    expect((await speech.options('readAloud')).speed).toBe(1.25)
+  })
+
   it('keeps long messages inside one request', () => {
     const long = `${'A sentence here. '.repeat(3000)}`
     const cut = fitSpeakText(long)

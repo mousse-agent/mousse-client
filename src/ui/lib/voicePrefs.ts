@@ -1,4 +1,5 @@
 import { resetSpeechRouting } from '../../connection/routedSpeech'
+import { voiceValuesOf, type VoiceValues } from '../../connection/voiceAsk'
 // Voice choices kept on this phone, set in Settings › Voice. What uses them follows a change at once.
 //
 // Interrupt by voice is always on now (speaking over a reply pauses it until the words decide). An
@@ -79,8 +80,31 @@ export function voicePillChosen(): boolean {
   }
 }
 
+const VALUES_KEY = 'mousse.voice.values'
+let valuesCached: Partial<VoiceValues> | undefined
+
+/** How the person asked voice chat to speak and listen, by voice: only what they changed. Read aloud speaks at that speed too. */
+export function voiceValues(): Partial<VoiceValues> {
+  if (!valuesCached) {
+    try {
+      valuesCached = voiceValuesOf(JSON.parse(globalThis.localStorage?.getItem(VALUES_KEY) ?? '{}')) ?? {}
+    } catch {
+      valuesCached = {}
+    }
+  }
+  return valuesCached
+}
+
+/** Keeps a change to them. Throws when it cannot be kept, and then nothing changes. */
+export function setVoiceValues(change: Partial<VoiceValues>): void {
+  const next = { ...voiceValues(), ...change }
+  globalThis.localStorage.setItem(VALUES_KEY, JSON.stringify(next))
+  valuesCached = next
+}
+
 /** Reads the choices from storage again; tests start clean. */
 export function resetVoicePrefs(): void {
+  valuesCached = undefined
   speechCached = undefined
   pillCached = undefined
   pillChosen = false

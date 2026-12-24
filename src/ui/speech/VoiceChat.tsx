@@ -42,6 +42,10 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
   const state = useSyncExternalStore(controller?.subscribe ?? noSubscribe, controller?.get ?? offState)
 
   useEffect(() => { controller?.update(conversation) })
+  const { onVoiceAsk } = conversation
+  useEffect(() => controller ? onVoiceAsk?.((ask) => {
+    controller.takeAsk(ask).catch((cause: unknown) => console.warn('[voice] What the agent asked was not done:', cause))
+  }) : undefined, [controller, onVoiceAsk])
   useEffect(() => () => controller?.exit(), [controller, conversationKey])
   // Read aloud and voice chat never speak together: read aloud is off for the whole session.
   const voiceOn = state.phase !== 'off' && state.phase !== 'ended'
