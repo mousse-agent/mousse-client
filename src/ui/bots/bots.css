@@ -715,7 +715,7 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
 .bot-progress-fill { height: 100%; border-radius: 999px; background: var(--accent); }
 .bot-progress-note { margin: 6px 0 0; font-size: 12.5px; color: var(--text-secondary); }
 
-/* Started cards: background command & automation rows. */
+/* Started cards: a notice in the chat (an offer, a sandbox failure). */
 .bot-started-card {
   display: flex;
   align-items: center;
@@ -736,29 +736,12 @@ a.bot-image-link:active { color: var(--text-primary); background: color-mix(in s
   color: var(--accent-text);
 }
 .bot-started-card__body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.bot-started-card__head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .bot-started-card__title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bot-started-card__tag { flex: none; font-size: 11px; color: var(--text-secondary); padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
-.bot-started-card__line { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-notice-card { align-items: flex-start; }
 .bot-notice-card__title { white-space: normal; }
 .bot-notice-card__line { font-size: 12.5px; color: var(--text-primary); overflow-wrap: anywhere; }
 .bot-notice-card__foot { font-size: 12px; color: var(--text-secondary); }
 .bot-notice-card__icon--sandbox { background: color-mix(in srgb, var(--status-waiting, #e5a94c) 18%, transparent); color: var(--status-waiting, #e5a94c); }
-.bot-started-card__note { color: var(--status-waiting, #e5a94c); font-weight: 500; }
-.bot-started-card__action {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 32px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  font-weight: 550;
-  color: var(--text-primary);
-  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
-}
 
 /* Composer pins, jump pill, error notice. */
 .bot-chat__composer { position: relative; }
@@ -1597,8 +1580,28 @@ html[data-keyboard='open'] .bot-page__tabs { display: none; }
 .bot-own-row__meta { font-size: 12.5px; line-height: 17px; color: var(--text-secondary); }
 .bot-own-row__when { color: var(--accent-text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .bot-own-row__cancel { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin-right: 4px; padding: 0; border: 0; border-radius: 14px; background: none; color: var(--text-secondary); -webkit-tap-highlight-color: transparent; }
+.bot-own-row__cancel:disabled { opacity: .5; }
 .bot-own-row__cancel:active { background: var(--ui-pressed); color: var(--text-primary); }
 .bot-own-row__cancel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* The same rows under a bot's reply (BotReminderRows.tsx): the words wrap in full, and a row has Pause and Cancel. */
+.bot-reminder-row { min-height: 56px; padding-left: 14px; }
+.bot-reminder-row .bot-own-row__tile { align-self: flex-start; margin-top: 13px; }
+.bot-reminder-row .bot-own-row__body { padding: 8px 14px 8px 12px; }
+.bot-reminder-row .bot-own-row__body:has(+ button) { padding-right: 4px; }
+.bot-reminder-row .bot-own-row__title { white-space: normal; overflow-wrap: anywhere; }
+.bot-reminder-row .bot-own-row__cancel + .bot-own-row__cancel { margin-left: -8px; }
+.bot-reminder-row__detail { font-weight: 400; color: var(--text-secondary); }
+.bot-reminder-row__failed { font-size: 12.5px; line-height: 17px; color: var(--danger-text); overflow-wrap: anywhere; }
+/* Paused, removed or said: the row fades; its buttons, while it has them, do not. */
+.bot-reminder-row:is([data-state='paused'], [data-state='gone'], [data-state='done']) > :is(.bot-own-row__tile, .bot-own-row__body) { opacity: .55; }
+/* "Cancelled … Undo", over the row it stands for: the row keeps its place and its height underneath. */
+.bot-reminder-row[data-undoing] > :not(.bot-reminder-row__undo) { visibility: hidden; }
+.bot-reminder-row__undo { position: absolute; inset: 0; display: flex; align-items: center; gap: 8px; padding-left: 56px; font-size: 14px; color: var(--text-secondary); }
+.bot-reminder-row__undo > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-reminder-row__name { color: var(--text-primary); }
+.bot-reminder-row__undo > button { flex: none; min-width: 64px; min-height: 48px; padding: 0 14px; border: 0; background: none; color: var(--accent-text); font: inherit; font-weight: 600; -webkit-tap-highlight-color: transparent; }
+.bot-reminder-row__undo > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 14px; }
 
 /* A reminder's sheet: its facts as a short list, its whole text in a soft box that wraps anything, and its id. */
 .bot-reminder-detail { display: flex; flex-direction: column; gap: 14px; padding-bottom: 8px; min-width: 0; }

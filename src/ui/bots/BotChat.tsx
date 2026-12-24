@@ -19,7 +19,6 @@ import {
   type BotChatQuote,
   type BotChip,
   type BotChipIcon,
-  type BotDetail,
   type BotError,
   type BotSendOptions,
   type BotSnoozeChoice,
@@ -124,6 +123,8 @@ import { SecretShareChip, useBotSecretShares } from './SecretShareChip'
 import type { SecformField } from './secform'
 import { botMessageFrom, type BotMessageFrom } from './botMessages'
 import { botRetryOf } from './botRetry'
+import { loadBotDetail } from './botDetailStore'
+import { isRowCard, rowKeyOf } from './reminderRows'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import { LazyBotFace } from './face/LazyBotFace'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from './look'
@@ -400,7 +401,6 @@ interface MessageProps {
   message: BotChatMessage
   asked?: BotChatMessage
   marks?: OwnerMarks
-  runs?: BotDetail['runs']
   /** Show the message this one answers (it is not the one right above). */
   quote: boolean
   /** The first of its group: the face and name, and the group's space above it. */
@@ -436,7 +436,6 @@ interface MessageProps {
   onResume(): void
   onRetry?: () => void
   onOpenMemory?(focus?: string): void
-  onOpenAbout?(): void
   onOpenThread?(threadId: string): void
   /** The bot asked its owner to act in its browser: an open question shows Open page, which opens it full screen. */
   onOpenPage?(): void
@@ -468,9 +467,9 @@ const sameMessage = (a: MessageProps, b: MessageProps) =>
   a.onSnoozeReminder === b.onSnoozeReminder && a.onExportMemory === b.onExportMemory &&
   a.onServerAddress === b.onServerAddress && a.computerName === b.computerName &&
   a.onResume === b.onResume && a.onRetry === b.onRetry && a.onOpenMemory === b.onOpenMemory &&
-  a.onOpenAbout === b.onOpenAbout && a.onOpenThread === b.onOpenThread && a.onOpenPage === b.onOpenPage &&
+  a.onOpenThread === b.onOpenThread && a.onOpenPage === b.onOpenPage &&
   a.reaction === b.reaction && a.reactionPhase === b.reactionPhase && a.onReact === b.onReact &&
-  a.bots === b.bots && a.allBots === b.allBots && a.runs === b.runs &&
+  a.bots === b.bots && a.allBots === b.allBots &&
   a.bot.id === b.bot.id && a.bot.name === b.bot.name &&
   a.bot.look.colour === b.bot.look.colour && a.bot.look.accessory === b.bot.look.accessory &&
   a.bot.look.kind === b.bot.look.kind && a.bot.look.eyes === b.bot.look.eyes
@@ -482,7 +481,6 @@ const Message = memo(function Message({
   message: row,
   asked,
   marks,
-  runs,
   quote,
   starts,
   pending,
@@ -507,7 +505,6 @@ const Message = memo(function Message({
   onResume,
   onRetry,
   onOpenMemory,
-  onOpenAbout,
   onOpenThread,
   onOpenPage,
   reaction,
@@ -694,8 +691,6 @@ const Message = memo(function Message({
             bots={bots}
             botId={bot.id}
             messageId={message.id}
-            runs={runs}
-            onOpenAbout={onOpenAbout}
           />
         )}
         {applets?.map((applet) => {
@@ -936,7 +931,6 @@ export interface BotChatProps {
   findSignal?: number
   prefill?: { text: string; key: number; append?: boolean }
   onOpenMemory?(focus?: string): void
-  onOpenAbout?(): void
   onOpenThread?(threadId: string): void
   /** Opens the bot's checklist; the checklist pill floats above the composer when the bot has tasks. */
   onOpenTasks?(): void
@@ -986,7 +980,6 @@ export function BotChat({
   findSignal = 0,
   prefill,
   onOpenMemory,
-  onOpenAbout,
   onOpenWork,
   onOpenBrowser,
   onOpenThread,
@@ -1013,7 +1006,6 @@ export function BotChat({
   const behind = useHeldFor(live && !!chat && !chatLive, RECONNECTING_HINT_MS)
   const problem = live ? followedChat.problem : undefined
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const [detail, setDetail] = useState<BotDetail>()
   const [pending, setPending] = useState<BotChatMessage[]>([])
   // Messages to this bot still in the computer's outbox that this view did not send (it was closed and opened again).
   const subscribeOutbox = useCallback((notify: () => void) => outbox?.subscribe(notify) ?? (() => undefined), [outbox])
@@ -1233,14 +1225,9 @@ export function BotChat({
     }
   }, [bot.id, bots, put, announce])
 
-  // Load detail when any automation card is visible so it shows live status.
-  const hasAutomationCard = Boolean(chat?.messages.some((message) => message.cards?.some((card) => card.type === 'automation')))
-  useEffect(() => {
-    if (!hasAutomationCard) return
-    let live = true
-    bots.get(bot.id).then((value) => { if (live) setDetail(value) }, () => undefined)
-    return () => { live = false }
-  }, [hasAutomationCard, bot.id, bots, changeKey])
+  // The bot's automations and reminders, for the rows in its chat: read again for a new row, and as the bot changes.
+  const rowKeys = [...new Set(chat?.messages.flatMap((message) => (message.cards ?? []).filter(isRowCard).map(rowKeyOf)))].join('\n')
+  useEffect(() => { if (rowKeys) void loadBotDetail(bots, bot.id, rowKeys.split('\n')) }, [rowKeys, bot.id, bots, changeKey])
 
   const loadOlder = useCallback(async (): Promise<boolean> => {
     if (!followed.current || !chatRef.current?.hasMore) return false
@@ -2007,7 +1994,6 @@ export function BotChat({
                               bots={bots}
                               message={review}
                               reaction={review.reaction}
-                              runs={detail?.runs}
                               quote={false}
                               starts={true}
                               onReply={reply}
@@ -2022,7 +2008,6 @@ export function BotChat({
                               onSnoozeReminder={snoozeReminder}
                               onResume={resume}
                               onOpenMemory={onOpenMemory}
-                              onOpenAbout={onOpenAbout}
                               onOpenThread={onOpenThread}
                               {...(openPage ? { onOpenPage: openPage } : {})}
                             />
@@ -2063,7 +2048,6 @@ export function BotChat({
                       message={message}
                       asked={message.replyTo ? byId.get(message.replyTo.id) : undefined}
                       marks={marks.get(message.id)}
-                      runs={detail?.runs}
                       pending={sending}
                       localFiles={sending ? pendingFiles.get(message.id) : undefined}
                       upload={sending ? (failedSends.has(message.id) ? 'failed' : uploadStates.get(message.id) ?? (live ? 'sending' : 'waiting')) : undefined}
@@ -2087,7 +2071,6 @@ export function BotChat({
                       onResume={resume}
                       onRetry={message.id === retryOn ? retryFailed : undefined}
                       onOpenMemory={onOpenMemory}
-                      onOpenAbout={onOpenAbout}
                       onOpenThread={onOpenThread}
                       {...(openPage ? { onOpenPage: openPage } : {})}
                       reaction={message.author === 'bot' ? reactionJournal.shown(bot.id, message) : undefined}

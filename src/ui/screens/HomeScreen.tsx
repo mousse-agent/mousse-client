@@ -884,7 +884,6 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             findSignal={findSignal}
             prefill={prefill}
             onOpenMemory={openMemory}
-            onOpenAbout={() => openPage('now')}
             onOpenThread={openThread}
             onOpenTasks={() => openPage('checklist')}
             onOpenWork={() => openPage('now')}
