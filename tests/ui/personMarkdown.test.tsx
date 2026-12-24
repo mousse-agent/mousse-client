@@ -190,7 +190,7 @@ describe('a queued message', () => {
   const queueOf = (items: QueuedMessage[], extra: Partial<ThreadQueue> = {}) => ({
     items,
     busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop, enqueue: async () => true, has: () => false, steer: noop, remove: noop, move: noop,
-    steersOnTheWay: [], beginSteer: noop, endSteer: noop,
+    steersOnTheWay: [], beginSteer: noop, endSteer: noop, sendSteersNow: async () => false,
     startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
     ...extra,
   } satisfies ThreadQueue)

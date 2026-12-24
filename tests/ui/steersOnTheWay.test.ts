@@ -38,10 +38,10 @@ describe('steers on their way', () => {
     // Before the computer says anything of them.
     expect(drawn({})).toEqual([['Steer q1', true, undefined], ['Steer q2', true, undefined], ['Steer q3', true, undefined]])
     expect(drawn({ steersTaken: ['q2'], steerWait: { messageIds: ['q1'], kind: 'compaction', tools: [] } }))
-      .toEqual([['Steer q2', false, undefined], ['Steer q1', true, 'Waiting for compaction'], ['Steer q3', true, undefined]])
-    const words = (kind: SteerWait['kind'], tools: string[] = []) => steerWaitWords({ messageIds: ['q1'], kind, tools })
-    expect([words('tool', ['Bash']), words('tool', ['Bash', 'Read']), words('tool', ['']), words('approval'), words('turn_end')])
-      .toEqual(['Waiting for Bash', 'Waiting for 2 tools', 'Waiting for a tool', 'Waiting for your answer', 'Waiting for turn to end'])
+      .toEqual([['Steer q2', false, undefined], ['Steer q1', true, { messageIds: ['q1'], kind: 'compaction', tools: [] }], ['Steer q3', true, undefined]])
+    const words = (kind: SteerWait['kind'], tools: string[] = [], detail?: string) => steerWaitWords({ messageIds: ['q1'], kind, tools: tools.map((name) => ({ name, ...(detail ? { detail } : {}) })) })
+    expect([words('tool', ['Bash']), words('tool', ['Bash'], 'npm test'), words('tool', ['Bash', 'Read'], 'npm test'), words('tool', ['']), words('approval'), words('turn_end')])
+      .toEqual(['Waiting for Bash', 'Waiting for Bash: npm test', 'Waiting for 2 tools', 'Waiting for a tool', 'Waiting for your answer', 'Waiting for turn to end'])
   })
 
   it('knows a copy by the queue item it names, and an earlier message with the same words is not it', () => {

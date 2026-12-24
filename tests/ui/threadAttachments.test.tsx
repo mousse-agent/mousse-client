@@ -55,7 +55,7 @@ const optionsOf = (entry: { options?: unknown } | undefined) => entry?.options a
 const pick = (...files: File[]) => fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files } })
 const type = (text: string) => fireEvent.change(screen.getByLabelText('Message'), { target: { value: text } })
 const sized = (file: File, size: number) => Object.defineProperty(file, 'size', { value: size })
-const png = () => new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], 'shot.png', { type: 'image/png' })
+const png = (name = 'shot.png') => new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3])], name, { type: 'image/png' })
 const mp4 = (name = 'clip.mp4') => new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], name, { type: 'video/mp4' })
 const pdf = (name = 'Q4 report.pdf') => new File(['%PDF-1.4'], name, { type: 'application/pdf' })
 
@@ -245,6 +245,92 @@ describe('a thread’s attachments', () => {
     const queued = session().sent.filter((entry) => entry.kind === 'queue').at(-1)!
     expect(queued.text).toBe('Check this clip')
     expect(optionsOf(queued)?.files?.map((file) => file.name)).toEqual(['clip.mp4'])
+  })
+
+  it.each([
+    ['one picture', 1, ''],
+    ['one picture with words', 1, 'Like this'],
+    ['several pictures with words', 3, 'Like these']
+  ])('in Steer sends %s into the reply', async (_, count, words) => {
+    const { session } = await open('t-voices', { tickMs: 200, steerReadMs: 300 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    act(() => setSendModeWhileReplying('steer'))
+    const names = Array.from({ length: count }, (_, at) => `shot-${at + 1}.png`)
+    pick(...names.map((name) => png(name)))
+    await screen.findByRole('button', { name: `Remove ${names.at(-1)}` })
+    if (words) type(words)
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ kind: 'steer', text: words || '[Image attachment]' }))
+    const queued = session().sent.filter((entry) => entry.kind === 'queue')
+    expect(queued).toHaveLength(1)
+    expect(optionsOf(queued[0])?.images?.map((image) => image.name)).toEqual(names)
+    const steer = await screen.findByRole('group', { name: 'Steered message' })
+    for (const name of names) expect(within(steer).getByRole('img', { name })).toBeInTheDocument()
+    await waitFor(async () => expect(await session().listQueue('t-voices')).toEqual([]))
+  })
+
+  it('does the other one with Ctrl+Enter for a picture too', async () => {
+    installMatchMedia((query) => query.includes('pointer: fine'))
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    pick(png())
+    await screen.findByRole('button', { name: 'Remove shot.png' })
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ kind: 'steer' }))
+
+    act(() => setSendModeWhileReplying('steer'))
+    pick(png('later.png'))
+    await screen.findByRole('button', { name: 'Remove later.png' })
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter', ctrlKey: true })
+    await waitFor(async () => expect((await session().listQueue('t-voices')).at(-1)).toMatchObject({ intent: 'normal', images: [{ name: 'later.png' }] }))
+    expect(session().sent.filter((entry) => entry.kind === 'steer')).toHaveLength(1)
+  })
+
+  it('holds Send while a picked picture is still read off the phone, so the words never go without it', async () => {
+    installMatchMedia((query) => query.includes('pointer: fine'))
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    act(() => setSendModeWhileReplying('steer'))
+    const slow = deferred<void>()
+    const readAsDataURL = FileReader.prototype.readAsDataURL
+    vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader, file) { void slow.promise.then(() => readAsDataURL.call(this, file)) })
+    pick(png())
+    // Never Stop here: a tap meant for the picture must not end the reply.
+    expect(await screen.findByRole('button', { name: 'Steer message' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    type('Like this')
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter' })
+    expect(screen.getByLabelText('Message')).toHaveValue('Like this')
+    expect(session().sent.some((entry) => entry.text === 'Like this')).toBe(false)
+    await act(async () => slow.resolve())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Steer message' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ kind: 'steer', text: 'Like this' }))
+    expect(optionsOf(session().sent.filter((entry) => entry.kind === 'queue').at(-1))?.images).toHaveLength(1)
+  })
+
+  it('keeps a picture and its words queued, and says so, when the reply cannot take them', async () => {
+    const { session } = await open('t-voices', { tickMs: 200 })
+    type('Long job')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByRole('button', { name: 'Stop' })
+    act(() => setSendModeWhileReplying('steer'))
+    vi.spyOn(FakeSession.prototype, 'steerQueued').mockRejectedValue(new NetError('steer_rejected', 'The agent refused it.'))
+    pick(png())
+    await screen.findByRole('button', { name: 'Remove shot.png' })
+    type('Like this')
+    fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
+    expect(await screen.findByText('The reply couldn’t take it now, so your message is queued to go next.')).toBeInTheDocument()
+    expect((await session().listQueue('t-voices'))[0]).toMatchObject({ content: 'Like this', images: [{ name: 'shot.png' }] })
+    const queue = await screen.findByRole('region', { name: 'Queued messages' })
+    expect(within(queue).getByText('Like this')).toBeInTheDocument()
+    expect(within(queue).getByRole('img', { name: 'shot.png' })).toBeInTheDocument()
   })
 
   it('shows a picture queued under a running reply once, with the picture, while the computer still answers', async () => {

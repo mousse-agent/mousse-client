@@ -300,8 +300,8 @@ export interface ChatItem {
    * the message it will be.
    */
   steering?: boolean
-  /** While `steering`: what the reply waits for before it takes it, in words, once the computer has said. */
-  steerWait?: string
+  /** While `steering`: what the reply waits for before it takes it, once the computer has said. */
+  steerWait?: SteerWait
   /** Drawn here for a message of the person's on its way that the computer has not taken yet (`sendsOnTheWay.ts`). */
   sending?: boolean
   /** Mousse's notice to the agent (a subagent's result, a note, a wake-up): shown as quiet rows, not as your message. */
@@ -443,8 +443,18 @@ export interface SteerWait {
   /** The queued messages that wait. */
   messageIds: string[]
   kind: 'tool' | 'approval' | 'compaction' | 'turn_end'
-  /** `tool`: the names of the calls it waits for. */
-  tools: string[]
+  /** `tool`: the calls it waits for, by name, with the first line of what each runs (a command, a path). */
+  tools: Array<{ name: string; detail?: string }>
+  /** When they began to wait, once the computer has said. */
+  since?: number
+  /** Names this wait for Send now (`sendSteersNow`). Only on a wait that can be cut short. */
+  sendNow?: SteerWaitRef
+}
+
+/** One wait of one run, as the computer counts them: a new number whenever what is waited for changes. */
+export interface SteerWaitRef {
+  runId: string
+  waitRev: number
 }
 
 /** Thread state beside the items. */
@@ -811,6 +821,11 @@ export interface ComputerSession {
    * computer refuses (`run_not_active`) and the message stays queued.
    */
   steerQueued(threadId: string, itemId: string, expectedRunId?: string, signal?: AbortSignal): Promise<void>
+  /**
+   * Send now on the steers the running reply has not taken yet: the computer stops what the reply waits for and hands
+   * them over. Resolves whether it did. It does nothing (`false`) once the wait is another one than `wait` names.
+   */
+  sendSteersNow(threadId: string, wait: SteerWaitRef): Promise<boolean>
   /**
    * Answers a queued message whose delivery is uncertain (`isUncertain`): `resend` queues it again as a turn of its own,
    * `dismiss` removes it. The computer takes no other action on such a message.

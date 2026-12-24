@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { splitAppendedFiles } from '../../connection/attachedFilesMarker'
-import type { ChatImage, ChatItem, ComputerSession, QueuedMessage } from '../../connection/types'
+import type { ChatImage, ChatItem, ComputerSession, QueuedMessage, SteerWaitRef } from '../../connection/types'
 import { canReorderQueued, isSteerNotReady, isUncertain } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
@@ -77,6 +77,8 @@ export interface ThreadQueue {
   beginSteer(text: string): string | undefined
   /** The steer's send answered: `taken` keeps it drawn until its copy arrives; otherwise it goes at once. */
   endSteer(key: string, taken: boolean): void
+  /** Send now on the steers the reply waits to take (`MousseSession.sendSteersNow`); a failure shows as the queue's. */
+  sendSteersNow(wait: SteerWaitRef): Promise<boolean>
   remove(itemId: string): void
   move(itemId: string, delta: -1 | 1): void
   startEdit(item: QueuedMessage): void
@@ -369,6 +371,15 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     })
   }
 
+  const sendWaiting = useRef<(wait: SteerWaitRef) => Promise<boolean>>(async () => false)
+  sendWaiting.current = async (wait) => {
+    let sent = false
+    await run(async () => { sent = await session.sendSteersNow(threadId, wait) })
+    return sent
+  }
+  /** The same function always: the thread's rows take it, and only a change of theirs should draw them again. */
+  const sendSteersNow = useCallback((wait: SteerWaitRef) => sendWaiting.current(wait), [])
+
   const beginSteer = (text: string): string | undefined => {
     const key = `composer:${crypto.randomUUID()}`
     return drawSteer(key, text) ? key : undefined
@@ -460,6 +471,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     steersOnTheWay,
     beginSteer,
     endSteer,
+    sendSteersNow,
     remove,
     move,
     startEdit: (item) => setEdit({ itemId: item.id, base: item.content, draft: editableWords(item) }),

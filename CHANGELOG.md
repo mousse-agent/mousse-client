@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Groups have their own tab now, next to Bots. Its round button makes a Group or joins one.
 - Usage limits open from the gauge next to Settings: one line per limit, and each account once across your computers.
 - A picture you send into a running reply shows at once and stays, with or without words.
+- With Steer on, a message with pictures goes into the running reply too, instead of waiting for the next one.
 - A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
@@ -32,6 +33,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send while a reply runs shows once, not twice, and shows its pictures, which open on a tap.
 - No more box over your lists when a computer is offline. Its rows are marked, and Settings, Devices says why.
 - A steered message stops looking like it waits once the agent has it. Until then, it says what it waits for.
+- A steered message that waits says for how long too, and Stop and send now gets it in at once.
 - When a computer goes offline, its threads stop counting and say they were working when it went offline.
 - Queued messages no longer say they wait for compacting when they do not, and it stops spinning when offline.
 - A message still waiting after you stop a reply says it was not sent, with a Send now button.

@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll } from 'vitest'
-import type { ChatItem, ThreadDisplayState } from '../../src/connection/types'
+import type { ChatItem, SteerWait, SteerWaitRef, ThreadDisplayState } from '../../src/connection/types'
 import { JumpToLatest, Timeline } from '../../src/ui/timeline/Timeline'
 import { Markdown, keepLiteralBackslashes } from '../../src/ui/timeline/Markdown'
 import { toChatItem } from '../../src/connection/timelineItems'
@@ -763,7 +763,7 @@ describe('timeline', () => {
   })
 
   it('stops saying Thinking above a steer that waits once the computer goes offline, and keeps the steer', () => {
-    const waiting: ChatItem = { id: 'pending:steer:a', role: 'user', kind: 'message', text: 'Use the cache', createdAt: at + 5000, status: 'done', steered: true, steering: true, steerWait: 'Waiting for turn to end' }
+    const waiting: ChatItem = { id: 'pending:steer:a', role: 'user', kind: 'message', text: 'Use the cache', createdAt: at + 5000, status: 'done', steered: true, steering: true, steerWait: { messageIds: ['a'], kind: 'turn_end', tools: [], since: Date.now() - 65_000, sendNow: { runId: 'run-1', waitRev: 1 } } }
     const reply: ChatItem = { id: 'n1', role: 'assistant', kind: 'message', text: 'Looking at it.', createdAt: at + 3000, status: 'done' }
     const draw = (computer: string | undefined) => (
       <OfflineComputerContext.Provider value={computer}>
@@ -1090,12 +1090,70 @@ describe('timeline', () => {
     expect(screen.getByRole('note', { name: 'Message from an agent' })).toHaveTextContent('Agent “Release” From the release thread')
   })
 
+  describe('what a waiting steer waits for', () => {
+    const wait: SteerWait = { messageIds: ['q1'], kind: 'tool', tools: [{ name: 'Bash', detail: 'npm test' }], since: at, sendNow: { runId: 'run-1', waitRev: 7 } }
+    const draw = (steerWait: SteerWait, onSendSteersNow?: (at: SteerWaitRef) => Promise<boolean>, computer?: string) => (
+      <OfflineComputerContext.Provider value={computer}>
+        <Timeline items={[items[0], { id: 'pending:steer:a', role: 'user', kind: 'message', text: 'Use the cache', createdAt: at + 5000, status: 'done', steered: true, steering: true, steerWait }]}
+          display={{ ...idle, phase: 'tool_running' }} active {...(onSendSteersNow ? { onSendSteersNow } : {})} />
+      </OfflineComputerContext.Provider>
+    )
+    const line = () => document.querySelector('.m-tl-steers .m-tl-toolbar')!.textContent
+    afterEach(() => vi.useRealTimers())
+
+    it('says what and for how long, in whole minutes from the first on', () => {
+      vi.useFakeTimers({ now: at + 500 })
+      const { rerender } = render(draw(wait))
+      expect(line()).toBe('Waiting for Bash: npm test')
+      act(() => vi.advanceTimersByTime(12_000))
+      expect(line()).toBe('Waiting for Bash: npm test· 12s')
+      act(() => vi.advanceTimersByTime(125_000))
+      expect(line()).toBe('Waiting for Bash: npm test· 2m')
+      // A computer whose clock is ahead, or that did not say since when: no time.
+      rerender(draw({ ...wait, since: Date.now() + 60_000 }))
+      expect(line()).toBe('Waiting for Bash: npm test')
+      rerender(draw({ ...wait, since: undefined }))
+      expect(line()).toBe('Waiting for Bash: npm test')
+    })
+
+    it('offers Send now only for a wait that can be cut short, while the computer is there', () => {
+      const send = async () => true
+      const button = () => screen.queryByRole('button', { name: 'Stop and send now' })
+      const { rerender } = render(draw(wait, send))
+      expect(button()).toBeEnabled()
+      rerender(draw({ ...wait, sendNow: undefined }, send))
+      expect(button()).toBeNull()
+      rerender(draw(wait, send, 'Studio Mac'))
+      expect(button()).toBeNull()
+      expect(line()).toBe('Waiting for Bash: npm test')
+    })
+
+    it('sends the wait it was shown for once, and a new wait has a button of its own', async () => {
+      let answer = (_sent: boolean) => {}
+      const send = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve }))
+      const { rerender } = render(draw(wait, send))
+      fireEvent.click(screen.getByRole('button', { name: 'Stop and send now' }))
+      expect(send.mock.calls).toEqual([[{ runId: 'run-1', waitRev: 7 }]])
+      expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled()
+      // Done: it says so until the computer shows the message as read.
+      await act(async () => answer(true))
+      expect(screen.getByRole('button', { name: 'Sending…' })).toBeDisabled()
+      rerender(draw({ ...wait, sendNow: { runId: 'run-1', waitRev: 8 } }, send))
+      const again = screen.getByRole('button', { name: 'Stop and send now' })
+      fireEvent.click(again)
+      // The tap came too late: nothing was stopped, and it can be tapped again.
+      await act(async () => answer(false))
+      expect(again).toBeEnabled()
+      expect(again).toHaveTextContent('Stop and send now')
+    })
+  })
+
   it('stands what the agent does now below a steer it has, and above one that still waits', () => {
     const steer = (id: string, text: string, offset: number, extra: Partial<ChatItem> = {}): ChatItem =>
       ({ id, role: 'user', kind: 'message', text, createdAt: at + offset, status: 'done', steered: true, ...extra })
     const reply: ChatItem = { id: 'n1', role: 'assistant', kind: 'message', text: 'Looking at it.', createdAt: at + 3000, status: 'done' }
     const rows = (container: HTMLElement) => [...container.querySelector('.m-tl-answer')!.children].map((row) => row.textContent)
-    const waiting = steer('pending:steer:b', 'And the docs', 12_000, { steering: true, steerWait: 'Waiting for Bash' })
+    const waiting = steer('pending:steer:b', 'And the docs', 12_000, { steering: true, steerWait: { messageIds: ['b'], kind: 'tool', tools: [{ name: 'Bash' }] } })
     const { container, rerender } = render(<Timeline items={[items[0], reply, steer('pending:steer:a', 'Use the cache', 10_000), waiting]} display={{ ...idle, phase: 'thinking' }} active />)
     const taken = screen.getByText('Use the cache').closest('.m-tl-steers')!
     expect(taken).not.toHaveAttribute('data-steering')
@@ -1113,7 +1171,7 @@ describe('timeline', () => {
 
   it('says a compaction once: no Thinking beside it when a steer waits for it, and how it ended', () => {
     const compaction = (text: string, status: ChatItem['status']): ChatItem => ({ id: 'cc', role: 'system', kind: 'compaction', text, createdAt: at + 3000, status })
-    const waiting: ChatItem = { id: 'pending:steer:a', role: 'user', kind: 'message', text: 'Use the cache', createdAt: at + 5000, status: 'done', steered: true, steering: true, steerWait: 'Waiting for compaction' }
+    const waiting: ChatItem = { id: 'pending:steer:a', role: 'user', kind: 'message', text: 'Use the cache', createdAt: at + 5000, status: 'done', steered: true, steering: true, steerWait: { messageIds: ['a'], kind: 'compaction', tools: [] } }
     const { container, rerender } = render(<Timeline items={[items[0], compaction('Compacting context…', 'streaming'), waiting]} display={{ ...idle, phase: 'thinking' }} active />)
     const answer = () => container.querySelector('.m-tl-answer')!
     expect(answer()).toHaveTextContent(/^Compacting context….*Use the cacheWaiting for compaction$/)

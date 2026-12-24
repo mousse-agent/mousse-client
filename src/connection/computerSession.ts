@@ -48,6 +48,7 @@ import type {
   SessionEndReason,
   SteerOptions,
   SteerQueued,
+  SteerWaitRef,
   SessionState,
   ThreadDetails,
   ThreadSummary,
@@ -870,6 +871,12 @@ export class RealComputerSession implements ComputerSession {
       // was refused; when the queue cannot be read, the refusal stands.
       if (await this.stillQueued(threadId, itemId, answer).catch(() => true)) throw withReplyGoneCode(error, answer)
     }
+  }
+
+  async sendSteersNow(threadId: string, { runId, waitRev }: SteerWaitRef): Promise<boolean> {
+    // `ok: false` is no failure: the wait ended or changed before the tap arrived, and the thread shows what is so now.
+    const answer = await this.leaf.rpc('queue.interrupt', { threadId, runId, waitRev }, { idem: crypto.randomUUID() })
+    return isObject(answer) && answer.ok === true
   }
 
   async resolveUncertain(threadId: string, itemId: string, action: 'resend' | 'dismiss'): Promise<void> {

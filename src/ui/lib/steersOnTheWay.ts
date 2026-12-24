@@ -188,7 +188,7 @@ export function landedSteerCopies(steers: readonly SteerOnTheWay[], items: reado
   return landed
 }
 
-/** What a steer waits for, in the desktop's words (`steerWaitWords`). */
+/** What a steer waits for, in the desktop's words (`steerWaitWords`), with what a single call runs. */
 export function steerWaitWords({ kind, tools }: SteerWait): string {
   switch (kind) {
     case 'approval':
@@ -198,7 +198,8 @@ export function steerWaitWords({ kind, tools }: SteerWait): string {
     case 'turn_end':
       return 'Waiting for turn to end'
     case 'tool':
-      return tools.length > 1 ? `Waiting for ${tools.length} tools` : `Waiting for ${tools[0] || 'a tool'}`
+      if (tools.length > 1) return `Waiting for ${tools.length} tools`
+      return `Waiting for ${tools[0]?.name || 'a tool'}${tools[0]?.detail ? `: ${tools[0].detail}` : ''}`
   }
 }
 
@@ -219,7 +220,7 @@ export function withSteersOnTheWay(items: ChatItem[], steers: readonly SteerOnTh
   if (!drawn.length) return items
   const hasIt = (steer: SteerOnTheWay): boolean => !!steer.itemId && !!steersTaken?.includes(steer.itemId)
   const shown = [...drawn.filter(hasIt), ...drawn.filter((steer) => !hasIt(steer))]
-  const waitOf = (steer: SteerOnTheWay) => (steerWait && steer.itemId && steerWait.messageIds.includes(steer.itemId) ? { steerWait: steerWaitWords(steerWait) } : {})
+  const waitOf = (steer: SteerOnTheWay) => (steerWait && steer.itemId && steerWait.messageIds.includes(steer.itemId) ? { steerWait } : {})
   let last = items.reduce((latest, item) => Math.max(latest, item.createdAt), 0)
   return [
     ...items,

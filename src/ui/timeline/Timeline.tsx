@@ -3,14 +3,14 @@
 // "Working for…" line, per-message actions, the turn's file changes, and the end-of-thread
 // states (interrupted, failed, provider unreachable, questions waiting).
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
-import type { ChatItem, QuestionAnswers, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
+import type { ChatItem, QuestionAnswers, SteerWait, SteerWaitRef, ThreadDisplayState, TurnEnd, TurnSetupStep } from '../../connection/types'
 import { normalizeToolName } from '../../connection/timelineItems'
 import { copyText, safeHref } from './actions'
 import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
 import { collapseUsageLimits, isUsageLimitError, usageLimitLine } from '../lib/usageLimit'
 import { Pause, WifiOff } from '../components/icons'
 import { ReportButton } from '../reports/ReportButton'
-import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, type TimelineActions } from './context'
+import { LiveRunBodyContext, PLAN_APPROVAL_PREFIX, RecoveredFailuresContext, TimelineActionsContext, useOfflineComputer, useTimelineActions, type TimelineActions } from './context'
 import { WORKING_PHASES } from '../hooks/useThread'
 import {
   describeTurnProgress,
@@ -20,6 +20,7 @@ import {
   formatTokens,
   formatTokensPerSecond,
   formatDurationLong,
+  formatDurationShort,
   formatSpanShort,
   formatWorkedFor,
   formatWorkingFor,
@@ -66,10 +67,10 @@ import { ownWords } from '../lib/quoteMatch'
 import { MessageSelectionBar, MessageSelectionContext, SelectMessageButton, SelectMessagesButton, SwipeReplyMark, useMessageRow, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { composerFor } from '../components/SelectionReplyButton'
 import { COMPOSER_QUOTE_EVENT, leadingReply, quoteTextOf, type ComposerQuoteDetail } from '../lib/composerQuotes'
-import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
+import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem, useNow } from './ToolCards'
 import { Collapse } from '../components/Collapse'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
-import { STEER_ROW_PREFIX, steerRowKey } from '../lib/steersOnTheWay'
+import { STEER_ROW_PREFIX, steerRowKey, steerWaitWords } from '../lib/steersOnTheWay'
 import { OUTGOING_ROW_PREFIX, OutgoingRow } from './OutgoingMessages'
 import { SendingClock } from '../components/SendingClock'
 
@@ -247,16 +248,47 @@ function SteerMark() {
 }
 
 /**
+ * What steers wait for and for how long, with Send now while the computer can cut the wait short. Its words say what
+ * that does on every agent: the agent stops what it is doing. What becomes of a running command differs by agent, and
+ * the computer does not say.
+ */
+function SteerWaitLine({ wait }: { wait: SteerWait }) {
+  const { sendSteersNow } = useTimelineActions()
+  const offline = useOfflineComputer() !== undefined
+  const now = useNow(wait.since !== undefined)
+  /** The wait that was tapped: another one has its own button. */
+  const [sending, setSending] = useState<number>()
+  const { sendNow } = wait
+  const words = steerWaitWords(wait)
+  const waited = now !== undefined && wait.since !== undefined ? now - wait.since : 0
+  const busy = !!sendNow && sending === sendNow.waitRev
+  return (
+    <>
+      <span className="m-tl-toolbar__time m-tl-steering" title={words}>{words}</span>
+      {/* Not read out: it counts up. Whole minutes from the first on. */}
+      {waited >= 1000 && <span className="m-tl-toolbar__time m-tl-steer-since" aria-hidden="true">· {formatDurationShort(waited < 60_000 ? waited : waited - (waited % 60_000))}</span>}
+      {sendNow && sendSteersNow && !offline && (
+        <button type="button" className="m-tl-steer-now" disabled={busy} onClick={() => {
+          setSending(sendNow.waitRev)
+          void sendSteersNow(sendNow).then((sent) => { if (!sent) setSending(undefined) })
+        }}>{busy ? 'Sending…' : 'Stop and send now'}</button>
+      )}
+    </>
+  )
+}
+
+/**
  * The time, Copy and Select under a message of yours, or under a block of steers for them all: the newest one's time,
  * and all their words. While steers still wait for the reply to take them (`steering`), a quiet "Steering…", or what
- * they wait for once the computer has said, stands in its place.
+ * they wait for once the computer has said (`SteerWaitLine`), stands in its place.
  */
 function UserToolbar({ items }: { items: ChatItem[] }) {
   const last = items[items.length - 1]
+  const wait = items.find((item) => item.steerWait)?.steerWait
   if (last.steering)
     return (
       <div className="m-tl-toolbar m-tl-toolbar--user">
-        <span className="m-tl-toolbar__time m-tl-steering">{items.find((item) => item.steerWait)?.steerWait ?? 'Steering…'}</span>
+        {wait ? <SteerWaitLine wait={wait} /> : <span className="m-tl-toolbar__time m-tl-steering">Steering…</span>}
       </div>
     )
   const words = items.map((item) => item.text.trim()).filter(Boolean).join('\n\n')
@@ -990,6 +1022,8 @@ export interface TimelineProps {
   onApprovePlan?: (markdown: string) => Promise<void>
   /** Adds an applet's request to the message being written. */
   onAddToDraft?: (text: string) => void
+  /** Send now on the steers the reply waits to take; resolves whether the computer did. */
+  onSendSteersNow?: (wait: SteerWaitRef) => Promise<boolean>
   onAnswer?: (requestId: string, answers: QuestionAnswers) => Promise<void>
   onDismiss?: (requestId: string) => Promise<void>
   /** Opens the thread's browser full screen, for a step its agent asks for there. */
@@ -1115,7 +1149,7 @@ function useStableTurns(items: ChatItem[]): Turn[] {
 export const TURN_WINDOW = 20
 export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false }: TimelineProps) {
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false }: TimelineProps) {
   const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1131,8 +1165,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
   }, [items])
   const approvedPlans = useStable<ReadonlySet<string>>(approvedPlansNow, sameSet)
   const actions = useMemo<TimelineActions>(
-    () => ({ approvePlan: onApprovePlan, busy: active, approvedPlans, addToDraft: onAddToDraft }),
-    [onApprovePlan, active, approvedPlans, onAddToDraft],
+    () => ({ approvePlan: onApprovePlan, busy: active, approvedPlans, addToDraft: onAddToDraft, sendSteersNow: onSendSteersNow }),
+    [onApprovePlan, active, approvedPlans, onAddToDraft, onSendSteersNow],
   )
   const images = useStable(useMemo(() => threadImages(items, safeHref), [items]), sameImages)
   // The provider each turn ran on, so its subagent rows keep that logo after the thread switches model.

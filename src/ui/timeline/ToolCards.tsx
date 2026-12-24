@@ -641,7 +641,7 @@ function StatusMark({ state }: { state: ToolState }) {
 // ---- Subagents (SubagentCard.tsx) ----
 
 /** The time now, each second while `active`; undefined while its computer is out of reach, so nothing counts up. */
-function useNow(active: boolean): number | undefined {
+export function useNow(active: boolean): number | undefined {
   const offline = useOfflineComputer() !== undefined
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
