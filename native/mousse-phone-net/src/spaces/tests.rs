@@ -886,20 +886,89 @@ async fn a_failed_read_stays_owed_and_no_timer_tries_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_older_plus_is_asked_once_each_time_the_app_opens() {
-    use mousse_plus_client::GroupsStreamState::Unsupported;
+async fn without_a_stream_plus_is_asked_once_each_time_the_app_opens() {
+    use mousse_plus_client::GroupsStreamState::{Connecting, Disconnected, Unsupported};
+    // An older Plus, and a network that lets no stream through.
+    for none in [Unsupported, Disconnected] {
+        let phone = Followed::start(&[GROUP]);
+        phone.says(Connecting, None).await;
+        phone.says(none, None).await;
+        phone.says(Connecting, None).await;
+        phone.says(none, None).await;
+        tokio::time::sleep(LONG).await;
+        assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (1, 1));
+        // Never sure to have the newest: the app's own lists ask too.
+        assert!(!phone.discovery.marks.current());
+        phone.open.send_replace(false);
+        settle().await;
+        phone.open.send_replace(true);
+        phone.says(none, None).await;
+        tokio::time::sleep(LONG).await;
+        assert_eq!(phone.plus.asked(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_return_too_quick_to_notice_starts_a_new_stream() {
     let phone = Followed::start(&[GROUP]);
-    phone.says(Unsupported, None).await;
-    tokio::time::sleep(LONG).await;
-    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (1, 1));
-    // Never sure to have the newest: the app's own lists ask too.
-    assert!(!phone.discovery.marks.current());
+    phone.at(5).await;
+    // Both before the loop runs again: it only ever sees "in front".
     phone.open.send_replace(false);
-    settle().await;
     phone.open.send_replace(true);
-    phone.says(Unsupported, None).await;
+    settle().await;
+    assert_eq!(phone.streams(), (2, 1));
+    // The app lists on its return. The stream is about to say what it missed.
+    assert!(phone.discovery.marks.current());
+    phone.at(5).await;
+    assert_eq!(phone.plus.asked(), 1);
+    // The same during a read.
+    *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(2);
+    phone.at(6).await;
+    phone.open.send_replace(false);
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!(phone.streams(), (2, 0));
+    tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+    assert_eq!((phone.streams(), phone.plus.asked()), ((3, 1), 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_told_of_right_before_the_stream_breaks_is_read() {
+    use mousse_plus_client::{GroupsStreamEvent, GroupsStreamState::{Connected, Disconnected}};
+    let phone = Followed::start(&[GROUP]);
+    *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(2);
+    phone.at(5).await;
+    phone.plus.has(&[GROUP, [7; 16]]);
+    for event in [
+        GroupsStreamEvent { state: Connected, seq: Some(6) },
+        GroupsStreamEvent { state: Disconnected, seq: None },
+    ] {
+        phone.streams.lock().unwrap().last().unwrap().send(event).unwrap();
+    }
     tokio::time::sleep(LONG).await;
-    assert_eq!(phone.plus.asked(), 2);
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 2));
+    assert!(!phone.discovery.marks.current());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_that_stopped_early_is_not_taken_for_all() {
+    use mousse_net_core::cbor::{encode, Value};
+    let phone = Followed::start(&[GROUP]);
+    // Each page names the same next one.
+    let page = Value::Map(vec![
+        (1, Value::Array(vec![])),
+        (2, Value::Bytes(GROUP.to_vec())),
+        (3, Value::Uint(1)),
+    ]);
+    *phone.plus.answer.lock().unwrap() = Some((200, encode(&page)));
+    phone.at(5).await;
+    assert!(!phone.discovery.marks.current());
+    let asked = phone.plus.asked();
+    phone.plus.has(&[GROUP]);
+    phone.network.send_modify(|_| {});
+    phone.at(5).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (asked + 1, 1));
+    assert!(phone.discovery.marks.current());
 }
 
 #[tokio::test(start_paused = true)]

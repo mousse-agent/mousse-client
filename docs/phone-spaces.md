@@ -29,8 +29,9 @@ reads them once and sends `groups.changed` with reason `discovery`. No timer
 asks. In the background there is no stream. Each return to the app and each
 change of network starts a new one, whose first number says whether anything
 was missed. A read or a quiet reload that failed stays owed until the next
-event, connection (`connected`) or return. A Plus without the stream is read
-once each time the app opens. Groups from other devices are listed only when
+event, connection (`connected`) or return. Where no stream comes up, from an
+older Plus or on a network that lets none through, Plus is read once each time
+the app opens. Groups from other devices are listed only when
 Plus says that this device may enroll (`3: 1` on `/v1/spaces/list`).
 
 ## Prepare the sources

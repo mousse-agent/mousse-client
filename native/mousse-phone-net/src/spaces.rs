@@ -491,6 +491,8 @@ impl Discovery {
             return;
         };
         let payload = discovery_sync_payload(&spaces, complete);
+        // One that stopped early still owes the rest.
+        let seen = seen.filter(|_| complete);
         // Answers are saved one at a time, under the profile lock.
         let mut profile = profile.lock().await;
         let before = {
