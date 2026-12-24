@@ -473,6 +473,19 @@ pub enum MobilePathChange {
     DirectLost,
 }
 
+/// How a way's last try ended.
+#[derive(Clone, PartialEq, Eq)]
+enum Outcome {
+    /// The computer was reached over the route with this id.
+    Worked(String),
+    /// Why it was not, in words for the person.
+    Failed(&'static str),
+}
+
+/// The ways tried on the network the phone is on. A way not in it was not tried
+/// there, or its try has not ended.
+type Tried = BTreeMap<Way, Outcome>;
+
 #[derive(Clone)]
 struct Link {
     kind: ComputerStatusKind,
@@ -487,8 +500,8 @@ struct Link {
     change: Option<MobilePathChange>,
     direct_problem: Option<MobileDirectProblem>,
     active_route: Option<String>,
-    /// The ways whose last try failed, with what to show for each.
-    route_failures: BTreeMap<Way, &'static str>,
+    /// How the last try of each way ended on the network the phone is on.
+    tried: Tried,
     deadline: Option<u64>,
 }
 
@@ -507,7 +520,7 @@ impl Link {
             change: None,
             direct_problem: None,
             active_route: None,
-            route_failures: BTreeMap::new(),
+            tried: Tried::default(),
             deadline: None,
         }
     }
@@ -646,23 +659,25 @@ impl Book {
                     RouteLink::Paired
                 };
                 let mut routes = with_automatic(&worker.routes, route_link);
-                let saved_active = link
-                    .active_route
-                    .as_ref()
-                    .is_some_and(|id| routes.iter().any(|route| &route.id == id));
+                let ids: BTreeSet<String> = routes.iter().map(|route| route.id.clone()).collect();
+                // An address the phone found itself is the automatic LAN row's.
+                let ran_on = |route: &AlternateRoute, id: &str| {
+                    route.id == id || (route.automatic && route.kind == "lan" && !ids.contains(id))
+                };
                 for route in &mut routes {
+                    let active = link.active_route.as_deref();
                     route.active = conn.is_some()
-                        && (link.active_route.as_ref() == Some(&route.id)
-                            || (!saved_active
-                                && route.automatic
-                                && route.kind == "lan"
-                                && link.direct_kind == Some(MobileDirectKind::SameNetwork)));
-                    if route.enabled && !route.active {
-                        route.failure = link
-                            .route_failures
-                            .iter()
-                            .find(|(way, _)| way.name() == route.kind)
-                            .map(|(_, words)| *words);
+                        && active.is_some_and(|id| ran_on(route, id))
+                        && (route.kind != "lan"
+                            || link.direct_kind == Some(MobileDirectKind::SameNetwork));
+                    if !route.enabled || route.active {
+                        continue;
+                    }
+                    let way = link.tried.iter().find(|(way, _)| way.name() == route.kind);
+                    match way.map(|(_, outcome)| outcome) {
+                        Some(Outcome::Failed(words)) => route.failure = Some(*words),
+                        Some(Outcome::Worked(id)) => route.proven = ran_on(route, id),
+                        None => {}
                     }
                 }
                 routes.sort_by_key(|route| (route.cost, !route.automatic));
@@ -924,11 +939,10 @@ impl MobileSessions {
         if std::panic::catch_unwind(quic).is_err() {
             crate::perf::log("network change: direct QUIC failed");
         }
-        let state = self.book.state.lock().unwrap();
-        if state.foreground {
-            for worker in state.workers.values() {
-                worker.refresh.send_replace(());
-            }
+        // In the background too: nothing dials there, and on return each computer
+        // starts over on the new network ([`until_foreground`]).
+        for worker in self.book.state.lock().unwrap().workers.values() {
+            worker.refresh.send_replace(());
         }
     }
 
@@ -1872,20 +1886,10 @@ pub(crate) fn ways_for(
     route_select::allowed(link, &added, removed)
 }
 
-/// The ways whose last try failed; one that already says why in `before` keeps it.
-fn route_failures(
-    selector: &Selector,
-    before: &BTreeMap<Way, &'static str>,
-) -> BTreeMap<Way, &'static str> {
-    Way::ALL
-        .into_iter()
-        .filter(|way| selector.health(*way).last == Some(false))
-        .map(|way| (way, before.get(&way).copied().unwrap_or(ROUTE_FAILED)))
-        .collect()
-}
-
-// A dial cancelled on the old network says nothing about the ways on the new one.
-fn reset_after_handoff(selector: &mut Selector) -> MobilePathChange {
+// What was tried on the old network, or a dial cancelled there, says nothing about
+// the ways on the new one.
+fn reset_after_handoff(link: &watch::Sender<Link>, selector: &mut Selector) -> MobilePathChange {
+    link.send_if_modified(|link| !std::mem::take(&mut link.tried).is_empty());
     selector.network_changed();
     MobilePathChange::NetworkChanged
 }
@@ -1893,22 +1897,28 @@ fn reset_after_handoff(selector: &mut Selector) -> MobilePathChange {
 // A refresh may arrive after the retry timer wins but before the next dial.
 fn pending_handoff(
     signal: &mut watch::Receiver<()>,
+    link: &watch::Sender<Link>,
     selector: &mut Selector,
 ) -> Option<MobilePathChange> {
     signal
         .borrow_and_update()
         .has_changed()
-        .then(|| reset_after_handoff(selector))
+        .then(|| reset_after_handoff(link, selector))
 }
 
-/// Back off `ways` after a try on them failed and publish their status.
+/// Back off `ways` after a try on them failed and publish their status. One that
+/// already says why keeps it.
 fn failed(peer: &Peer, selector: &mut Selector, ways: &[Way]) {
     let now = now_ms();
     for way in ways {
         selector.failed(*way, now);
     }
     amend(&peer.book, &peer.link, |link| {
-        link.route_failures = route_failures(selector, &link.route_failures);
+        for way in ways {
+            if !matches!(link.tried.get(way), Some(Outcome::Failed(_))) {
+                link.tried.insert(*way, Outcome::Failed(ROUTE_FAILED));
+            }
+        }
         true
     });
 }
@@ -1917,8 +1927,7 @@ fn failed(peer: &Peer, selector: &mut Selector, ways: &[Way]) {
 fn quic_failed(peer: &Peer, selector: &mut Selector, why: &NoQuic) {
     selector.failed(Way::Quic, now_ms());
     amend(&peer.book, &peer.link, |link| {
-        link.route_failures = route_failures(selector, &link.route_failures);
-        link.route_failures.insert(Way::Quic, why.words());
+        link.tried.insert(Way::Quic, Outcome::Failed(why.words()));
         true
     });
 }
@@ -1951,7 +1960,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         if signal.has_changed().is_err() {
             return;
         }
-        if let Some(change) = pending_handoff(&mut signal, &mut selector) {
+        if let Some(change) = pending_handoff(&mut signal, link, &mut selector) {
             retry = Duration::from_secs(1);
             trying_since = time::Instant::now();
             why = change;
@@ -1964,7 +1973,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     retry = Duration::from_secs(1);
                     trying_since = time::Instant::now();
                     if network_changed {
-                        why = reset_after_handoff(&mut selector);
+                        why = reset_after_handoff(link, &mut selector);
                     } else {
                         selector.retry_now();
                     }
@@ -1978,7 +1987,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
         };
         if !matches!(link.borrow().kind, AwaitingApproval | AccessDenied) {
             let mut connecting = Link::down(Connecting).until(within);
-            connecting.route_failures = route_failures(&selector, &link.borrow().route_failures);
+            connecting.tried = link.borrow().tried.clone();
             update(book, link, connecting);
         }
         let timer = crate::perf::Timer::start_in(
@@ -1993,7 +2002,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 if wake.is_err() { return; }
                 retry = Duration::from_secs(1);
                 trying_since = time::Instant::now();
-                why = reset_after_handoff(&mut selector);
+                why = reset_after_handoff(link, &mut selector);
                 continue;
             }
             result = async {
@@ -2053,7 +2062,10 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                     peer.quic.set_token(&live.app.transport, opened.token);
                 }
                 // Read before the update below, which writes the link.
-                let route_failures = route_failures(&selector, &link.borrow().route_failures);
+                let mut tried = link.borrow().tried.clone();
+                if let Some(route) = &active_route {
+                    tried.insert(opened.way, Outcome::Worked(route.clone()));
+                }
                 update(
                     book,
                     link,
@@ -2074,7 +2086,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         deadline: None,
                         direct_problem: relayed.then_some(MobileDirectProblem::Looking),
                         active_route,
-                        route_failures,
+                        tried,
                     },
                 );
                 let ended = online(
@@ -2110,7 +2122,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                         if stopped {
                             return;
                         }
-                        why = reset_after_handoff(&mut selector);
+                        why = reset_after_handoff(link, &mut selector);
                         continue;
                     }
                     Ended::Closed(reason) => {
@@ -2176,7 +2188,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
             _ => None,
         };
         let mut down = Link::down(if quiet { Connecting } else { kind });
-        down.route_failures = route_failures(&selector, &link.borrow().route_failures);
+        down.tried = link.borrow().tried.clone();
         update(
             book,
             link,
@@ -2197,7 +2209,7 @@ async fn run_peer(peer: Peer, mut signal: watch::Receiver<()>, mut kick: watch::
                 if wake.is_err() { return; }
                 retry = Duration::from_secs(1);
                 trying_since = time::Instant::now();
-                why = reset_after_handoff(&mut selector);
+                why = reset_after_handoff(link, &mut selector);
             }
             changed = kick.changed() => {
                 if changed.is_err() { return; }
@@ -2353,12 +2365,13 @@ async fn online(
             link.candidate = None;
             link.path = Some(MobileConnectionPath::Direct);
             link.direct_kind = Some(direct_kind);
-            link.active_route = Some(match &via {
+            let route = match &via {
                 Via::Route(reached, _) => session_routes::route_id(&reached.route.uri()),
                 Via::Quic if peer.access.is_some() => AlternateRoute::automatic(Way::Quic).id,
                 Via::Quic => session_routes::route_id(route_select::QUIC_ROUTE),
-            });
-            link.route_failures = route_failures(selector, &link.route_failures);
+            };
+            link.tried.insert(way, Outcome::Worked(route.clone()));
+            link.active_route = Some(route);
             link.direct_failed = false;
             // The connect time shown was the old path's.
             link.connect_ms = None;
@@ -3888,8 +3901,12 @@ mod route_select_tests {
         selector.failed(Way::Lan, 0);
         let (refresh, mut signal) = watch::channel(());
         refresh.send_replace(());
-        assert!(pending_handoff(&mut signal, &mut selector).is_some());
-        assert!(pending_handoff(&mut signal, &mut selector).is_none());
+        let link = watch::channel(Link::down(ComputerStatusKind::Connecting)).0;
+        let failed = Outcome::Failed(ROUTE_FAILED);
+        link.send_modify(|link| drop(link.tried.insert(Way::Lan, failed)));
+        assert!(pending_handoff(&mut signal, &link, &mut selector).is_some());
+        assert!(link.borrow().tried.is_empty());
+        assert!(pending_handoff(&mut signal, &link, &mut selector).is_none());
         assert_eq!(selector.step(1), Step::Dial(vec![Way::Lan, Way::Relay]));
     }
 
@@ -3951,7 +3968,7 @@ mod network_change_tests {
         quic.start();
         let identity = sandbox.open(key.public_key(), key);
         let sessions = MobileSessions::new(identity, "phone".into(), quic.clone()).unwrap();
-        let (refresh, looks) = watch::channel(());
+        let (refresh, mut looks) = watch::channel(());
         {
             let mut state = sessions.book.state.lock().unwrap();
             state.foreground = true;
@@ -3976,6 +3993,11 @@ mod network_change_tests {
             );
         }
         quic.break_down();
+        sessions.network_changed();
+        assert!(looks.has_changed().unwrap());
+        // One that comes in the background is not lost: the return starts over.
+        looks.borrow_and_update();
+        sessions.book.state.lock().unwrap().foreground = false;
         sessions.network_changed();
         assert!(looks.has_changed().unwrap());
     }
@@ -4186,7 +4208,70 @@ mod punch_tests {
         link.subscribe().wait_for(|link| want(link)).await.unwrap();
     }
 
+    fn quic_failure(link: &Link) -> Option<&'static str> {
+        match link.tried.get(&Way::Quic)? {
+            Outcome::Failed(words) => Some(words),
+            Outcome::Worked(_) => None,
+        }
+    }
+
     const EVERY_WAY: [Way; 3] = [Way::Lan, Way::Quic, Way::Relay];
+
+    /// A route is called proven only once it reached the computer on this network: not
+    /// before its first try, not after a failed one, and not on the next network.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_route_is_proven_only_where_it_worked() {
+        let mut session = on_the_relay(&EVERY_WAY).await;
+        let (peer, book) = (&session.peer, &session.sessions.book);
+        // Each row as active, proven and why it failed.
+        let shown = |kind: &str| {
+            let snapshot = book.statuses.borrow().clone();
+            let mut rows = snapshot.computers[0].routes.iter();
+            let row = rows.find(|row| row.kind == kind).expect("a row").clone();
+            (row.active, row.proven, row.failure)
+        };
+        let publish = |change: &dyn Fn(&mut Link)| {
+            amend(book, &peer.link, |link| {
+                change(link);
+                true
+            })
+        };
+        let quic = AlternateRoute::automatic(Way::Quic).id;
+        publish(&|_| {});
+        assert_eq!(shown("quic"), (false, false, None), "never tried");
+
+        publish(&|link| {
+            let worked = Outcome::Worked(quic.clone());
+            link.tried.insert(Way::Quic, worked);
+            link.active_route = Some(quic.clone());
+        });
+        assert_eq!(shown("quic"), (true, false, None), "in use");
+        // The LAN takes over, at an address no row has.
+        publish(&|link| {
+            let worked = Outcome::Worked("found".into());
+            link.tried.insert(Way::Lan, worked);
+            link.active_route = Some("found".into());
+            link.direct_kind = Some(MobileDirectKind::SameNetwork);
+        });
+        assert_eq!(shown("lan"), (true, false, None));
+        assert_eq!(shown("quic"), (false, true, None), "worked here");
+        publish(&|link| {
+            link.active_route = Some("relay".into());
+            link.direct_kind = None;
+        });
+        assert_eq!(shown("lan"), (false, true, None));
+
+        quic_failed(peer, &mut session.selector, &NoQuic::NoReply);
+        let why = Some(NoQuic::NoReply.words());
+        assert_eq!(shown("quic"), (false, false, why));
+
+        reset_after_handoff(&peer.link, &mut session.selector);
+        publish(&|_| {});
+        for kind in ["lan", "quic"] {
+            assert_eq!(shown(kind), (false, false, None), "{kind} on a new network");
+        }
+        session.computer.close_all(ErrorCode::NoError);
+    }
 
     /// Computers let phones in with the role `work`, also with full access: that role
     /// must not keep the phone on the relay beside them on the same Wi-Fi. The relay
@@ -4211,6 +4296,8 @@ mod punch_tests {
             })
             .await;
         assert_eq!(session.live.way, Way::Quic);
+        let tried = session.peer.link.borrow().tried.get(&Way::Quic).cloned();
+        assert!(matches!(tried, Some(Outcome::Worked(_))));
         assert!(relayed.transport.is_closing());
         echo(&session.live.app.transport).await;
         session.computer.close_all(ErrorCode::NoError);
@@ -4226,7 +4313,7 @@ mod punch_tests {
             .until(async move {
                 link_is(link.clone(), |link| link.candidate.is_some()).await;
                 link_is(link.clone(), |link| link.candidate.is_none()).await;
-                link_is(link, |link| link.route_failures.contains_key(&Way::Quic)).await;
+                link_is(link, |link| quic_failure(link).is_some()).await;
             })
             .await;
         assert_eq!(session.live.way, Way::Relay);
@@ -4254,7 +4341,7 @@ mod punch_tests {
         let link = session.peer.link.clone();
         session
             .until(async move {
-                let refused = |link: &Link| link.route_failures.contains_key(&Way::Quic);
+                let refused = |link: &Link| quic_failure(link).is_some();
                 link_is(link, refused).await;
                 // Past the first tries' backoff, and back on screen: looks again, but
                 // not there.
@@ -4282,9 +4369,7 @@ mod punch_tests {
         let mut session = on_the_relay(&[Way::Lan, Way::Relay]).await;
         let link = session.peer.link.clone();
         session
-            .until(link_is(link.clone(), |link| {
-                link.route_failures.contains_key(&Way::Quic)
-            }))
+            .until(link_is(link.clone(), |link| quic_failure(link).is_some()))
             .await;
         let words = NoQuic::ComputerRefused.words();
         let shown = || {
@@ -4297,7 +4382,7 @@ mod punch_tests {
         };
         assert_eq!(shown(), Some(words));
         let mut again = Link::down(ComputerStatusKind::Connecting);
-        again.route_failures = route_failures(&session.selector, &link.borrow().route_failures);
+        again.tried = link.borrow().tried.clone();
         update(&session.peer.book, &link, again);
         assert_eq!(shown(), Some(words), "while it connects again");
 
@@ -4354,7 +4439,7 @@ mod punch_tests {
         let link = session.peer.link.clone();
         session
             .until(async move {
-                let refused = |link: &Link| link.route_failures.contains_key(&Way::Quic);
+                let refused = |link: &Link| quic_failure(link).is_some();
                 link_is(link.clone(), refused).await;
                 sessions.set_local_network_browser(Some(nearby));
                 link_is(link.clone(), |link| link.candidate.is_some()).await;

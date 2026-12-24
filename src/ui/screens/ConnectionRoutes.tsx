@@ -74,7 +74,7 @@ export function ConnectionRoutes({ identity, snapshot, subscribe, addRoute, edit
           {routes.map((route) => {
             const label = KINDS[route.kind]
             const name = [label, route.host].filter(Boolean).join(' ')
-            const state = !route.enabled ? 'Off' : route.active ? 'In use' : route.failure ? 'Failed' : 'Available'
+            const state = !route.enabled ? 'Off' : route.active ? 'In use' : route.failure ? 'Failed' : route.proven ? 'Available' : 'Not confirmed on this network'
             return (
               <li key={route.id} className="m-route-row">
                 <div className="m-route-row__text">
