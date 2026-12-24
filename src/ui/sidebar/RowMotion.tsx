@@ -37,10 +37,18 @@ export class RowMotion extends Component<Props> {
   /** Until when the rows move, and whether the finger on the screen came down while they did. */
   private movingUntil = 0
   private pressedMoving = false
-  private settle?: ReturnType<typeof setTimeout>
+  private settling?: { timer: ReturnType<typeof setTimeout>; scroller: HTMLElement }
 
   componentWillUnmount(): void {
-    clearTimeout(this.settle)
+    this.settle()
+  }
+
+  /** The browser may keep the scroll position again. */
+  private settle(): void {
+    if (!this.settling) return
+    clearTimeout(this.settling.timer)
+    this.settling.scroller.style.overflowAnchor = ''
+    this.settling = undefined
   }
 
   private parts(): HTMLElement[] {
@@ -56,9 +64,11 @@ export class RowMotion extends Component<Props> {
     return moved ? new Map(this.parts().map((part) => [part, part.getBoundingClientRect()])) : null
   }
 
-  componentDidUpdate(_before: Props, _state: unknown, before: Before | null): void {
+  componentDidUpdate(last: Props, _state: unknown, before: Before | null): void {
     const panel = this.panel.current
     const layer = this.leaving.current
+    // Another tab or filter: a row still on its way out was not on it.
+    if (last.view !== this.props.view) layer?.replaceChildren()
     if (!before || !panel || !layer) return
     const until = performance.now() + ROWS_MS
     if (typeof panel.animate !== 'function' || prefersReducedMotion()) {
@@ -71,14 +81,17 @@ export class RowMotion extends Component<Props> {
     for (const part of parts) for (const running of part.getAnimations()) if (running.id === ANIMATION_ID) running.cancel()
     const scroller = panel.closest<HTMLElement>('.m-scroll') ?? panel
     // The browser would correct the scroll position on its own, after the rows were measured.
+    this.settle()
     scroller.style.overflowAnchor = 'none'
-    clearTimeout(this.settle)
-    this.settle = setTimeout(() => { scroller.style.overflowAnchor = '' }, ROWS_MS)
+    this.settling = { scroller, timer: setTimeout(() => this.settle(), ROWS_MS) }
     const frame = scroller.getBoundingClientRect()
     const inView = (top: number, height: number) => top < frame.bottom && top + height > frame.top
     const after = new Map(parts.map((part) => [part, part.getBoundingClientRect()]))
     const gone = [...before].filter(([part]) => !after.has(part) && threadOf(part) !== undefined)
-    const scrolled = keepInPlace(scroller, frame.top, before, after, gone.map(([, rect]) => rect))
+    const come = [...after].filter(([part]) => !before.has(part) && threadOf(part) !== undefined)
+    const scrolled = keepInPlace(scroller, frame.top, before, after, gone.map(([, rect]) => rect), come.map(([, rect]) => rect))
+    // Only the rows already on their way out: one that goes from the list to an open Archived does both, out and in.
+    const wayOut = new Map(([...layer.children] as HTMLElement[]).map((row) => [threadOf(row), row]))
 
     const origin = panel.getBoundingClientRect()
     for (const [part, rect] of gone) if (inView(rect.top, rect.height)) this.leave(part, rect, layer, origin)
@@ -87,7 +100,7 @@ export class RowMotion extends Component<Props> {
       const was = before.get(part)
       const from = (was?.top ?? top) - top
       if (!inView(top, rect.height) && !(was && inView(was.top, was.height))) continue
-      if (!was) this.enter(part, layer)
+      if (!was) this.enter(part, wayOut.get(threadOf(part)))
       else if (Math.abs(from) >= 0.5) play(part, [{ transform: `translate3d(0, ${from}px, 0)` }, { transform: 'none' }], ROWS_MS)
       else continue
       this.movingUntil = until
@@ -103,10 +116,8 @@ export class RowMotion extends Component<Props> {
   }
 
   /** A row that comes back takes over from its own way out, if that still plays. */
-  private enter(part: HTMLElement, layer: HTMLElement): void {
-    const thread = threadOf(part)
-    const out = thread === undefined ? undefined : [...layer.children].find((row) => threadOf(row as HTMLElement) === thread) as HTMLElement | undefined
-    let from: Keyframe = { opacity: 0, transform: thread === undefined ? 'none' : 'translate3d(-30%, 0, 0)' }
+  private enter(part: HTMLElement, out: HTMLElement | undefined): void {
+    let from: Keyframe = { opacity: 0, transform: threadOf(part) === undefined ? 'none' : 'translate3d(-30%, 0, 0)' }
     if (out) {
       const left = (row: HTMLElement) => (row.querySelector('.m-sb-card') ?? row).getBoundingClientRect().left
       from = { opacity: getComputedStyle(out).opacity, transform: `translate3d(${left(out) - left(part)}px, 0, 0)` }
@@ -119,7 +130,9 @@ export class RowMotion extends Component<Props> {
 
   private readonly tap = (event: MouseEvent) => {
     // A keyboard's or a screen reader's click (`detail` 0) names its row: nothing moved under it.
-    if (event.detail === 0 || !(this.pressedMoving || performance.now() < this.movingUntil)) return
+    const pressedMoving = this.pressedMoving
+    this.pressedMoving = false
+    if (event.detail === 0 || !(pressedMoving || performance.now() < this.movingUntil)) return
     if (!(event.target instanceof Element) || !event.target.closest(PARTS)) return
     event.preventDefault()
     event.stopPropagation()
@@ -144,15 +157,16 @@ function play(part: HTMLElement, keyframes: Keyframe[], ms: number): Animation {
 
 /**
  * Scrolls a list that is not at its top so that what came or went above the view moves nothing in it: the first part
- * in view stays, but for the rows in view above it that left. Returns how far it scrolled.
+ * in view stays, but for the rows in view above it that left or came back. Returns how far it scrolled.
  */
-function keepInPlace(scroller: HTMLElement, top: number, before: Before, after: ReadonlyMap<HTMLElement, DOMRect>, gone: readonly DOMRect[]): number {
+function keepInPlace(scroller: HTMLElement, top: number, before: Before, after: ReadonlyMap<HTMLElement, DOMRect>, gone: readonly DOMRect[], come: readonly DOMRect[]): number {
   const first = [...before].find(([part, rect]) => after.has(part) && rect.bottom > top)
   const start = scroller.scrollTop
   if (!first || start <= 0) return 0
   const [part, was] = first
-  const closed = gone.reduce((sum, rect) => (rect.bottom > top && rect.top < was.top ? sum + rect.height : sum), 0)
-  const drift = after.get(part)!.top - (was.top - closed)
+  const now = after.get(part)!
+  const seenAbove = (rects: readonly DOMRect[], limit: number) => rects.reduce((sum, rect) => (rect.bottom > top && rect.top < limit ? sum + rect.height : sum), 0)
+  const drift = now.top - (was.top - seenAbove(gone, was.top) + seenAbove(come, now.top))
   if (Math.abs(drift) >= 0.5) scroller.scrollTop = start + drift
   return scroller.scrollTop - start
 }

@@ -133,6 +133,47 @@ describe('RowMotion', () => {
     expect(played).toEqual([])
   })
 
+  it('brings the first row in view back into view, not above it', () => {
+    const rows = ids(100)
+    const { container, rerender } = render(<List rows={rows} />)
+    const scroller = container.querySelector('.m-scroll')!
+    scroller.scrollTop = 800
+    rerender(<List rows={without(rows, 't20')} archived={['t20']} />)
+    expect(scroller.scrollTop).toBe(800)
+    played = []
+    rerender(<List rows={rows} />)
+    expect(scroller.scrollTop).toBe(800)
+    expect(played.slice(0, 2).map(({ row, from }) => [row, from.transform])).toEqual([['t20', 'translate3d(0px, 0, 0)'], ['t21', 'translate3d(0, -40px, 0)']])
+  })
+
+  it('plays a row out of the list and into an open Archived', () => {
+    const page = (rows: string[], archived: string[]) => (
+      <div className="m-scroll">
+        <RowMotion id="panel" labelledBy="tab" view="all" places={new Map([...rows.map((id) => [id, 'listed'] as const), ...archived.map((id) => [id, 'archived'] as const)])}>
+          {rows.map((id) => <button key={id} className="m-sb-row" data-thread={id}>{id}</button>)}
+          {archived.map((id) => <button key={`archived-${id}`} className="m-sb-row" data-thread={id}>{id}</button>)}
+        </RowMotion>
+      </div>
+    )
+    const { rerender } = render(page(['t0', 't1'], ['t2']))
+    rerender(page(['t1'], ['t0', 't2']))
+    expect(leaving()).toEqual(['t0'])
+    expect(played.filter(({ row }) => row === 't0').map(({ from }) => from)).toEqual([{ transform: 'none', opacity: 1 }, { opacity: 0, transform: 'translate3d(-30%, 0, 0)' }])
+  })
+
+  it('leaves no row behind on another tab, and gives the scroll position back when it goes', () => {
+    const rows = ids(3)
+    const { container, rerender } = render(<List rows={rows} />)
+    const scroller = container.querySelector<HTMLElement>('.m-scroll')!
+    rerender(<List rows={without(rows, 't1')} archived={['t1']} />)
+    expect(leaving()).toEqual(['t1'])
+    expect(scroller.style.overflowAnchor).toBe('none')
+    rerender(<List rows={without(rows, 't1')} archived={['t1']} view="bots" />)
+    expect(leaving()).toEqual([])
+    cleanup()
+    expect(scroller.style.overflowAnchor).toBe('')
+  })
+
   it('does not move the rows when only what the list shows changed, or a thread is new', () => {
     const rows = ids(5)
     const { rerender } = render(<List rows={rows} />)
