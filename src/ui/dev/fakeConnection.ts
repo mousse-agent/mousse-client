@@ -2,6 +2,7 @@
 // UI tests. It simulates sign-in, enrollment stages and streamed replies; it
 // never touches the network. Replace it with the real connection in main.tsx.
 import { replyWords } from '../../connection/chatOnly'
+import type { HeardPart } from '../../connection/heardReply'
 import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoOn, replyDemoThreadItems } from './replyDemo'
 import type { AccountComputersApi } from '../../connection/accountComputers'
 import { registerQuote } from '../lib/composerQuotes'
@@ -351,6 +352,8 @@ export class FakeSession implements ComputerSession {
   }, () => this.nodeId === 'node-studio')
   /** Every send, queued message and steer, with its options, for tests. */
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
+  /** What voice chat told was not heard of a thread's replies, for tests. */
+  readonly heardNotes: Array<{ threadId: string; parts: readonly HeardPart[] }> = []
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }> = []
   /**
@@ -614,6 +617,10 @@ export class FakeSession implements ComputerSession {
     if (!model) throw new NetError('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
     if (choice.effort && choice.effort !== 'off' && !model.efforts.includes(choice.effort)) throw new NetError('bad_request', `${model.label} doesn’t take ${choice.effort}.`)
     this.models.set(threadId, { ...choice })
+  }
+
+  async noteHeard(threadId: string, parts: readonly HeardPart[]): Promise<void> {
+    this.heardNotes.push({ threadId, parts })
   }
 
   async steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued> {

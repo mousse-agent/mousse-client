@@ -1,11 +1,13 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
 import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
-import { MAX_PIECE_BYTES, PAUSE_MS, QUIET_END_MS, speakableEnd, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, speakableEnd, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
+import { LinkDownError } from '../../src/connection/types'
+import type { HeardPart } from '../../src/connection/heardReply'
 
 describe('end of speech', () => {
   it('starts after sustained speech, ends after the pause, and reports each event once', () => {
@@ -139,6 +141,8 @@ class FakePlayer implements VoicePlayer {
   ended = false
   stopped = false
   paused = false
+  /** How much of each clip came out of the speaker; none unless a test says so. */
+  heard: number[] = []
   /** Plays until stopped, as a long clip would. */
   lasting = false
   constructor(private readonly events: { playing(): void; done(): void; failed(error: Error): void }) {}
@@ -152,6 +156,7 @@ class FakePlayer implements VoicePlayer {
     if (this.ended) this.finish()
   }
   stop() { this.stopped = true }
+  played() { return this.clips.map((clip, index) => ({ share: this.heard[index] ?? 0, seconds: clip.bytes.length / 1000 })) }
   fail(error: Error) { this.events.failed(error) }
   private finish() { setTimeout(() => { if (!this.paused && !this.stopped && !this.lasting) this.events.done() }, 5) }
 }
@@ -809,5 +814,330 @@ describe('voice chat', () => {
     await waitFor(() => expect(quiet.voice.get().notice).toBe('No reply came back.'))
     expect(quiet.voice.get().phase).toBe('listening')
     quiet.voice.exit()
+  })
+})
+
+// A fake computer that takes notes of what was not heard; the sentences are as long as each other, so a share of the
+// sound says which one it is in.
+describe('what was not heard of a reply', () => {
+  const REPLY = 'The first box is red. The next box is blue. The third box is pink. The final box is grey.'
+  const [FIRST, SECOND, THIRD, FOURTH] = REPLY.split(/(?<=\.) /) as [string, string, string, string]
+  const contexts: ReturnType<typeof setup>[] = []
+  afterEach(() => { for (const ctx of contexts.splice(0)) ctx.voice.exit() })
+
+  /** `answer`: how the computer answers each note (at once unless a test says otherwise). */
+  function computer(answer: () => Promise<void> = async () => undefined) {
+    const ctx = setup({ lasting: true, replyTimeoutMs: 10_000 })
+    contexts.push(ctx)
+    const notes: HeardPart[][] = []
+    /** What reached the computer, in order. */
+    const log: string[] = []
+    const refuse = { next: false }
+    const send = ctx.conversation.send
+    ctx.change({
+      send: (text) => {
+        log.push(text)
+        if (!refuse.next) return send(text)
+        refuse.next = false
+        return Promise.resolve(false)
+      },
+      noteHeard: (parts) => {
+        notes.push([...parts])
+        log.push('note')
+        return answer()
+      },
+    })
+    /** Starts voice chat, says something, and lets the voice play `heard` of the reply. */
+    const hearReply = async (heard: number, { text = REPLY, working = false } = {}) => {
+      if (ctx.voice.get().phase === 'off') await ctx.voice.start()
+      ctx.transcripts.push('Tell me about the boxes')
+      await speakTurn(ctx)
+      const before = ctx.players.length
+      ctx.reply(`r${ctx.sent.length}`, text, working)
+      await waitFor(() => expect(ctx.players.length).toBe(before + 1))
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.players.at(-1)!.heard = [heard]
+      log.length = 0
+    }
+    /** Says `text`, over the reply when one is speaking. */
+    const say = async (text: string) => {
+      ctx.transcripts.push(text)
+      ctx.mic.level = 0.9
+      await waitFor(() => expect(ctx.voice.get()).toMatchObject({ phase: 'listening', heard: true }))
+      ctx.mic.level = 0
+    }
+    return { ...ctx, notes, log, refuse, hearReply, say }
+  }
+  const never = () => new Promise<void>(() => undefined)
+  /** Stopped in the middle of the second of the four sentences. */
+  const IN_SECOND = 0.375
+  const CUT_IN_SECOND: HeardPart = { heard: FIRST, cut: SECOND, missed: `${THIRD} ${FOURTH}` }
+
+  it.each<[string, (ctx: ReturnType<typeof computer>) => unknown]>([
+    ['the person talks over it', (ctx) => ctx.say('And the lids?')],
+    ['the person says stop', (ctx) => ctx.say('Stop.')],
+    ['the person taps to stop the voice', (ctx) => ctx.voice.interrupt()],
+    ['the person taps Stop reply', (ctx) => ctx.voice.stopReply()],
+    ['voice chat ends', (ctx) => ctx.voice.exit()],
+    ['the voice fails', (ctx) => ctx.players.at(-1)!.fail(new Error('No sound.'))],
+  ])('tells which sentence was heard last, which was cut and which were not heard when %s', async (_, stop) => {
+    const ctx = computer()
+    await ctx.hearReply(IN_SECOND)
+    await stop(ctx)
+    await waitFor(() => expect(ctx.notes).toEqual([[CUT_IN_SECOND]]))
+  })
+
+  it('tells it on Send now too', async () => {
+    const ctx = computer()
+    await ctx.hearReply(IN_SECOND)
+    ctx.transcripts.push('Lids')
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.voice.get()).toMatchObject({ phase: 'listening', heard: true }))
+    ctx.voice.sendNow()
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'Lids']))
+    expect(ctx.notes).toEqual([[CUT_IN_SECOND]])
+  })
+
+  it('goes by the sound that played, not by what was fetched or queued', async () => {
+    const ctx = computer()
+    // Everything was fetched, and nothing came out of the speaker yet.
+    await ctx.hearReply(0)
+    ctx.voice.interrupt()
+    expect(ctx.notes).toEqual([[{ missed: REPLY }]])
+  })
+
+  it('sends nothing for a reply heard to its end, nor for Mute, nor for a sound that is no words', async () => {
+    const ctx = computer()
+    await ctx.hearReply(IN_SECOND)
+    ctx.voice.toggleMute()
+    await pause(20)
+    ctx.voice.toggleMute()
+    await ctx.say('um')
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    ctx.players[0].heard = [1]
+    ctx.players[0].lasting = false
+    ctx.players[0].end()
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+    await ctx.say('Thanks a lot')
+    await waitFor(() => expect(ctx.log).toEqual(['Thanks a lot']))
+    expect(ctx.notes).toEqual([])
+  })
+
+  it('says that a reply still being written is not read any further, and tells everything once', async () => {
+    const ctx = computer()
+    await ctx.hearReply(1, { text: `${FIRST} ${SECOND} And there`, working: true })
+    ctx.voice.interrupt()
+    expect(ctx.notes).toEqual([[{ heard: SECOND, more: true }]])
+    // The reply goes on, unheard, and that was told: the next words need no note, nor do the ones after.
+    ctx.reply('r1', REPLY)
+    await ctx.say('What about lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'What about lids?']))
+    expect(ctx.notes).toHaveLength(1)
+  })
+
+  it('does not tell the same again with the message after', async () => {
+    const ctx = computer()
+    await ctx.hearReply(IN_SECOND)
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?']))
+    ctx.reply('r2', 'They are round.', false)
+    await waitFor(() => expect(ctx.players).toHaveLength(2))
+    ctx.players[1].heard = [1]
+    await waitFor(() => expect(ctx.players[1].ended).toBe(true))
+    ctx.players[1].lasting = false
+    ctx.players[1].end()
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+    await ctx.say('Good to know')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?', 'Good to know']))
+  })
+
+  it('takes a sentence read in two pieces as one', async () => {
+    const ctx = computer()
+    const long = 'One two three four five six seven eight nine ten eleven twelve,'
+    await ctx.hearReply(1, { text: `${long} and then`, working: true })
+    ctx.reply('r1', `${long} and then the end.`, false)
+    await waitFor(() => expect(ctx.speech.spoken).toEqual([long, 'and then the end.']))
+    ctx.voice.interrupt()
+    expect(ctx.notes).toEqual([[{ cut: `${long} and then the end.` }]])
+  })
+
+  it('holds the words until their note is answered, and sends them once', async () => {
+    let answered!: () => void
+    const ctx = computer(() => new Promise<void>((resolve) => { answered = resolve }))
+    await ctx.hearReply(IN_SECOND)
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note']))
+    expect(ctx.voice.get()).toMatchObject({ phase: 'thinking', said: 'And the lids?' })
+    await pause(30)
+    expect(ctx.log).toEqual(['note'])
+    answered()
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?']))
+    // The words are only the person's: the note is no part of them.
+    expect(ctx.sent.at(-1)).toBe('And the lids?')
+    ctx.clock.ahead += NOTE_HEARD_WAIT_MS * 2
+    await pause(20)
+    expect(ctx.log).toEqual(['note', 'And the lids?'])
+  })
+
+  it('sends the words without the note after 1.5 seconds, once', async () => {
+    expect(NOTE_HEARD_WAIT_MS).toBe(1500)
+    const ctx = computer(never)
+    await ctx.hearReply(IN_SECOND)
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note']))
+    ctx.clock.ahead += 1300
+    await pause(20)
+    expect(ctx.log).toEqual(['note'])
+    ctx.clock.ahead += 200
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?']))
+    await pause(20)
+    expect(ctx.log).toEqual(['note', 'And the lids?'])
+    // The reply to them is read as any other.
+    ctx.reply('r2', 'They are round.', false)
+    await waitFor(() => expect(ctx.speech.spoken.at(-1)).toBe('They are round.'))
+  })
+
+  it('starts no second wait for words said during one', async () => {
+    const ctx = computer(never)
+    await ctx.hearReply(0.5, { text: `${FIRST} ${SECOND} And there`, working: true })
+    ctx.voice.interrupt()
+    expect(ctx.notes).toHaveLength(1)
+    ctx.clock.ahead += 1000
+    await ctx.say('What about lids?')
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('thinking'))
+    expect(ctx.log).toEqual(['note'])
+    // 1.5 seconds after the note, not after the words.
+    ctx.clock.ahead += 500
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'What about lids?']))
+  })
+
+  it('lets a second note share the wait of the first', async () => {
+    const ctx = computer(never)
+    await ctx.hearReply(IN_SECOND)
+    ctx.voice.interrupt()
+    // Meanwhile the agent began something new, which is not read aloud either.
+    ctx.change({ working: true })
+    ctx.clock.ahead += 1000
+    await ctx.say('What about lids?')
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('thinking'))
+    expect(ctx.notes).toEqual([[CUT_IN_SECOND], [{ more: true }]])
+    ctx.clock.ahead += 500
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'note', 'What about lids?']))
+  })
+
+  it('plays no older answer while words wait, and reads the rest of it when they are refused', async () => {
+    const ctx = computer(never)
+    await ctx.hearReply(0.75, { text: `${FIRST} ${SECOND} The third`, working: true })
+    ctx.refuse.next = true
+    // The words of the question it answers, once more.
+    await ctx.say('Tell me about the boxes')
+    await waitFor(() => expect(ctx.log).toEqual(['note']))
+    // The older answer ends while the words wait.
+    ctx.reply('r1', REPLY, false)
+    await pause(40)
+    expect(ctx.speech.spoken).toEqual([`${FIRST} ${SECOND}`])
+    expect(ctx.players).toHaveLength(1)
+
+    ctx.clock.ahead += NOTE_HEARD_WAIT_MS
+    await waitFor(() => expect(ctx.voice.get().notice).toBe('The message could not be sent.'))
+    // From the sentence that was cut, then what was written since.
+    await waitFor(() => expect(ctx.speech.spoken).toEqual([`${FIRST} ${SECOND}`, SECOND, `${THIRD} ${FOURTH}`]))
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+    expect(ctx.players).toHaveLength(2)
+    // It is a reply like any other: stopped again, what is still unheard is told.
+    ctx.players[1].heard = [1, 0]
+    ctx.voice.interrupt()
+    expect(ctx.notes.at(-1)).toEqual([{ heard: SECOND, missed: `${THIRD} ${FOURTH}` }])
+  })
+
+  it('leaves a reply the person stopped quiet when their next words are refused', async () => {
+    const ctx = computer()
+    await ctx.hearReply(IN_SECOND)
+    ctx.voice.interrupt()
+    ctx.refuse.next = true
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.voice.get().notice).toBe('The message could not be sent.'))
+    await pause(20)
+    expect(ctx.voice.get().phase).toBe('listening')
+    expect(ctx.players).toHaveLength(1)
+  })
+
+  it('lets the words go when the note is refused, with nothing said about it', async () => {
+    const ctx = computer(() => Promise.reject(new Error('unknown_method')))
+    await ctx.hearReply(IN_SECOND)
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?']))
+    expect(ctx.voice.get()).toMatchObject({ phase: 'thinking', notice: null, error: null })
+    expect(ctx.notes).toHaveLength(1)
+  })
+
+  it('does not try a refused note again', async () => {
+    const ctx = computer(() => Promise.reject(new Error('unknown_method')))
+    await ctx.hearReply(IN_SECOND)
+    ctx.voice.interrupt()
+    await pause(10)
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?']))
+  })
+
+  it('works as before where nothing takes the note', async () => {
+    const ctx = computer()
+    ctx.change({ noteHeard: undefined })
+    await ctx.hearReply(IN_SECOND)
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['And the lids?']))
+  })
+
+  it('does not count what the chat only shows as missed', async () => {
+    const ctx = computer()
+    await ctx.hearReply(0.5, { text: `${FIRST}\n\n\`\`\`js\nopen(box)\n\`\`\`` })
+    ctx.players[0].heard = [0.45]
+    ctx.voice.interrupt()
+    expect(ctx.voice.get().phase).toBe('listening')
+    expect(ctx.notes).toEqual([])
+  })
+
+  it.each<[string, (ctx: ReturnType<typeof computer>) => void, string[]]>([
+    // The app leaving the screen ends voice chat the same way where the phone cannot keep it going (VoiceChat.tsx).
+    ['voice chat ends', (ctx) => ctx.voice.exit(), []],
+    // They were said before the tap, so they go before the stop.
+    ['Stop reply is tapped', (ctx) => ctx.voice.stopReply(), ['stop']],
+  ])('loses no words that wait when %s', async (_, leave, after) => {
+    const ctx = computer(never)
+    ctx.change({ stop: () => ctx.log.push('stop') })
+    await ctx.hearReply(IN_SECOND)
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('thinking'))
+    expect(ctx.log).toEqual(['note'])
+    leave(ctx)
+    // At once, to the conversation they were said in.
+    expect(ctx.log).toEqual(['note', 'And the lids?', ...after])
+    ctx.clock.ahead += NOTE_HEARD_WAIT_MS
+    await pause(20)
+    expect(ctx.log).toEqual(['note', 'And the lids?', ...after])
+  })
+
+  it('sends the words when the connection drops during the wait', async () => {
+    let drop!: () => void
+    const ctx = computer(() => new Promise<void>((_, reject) => { drop = () => reject(new LinkDownError()) }))
+    await ctx.hearReply(IN_SECOND)
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note']))
+    drop()
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?']))
+    expect(ctx.voice.get().notice).toBeNull()
+  })
+
+  it('tells once more, with the next words, what a dropped connection kept on the phone', async () => {
+    let down = true
+    const ctx = computer(() => (down ? Promise.reject(new LinkDownError()) : Promise.resolve()))
+    await ctx.hearReply(IN_SECOND)
+    ctx.players[0].fail(new Error('The connection was lost.'))
+    await waitFor(() => expect(ctx.log).toEqual(['note']))
+    down = false
+    await ctx.say('Where were we?')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'note', 'Where were we?']))
+    expect(ctx.notes).toEqual([[CUT_IN_SECOND], [CUT_IN_SECOND]])
   })
 })

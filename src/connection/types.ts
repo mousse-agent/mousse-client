@@ -14,6 +14,7 @@ import type { ThreadBackgroundApi } from './backgroundWork'
 // src/net. Keep this file small and stable: both sides depend on it.
 import type { ComputerSpeech } from './speech'
 import type { ThreadActions } from './threadActions'
+import type { HeardPart } from './heardReply'
 import type { ThreadPicture } from './threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
 import type { AttachedFileEntry } from './attachedFilesMarker'
@@ -808,6 +809,11 @@ export interface ComputerSession {
   /** Sends guidance into the running turn. */
   /** Steers the running reply; when the message could only be queued, says so (`SteerQueued`) instead of failing. */
   steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued>
+  /**
+   * Tells the computer what the person did not hear of the thread's replies in voice chat (`HeardPart`): its agent
+   * reads that with their next words. Does nothing on a computer from before the call.
+   */
+  noteHeard?(threadId: string, parts: readonly HeardPart[]): Promise<void>
   /** Queues a message to run after the current turn; answers the queued message's id when the computer gives it. */
   enqueue(threadId: string, text: string, options?: SendOptions): Promise<string | void>
   listQueue(threadId: string): Promise<QueuedMessage[]>

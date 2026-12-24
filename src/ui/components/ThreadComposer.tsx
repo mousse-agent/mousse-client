@@ -322,7 +322,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   }), [thread.items])
   // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
   const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
-    steering: active && !!options && sendMode === 'steer',
+    // A steer needs the link; without it the words go through the outbox, which keeps them until it is back.
+    steering: active && !!options && sendMode === 'steer' && (connected || !store),
     steer: (words, steerOptions) => {
       movedOn()
       return steerNow(words, steerOptions)
@@ -335,6 +336,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     messages: voiceMessages,
     send: sendSpoken,
     stop: () => void thread.stop(),
+    noteHeard: (parts) => (connected ? session.noteHeard?.(threadId, parts) : Promise.reject(new LinkDownError())) ?? Promise.resolve(),
   }, scope)
 
   const draftLength = useCallback((length: number) => {
