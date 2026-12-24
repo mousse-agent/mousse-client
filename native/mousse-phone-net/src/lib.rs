@@ -313,6 +313,7 @@ pub struct PhoneNetEngine {
     hosted_generation: Arc<std::sync::atomic::AtomicU64>,
     hosted_key_store: Mutex<Option<Arc<dyn spaces::PlatformHostedKeyStore>>>,
     groups_listener: Mutex<Option<Arc<dyn spaces::GroupsEvents>>>,
+    network_changes: tokio::sync::watch::Sender<()>,
 }
 
 fn kind_text(kind: ComputerStatusKind) -> (&'static str, Option<&'static str>) {
@@ -585,6 +586,7 @@ impl PhoneNetEngine {
             hosted_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             hosted_key_store: Mutex::new(None),
             groups_listener: Mutex::new(None),
+            network_changes: tokio::sync::watch::Sender::new(()),
         }))
     }
 
@@ -895,6 +897,7 @@ impl PhoneNetEngine {
 
     pub fn on_network_change(&self) {
         self.plus.nudge();
+        self.network_changes.send_modify(|_| {});
         if let Ok(sessions) = self.sessions() {
             sessions.network_changed();
         }

@@ -213,6 +213,7 @@ impl PhoneSpacesProfile {
     }
 }
 
+mod follow;
 #[cfg(test)]
 mod tests;
 
@@ -225,6 +226,8 @@ pub(crate) struct Hosted {
     profile: Arc<tokio::sync::Mutex<Profile>>,
     watches: Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>,
     discovery: Discovery,
+    /// Dropped with the session, which ends its stream.
+    alive: tokio::sync::watch::Sender<()>,
 }
 
 impl Drop for Hosted {
@@ -457,10 +460,6 @@ fn discovery_sync_payload(spaces: &[DiscoveredSpaceRow], complete: bool) -> Stri
     serde_json::json!({ "spaces": entries, "complete": complete }).to_string()
 }
 
-/// Plus sends nothing when another device of the account makes or joins a
-/// Group, so the phone asks this often while the app is open.
-const DISCOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// What Plus last said the account's Groups are.
 #[derive(Default)]
 struct Discovery {
@@ -470,6 +469,7 @@ struct Discovery {
     /// A change was saved that the app was not told of yet. A list of the app
     /// may save one too, and then be dropped for a newer list that missed it.
     untold: std::sync::atomic::AtomicBool,
+    marks: Arc<follow::Marks>,
 }
 
 impl Discovery {
@@ -485,6 +485,7 @@ impl Discovery {
         F: FnMut(Vec<u8>) -> Fut,
         Fut: std::future::Future<Output = Option<(u16, Vec<u8>)>>,
     {
+        let seen = self.marks.begin();
         let read = 1 + self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let Some((spaces, complete)) = fetch_discovered_spaces(post, &still_current).await else {
             return;
@@ -500,6 +501,7 @@ impl Discovery {
             }
             if saved.1.as_ref() == Some(&payload) {
                 saved.0 = read;
+                self.marks.read(seen);
                 if !always {
                     return;
                 }
@@ -521,6 +523,7 @@ impl Discovery {
                 .any(|count| found[count].as_u64().unwrap_or(0) > 0),
         };
         *self.saved.lock().unwrap() = (read, Some(payload));
+        self.marks.read(seen);
         if changed {
             self.untold.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -529,24 +532,6 @@ impl Discovery {
     /// Whether there is a change to tell the app of. True once for each.
     fn take_untold(&self) -> bool {
         self.untold.swap(false, std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-/// Run `step` now, every `interval` and on each return to the app, until it
-/// says to stop. No step starts while the app is in the background.
-async fn while_open<F, Fut>(
-    mut open: tokio::sync::watch::Receiver<bool>,
-    interval: std::time::Duration,
-    mut step: F,
-) where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    while open.wait_for(|open| *open).await.is_ok() && step().await {
-        tokio::select! {
-            _ = tokio::time::sleep(interval) => {}
-            _ = open.changed() => {}
-        }
     }
 }
 
@@ -660,56 +645,58 @@ impl PhoneNetEngine {
         let Ok(runtime) = crate::pairing::runtime() else {
             return;
         };
+        let signals = follow::Signals {
+            open: self.app_foreground.subscribe(),
+            network: self.network_changes.subscribe(),
+            session: hosted.alive.subscribe(),
+        };
+        let marks = hosted.discovery.marks.clone();
+        let link = hosted.link.clone();
         // Held only during a read, so an ended session frees its database.
         let hosted = Arc::downgrade(hosted);
         let plus = self.plus.clone();
         let gen_ref = self.hosted_generation_arc();
         let listener = self.groups_listener.lock().ok().and_then(|g| g.clone());
+        let told = listener.clone();
         let open = self.app_foreground.subscribe();
-        let step = move || {
+        let list = move || {
             let hosted = hosted.upgrade();
             let open = open.clone();
             let (plus, gen_ref, listener) = (plus.clone(), gen_ref.clone(), listener.clone());
             async move {
                 let Some(hosted) = hosted else {
-                    return false;
+                    return;
                 };
-                let still_current = || {
-                    gen_ref.load(std::sync::atomic::Ordering::SeqCst) == hosted.generation
+                // A read that is under way asks for no more pages once the app closes.
+                let wanted = || {
+                    *open.borrow()
+                        && gen_ref.load(std::sync::atomic::Ordering::SeqCst) == hosted.generation
                         && plus.group_link().is_some_and(|(link, id, _)| {
                             id == hosted.endpoint && Arc::ptr_eq(&link, &hosted.link)
                         })
                 };
-                // A read that is under way asks for no more pages once the app closes.
-                let wanted = || *open.borrow() && still_current();
                 hosted
                     .discovery
                     .sync(&hosted.profile, spaces_list(&hosted.link), wanted, false)
                     .await;
-                if !still_current() {
-                    return false;
+                if wanted() && hosted.discovery.take_untold() {
+                    tell(&listener, "discovery");
                 }
-                if let Some(listener) = listener.filter(|_| wanted() && hosted.discovery.take_untold()) {
-                    listener.groups_changed(
-                        serde_json::json!({
-                            "ev": "groups.changed",
-                            "groupId": "",
-                            "reason": "discovery",
-                            "state": "changed",
-                            "revision": "0",
-                            "unread": 0
-                        })
-                        .to_string(),
-                    );
-                }
-                true
             }
         };
-        runtime.spawn(while_open(
-            self.app_foreground.subscribe(),
-            DISCOVERY_INTERVAL,
-            step,
-        ));
+        let connect = move |events: tokio::sync::mpsc::UnboundedSender<_>| {
+            mousse_plus_client::GroupsEvents::start_with_callback(
+                link.clone(),
+                Default::default(),
+                Arc::new(move |event| {
+                    let _ = events.send(event);
+                }),
+            )
+            .ok()
+        };
+        runtime.spawn(async move {
+            follow::follow(signals, &marks, connect, list, || tell(&told, "connected")).await;
+        });
     }
 
     fn hosted_generation_arc(&self) -> Arc<std::sync::atomic::AtomicU64> {
@@ -717,6 +704,10 @@ impl PhoneNetEngine {
     }
 
     async fn sync_discovery_for(&self, hosted: &Arc<Hosted>) {
+        // Plus told of nothing new since the last read, and would have.
+        if hosted.discovery.marks.current() {
+            return;
+        }
         hosted
             .discovery
             .sync(
@@ -726,6 +717,33 @@ impl PhoneNetEngine {
                 true,
             )
             .await;
+        // The app may drop this list for a newer one that began before the
+        // change was saved. The word starts one that began after it.
+        if *self.app_foreground.borrow()
+            && hosted.is_current(self)
+            && hosted.discovery.take_untold()
+        {
+            let listener = self.groups_listener.lock().ok().and_then(|g| g.clone());
+            tell(&listener, "discovery");
+        }
+    }
+}
+
+/// Tell the app of the account's Groups: `discovery`, they changed, or
+/// `connected`, Plus can be reached again.
+fn tell(listener: &Option<Arc<dyn GroupsEvents>>, reason: &str) {
+    if let Some(listener) = listener {
+        listener.groups_changed(
+            serde_json::json!({
+                "ev": "groups.changed",
+                "groupId": "",
+                "reason": reason,
+                "state": "changed",
+                "revision": "0",
+                "unread": 0
+            })
+            .to_string(),
+        );
     }
 }
 
@@ -810,6 +828,7 @@ impl PhoneNetEngine {
                 generation,
                 watches: Mutex::new(std::collections::HashMap::new()),
                 discovery: Discovery::default(),
+                alive: tokio::sync::watch::Sender::new(()),
             });
             *self.hosted.lock().map_err(|_| failure("unavailable"))? = Some(made.clone());
             self.follow_hosted_discovery(&made);
