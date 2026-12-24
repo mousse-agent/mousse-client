@@ -76,7 +76,7 @@ it('pays with the next change just as well', async () => {
   expect(list).toHaveBeenCalledTimes(3)
 })
 
-it('still owes the newest reload when an older one works after it', async () => {
+it('still owes a reload that failed right after one that worked', async () => {
   let answer!: (page: unknown) => void
   const slow = () => new Promise(resolve => { answer = resolve })
   const { discovered, connected } = await mount(works, slow, fails, finds)

@@ -23,12 +23,13 @@ async function mount() {
   const watch = vi.fn(async (_groupId: string, _channelIds: string[]) => {})
   const unwatch = vi.fn(async (_groupId: string) => {})
   const list = vi.fn(async () => ({ groups: [group] }))
+  const infos: (() => Promise<unknown>)[] = []
   const source: GroupsSource = {
     session: async () => ({
       profileId: 'p', sessionId: 's', writable: true, chat: true, watch, unwatch,
       request: ((method: string, input: object) => {
         if (method === 'groups.list') return list()
-        if (method === 'groups.info') return Promise.resolve(group)
+        if (method === 'groups.info') return infos.length ? infos.shift()!() : Promise.resolve(group)
         if (method === 'groups.open') return Promise.resolve({ ...input, messages: [] })
         const { revision, members, bots, channels } = group
         return Promise.resolve({ ...channels[0], groupId: 'atlas', revision, memberIds: members.map(m => m.memberId), botIds: bots.map(b => b.botId), canManage: true, adminsOnly: false, muted: false })
@@ -43,7 +44,7 @@ async function mount() {
   render(<Chats />)
   await screen.findByRole('region', { name: 'Atlas' })
   return {
-    watch, unwatch, list,
+    watch, unwatch, list, infos,
     has: (next: ReturnType<typeof atlas>) => { group = next },
     tell: (event: object) => act(async () => changed({ groupId: 'atlas', ...event } as Changed)),
   }
@@ -73,6 +74,17 @@ it('watches every channel of the open Group once, however often it is read again
 
   fireEvent.click(screen.getByLabelText('Close'))
   expect(unwatch.mock.calls).toEqual([['atlas']])
+})
+
+it('starts to watch once the sheet is loaded, so that messages never hold up its loading', async () => {
+  const { watch, infos } = await mount()
+  let answer!: (group: unknown) => void
+  infos.push(() => new Promise(resolve => { answer = resolve }))
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByText('Loading…')
+  expect(watch).not.toHaveBeenCalled()
+  await act(async () => answer(atlas()))
+  expect(watch).toHaveBeenCalledTimes(1)
 })
 
 it('reads the list again, with the sheet open, when the live watch ends or goes on', async () => {

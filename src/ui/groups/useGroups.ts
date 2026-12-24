@@ -112,6 +112,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         close() {
           if (!live || !opened || sessionVersion !== ownerVersion) return
           opened = false
+          quiet = undefined
           if (session) generation = ++started
           else setEntry(undefined)
           setDirectory(undefined)

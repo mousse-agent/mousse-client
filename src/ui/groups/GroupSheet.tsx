@@ -133,7 +133,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   // One live watch of all its channels for as long as the Group is open here. The engine keeps it up and goes on
   // where it was, so a list that was read again changes it only when the channels did.
   const { watch, unwatch } = directory.session
-  const watchable = !target.create && !summary.discovered
+  // Only once the sheet is loaded: each message reads the list again, and that starts the loading over.
+  const watchable = !target.create && !summary.discovered && !!data
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
   useEffect(() => {
     if (watchable && channelIds) void watch?.(groupId, channelIds.split(',')).catch(() => {})
