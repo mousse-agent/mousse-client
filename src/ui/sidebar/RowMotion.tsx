@@ -34,8 +34,11 @@ const threadOf = (part: HTMLElement) => part.dataset.thread
 export class RowMotion extends Component<Props> {
   private readonly panel = createRef<HTMLDivElement>()
   private readonly leaving = createRef<HTMLDivElement>()
-  /** Until when the rows move, and whether the finger on the screen came down while they did. */
-  private movingUntil = 0
+  /** The rows' motion, asked itself whether it still runs: on a slow phone it starts, and ends, later than a clock says. */
+  private moving: Animation[] = []
+  /** With reduced motion the rows jump: a tap already on its way is dropped for as long. */
+  private jumpedUntil = 0
+  /** Whether the finger on the screen came down while the rows moved. */
   private pressedMoving = false
   private settling?: { timer: ReturnType<typeof setTimeout>; scroller: HTMLElement }
 
@@ -70,9 +73,8 @@ export class RowMotion extends Component<Props> {
     // Another tab or filter: a row still on its way out was not on it.
     if (last.view !== this.props.view) layer?.replaceChildren()
     if (!before || !panel || !layer) return
-    const until = performance.now() + ROWS_MS
     if (typeof panel.animate !== 'function' || prefersReducedMotion()) {
-      this.movingUntil = until
+      this.jumpedUntil = performance.now() + ROWS_MS
       return
     }
 
@@ -95,15 +97,14 @@ export class RowMotion extends Component<Props> {
 
     const origin = panel.getBoundingClientRect()
     for (const [part, rect] of gone) if (inView(rect.top, rect.height)) this.leave(part, rect, layer, origin)
+    this.moving = []
     for (const [part, rect] of after) {
       const top = rect.top - scrolled
       const was = before.get(part)
       const from = (was?.top ?? top) - top
       if (!inView(top, rect.height) && !(was && inView(was.top, was.height))) continue
-      if (!was) this.enter(part, wayOut.get(threadOf(part)))
-      else if (Math.abs(from) >= 0.5) play(part, [{ transform: `translate3d(0, ${from}px, 0)` }, { transform: 'none' }], ROWS_MS)
-      else continue
-      this.movingUntil = until
+      if (!was) this.moving.push(this.enter(part, wayOut.get(threadOf(part))))
+      else if (Math.abs(from) >= 0.5) this.moving.push(play(part, [{ transform: `translate3d(0, ${from}px, 0)` }, { transform: 'none' }], ROWS_MS))
     }
   }
 
@@ -116,23 +117,27 @@ export class RowMotion extends Component<Props> {
   }
 
   /** A row that comes back takes over from its own way out, if that still plays. */
-  private enter(part: HTMLElement, out: HTMLElement | undefined): void {
+  private enter(part: HTMLElement, out: HTMLElement | undefined): Animation {
     let from: Keyframe = { opacity: 0, transform: threadOf(part) === undefined ? 'none' : 'translate3d(-30%, 0, 0)' }
     if (out) {
       const left = (row: HTMLElement) => (row.querySelector('.m-sb-card') ?? row).getBoundingClientRect().left
       from = { opacity: getComputedStyle(out).opacity, transform: `translate3d(${left(out) - left(part)}px, 0, 0)` }
       out.remove()
     }
-    play(part, [from, { opacity: 1, transform: 'none' }], ROWS_MS)
+    return play(part, [from, { opacity: 1, transform: 'none' }], ROWS_MS)
   }
 
-  private readonly press = () => { this.pressedMoving = performance.now() < this.movingUntil }
+  private isMoving(): boolean {
+    return performance.now() < this.jumpedUntil || this.moving.some((animation) => animation.playState === 'running')
+  }
+
+  private readonly press = () => { this.pressedMoving = this.isMoving() }
 
   private readonly tap = (event: MouseEvent) => {
     // A keyboard's or a screen reader's click (`detail` 0) names its row: nothing moved under it.
     const pressedMoving = this.pressedMoving
     this.pressedMoving = false
-    if (event.detail === 0 || !(pressedMoving || performance.now() < this.movingUntil)) return
+    if (event.detail === 0 || !(pressedMoving || this.isMoving())) return
     if (!(event.target instanceof Element) || !event.target.closest(PARTS)) return
     event.preventDefault()
     event.stopPropagation()

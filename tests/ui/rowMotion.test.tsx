@@ -24,8 +24,8 @@ beforeEach(() => {
   const running = new Map<Element, Animation[]>()
   Object.assign(HTMLElement.prototype, {
     animate(this: HTMLElement, [from, to]: Keyframe[]) {
-      const animation = { id: '', onfinish: null as null | (() => void), cancel: () => { entry.cancelled = true } }
-      const entry: Played = { row: this.dataset.thread!, from: from!, to: to!, finish: () => animation.onfinish?.(), cancelled: false }
+      const animation = { id: '', playState: 'running', onfinish: null as null | (() => void), cancel: () => { entry.cancelled = true; animation.playState = 'idle' } }
+      const entry: Played = { row: this.dataset.thread!, from: from!, to: to!, finish: () => { animation.playState = 'finished'; animation.onfinish?.() }, cancelled: false }
       played.push(entry)
       running.set(this, [...(running.get(this) ?? []), animation as unknown as Animation])
       return animation
@@ -191,6 +191,18 @@ describe('RowMotion', () => {
     expect(leaving()).toEqual([])
   })
 
+  it('drops a tap for as long as a slow phone still moves the rows', () => {
+    const rows = ids(5)
+    const { rerender } = render(<List rows={rows} />)
+    rerender(<List rows={without(rows, 't1')} archived={['t1']} />)
+    act(() => { vi.advanceTimersByTime(ROWS_MS * 3) })
+    tap('t2')
+    expect(open).not.toHaveBeenCalled()
+    for (const { finish } of played) finish()
+    tap('t2')
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
   it('opens nothing for a tap while the rows move, but does for a keyboard and right after', () => {
     const rows = ids(5)
     const { rerender } = render(<List rows={rows} />)
@@ -203,7 +215,7 @@ describe('RowMotion', () => {
     expect(open).toHaveBeenCalledTimes(2)
     // Pressed while they moved, lifted after.
     fireEvent.pointerDown(screen.getByText('t3'))
-    act(() => { vi.advanceTimersByTime(ROWS_MS + 1) })
+    for (const { finish } of played) finish()
     fireEvent.click(screen.getByText('t3'), { detail: 1 })
     expect(open).toHaveBeenCalledTimes(2)
     tap('t3')
