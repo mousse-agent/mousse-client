@@ -387,7 +387,7 @@ describe('a thread’s browser, watched live', () => {
     await vi.waitFor(() => expect(heard).toEqual([{ live: false, unsupported: BROWSER_LIVE_ELSEWHERE }]))
   })
 
-  it('marks the last picture stale when the computer then refuses the view for good', async () => {
+  it('drops the page and its picture when the computer then refuses the view for good', async () => {
     vi.useFakeTimers()
     const { panels, seen, views, listen } = computer()
     const watch = panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
@@ -398,7 +398,7 @@ describe('a thread’s browser, watched live', () => {
     views()[0]!.send({ t: 'error', error: { code: 'forbidden', reason: 'work_off' } })
     views()[0]!.reset('forbidden')
     await vi.advanceTimersByTimeAsync(0)
-    expect(seen.at(-1)).toMatchObject({ live: false, stale: true, unsupported: 'This computer lets this phone view threads only.' })
+    expect(seen.at(-1)).toEqual({ live: false, lost: 1, unsupported: 'This computer lets this phone view threads only.' })
     watch.stop()
     vi.useRealTimers()
   })
