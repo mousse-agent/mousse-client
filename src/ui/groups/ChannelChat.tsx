@@ -2,6 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
 import { mentionedBots } from './mentions'
+import { codeOf } from './problems'
+
+// The person may no longer read the channel. Anything else is about the connection or the server.
+const REFUSED = new Set(['access_denied', 'not_found', 'signed_out', 'closed'])
 
 // Unconfirmed sends by Group and channel. Module scope keeps the client
 // message ID across sheet remounts, so a retry can never post twice.
@@ -44,8 +48,14 @@ export function ChannelChat({ group, channel, request, writable }: {
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       shown.current = read
       setMessages(page.messages)
-    } catch {
-      if (live.current && read === reads.current) setLoadFailed(true)
+    } catch (reason) {
+      if (!live.current || read < shown.current) return
+      if (REFUSED.has(codeOf(reason))) {
+        // Nothing read before it stays or comes back.
+        shown.current = read
+        setMessages(undefined)
+      }
+      if (read === reads.current) setLoadFailed(true)
     }
   }, [request, groupId, channelId])
   useEffect(() => { void load() }, [load])
