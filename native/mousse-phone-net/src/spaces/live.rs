@@ -1,0 +1,347 @@
+//! The live watch of one open Group. It never ends without a word: it goes on
+//! from the last message, revision and read mark it had, or tells the app why
+//! it cannot. Only a lost connection is tried again after a wait.
+use super::SpacesError;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::pin,
+};
+use tokio::{
+    sync::watch,
+    time::{sleep, sleep_until, Duration, Instant},
+};
+
+/// Changes that come this close together are told as one for each channel.
+const TOGETHER: Duration = Duration::from_millis(100);
+const FIRST_WAIT: Duration = Duration::from_secs(1);
+const LAST_WAIT: Duration = Duration::from_secs(30);
+/// A connection that lasted this long was a good one: start anew at once.
+const GOOD: Duration = Duration::from_secs(10);
+
+/// An open watch. Dropping it closes its connection.
+pub(crate) trait Live: Send {
+    /// The next event. An error ends the watch.
+    fn next(&mut self) -> impl Future<Output = Result<Value, SpacesError>> + Send;
+}
+
+impl Live for mousse_spaces_client::Watch {
+    async fn next(&mut self) -> Result<Value, SpacesError> {
+        Ok(mousse_spaces_client::Watch::next(self).await?)
+    }
+}
+
+/// What wakes the watch, and what ends it.
+pub(crate) struct Signals {
+    /// The app is in front.
+    pub(crate) open: watch::Receiver<bool>,
+    /// The phone is on another network: the connection may be dead.
+    pub(crate) network: watch::Receiver<()>,
+    /// Its sender lives as long as the session.
+    pub(crate) session: watch::Receiver<()>,
+    /// Plus told of the account's Groups: a refusal may be over.
+    pub(crate) word: watch::Receiver<()>,
+    /// The channels the app shows.
+    pub(crate) channels: watch::Receiver<Vec<String>>,
+}
+
+/// Up to where the app was told.
+#[derive(Default)]
+struct Place {
+    channels: BTreeSet<String>,
+    seen: BTreeMap<String, u64>,
+    read: BTreeMap<String, u64>,
+    revision: Option<u64>,
+}
+
+fn number(value: &Value) -> Option<u64> {
+    value.as_str()?.parse().ok()
+}
+
+impl Place {
+    fn show(&mut self, channels: &[String]) {
+        self.channels = channels.iter().cloned().collect();
+        self.seen.retain(|id, _| self.channels.contains(id));
+        self.read.retain(|id, _| self.channels.contains(id));
+    }
+
+    fn forget(&mut self) {
+        self.seen.clear();
+        self.read.clear();
+        self.revision = None;
+    }
+
+    fn known(&self) -> bool {
+        self.revision.is_some() || !self.seen.is_empty() || !self.read.is_empty()
+    }
+
+    fn input(&self, group: &str) -> String {
+        let text = |marks: &BTreeMap<String, u64>| -> Value {
+            let marks = marks.iter().map(|(id, at)| (id.clone(), json!(at.to_string())));
+            Value::Object(marks.collect())
+        };
+        let mut input = json!({
+            "groupId": group, "channelIds": self.channels, "readSync": true, "resume": true,
+            "cursors": text(&self.seen), "readMarks": text(&self.read),
+        });
+        if let Some(revision) = self.revision {
+            input["revision"] = json!(revision.to_string());
+        }
+        input.to_string()
+    }
+
+    /// The watch is up. Messages after the place come as events. A revision or
+    /// a read mark that moved meanwhile is only in this answer: the changes to
+    /// tell the app of.
+    fn started(&mut self, ack: &Value) -> Vec<Value> {
+        let mut moved = Vec::new();
+        for channel in ack["channels"].as_array().into_iter().flatten() {
+            let Some(id) = channel["channelId"].as_str() else {
+                continue;
+            };
+            if let Some(head) = number(&channel["head"]) {
+                self.seen.entry(id.into()).or_insert(head);
+            }
+            if let Some(read) = number(&channel["maxRead"]) {
+                if self.read.insert(id.into(), read).is_some_and(|before| before != read) {
+                    moved.push(json!({"reason": "read", "channelId": id, "maxRead": read.to_string()}));
+                }
+            }
+        }
+        if let Some(revision) = number(&ack["revision"]) {
+            if self.revision.replace(revision).is_some_and(|before| before != revision) {
+                moved.push(json!({"reason": "revision", "revision": revision.to_string()}));
+            }
+        }
+        moved
+    }
+
+    /// Note an event. True when channels came that the watch does not have.
+    fn heard(&mut self, event: &Value) -> bool {
+        let channel = event["channelId"].as_str().unwrap_or_default().to_owned();
+        match event["reason"].as_str() {
+            Some("message") => self.seen.extend(number(&event["head"]).map(|at| (channel, at))),
+            Some("reset") => self.seen.extend(number(&event["floor"]).map(|at| (channel, at))),
+            Some("read") => self.read.extend(number(&event["maxRead"]).map(|at| (channel, at))),
+            Some("revision") => {
+                self.revision = number(&event["revision"]).or(self.revision);
+                let ids = |key: &str| -> Vec<String> {
+                    let ids = event[key].as_array().into_iter().flatten();
+                    ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect()
+                };
+                for id in ids("channelsRemoved") {
+                    self.channels.remove(&id);
+                    self.seen.remove(&id);
+                    self.read.remove(&id);
+                }
+                let before = self.channels.len();
+                self.channels.extend(ids("channelsAdded"));
+                return self.channels.len() > before;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+/// Nobody refused: the connection, or the way to Plus, was lost.
+fn lost(error: &SpacesError) -> bool {
+    let SpacesError::Failed { code } = error;
+    matches!(code.as_str(), "unavailable" | "offline" | "busy")
+}
+
+fn is(error: &SpacesError, wanted: &str) -> bool {
+    let SpacesError::Failed { code } = error;
+    code == wanted
+}
+
+/// Start from `place`, with one renewed pass at the most. Gives what changed
+/// meanwhile. `resumed` when the server no longer knew the place, so that the
+/// app must read everything again.
+async fn begin<W, S, R>(
+    group: &str,
+    place: &mut Place,
+    start: &mut impl FnMut(String) -> S,
+    renew: &mut impl FnMut() -> R,
+) -> Result<(W, Vec<Value>), SpacesError>
+where
+    S: Future<Output = Result<(Value, W), SpacesError>>,
+    R: Future<Output = Result<(), SpacesError>>,
+{
+    let (mut renewed, mut reset) = (false, false);
+    loop {
+        match start(place.input(group)).await {
+            Ok((ack, live)) => {
+                let mut moved = place.started(&ack);
+                if reset {
+                    moved = vec![json!({"reason": "resumed"})];
+                }
+                return Ok((live, moved));
+            }
+            Err(error) if is(&error, "pass_required") && !renewed => {
+                renewed = true;
+                renew().await?;
+            }
+            Err(error) if is(&error, "reset_required") && place.known() => {
+                reset = true;
+                place.forget();
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Watch `group` for one session while the app is in front. `opened` gives the
+/// newest message the app has read of a channel, so none after it is missed.
+/// `start` opens a watch, `renew` asks Plus for a pass once, and `tell` hands
+/// an event to the app.
+pub(crate) async fn keep<W, S, R>(
+    group: String,
+    mut signals: Signals,
+    opened: impl Fn(&str) -> Option<u64>,
+    mut start: impl FnMut(String) -> S,
+    mut renew: impl FnMut() -> R,
+    mut tell: impl FnMut(Value),
+) where
+    W: Live,
+    S: Future<Output = Result<(Value, W), SpacesError>>,
+    R: Future<Output = Result<(), SpacesError>>,
+{
+    let mut place = Place::default();
+    let mut wait = Duration::ZERO;
+    // Why the watch ended, as the app was told.
+    let mut ended: Option<String> = None;
+    place.show(&signals.channels.borrow_and_update());
+    'watch: loop {
+        tokio::select! {
+            open = signals.open.wait_for(|open| *open) => if open.is_err() { return },
+            _ = signals.session.changed() => return,
+        }
+        signals.network.mark_unchanged();
+        signals.word.mark_unchanged();
+        if signals.channels.has_changed().unwrap_or(false) {
+            place.show(&signals.channels.borrow_and_update());
+        }
+        for id in &place.channels {
+            if let (false, Some(at)) = (place.seen.contains_key(id), opened(id)) {
+                place.seen.insert(id.clone(), at);
+            }
+        }
+        let begun = tokio::select! {
+            begun = begin(&group, &mut place, &mut start, &mut renew) => begun,
+            _ = signals.open.changed() => continue,
+            _ = signals.network.changed() => continue,
+            _ = signals.session.changed() => return,
+        };
+        // Whether to try again without a word from Plus or the person.
+        let (error, again) = match begun {
+            Ok((mut live, mut moved)) => {
+                let up = Instant::now();
+                if ended.take().is_some() {
+                    moved = vec![json!({"reason": "resumed"})];
+                }
+                for mut change in moved {
+                    change["ev"] = json!("groups.changed");
+                    change["groupId"] = json!(group);
+                    tell(change);
+                }
+                let mut held: BTreeMap<(String, String), Value> = BTreeMap::new();
+                let mut due = up;
+                let mut renewing = pin!(None);
+                let end = 'live: loop {
+                    let mut next = pin!(live.next());
+                    // One `next` runs to its end: it may be renewing the connection.
+                    let event = loop {
+                        tokio::select! {
+                            event = &mut next => break event,
+                            () = sleep_until(due), if !held.is_empty() => {
+                                std::mem::take(&mut held).into_values().for_each(&mut tell);
+                            }
+                            // Without a new pass the connection ends, and the next start asks again.
+                            _ = async { renewing.as_mut().as_pin_mut().unwrap().await }, if renewing.is_some() => {
+                                renewing.set(None);
+                            }
+                            changed = signals.channels.changed() => {
+                                let shown = signals.channels.borrow_and_update().clone();
+                                if changed.is_err() || shown.iter().cloned().collect::<BTreeSet<_>>() != place.channels {
+                                    place.show(&shown);
+                                    break 'live None;
+                                }
+                            }
+                            _ = signals.open.changed() => break 'live None,
+                            _ = signals.network.changed() => break 'live None,
+                            _ = signals.session.changed() => return,
+                        }
+                    };
+                    let event = match event {
+                        Ok(event) => event,
+                        Err(error) => break Some(error),
+                    };
+                    if event["ev"] == "pass.needed" {
+                        if renewing.is_none() {
+                            renewing.set(Some(renew()));
+                        }
+                        continue;
+                    }
+                    let more = place.heard(&event);
+                    if held.is_empty() {
+                        due = Instant::now() + TOGETHER;
+                    }
+                    let of = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
+                    held.insert((of("reason"), of("channelId")), event);
+                    if more {
+                        break None;
+                    }
+                };
+                // What was heard counts as told, so tell it before anything else.
+                held.into_values().for_each(&mut tell);
+                if up.elapsed() >= GOOD {
+                    wait = Duration::ZERO;
+                }
+                match end {
+                    None => continue,
+                    // Also when its pass ran out: the next start renews it.
+                    Some(error) => {
+                        let again = !is(&error, "access_denied");
+                        (error, again)
+                    }
+                }
+            }
+            Err(error) => {
+                let again = lost(&error);
+                (error, again)
+            }
+        };
+        // The first try after a loss is at once, and without a word. A refusal
+        // that follows a loss is news.
+        let SpacesError::Failed { code } = error;
+        let news = if again { !wait.is_zero() && ended.is_none() } else { ended.as_ref() != Some(&code) };
+        if news {
+            tell(json!({"ev": "groups.changed", "groupId": group, "reason": "ended", "error": code}));
+            ended = Some(code);
+        }
+        let pause = async {
+            if again {
+                sleep(wait).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = pause => wait = (wait * 2).clamp(FIRST_WAIT, LAST_WAIT),
+            _ = signals.open.changed() => {}
+            _ = signals.network.changed(), if again => {}
+            _ = signals.word.changed() => {}
+            changed = signals.channels.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                let shown = signals.channels.borrow_and_update().clone();
+                place.show(&shown);
+            }
+            _ = signals.session.changed() => return,
+        }
+        continue 'watch;
+    }
+}
