@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { isWideNow } from '../hooks/useMediaQuery'
 import { useBackLayer } from '../state/backLayers'
+import { useToastFloor } from '../toast/ToastHost'
 import { X } from './icons'
 import { IconButton } from './primitives'
 
@@ -20,6 +21,8 @@ export interface SheetProps {
   swipeToClose?: boolean
   /** Buttons in the header, before Close (the Browser's tab grid puts New tab there). */
   actions?: ReactNode
+  /** Toasts sit on top of the sheet while it is open, not over its buttons: for one that opens as a toast comes. */
+  toastsAbove?: boolean
 }
 
 /** How far the sheet must be dragged down to close, or how fast a shorter flick must be (px per ms). */
@@ -64,7 +67,7 @@ function reducedMotion(): boolean {
  * closes (a centred dialog fades and settles instead); with reduced motion, or where the page cannot animate, it goes
  * at once.
  */
-export function Sheet({ open, title, onClose, children, footer, dismissible = true, onBack, swipeToClose = false, actions }: SheetProps) {
+export function Sheet({ open, title, onClose, children, footer, dismissible = true, onBack, swipeToClose = false, actions, toastsAbove = false }: SheetProps) {
   const titleId = useId()
   const panel = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
@@ -74,6 +77,9 @@ export function Sheet({ open, title, onClose, children, footer, dismissible = tr
   const closing = shown && !open
   const back = onBack ?? onClose
   const onTop = useBackLayer(open, back, dismissible)
+  const floor = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => { floor.current = toastsAbove && open ? panel.current : null })
+  useToastFloor(floor)
 
   useEffect(() => {
     // React 18 has no `inert` prop: a sheet on its way out takes no taps or focus.

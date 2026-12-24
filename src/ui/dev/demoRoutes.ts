@@ -9,6 +9,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &sendMs=3000  (the computer takes that long to take a thread's message, to see it on its way)
  *   ?signedIn&screen=new:node-studio
  *   &manyProjects  (each computer has 14 projects, for a long Project sheet)
+ *   ?signedIn&manyThreads  (Studio Mac has 300 more threads; "Weekly report" and "Dev server" can't be archived yet)
  *   ?signedIn&screen=settings
  *   ?signedIn&usageDemo&screen=usage  (Usage limits, over made-up accounts on several computers: fakeUsageLimits.ts)
  *   ?signedIn&screen=reports  (Settings › Your reports; fakePlus.ts's &reports and &revoke switches pick the answers)

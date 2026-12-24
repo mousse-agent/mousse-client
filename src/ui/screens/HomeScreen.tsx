@@ -167,11 +167,11 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     return { name: computer.name, offline: isOffline(computer, views.get(computer.nodeId)) }
   }, [byNode, views])
 
-  const batch = useThreadBatch({ lists, views, computerOf, onResult: optionsResult, onOptions: openOptions })
+  const listHidden = !wide && !!(selected || selectedBot)
+  const batch = useThreadBatch({ lists, inView: !listHidden, views, computerOf, onResult: optionsResult, onOptions: openOptions })
   const stopSelecting = batch.stop
   // Leaving the list (a thread or bot opens over it on a phone; Settings unmounts it) takes back the Undo of the last
   // archive: it is offered only while the list it changed is in view.
-  const listHidden = !wide && !!(selected || selectedBot)
   const withdrawUndo = batch.withdrawUndo
   useEffect(() => { if (listHidden) withdrawUndo() }, [listHidden, withdrawUndo])
   const { start: startSelecting, toggle: toggleSelected } = batch
