@@ -31,19 +31,21 @@ export function ChannelChat({ group, channel, request, writable }: {
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
 
-  // Only the newest read counts: one from before a message may end after the one that has it.
+  // A read counts unless a later one was shown before it ended. Waiting for the newest would show nothing for as long
+  // as messages keep coming.
   const reads = useRef(0)
+  const shown = useRef(0)
   const load = useCallback(async () => {
     const read = ++reads.current
-    const newest = () => live.current && read === reads.current
     setLoadFailed(false)
     try {
       const page = await request('groups.open', { groupId, channelId })
-      if (!newest()) return
+      if (!live.current || read < shown.current) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
+      shown.current = read
       setMessages(page.messages)
     } catch {
-      if (newest()) setLoadFailed(true)
+      if (live.current && read === reads.current) setLoadFailed(true)
     }
   }, [request, groupId, channelId])
   useEffect(() => { void load() }, [load])

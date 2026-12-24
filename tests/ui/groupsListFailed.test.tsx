@@ -223,7 +223,7 @@ it('keeps the newest messages when an older read of them ends last, or fails', a
   await screen.findByRole('textbox')
   const page = (...texts: string[]) => ({ groupId: 'atlas', channelId: 'g', messages: texts.map((text, i) => ({ messageId: `m${i}`, memberId: 'jo', text, sequence: `${i + 1}` })) })
   const ends: { resolve(page: unknown): void; reject(reason: unknown): void }[] = []
-  for (let i = 0; i < 4; i++) opens.push(() => new Promise((resolve, reject) => { ends.push({ resolve, reject }) }))
+  for (let i = 0; i < 6; i++) opens.push(() => new Promise((resolve, reject) => { ends.push({ resolve, reject }) }))
   await message()
   await message()
   const [first, second] = ends.splice(0)
@@ -237,4 +237,27 @@ it('keeps the newest messages when an older read of them ends last, or fails', a
   await act(async () => third.reject({ code: 'offline' }))
   expect(screen.getByText('three')).toBeVisible()
   expect(screen.queryByText('Could not load messages.')).toBeNull()
+  // The newest failed: an older answer is shown, and does not hide that.
+  await message()
+  await message()
+  const [fifth, sixth] = ends.splice(0)
+  await act(async () => sixth.reject({ code: 'offline' }))
+  await act(async () => fifth.resolve(page('one', 'two', 'three', 'four')))
+  expect(screen.getByText('four')).toBeVisible()
+  expect(screen.getByText('Could not load messages.')).toBeVisible()
+})
+
+it('shows each answer while messages keep coming faster than they are read', async () => {
+  const { message, opens } = mount({ lists: [works] })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByRole('textbox')
+  const ends: ((page: unknown) => void)[] = []
+  for (let i = 0; i < 4; i++) opens.push(() => new Promise(resolve => { ends.push(resolve) }))
+  await message()
+  for (const text of ['one', 'two', 'three']) {
+    // The next read begins before this one ends.
+    await message()
+    await act(async () => ends.shift()!({ groupId: 'atlas', channelId: 'g', messages: [{ messageId: text, memberId: 'jo', text, sequence: '1' }] }))
+    expect(screen.getByText(text)).toBeVisible()
+  }
 })
