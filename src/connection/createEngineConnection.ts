@@ -52,6 +52,10 @@ export async function createNativeEngineConnection(
     const network = followNetwork(() => { void plugin.onNetworkChange().catch(() => undefined) })
     void Network.getStatus().then(network.seed, () => undefined)
     void Network.addListener('networkStatusChange', network.changed)
+    void plugin.addListener('networkReplaced', () => {
+      network.replaced()
+      void Network.getStatus().then(network.changed, () => undefined)
+    })
   }
 
   return connection

@@ -96,6 +96,8 @@ export interface AlternateRoute {
   readonly active?: boolean
   /** Why its last try failed, in plain words. */
   readonly failure?: string
+  /** It reached the computer on the network the phone is on now, and has not failed since. */
+  readonly proven?: boolean
 }
 
 export type AddRouteKind = 'address' | 'tunnel' | 'tailscale' | 'relay' | 'quic'
@@ -517,6 +519,8 @@ export interface MousseNetPluginInterface {
   ): Promise<MousseNetListenerHandle>
   /** The account status or its devices changed: read them again. */
   addListener(eventName: 'accountChanged', listener: () => void): Promise<MousseNetListenerHandle>
+  /** Android put the app on another network, perhaps of the same kind: a VPN on or off, another Wi-Fi. */
+  addListener(eventName: 'networkReplaced', listener: () => void): Promise<MousseNetListenerHandle>
   addListener(
     eventName: 'plusReturn',
     listener: (event: PlusReturnEvent) => void,

@@ -23,6 +23,8 @@ pub(crate) struct AlternateRoute {
     pub automatic: bool,
     pub active: bool,
     pub failure: Option<&'static str>,
+    /// It reached the computer on the network the phone is on, and has not failed since.
+    pub proven: bool,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -62,6 +64,7 @@ impl AlternateRoute {
             automatic,
             active: false,
             failure: None,
+            proven: false,
         }
     }
 
