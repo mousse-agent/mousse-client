@@ -247,6 +247,28 @@ it('keeps the newest messages when an older read of them ends last, or fails', a
   expect(screen.getByText('Could not load messages.')).toBeVisible()
 })
 
+it('takes the messages away once access is refused, and no older answer brings them back', async () => {
+  const { message, opens } = mount({ lists: [works] })
+  const page = (text: string) => ({ groupId: 'atlas', channelId: 'g', messages: [{ messageId: text, memberId: 'jo', text, sequence: '1' }] })
+  opens.push(async () => page('one'))
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByText('one')
+  const ends: { resolve(page: unknown): void; reject(reason: unknown): void }[] = []
+  for (let i = 0; i < 3; i++) opens.push(() => new Promise((resolve, reject) => { ends.push({ resolve, reject }) }))
+  await message()
+  await message()
+  await act(async () => ends[1].reject({ code: 'access_denied' }))
+  expect(screen.queryByText('one')).toBeNull()
+  expect(screen.getByText('Could not load messages.')).toBeVisible()
+  await act(async () => ends[0].resolve(page('two')))
+  expect(screen.queryByText('two')).toBeNull()
+  // Allowed again: only a later read shows them.
+  await message()
+  await act(async () => ends[2].resolve(page('three')))
+  expect(screen.getByText('three')).toBeVisible()
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+})
+
 it('shows each answer while messages keep coming faster than they are read', async () => {
   const { message, opens } = mount({ lists: [works] })
   fireEvent.click(await screen.findByLabelText('Open #general'))
