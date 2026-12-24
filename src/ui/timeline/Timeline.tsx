@@ -69,6 +69,7 @@ import { COMPOSER_QUOTE_EVENT, leadingReply, quoteTextOf, type ComposerQuoteDeta
 import { DiffStat, PlanCard, Shimmer, Spinner, SubagentGroup, ToolGroup, ToolIcon, ToolItem } from './ToolCards'
 import { Collapse } from '../components/Collapse'
 import { subagentStarts, TurnProvider, turnProviders } from '../lib/subagentProvider'
+import { STEER_ROW_PREFIX, steerRowKey } from '../lib/steersOnTheWay'
 import { OUTGOING_ROW_PREFIX, OutgoingRow } from './OutgoingMessages'
 import { SendingClock } from '../components/SendingClock'
 
@@ -167,7 +168,7 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
       {(hasText || attached) && (
         <div className={`m-tl-user__bubble${attached ? ' m-tl-user__bubble--attached' : ''}`}>
           {/* What was sent with it, as one row of tiles that scrolls sideways (the composer's row), then the words. */}
-          {attached && <SentAttachments messageId={item.id} images={images} files={files} />}
+          {attached && <SentAttachments {...pictureOwner(item)} images={images} files={files} />}
           {hasText && (
             <div className="m-tl-user__text">
               <FoldedText text={text} shape={PERSON_FOLD} reveal={row.picking} renderTail={personTail}>
@@ -181,6 +182,9 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
     </div>
   )
 })
+
+/** The message the computer keeps a row's pictures with: a steer the reply has not read yet is still the queued one. */
+const pictureOwner = (item: ChatItem) => (item.id.startsWith(STEER_ROW_PREFIX) ? { messageId: item.queueItemId ?? item.id, queued: true } : { messageId: item.id })
 
 /** What a message points at (a file, a thread, a page), as pills. */
 function References({ references }: { references: NonNullable<ChatItem['references']> }) {
@@ -217,7 +221,7 @@ const AgentMessage = memo(function AgentMessage({ item, unfold }: { item: ChatIt
         preview={plainResultText(item.text) || (attachments.length > 1 ? `${attachments.length} attachments` : (attachments[0] ?? ''))}
         reveal={(unfold?.open && unfold.itemId === item.id && unfold) || row.picking}
       >
-        {(images.length > 0 || files.length > 0) && <SentAttachments messageId={item.id} images={images} files={files} />}
+        {(images.length > 0 || files.length > 0) && <SentAttachments {...pictureOwner(item)} images={images} files={files} />}
         <References references={references} />
         {item.text.trim() && (
           <div className="m-notice__words">
@@ -273,7 +277,7 @@ function UserToolbar({ items }: { items: ChatItem[] }) {
  */
 function SteerGroup({ items, unfold }: { items: ChatItem[]; unfold?: Unfold }) {
   if (items[0]!.agent) {
-    const rows = items.map((item) => <AgentMessage key={item.id} item={item} unfold={unfold} />)
+    const rows = items.map((item) => <AgentMessage key={steerRowKey(item.id)} item={item} unfold={unfold} />)
     return rows.length === 1 ? rows[0]! : (
       <AgentMessageGroup agents={items.map((item) => item.agent!)} reveal={items.some((item) => item.id === unfold?.itemId) && unfold}>{rows}</AgentMessageGroup>
     )
@@ -281,7 +285,7 @@ function SteerGroup({ items, unfold }: { items: ChatItem[]; unfold?: Unfold }) {
   return (
     <div className="m-tl-steers" role="group" aria-label={items.length > 1 ? 'Steered messages' : 'Steered message'} data-steered data-steering={items[0]!.steering || undefined}>
       <SteerMark />
-      {items.map((item) => <PersonMessage key={item.id} item={item} grouped />)}
+      {items.map((item) => <PersonMessage key={steerRowKey(item.id)} item={item} grouped />)}
       <UserToolbar items={items} />
     </div>
   )
@@ -934,7 +938,7 @@ const TurnView = memo(function TurnView({
                     <SubagentGroup items={segment.items} live={live} nested={nested} />
                   </div>
                 )
-              if (segment.kind === 'steers') return <SteerGroup key={`${segment.items[0].id}-steers`} items={segment.items} unfold={unfold} />
+              if (segment.kind === 'steers') return <SteerGroup key={`${steerRowKey(segment.items[0].id)}-steers`} items={segment.items} unfold={unfold} />
               return segment.kind === 'item' ? (
                 <ReplyItem key={segment.item.id} item={segment.item} live={live} nested={nested.get(segment.item.id)} />
               ) : (

@@ -2,8 +2,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ChatItem, ComputerSession, QueuedMessage, SteerWait } from '../../src/connection/types'
-import { landedSteers, placeMessages, replyTakesSteer, STEER_SETTLE_MS, steerOnTheWay, steerWaitWords, withSteersOnTheWay, type SteerOnTheWay } from '../../src/ui/lib/steersOnTheWay'
+import { landedSteers, placeMessages, replyTakesSteer, STEER_SETTLE_MS, steerOnTheWay, steerRowKey, steerWaitWords, withSteersOnTheWay, type SteerOnTheWay } from '../../src/ui/lib/steersOnTheWay'
 import { useThreadQueue } from '../../src/ui/hooks/useThreadQueue'
+import { toChatItem } from '../../src/connection/timelineItems'
 
 const steerLanded = (steer: SteerOnTheWay, items: readonly ChatItem[]) => landedSteers([steer], items).has(steer.key)
 
@@ -266,13 +267,45 @@ describe('a steer the reply has and has not read yet, which the computer still l
     expect([inReply(), waiting()]).toEqual([[], ['Bruh']])
   })
 
-  it('shows in the queue while no reply takes it, and when the reply cannot draw it', async () => {
-    const { hook, waiting, inReply } = open([steer('q1', 'Bruh', 'claimed'), steer('q2', '', 'claimed', { images: [{ name: 'shot.png', mimeType: 'image/png' }] })])
+  it('shows in the queue while no reply takes it, and when there is nothing of it to draw', async () => {
+    const { hook, waiting, inReply } = open([steer('q1', 'Bruh', 'claimed'), steer('q2', '', 'claimed')])
     await waitFor(() => expect(waiting()).toEqual(['']))
     expect(inReply()).toEqual(['Bruh'])
     hook.rerender({ items: thread, takesSteer: false, active: false })
     expect(waiting()).toEqual(['Bruh', ''])
     expect(inReply()).toEqual([])
+  })
+
+  const shot = { name: 'shot.png', mimeType: 'image/png' }
+  const file = '[Attached files: notes.pdf (/tmp/mousse-attachments/t/1-notes.pdf)]'
+
+  it('shows its pictures and files, with words or without, and never the words pictures alone carry for the agent', async () => {
+    const { hook, waiting } = open([
+      steer('q1', '[Image attachment]', 'steering', { images: [shot] }),
+      steer('q2', 'Like this', 'claimed', { images: [shot] }),
+      steer('q3', `[Image attachment]\n\n${file}`, 'steering', { images: [shot] }),
+      steer('q4', file, 'steering'),
+    ])
+    await waitFor(() => expect(hook.result.current.steersOnTheWay).toHaveLength(4))
+    expect(waiting()).toEqual([])
+    const rows = withSteersOnTheWay(thread, hook.result.current.steersOnTheWay).slice(thread.length)
+    expect(rows.map(({ text, images, files, queueItemId }) => [text, images?.map((image) => image.name), files?.map((entry) => entry.name), queueItemId])).toEqual([
+      ['', ['shot.png'], undefined, 'q1'],
+      ['Like this', ['shot.png'], undefined, 'q2'],
+      ['', ['shot.png'], ['notes.pdf'], 'q3'],
+      ['', undefined, ['notes.pdf'], 'q4'],
+    ])
+    // The computer's copy says the same, and takes the row's place as the same row.
+    const copy = toChatItem({ id: 'q1', role: 'user', content: '[Image attachment]', images: [shot], timestamp: new Date(at).toISOString(), steered: true })!
+    expect(copy).toMatchObject({ text: '', images: [shot] })
+    expect(steerRowKey(rows[0].id)).toBe(steerRowKey(copy.id))
+  })
+
+  it('without words, is settled only by a copy with its picture when an older computer names no message', () => {
+    const steer = steerOnTheWay('item:q1', '[Image attachment]', thread, { itemId: 'q1', images: [shot] })
+    const copy: ChatItem = { id: 'u9', role: 'user', kind: 'message', text: '', createdAt: at + 6000, status: 'done', steered: true }
+    expect(steerLanded(steer, [...thread, { ...copy, files: [{ name: 'notes.pdf' }] }])).toBe(false)
+    expect(steerLanded(steer, [...thread, { ...copy, images: [shot] }])).toBe(true)
   })
 
   it('leaves a claimed message that is no steer in the queue', async () => {

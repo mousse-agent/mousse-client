@@ -1,10 +1,11 @@
 // Where a thread's pictures come from (ReplyImages.tsx draws them): which image sources are pictures of the thread's
 // computer, the thread and reply they belong to, and the thread's gallery with those pictures once read.
 import { createContext, useContext, useMemo } from 'react'
+import type { ChatImage } from '../../connection/types'
 import type { ThreadPicture } from '../../connection/threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from '../../connection/handedFiles'
 import type { GalleryImage } from './ImageLightbox'
-import { pictureUrl, subscribePictures } from './pictureStore'
+import { keepPicture, pictureUrl, subscribePictures } from './pictureStore'
 
 // ---- Which sources are pictures of the computer ----
 
@@ -74,7 +75,8 @@ export interface ThreadPictureSource {
   prefix: string
   computer: string
   replyImage?: (messageId: string, src: string) => Promise<ThreadPicture>
-  messageImage?: (messageId: string, index: number) => Promise<ThreadPicture>
+  /** `queued`: the message was still in the queue when its picture was drawn. */
+  messageImage?: (messageId: string, index: number, queued?: boolean) => Promise<ThreadPicture>
   /** Reads a file a reply hands over, piece by piece (`thread.handedFile`). */
   handedFile?: (
     messageId: string,
@@ -101,7 +103,20 @@ export const ThreadPicturesContext = createContext<ThreadPictureSource | undefin
 export const ReplyImageMessage = createContext<string | undefined>(undefined)
 
 export const replyKey = (source: ThreadPictureSource, messageId: string, path: string) => `${source.prefix}reply\n${messageId}\n${path}`
-export const messageImageKey = (source: ThreadPictureSource, messageId: string, index: number) => `${source.prefix}image\n${messageId}\n${index}`
+/** The same for a message in the queue and once the thread has it: a steer's copy keeps the queued message's id. */
+export const messageImageKey = (source: Pick<ThreadPictureSource, 'prefix'>, messageId: string, index: number) => `${source.prefix}image\n${messageId}\n${index}`
+export const picturesPrefix = (nodeId: string, threadId: string) => `${nodeId}\n${threadId}\n`
+
+/** An image's address when the phone has its bytes. */
+export const imageDataUrl = ({ mimeType, data }: ChatImage) => (data ? `data:${mimeType};base64,${data}` : undefined)
+
+/** Keeps the pictures this phone sent with a message, by the id the computer gave it (`keepPicture`). */
+export function keepSentPictures(nodeId: string, threadId: string, messageId: string, images: readonly ChatImage[] = []): void {
+  images.forEach((image, index) => {
+    const url = imageDataUrl(image)
+    if (url) keepPicture(messageImageKey({ prefix: picturesPrefix(nodeId, threadId) }, messageId, index), url)
+  })
+}
 
 // ---- The thread's gallery ----
 

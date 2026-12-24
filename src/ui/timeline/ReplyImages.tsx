@@ -5,11 +5,11 @@
 // shows a box while it comes, the picture once read, or its name and why when it can't be shown.
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ComputerSession } from '../../connection/types'
-import { REPLY_IMAGE_MAX_BYTES } from '../../connection/threadPictures'
+import { REPLY_IMAGE_MAX_BYTES, type ThreadPicture } from '../../connection/threadPictures'
 import { Image as ImageIcon } from './icons'
 import { MessageImage } from './ImageLightbox'
 import { AttachmentTile } from '../components/AttachmentTile'
-import { againPicture, againPictures, mayRetry, pictureFailureLine, usePicture, type PictureLoad } from './pictureStore'
+import { againPicture, againPictures, mayRetry, pictureFailure, pictureFailureLine, usePicture, type PictureLoad } from './pictureStore'
 import {
   ReplyImageMessage,
   ThreadPicturesContext,
@@ -17,6 +17,7 @@ import {
   isPictureDataUrl,
   localImagePath,
   messageImageKey,
+  picturesPrefix,
   replyKey,
   type ThreadPictureSource,
 } from './replyImageSources'
@@ -24,23 +25,37 @@ import './replyImages.css'
 
 // ---- Where the pictures come from ----
 
-/** Gives the transcript under it the pictures of `threadId` on the session's computer; with `queued`, those of its queue. */
-export function ThreadPicturesProvider({ session, threadId, computerName, queued = false, children }: { session: ComputerSession; threadId: string; computerName?: string; queued?: boolean; children: ReactNode }) {
-  const prefix = `${session.nodeId}\n${threadId}\n${queued ? 'queued\n' : ''}`
-  const messageImage = queued ? session.queuedImage : session.messageImage
+/**
+ * Reads an image of a message. One still in the queue when it was drawn is read from there, or from the thread, which has
+ * it under the same id once a reply has read it.
+ */
+async function readMessagePicture(session: ComputerSession, threadId: string, messageId: string, index: number, queued: boolean): Promise<ThreadPicture> {
+  if (queued && session.queuedImage) {
+    try {
+      return await session.queuedImage(threadId, messageId, index)
+    } catch (error) {
+      if (!session.messageImage || pictureFailure(error) !== 'missing') throw error
+    }
+  }
+  return session.messageImage!(threadId, messageId, index)
+}
+
+/** Gives the transcript, or the queue, under it the pictures of `threadId` on the session's computer. */
+export function ThreadPicturesProvider({ session, threadId, computerName, children }: { session: ComputerSession; threadId: string; computerName?: string; children: ReactNode }) {
+  const prefix = picturesPrefix(session.nodeId, threadId)
   const source = useMemo<ThreadPictureSource>(
     () => ({
       prefix,
       computer: computerName?.trim() || 'the computer',
       ...(session.replyImage ? { replyImage: (messageId: string, src: string) => session.replyImage!(threadId, messageId, src) } : {}),
-      ...(messageImage ? { messageImage: (messageId: string, index: number) => messageImage.call(session, threadId, messageId, index) } : {}),
+      ...(session.messageImage || session.queuedImage ? { messageImage: (messageId: string, index: number, queued = false) => readMessagePicture(session, threadId, messageId, index, queued) } : {}),
       ...(session.handedFile ? { handedFile: (messageId, file, sink, signal) => session.handedFile!(threadId, messageId, file, sink, signal) } : {}),
       ...(session.handedFileStates ? { handedFileStates: (messageId: string) => session.handedFileStates!(threadId, messageId) } : {}),
       threadId,
       sentScope: `${session.nodeId}.${threadId}`,
       ...(session.attachedFile ? { attachedFile: (path, sink, signal) => session.attachedFile!(threadId, path, sink, signal) } : {}),
     }),
-    [session, threadId, computerName, prefix, messageImage],
+    [session, threadId, computerName, prefix],
   )
   // A session made again (after a reconnect) reads again the pictures of this thread that could not be shown.
   useEffect(() => againPictures(prefix), [session, prefix])
@@ -181,13 +196,13 @@ function PictureLoading({ boxRef, label, title, computer, className = 'm-md-pict
  * its place; one that can't be shown says why in its title, and a tap reads it again when that may help. `onOpen` gets
  * the picture's address.
  */
-export function MessageAttachmentImage({ messageId, index, name, onOpen }: { messageId: string; index: number; name: string; onOpen: (src: string) => void }) {
+export function MessageAttachmentImage({ messageId, queued = false, index, name, onOpen }: { messageId: string; queued?: boolean; index: number; name: string; onOpen: (src: string) => void }) {
   const source = useContext(ThreadPicturesContext)
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const read = source?.messageImage
   const key = source ? messageImageKey(source, messageId, index) : `none\n${messageId}\n${index}`
-  const image: PictureLoad = usePicture(key, read && (() => read(messageId, index)), near)
+  const image: PictureLoad = usePicture(key, read && (() => read(messageId, index, queued)), near)
   const [brokenUrl, setBrokenUrl] = useState<string>()
   if (image.step === 'ready' && brokenUrl !== image.url) {
     const url = image.url

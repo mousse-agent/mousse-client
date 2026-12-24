@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { canReorderQueued, isUncertain, type QueuedMessage } from '../../connection/types'
 import { splitAppendedFiles, withAppendedFiles, withoutAttachedFiles } from '../../connection/attachedFilesMarker'
-import { canEditQueued, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
+import { wordsBesideImages } from '../../connection/timelineItems'
+import { canEditQueued, editableWords, isOptimisticQueueItem, type ThreadQueue } from '../hooks/useThreadQueue'
 import { ArrowDown, ArrowTurnForward, ArrowUp, Check, Clock, Loader2, Paperclip, Pencil, Trash2, X } from './icons'
 import { QueueItemSheet } from './ComposerSheets'
 import { PersonMarkdown } from '../timeline/PersonText'
@@ -28,7 +29,7 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
   // The draft is the words alone; the line naming the message's files goes back after them on save.
   const files = splitAppendedFiles(item.content).line
   // The message's text changed elsewhere after this edit started, and the draft has changes of its own.
-  const changed = !edit.saving && item.content !== edit.base && edit.draft.trim() !== splitAppendedFiles(edit.base).text.trim()
+  const changed = !edit.saving && item.content !== edit.base && edit.draft.trim() !== editableWords({ ...item, content: edit.base }).trim()
   const canSave = !edit.saving && !changed && edit.draft.trim().length > 0
   useLayoutEffect(() => {
     const element = ref.current
@@ -64,7 +65,7 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
       {changed && (
         <div className="m-queued__changed" role="alert">
           <span>Changed elsewhere</span>
-          <button type="button" className="m-queued__text-btn" onClick={() => queue.updateEdit({ base: item.content, draft: splitAppendedFiles(item.content).text })}>Load new</button>
+          <button type="button" className="m-queued__text-btn" onClick={() => queue.updateEdit({ base: item.content, draft: editableWords(item) })}>Load new</button>
           <button type="button" className="m-queued__text-btn" onClick={() => queue.updateEdit({ base: item.content })}>Keep mine</button>
         </div>
       )}
@@ -94,9 +95,10 @@ function QueuedEditor({ queue, item }: { queue: ThreadQueue; item: QueuedMessage
 function QueuedAgentMessages({ items, queue, sendLabel, state }: { items: QueuedMessage[]; queue: ThreadQueue; sendLabel(item: QueuedMessage): string; state?: ReactNode }) {
   if (!items.length) return null
   const rows = items.map((item) => {
-    const { text, files } = withoutAttachedFiles(item.agentWords ?? item.content)
-    const busy = queue.busyIds.has(item.id)
     const images = item.images ?? []
+    const { text: sent, files } = withoutAttachedFiles(item.agentWords ?? item.content)
+    const text = wordsBesideImages(sent, images)
+    const busy = queue.busyIds.has(item.id)
     const attached = files.length + images.length
     const fixed = (item.intent === 'steer' && !isUncertain(item)) || (queue.steersWaiting?.has(item.id) ?? false)
     return (
@@ -115,7 +117,7 @@ function QueuedAgentMessages({ items, queue, sendLabel, state }: { items: Queued
           </span>
         )}
       >
-        <SentAttachments messageId={item.id} images={images} files={[]} />
+        <SentAttachments messageId={item.id} queued images={images} files={[]} />
         {text && <div className="m-notice__words"><PersonMarkdown text={text} /></div>}
         {files.length > 0 && <p className="m-queued__note">{files.map((file) => file.name).join(', ')}</p>}
         {isUncertain(item) && <p className="m-queued__note">May have been delivered</p>}
@@ -167,8 +169,9 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const last = index === items.length - 1
         const editing = editDraft?.itemId === item.id
         // A message sent with files names them in an `[Attached files: …]` line: shown as a count, not as text.
-        const shown = withoutAttachedFiles(item.content)
+        const { text: sent, files } = withoutAttachedFiles(item.content)
         const images = item.images ?? []
+        const text = wordsBesideImages(sent, images)
         const at = movable.indexOf(item)
         const uncertain = isUncertain(item)
         // A pending steer item is the running reply's to take; it cannot be sent now.
@@ -199,11 +202,11 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
                   onPointerCancel={() => clearTimeout(press.current)}
                   onPointerMove={() => clearTimeout(press.current)}
                 >
-                  {images.length > 0 && <SentAttachments messageId={item.id} images={images} files={[]} />}
-                  {shown.text && (images.length > 0 ? <div className="m-tl-user__text"><PersonMarkdown text={shown.text} /></div> : <PersonMarkdown text={shown.text} />)}
-                  {shown.files.length > 0 && (
-                    <span className="m-queued__files" aria-label={`${shown.files.length} ${shown.files.length === 1 ? 'file' : 'files'}`}>
-                      <Paperclip size={13} />{shown.files.length}
+                  {images.length > 0 && <SentAttachments messageId={item.id} queued images={images} files={[]} />}
+                  {text && (images.length > 0 ? <div className="m-tl-user__text"><PersonMarkdown text={text} /></div> : <PersonMarkdown text={text} />)}
+                  {files.length > 0 && (
+                    <span className="m-queued__files" aria-label={`${files.length} ${files.length === 1 ? 'file' : 'files'}`}>
+                      <Paperclip size={13} />{files.length}
                     </span>
                   )}
                 </div>

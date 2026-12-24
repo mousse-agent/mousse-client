@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import type { ChatMode, ComposerCommand, ComposerSkill, ImageAttachment } from '../../connection/types'
 import { AlertTriangle, ArrowUp, AudioWave, Bot, Camera, Check, Clock, FileText, Image, Info, Keyboard, Loader2, Lock, Mic, Paperclip, Smile, Sparkles, Stop, X } from './icons'
+import { IMAGE_ONLY_TEXT } from '../../connection/timelineItems'
 import type { ComputerSpeech } from '../../connection/speech'
 import { useDictation } from '../speech/useDictation'
 import { insertTranscript } from '../speech/insertTranscript'
@@ -668,7 +669,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     if (draftKey && held) holdUnsent(draftKey, held, typed.trim())
     let sent: SendResult
     try {
-      sent = await onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload)
+      sent = await onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload)
     } finally {
       if (draftKey && held) releaseUnsent(draftKey, held)
     }
@@ -714,7 +715,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     const outcome: Promise<SendResult> = saved
       // Like the desktop, an image-only message still needs words for the agent; files alone are a message (the
       // computer adds the line naming them).
-      .then(() => onSend(draft.trim() || (images.length ? '[Image attachment]' : ''), payload))
+      .then(() => onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload))
       .catch((): SendResult => false)
       .then((result) => {
         if (result === true) {
