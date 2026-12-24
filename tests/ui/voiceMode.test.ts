@@ -4,7 +4,7 @@ import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
 import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
-import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
 import { LinkDownError } from '../../src/connection/types'
 import type { HeardPart } from '../../src/connection/heardReply'
@@ -99,6 +99,22 @@ describe('speakable text', () => {
   })
 })
 
+describe('a line nobody adds to', () => {
+  it.each([
+    ['I will look at the log first.', true],
+    ['Here is what I found:\n', true],
+    ['It says **stop.**', true],
+    ['```\nx. y\n```\n\nThat is all.', true],
+    ['The build failed bec', false],
+    ['Steps:\n1.', false],
+    ['See [the docs.', false],
+    ['Run this:\n\n```\nnpm test.', false],
+    ['- Run:\n\n    ```\n    x.', false],
+  ])('%j is whole: %j', (text, whole) => {
+    expect(wholeLine(text)).toBe(whole)
+  })
+})
+
 /** A microphone whose loudness the test sets; a take uploads to the fake computer once committed. */
 class FakeMic implements VoiceMic {
   level = 0
@@ -168,7 +184,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; heldTakeMs?: number; settleMs?: number } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error> = []
@@ -214,6 +230,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     endpointer: { speechLevel: 0.5, speechStartMs: 0, silenceEndMs: 20 },
     bargeIn: { speechLevel: 0.5, speechStartMs: 0 },
     settleMs: options.settleMs ?? 10,
+    lineWholeMs: options.lineWholeMs,
     emptyGraceMs: 500,
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
     cues: options.cues ?? false,
@@ -326,6 +343,21 @@ describe('voice chat', () => {
     ctx.change({ working: true, messages: [...ctx.conversation.messages, { id: 'mine', text: FAKE_TRANSCRIPT, mine: true }] })
     ctx.reply('r1', 'Here is the answer.', false)
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is the answer.']))
+  })
+
+  it('reads the last sentence while the agent works on without writing, once, and what it writes after it', async () => {
+    const ctx = setup({ lineWholeMs: 30 })
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    ctx.reply('r1', 'I will look at the build log first.', true)
+    await vi.waitFor(() => expect(ctx.speech.spoken).toEqual(['I will look at the build log first.']))
+    ctx.reply('r1', 'I will look at the build log first. The disk was full', true)
+    // It stopped in the middle of a sentence: that one waits for its end.
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    expect(ctx.speech.spoken).toHaveLength(1)
+    ctx.reply('r1', 'I will look at the build log first. The disk was full.', false)
+    await vi.waitFor(() => expect(ctx.speech.spoken.map((text) => text.trim())).toEqual(['I will look at the build log first.', 'The disk was full.']))
+    ctx.voice.exit()
   })
 
   it('reads a one-paragraph reply sentence by sentence, in order, with the pause each break needs', async () => {

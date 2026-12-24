@@ -100,6 +100,8 @@ export interface VoiceModeDeps {
   replyTimeoutMs?: number
   /** A turn that ended with no reply yet waits this long after sending for the reply to arrive. */
   emptyGraceMs?: number
+  /** A reply's last sentence is read once nobody added to it for this long. */
+  lineWholeMs?: number
   /** When spoken updates play while a reply is awaited; false for none. */
   cues?: CueTiming | false
   /** While a reply speaks, the microphone starts a fresh take this often. */
@@ -109,6 +111,12 @@ export interface VoiceModeDeps {
 }
 
 const NOTICE_VISIBLE_MS = 4000
+
+/**
+ * A line that ends a sentence and that nobody has added to for this long is whole, and is read to its end (as on the
+ * desktop). Nothing else tells: a tool, a thought or a wait for a command shows no message, and can take minutes.
+ */
+const LINE_WHOLE_MS = 1000
 
 /** The person's words wait this long at most for the note of what they heard, then go without it (as on the desktop). */
 export const NOTE_HEARD_WAIT_MS = 1500
@@ -225,6 +233,15 @@ export function speakableEnd(text: string, from: number): { end: number; pause: 
   return best
 }
 
+/** Whether `text` ends a sentence, outside a code block, a code span, a link or bold text still being written. */
+export function wholeLine(text: string): boolean {
+  const whole = text.trimEnd()
+  const line = whole.slice(whole.lastIndexOf('\n') + 1)
+  if (!/[.!?…:。！？]["'”’)\]*_`]*$/.test(line) || NOT_A_SENTENCE.test(line) || openInline(line)) return false
+  const blocks = fencedBlocks(text)
+  return blocks.every((block) => block.closed) && !insideFence(text, blocks, text.length)
+}
+
 /** The reply of one spoken turn, read aloud as it grows. */
 interface ReplyTurn {
   /** Messages there before sending: none of them is this turn's. */
@@ -241,6 +258,9 @@ interface ReplyTurn {
   resumed: boolean
   settle: ReturnType<typeof setTimeout> | null
   timeout: ReturnType<typeof setTimeout> | null
+  /** The replies' text as it last changed, and the wait for more of it. */
+  text: string
+  line: ReturnType<typeof setTimeout> | null
   /** The text of each reply already queued to be read. */
   taken: Map<string, string>
   /** Pieces still to read. */
@@ -261,7 +281,7 @@ interface ReplyTurn {
 
 function replyTurn(said: string, now: number): ReplyTurn {
   return {
-    seen: new Set(), said, admitted: false, sawWorking: false, sentAt: now, settled: false, waiting: false, resumed: false, settle: null, timeout: null,
+    seen: new Set(), said, admitted: false, sawWorking: false, sentAt: now, settled: false, waiting: false, resumed: false, settle: null, timeout: null, text: '', line: null,
     taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, controller: new AbortController(),
   }
 }
@@ -812,7 +832,16 @@ export class VoiceModeController {
     if (conversation.working) turn.sawWorking = true
     // Once the conversation is idle, what the replies say so far is whole: read it all now. A part that follows later
     // is read when it comes; the turn ends only once the conversation stays idle (settleTurn).
-    this.collect(repliesAfter(conversation.messages, anchor), !conversation.working)
+    const replies = repliesAfter(conversation.messages, anchor)
+    this.collect(replies, !conversation.working)
+    const text = replies.map((reply) => reply.text).join('\n')
+    if (text !== turn.text) {
+      turn.text = text
+      if (turn.line) clearTimeout(turn.line)
+      turn.line = setTimeout(() => {
+        if (this.turn === turn && !turn.settled && wholeLine(replies.at(-1)?.text ?? '')) this.collect(replies, true)
+      }, this.deps.lineWholeMs ?? LINE_WHOLE_MS)
+    }
     if (turn.settle) clearTimeout(turn.settle)
     turn.settle = null
     if (conversation.working) return
@@ -954,6 +983,7 @@ export class VoiceModeController {
     if (!turn) return
     if (turn.settle) clearTimeout(turn.settle)
     if (turn.timeout) clearTimeout(turn.timeout)
+    if (turn.line) clearTimeout(turn.line)
     turn.controller.abort()
     turn.player?.stop()
     const played = turn.player?.played?.() ?? []
