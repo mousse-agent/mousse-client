@@ -2,14 +2,18 @@ package com.ryspa.mousse.client
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.RouteInfo
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import java.net.Inet4Address
 import java.net.Inet6Address
+import java.net.InetAddress
 import uniffi.mousse_phone_net.LocalNetworkBrowse
 import uniffi.mousse_phone_net.LocalNetworkBrowser
 import uniffi.mousse_phone_net.LocalNetworkOutcome
@@ -36,13 +40,32 @@ internal class MousseNetLanBrowser(context: Context) : LocalNetworkBrowser {
     }
 
     private fun localNetwork(): LocalNetworkCheck {
-        val capabilities = connectivity.activeNetwork?.let { connectivity.getNetworkCapabilities(it) }
-        return localNetworkCheck(
-            capabilities?.let {
-                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                    it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-            },
+        val default = connectivity.activeNetwork ?: return LocalNetworkCheck.UNKNOWN
+        return localNetworkCheck(seen(default)) { localBeside(default) }
+    }
+
+    private fun seen(network: Network): SeenNetwork? = connectivity.getNetworkCapabilities(network)?.let {
+        SeenNetwork(
+            wifiOrWired = it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            vpn = it.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
         )
+    }
+
+    /** Whether the phone is on Wi-Fi or a cable, and [vpn] leaves the addresses there alone. */
+    @Suppress("DEPRECATION") // allNetworks: what is there now, with no callback to keep.
+    private fun localBeside(vpn: Network): Boolean = connectivity.allNetworks.any { network ->
+        seen(network)?.let { it.wifiOrWired && !it.vpn } == true &&
+            connectivity.getLinkProperties(network)?.linkAddresses.orEmpty()
+                .any { it.address is Inet4Address && !carries(vpn, it.address) }
+    }
+
+    /** Whether traffic to [address] goes into [vpn]: its closest route there, unless that one leaves it out. */
+    private fun carries(vpn: Network, address: InetAddress): Boolean {
+        val route = connectivity.getLinkProperties(vpn)?.routes.orEmpty()
+            .filter { it.matches(address) }
+            .maxByOrNull { it.destination.prefixLength } ?: return false
+        return Build.VERSION.SDK_INT < 33 || route.type == RouteInfo.RTN_UNICAST
     }
 
     private fun start(waitMs: Long, results: LocalNetworkBrowse) {
