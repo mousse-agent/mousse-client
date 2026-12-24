@@ -122,18 +122,25 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       if (!active || !current()) return
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
       setData(result)
-      const watchIds = result.channel ? [result.channel.channelId] : result.group.channels.slice(0, 8).map(c => c.channelId)
-      if (watchIds.length > 0) void directory.session.watch?.(groupId, watchIds).catch(() => {})
     }, reason => {
       if (!active || !current()) return
       if (reason?.code === 'stale_revision' || reason?.code === 'access_denied') failure(reason)
       else setError('Could not load these details.')
     })
-    return () => {
-      active = false
-      void directory.session.unwatch?.(groupId).catch(() => {})
-    }
+    return () => { active = false }
   }, [directory.current, summary, target])
+
+  // One live watch of all its channels for as long as the Group is open here. The engine keeps it up and goes on
+  // where it was, so a list that was read again changes it only when the channels did.
+  const { watch, unwatch } = directory.session
+  const watchable = !target.create && !summary.discovered
+  const channelIds = summary.channels.map(c => c.channelId).sort().join()
+  useEffect(() => {
+    if (watchable && channelIds) void watch?.(groupId, channelIds.split(',')).catch(() => {})
+  }, [directory.sessionVersion, groupId, watchable, channelIds])
+  const stop = useRef(unwatch)
+  stop.current = unwatch
+  useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
 
   const write: Write = action => {
     if (!live.current || !directory.canWrite() || pending.current || !data) return

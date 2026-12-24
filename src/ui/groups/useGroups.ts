@@ -129,8 +129,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function onChanged(event?: Changed) {
       if (!live) return
       if (event?.reason === 'read') return silentRefresh(true)
-      // Quiet, or each new message would close what the person has open.
-      if (event?.reason === 'discovery' || event?.reason === 'message') return silentRefresh(false)
+      // Quiet, or each new message would close what the person has open. `ended` and `resumed` are the live watch
+      // of a Group that stopped, and why the list says so, or went on.
+      if (event?.reason && ['discovery', 'message', 'ended', 'resumed'].includes(event.reason)) return silentRefresh(false)
       if (event?.reason === 'connected') return owed ? silentRefresh(false) : undefined
       refresh()
     }

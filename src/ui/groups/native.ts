@@ -9,6 +9,15 @@ function hostedEngine() {
   return engine
 }
 
+// The phone runs each call on its own, so two may arrive the other way round. A sheet that closes must not end the
+// watch of the one that opens after it.
+let lastWatch: Promise<unknown> = Promise.resolve()
+function inOrder<T>(call: () => Promise<T>): Promise<T> {
+  const next = lastWatch.then(call)
+  lastWatch = next.catch(() => {})
+  return next
+}
+
 const hosted: GroupsSource = {
   async session() {
     const { profileId, sessionId, pending } = await hostedEngine().hostedSession()
@@ -18,8 +27,8 @@ const hosted: GroupsSource = {
     return {
       profileId, sessionId, chat: true, manage: true, writable: false,
       request: (method, input) => send(method, input),
-      watch: (groupId, channelIds) => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds }) ?? Promise.resolve(),
-      unwatch: groupId => hostedEngine().hostedUnwatch?.({ sessionId, groupId }) ?? Promise.resolve(),
+      watch: (groupId, channelIds) => inOrder(async () => hostedEngine().hostedWatch?.({ sessionId, groupId, channelIds })),
+      unwatch: groupId => inOrder(async () => hostedEngine().hostedUnwatch?.({ sessionId, groupId })),
       creation: {
         pending: pending ? { request: pending } : undefined,
         port: {

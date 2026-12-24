@@ -1,0 +1,107 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { Changed, GroupsSource, Request } from '../../src/ui/groups/contract'
+import { GroupsTree } from '../../src/ui/groups/GroupsTree'
+import { nativeGroups } from '../../src/ui/groups/native'
+import { useGroups } from '../../src/ui/groups/useGroups'
+import { atlas } from './atlas'
+
+const engine = vi.hoisted(() => ({ hostedSession: vi.fn(), hostedWatch: vi.fn(), hostedUnwatch: vi.fn() }))
+vi.mock('../../src/net/engine/plugin', () => ({ nativeMousseNet: () => engine }))
+vi.mock('@capacitor/core', async original => ({
+  ...await original<object>(),
+  Capacitor: { isNativePlatform: () => true, isPluginAvailable: () => true },
+}))
+
+afterEach(() => { cleanup(); localStorage.clear(); vi.clearAllMocks() })
+
+const channel = (channelId: string) => ({ channelId, name: channelId, isGeneral: false, unread: 0 })
+
+async function mount() {
+  let changed!: (event: Changed) => void
+  let group = atlas()
+  const watch = vi.fn(async (_groupId: string, _channelIds: string[]) => {})
+  const unwatch = vi.fn(async (_groupId: string) => {})
+  const list = vi.fn(async () => ({ groups: [group] }))
+  const source: GroupsSource = {
+    session: async () => ({
+      profileId: 'p', sessionId: 's', writable: true, chat: true, watch, unwatch,
+      request: ((method: string, input: object) => {
+        if (method === 'groups.list') return list()
+        if (method === 'groups.info') return Promise.resolve(group)
+        if (method === 'groups.open') return Promise.resolve({ ...input, messages: [] })
+        const { revision, members, bots, channels } = group
+        return Promise.resolve({ ...channels[0], groupId: 'atlas', revision, memberIds: members.map(m => m.memberId), botIds: bots.map(b => b.botId), canManage: true, adminsOnly: false, muted: false })
+      }) as unknown as Request,
+    }),
+    listen: async notify => { changed = notify; return () => {} },
+  }
+  function Chats() {
+    const directory = useGroups(true, source)
+    return directory ? <GroupsTree directory={directory} /> : null
+  }
+  render(<Chats />)
+  await screen.findByRole('region', { name: 'Atlas' })
+  return {
+    watch, unwatch, list,
+    has: (next: ReturnType<typeof atlas>) => { group = next },
+    tell: (event: object) => act(async () => changed({ groupId: 'atlas', ...event } as Changed)),
+  }
+}
+
+it('watches every channel of the open Group once, however often it is read again', async () => {
+  const { watch, unwatch, has, tell } = await mount()
+  const many = atlas()
+  many.channels.push(...Array.from({ length: 9 }, (_, i) => channel(`c${i}`)))
+  has(many)
+  await tell({ reason: 'revision', revision: '1' })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByRole('textbox')
+  const ids = many.channels.map(c => c.channelId).sort()
+  expect(watch.mock.calls).toEqual([['atlas', ids]])
+
+  for (const reason of ['message', 'read', 'ended', 'resumed']) await tell({ reason })
+  expect(watch).toHaveBeenCalledTimes(1)
+
+  // One more channel, then one less.
+  has({ ...many, channels: [...many.channels, channel('new')] })
+  await tell({ reason: 'message' })
+  has(many)
+  await tell({ reason: 'message' })
+  expect(watch.mock.calls.slice(1)).toEqual([['atlas', [...ids, 'new'].sort()], ['atlas', ids]])
+  expect(unwatch).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(unwatch.mock.calls).toEqual([['atlas']])
+})
+
+it('reads the list again, with the sheet open, when the live watch ends or goes on', async () => {
+  const { list, tell } = await mount()
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  const text = await screen.findByRole('textbox')
+  fireEvent.change(text, { target: { value: 'half a thought' } })
+  for (const [reason, reads] of [['ended', 2], ['resumed', 3]] as const) {
+    await tell({ reason })
+    expect(list).toHaveBeenCalledTimes(reads)
+    expect(screen.getByRole('textbox')).toBe(text)
+  }
+  expect(text).toHaveValue('half a thought')
+})
+
+it('hands the phone each watch only after the one before it', async () => {
+  const calls: string[] = []
+  let first!: () => void
+  engine.hostedSession.mockResolvedValue({ profileId: 'p', sessionId: 's' })
+  engine.hostedUnwatch.mockImplementation(() => { calls.push('unwatch'); return new Promise<void>((_, reject) => { first = () => reject(new Error('closed')) }) })
+  engine.hostedWatch.mockImplementation(async () => { calls.push('watch') })
+  const session = (await nativeGroups(true)!.session())!
+  const stopped = session.unwatch!('atlas').catch(() => 'failed')
+  const watched = session.watch!('atlas', ['g'])
+  await act(async () => {})
+  expect(calls).toEqual(['unwatch'])
+  // One that fails holds up nothing.
+  first()
+  expect(await stopped).toBe('failed')
+  await watched
+  expect(calls).toEqual(['unwatch', 'watch'])
+})
