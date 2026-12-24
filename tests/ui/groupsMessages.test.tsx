@@ -86,7 +86,8 @@ it('reads the open channel twice at the most for a burst, and never the list', a
   state.messages = ['one', 'two', 'three']
   await read.answer(page(['one', 'two']))
   expect(screen.getByText('three')).toBeVisible()
-  expect(since()).toEqual(['open'])
+  // Then the counts, once.
+  expect(since()).toEqual(['open', 'info atlas'])
 })
 
 it('shows nothing that was read before access was removed', async () => {
@@ -136,6 +137,53 @@ it('takes the counts after the read of a message, and not the list', async () =>
   await tell({ reason: 'read', channelId: 'g', maxRead: '9' })
   expect(since()).toEqual(['info atlas'])
   expect(screen.queryByLabelText('3 unread')).toBeNull()
+})
+
+it('counts a message of the open channel that could not be read', async () => {
+  const { state, next, message, openGeneral } = await mount()
+  await openGeneral()
+  next['groups.open'] = [() => Promise.reject({ code: 'offline' })]
+  state.groups[0].channels[0].unread = 1
+  await message()
+  expect(screen.getByText('Could not load messages.')).toBeVisible()
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(screen.getByLabelText('1 unread')).toBeVisible()
+})
+
+it('reads a list that failed before with the next message, and shows that message without waiting for it', async () => {
+  const { state, next, message, tell, since, openGeneral } = await mount()
+  await openGeneral()
+  next['groups.list'] = [() => Promise.reject({ code: 'offline' })]
+  state.groups.push({ ...state.groups[0], groupId: 'new', name: 'New' })
+  await tell({ reason: 'discovery', groupId: '' })
+  expect(since()).toEqual(['list'])
+  const list = held()
+  next['groups.list'] = [list.asked]
+  state.messages = ['one', 'two']
+  await message()
+  expect(screen.getByText('two')).toBeVisible()
+  expect(since()).toEqual(['open', 'list'])
+  await list.answer({ groups: structuredClone(state.groups) })
+  expect(document.querySelector('[aria-label="New"]')).not.toBeNull()
+  // Paid.
+  since()
+  await message()
+  expect(since()).toEqual(['open', 'info atlas'])
+})
+
+it('goes on with one read of the channel when a list comes during it', async () => {
+  const { next, message, tell, since, openGeneral, page } = await mount()
+  await openGeneral()
+  const read = held()
+  next['groups.open'] = [read.asked]
+  await message()
+  await tell({ reason: 'discovery', groupId: '' })
+  since()
+  await message()
+  await message()
+  expect(since()).toEqual([])
+  await read.answer(page())
+  expect(since()).toEqual(['open', 'info atlas'])
 })
 
 it.each([

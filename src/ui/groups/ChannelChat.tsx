@@ -66,13 +66,16 @@ export function ChannelChat({ group, channel, request, hear, writable }: {
   latest.current = load
   useEffect(() => {
     let state: 'idle' | 'reading' | 'again' = 'idle'
-    return hear?.(groupId, channelId, async () => {
-      if (state !== 'idle') return void (state = 'again')
+    async function read() {
       do {
         state = 'reading'
         await latest.current()
       } while (live.current && (state as string) === 'again')
       state = 'idle'
+    }
+    return hear?.(groupId, channelId, () => {
+      if (state === 'idle') return read()
+      state = 'again'
     })
   }, [hear, groupId, channelId])
 

@@ -6,6 +6,8 @@ import { codeOf } from './problems'
 
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
+type Heard = () => Promise<void> | undefined
+
 export type Directory = {
   session: Session
   sessionVersion: number
@@ -17,8 +19,11 @@ export type Directory = {
   problem?: string
   current(): boolean
   canWrite(): boolean
-  /** Calls back for each message told of in a channel on screen, which then reads it by itself. Returns the end of it. */
-  hear?(groupId: string, channelId: string, heard: () => void): () => void
+  /**
+   * Calls back for each message told of in a channel on screen, which then reads it by itself: `heard` gives the end of
+   * that read, or nothing when one under way takes it along. Returns how to stop.
+   */
+  hear?(groupId: string, channelId: string, heard: Heard): () => void
   refresh(): void
   revalidate(): Promise<Directory | undefined>
 }
@@ -100,8 +105,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let quiet: { list: boolean; groups: Set<string> } | undefined
     /** The last list that was read whole. */
     let listed: Directory | undefined
-    const channels = new Map<string, () => void>()
+    const channels = new Map<string, Heard>()
     const channelKey = (groupId: string, channelId: string) => JSON.stringify([groupId, channelId])
+    function hear(groupId: string, channelId: string, heard: Heard) {
+      const key = channelKey(groupId, channelId)
+      channels.set(key, heard)
+      return () => { if (channels.get(key) === heard) channels.delete(key) }
+    }
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -135,7 +145,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function silentRefresh(groupId?: string) {
       if (!opened) return
       const run = quiet ?? { list: false, groups: new Set<string>() }
-      if (groupId) run.groups.add(groupId)
+      // A list that failed before is read first: nothing else may come to pay for it.
+      if (groupId && !owed) run.groups.add(groupId)
       else run.list = true
       if (!quiet) void runQuiet(quiet = run)
     }
@@ -186,9 +197,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'message' || event?.reason === 'read') {
         if (event.reason === 'read') ++readGeneration
         const reads = event.reason === 'message' && event.channelId && channels.get(channelKey(event.groupId, event.channelId))
-        // The channel on screen reads what came. Reading it is told as `read`, which has the counts.
-        if (reads) reads()
-        else silentRefresh(event.groupId || undefined)
+        const count = () => { if (live) silentRefresh(event.groupId || undefined) }
+        // The channel on screen reads what came, and then the counts are read, also when that failed.
+        if (reads) void reads()?.then(count)
+        else count()
         return
       }
       // Quiet, or it would close what the person has open. `ended` and `resumed` are the live watch of a Group that
@@ -224,11 +236,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const directory = {
         session: scopedSession(false), sessionVersion, version, readVersion, groups: [], current,
         canWrite: () => false,
-        hear(groupId: string, channelId: string, heard: () => void) {
-          const key = channelKey(groupId, channelId)
-          channels.set(key, heard)
-          return () => { if (channels.get(key) === heard) channels.delete(key) }
-        },
+        hear,
         refresh: () => { if (current()) refresh() },
         revalidate: async () => current() && !!sourceSession.creation ? reload() : undefined,
       }
