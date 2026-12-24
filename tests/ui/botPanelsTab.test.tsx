@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { ComputerBots, ListBot } from '../../src/connection/bots'
-import type { BrowserNeed, LiveBrowser } from '../../src/connection/threadPanels'
+import type { BrowserNeed, LiveBrowser } from '../../src/connection/browserView'
 import { BOT_PAGE_TABS } from '../../src/ui/bots/BotPage'
 import { BotPanelsTab, browserChip, PANEL_PREVIEW_WATCH, PANELS_EMPTY_TEXT } from '../../src/ui/bots/BotPanelsTab'
 import { useBrowserPageOpen } from '../../src/ui/bots/BotChat'

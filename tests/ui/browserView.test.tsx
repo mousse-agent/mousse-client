@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
-import type { BrowserPicture, BrowserState } from '../../src/connection/threadPanels'
+import type { BrowserPicture, BrowserState } from '../../src/connection/browserView'
 import { BrowserView, imageStyle, type BrowserPageHandle } from '../../src/ui/browser/BrowserView'
 import { fitted, pageAt, pinched } from '../../src/ui/browser/viewTransform'
 

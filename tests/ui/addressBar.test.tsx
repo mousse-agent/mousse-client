@@ -5,7 +5,7 @@ import { RECONNECTING_TEXT, useReconnectStage } from '../../src/ui/browser/recon
 import { BrowserView, NUDGE_MS } from '../../src/ui/browser/BrowserView'
 import { closeTopLayer, resetBackLayers } from '../../src/ui/state/backLayers'
 import type { BrowserInput } from '../../src/connection/browserInput'
-import type { BrowserState } from '../../src/connection/threadPanels'
+import type { BrowserState } from '../../src/connection/browserView'
 import type { ControlState } from '../../src/connection/browserControl'
 import { QUIET_RECONNECT_MS, RECONNECTING_HINT_MS } from '../../src/connection/computerStore'
 

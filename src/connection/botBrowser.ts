@@ -12,7 +12,7 @@
 import type { ThreadViewHandlers, ThreadViewStream } from '../net/engine/threadView'
 import type { BrowserAck, BrowserFocus, BrowserSent } from './browserInput'
 import type { BrowserHold, HoldRequest } from './browserControl'
-import { browserStateOf, holdAnswerOf, sendAnswerOf, tabAnswerOf, ThreadBrowserWatch, type BrowserNeed, type BrowserTabAnswer, type BrowserTabRequest, type BrowserSource, type BrowserState, type BrowserWatch, type LiveBrowser } from './threadPanels'
+import { browserStateOf, holdAnswerOf, sendAnswerOf, tabAnswerOf, ThreadBrowserWatch, type BrowserNeed, type BrowserTabAnswer, type BrowserTabRequest, type BrowserSource, type BrowserState, type BrowserWatch, type LiveBrowser } from './browserView'
 
 type Rpc = (method: string, params: Record<string, unknown>) => Promise<unknown>
 export type OpenBotView = (botId: string, watchId: string, handlers: ThreadViewHandlers) => ThreadViewStream

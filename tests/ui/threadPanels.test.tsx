@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Capacitor } from '@capacitor/core'
 import { NetError } from '../../src/net/errors'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
-import type { LiveBrowser } from '../../src/connection/threadPanels'
+import type { LiveBrowser } from '../../src/connection/browserView'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
 import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'

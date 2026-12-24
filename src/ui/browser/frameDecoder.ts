@@ -1,7 +1,7 @@
 // Decodes the Browser screen's pictures off the bytes, bounded: at most one decode at a time, and only the newest
 // picture waits for it. Pictures come faster than a slow phone decodes them at 15 to 30 a second; the ones in between
 // are skipped, never queued. Each picture is acked when its bytes are whole (`ThreadViewStream`), not here.
-import type { BrowserPicture } from '../../connection/threadPanels'
+import type { BrowserPicture } from '../../connection/browserView'
 
 /** A decoded image that holds memory until closed (an `ImageBitmap`). */
 export interface Closable {

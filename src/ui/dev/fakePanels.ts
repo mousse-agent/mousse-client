@@ -1,10 +1,11 @@
 // A thread's Changes, Pull request and Browser panels for the fake connection: the dev preview and UI tests show them
 // without a desktop.
 import { NetError } from '../../net/errors'
-import { pageIdentity } from '../../connection/threadPanels'
+import { pageIdentity } from '../../connection/browserView'
 import type { BrowserAck, BrowserInput, BrowserSent } from '../../connection/browserInput'
 import type { BrowserHold, HoldRequest } from '../../connection/browserControl'
-import type { BrowserAccess, BrowserDialog, BrowserNeed, BrowserState, BrowserTab, BrowserTabAnswer, BrowserTabRequest, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserAccess, BrowserDialog, BrowserNeed, BrowserState, BrowserTab, BrowserTabAnswer, BrowserTabRequest, BrowserWatch, LiveBrowser } from '../../connection/browserView'
+import type { ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
   {

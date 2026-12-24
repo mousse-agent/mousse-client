@@ -5,7 +5,8 @@
 // chats (the thread's side chats, each opened as a thread).
 import { useBrowserAccess, useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
-import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi, BrowserSource } from '../../connection/threadPanels'
+import type { BrowserPicture, BrowserState, LiveBrowser, BrowserSource } from '../../connection/browserView'
+import type { ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 import { panelMessage } from '../../connection/threadPanels'
 import { Capacitor } from '@capacitor/core'
 import { StatusBar } from '@capacitor/status-bar'

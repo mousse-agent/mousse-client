@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LinkDownError } from '../../connection/types'
 import { NetError } from '../../net/errors'
-import { offeredTabOps, type BrowserPicture, type BrowserSource, type BrowserState, type BrowserTabOp, type BrowserTabRequest, type LiveBrowser } from '../../connection/threadPanels'
+import { offeredTabOps, type BrowserPicture, type BrowserSource, type BrowserState, type BrowserTabOp, type BrowserTabRequest, type LiveBrowser } from '../../connection/browserView'
 import { Globe, Hand, Plus, X } from '../components/icons'
 import { IconButton } from '../components/primitives'
 import { Sheet } from '../components/Sheet'

@@ -5,7 +5,7 @@ import { PIPE_PRIORITY } from '../../src/net/engine/contract'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { SessionBotBrowsers } from '../../src/connection/botBrowser'
 import { BrowserControl } from '../../src/connection/browserControl'
-import type { LiveBrowser } from '../../src/connection/threadPanels'
+import type { LiveBrowser } from '../../src/connection/browserView'
 import { FakeConnection, type ServerStream } from '../net/engine/harness'
 
 afterEach(() => vi.useRealTimers())

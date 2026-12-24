@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check } from '../components/icons'
 import { Button, ListRow } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import type { BrowserDialog } from '../../connection/threadPanels'
+import type { BrowserDialog } from '../../connection/browserView'
 import type { BrowserSelectPicker } from '../../connection/browserInput'
 
 const DIALOG_TITLE: Record<BrowserDialog['type'], string> = {

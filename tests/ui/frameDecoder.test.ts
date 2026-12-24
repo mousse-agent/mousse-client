@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import type { BrowserPicture } from '../../src/connection/threadPanels'
+import type { BrowserPicture } from '../../src/connection/browserView'
 import { LatestPictureDecoder } from '../../src/ui/browser/frameDecoder'
 
 const picture = (id: number): BrowserPicture => ({ bytes: new Uint8Array([id]), type: 'image/jpeg', width: 1, height: 1, at: id, id })

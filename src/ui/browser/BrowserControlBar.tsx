@@ -4,7 +4,7 @@
 // toast (`controlLine`).
 import { useEffect, useRef, useState } from 'react'
 import { BrowserControl, CONTROL_END_TEXT, type ControlState } from '../../connection/browserControl'
-import type { BrowserSource, LiveBrowser } from '../../connection/threadPanels'
+import type { BrowserSource, LiveBrowser } from '../../connection/browserView'
 import { Bot, Monitor, User } from '../components/icons'
 import { Spinner } from '../components/primitives'
 

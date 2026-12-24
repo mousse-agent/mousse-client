@@ -7,8 +7,8 @@
 // finger on the page is input to it (PageTouchLayer.tsx), and the page's dialogs and dropdowns are answered in sheets.
 import { ControlSwitch, controlLine, type BrowserControlHandle } from './BrowserControlBar'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
-import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, BrowserWatch, LiveBrowser, BrowserSource } from '../../connection/threadPanels'
-import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
+import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, BrowserWatch, LiveBrowser, BrowserSource } from '../../connection/browserView'
+import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/browserView'
 import { ChevronRight, Globe, Hand, Minimize, MoreVertical } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
 import { useBackLayer } from '../state/backLayers'

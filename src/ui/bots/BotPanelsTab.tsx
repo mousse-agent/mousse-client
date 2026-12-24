@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BotFolderEntry, BotFolderListing, ComputerBots, ListBot } from '../../connection/bots'
 import { QUIET_RECONNECT_MS } from '../../connection/computerStore'
-import type { BrowserPicture, LiveBrowser } from '../../connection/threadPanels'
+import type { BrowserPicture, LiveBrowser } from '../../connection/browserView'
 import { ChevronLeft, ChevronRight, FileText, Folder, Globe } from '../components/icons'
 import { Button } from '../components/primitives'
 import { fetchReplyFile, openReplyFile, replyFileFailureLine } from '../lib/replyFiles'

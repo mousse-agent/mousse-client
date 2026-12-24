@@ -3,13 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { NetError } from '../../src/net/errors'
 import { LinkDownError } from '../../src/connection/types'
 import type { BrowserHold, HoldRequest } from '../../src/connection/browserControl'
-import type { BrowserNeed, BrowserSource, BrowserState, BrowserTabAnswer, BrowserTabRequest, LiveBrowser } from '../../src/connection/threadPanels'
+import type { BrowserNeed, BrowserSource, BrowserState, BrowserTabAnswer, BrowserTabRequest, LiveBrowser } from '../../src/connection/browserView'
 import { BrowserPanel } from '../../src/ui/screens/ThreadPanelViews'
 import { BrowserView } from '../../src/ui/browser/BrowserView'
 import { TabCountButton, TabGridSheet, TAB_NOT_LIVE_TEXT, TAB_VIEW_ONLY_TEXT } from '../../src/ui/browser/BrowserTabs'
 import { installMatchMedia } from './helpers'
 import { CONTROL_VIEW_ONLY_TEXT } from '../../src/connection/browserControl'
-import { browserStateOf, ThreadBrowserWatch } from '../../src/connection/threadPanels'
+import { browserStateOf, ThreadBrowserWatch } from '../../src/connection/browserView'
 import type { ThreadViewHandlers } from '../../src/net/engine/threadView'
 
 const TABS = [{ id: 't1', url: 'https://a.test/', title: 'Alpha' }, { id: 't2', url: 'https://b.test/', title: 'Beta' }]

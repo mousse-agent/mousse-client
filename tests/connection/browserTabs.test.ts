@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { SessionBotBrowsers } from '../../src/connection/botBrowser'
 import { BrowserControl, CONTROL_VIEW_ONLY_TEXT, RESUME_UNKNOWN_TEXT, type HoldRequest } from '../../src/connection/browserControl'
-import { browserStateOf, offeredTabOps, SessionThreadPanels, showsOtherPage, ThreadBrowserWatch, type LiveBrowser } from '../../src/connection/threadPanels'
+import { browserStateOf, offeredTabOps, showsOtherPage, ThreadBrowserWatch, type LiveBrowser } from '../../src/connection/browserView'
+import { SessionThreadPanels } from '../../src/connection/threadPanels'
 import type { ThreadViewHandlers } from '../../src/net/engine/threadView'
 
 const VIEW = { open: true, control: 'bot', tabs: [{ id: 't1', url: 'https://a.test/', title: 'A' }, { id: 't2', url: 'https://b.test/', title: 'B' }], tabId: 't1', loading: false }

@@ -4,7 +4,8 @@ import { NetError } from '../../src/net/errors'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { THREAD_VIEW_RENEW_MS } from '../../src/net/engine/threadView'
-import { BROWSER_LIVE_ELSEWHERE, BROWSER_LIVE_OUTDATED, browserPageSize, keyboardShown, pageIdentity, pageWhileTyping, pictureTakesInput, panelMessage, SessionThreadPanels, showsOtherPage, type LiveBrowser } from '../../src/connection/threadPanels'
+import { BROWSER_LIVE_ELSEWHERE, BROWSER_LIVE_OUTDATED, browserPageSize, keyboardShown, pageIdentity, pageWhileTyping, pictureTakesInput, showsOtherPage, type LiveBrowser } from '../../src/connection/browserView'
+import { panelMessage, SessionThreadPanels } from '../../src/connection/threadPanels'
 import { FakeConnection, type ServerStream } from '../net/engine/harness'
 
 type Handler = (params: Record<string, unknown>) => unknown
