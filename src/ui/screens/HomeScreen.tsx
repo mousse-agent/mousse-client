@@ -654,7 +654,6 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
           nodeId={nodeId}
           threadId={threadId}
           threadTitle={title}
-          computerName={name}
           view={shownView}
           path={swipePage.shown?.path}
           file={swipePage.shown?.file}

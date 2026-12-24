@@ -89,7 +89,7 @@ export function BotBrowserPage({ bot, bots, computerName, view, onRetry, onClose
         {/* A real outage shows beside the page, which keeps its last picture. */}
         <ConnectionNotice name={computerName} view={view} onRetry={onRetry} />
         {/* One bot's browser per screen: another bot's starts afresh, never with this one's control. */}
-        <BrowserPanel key={bot.id} panels={bots.browsers} threadId={bot.id} threadTitle={bot.name} computerName={computerName} bar={{ leading: back, trailing: null }} />
+        <BrowserPanel key={bot.id} panels={bots.browsers} threadId={bot.id} threadTitle={bot.name} bar={{ leading: back, trailing: null }} />
       </div>
     )
   }

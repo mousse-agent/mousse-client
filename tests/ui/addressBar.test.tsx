@@ -6,6 +6,7 @@ import { BrowserView, NUDGE_MS } from '../../src/ui/browser/BrowserView'
 import { closeTopLayer, resetBackLayers } from '../../src/ui/state/backLayers'
 import type { BrowserInput } from '../../src/connection/browserInput'
 import type { BrowserState } from '../../src/connection/browserView'
+import { browserState } from './browserFixture'
 import type { ControlState } from '../../src/connection/browserControl'
 import { QUIET_RECONNECT_MS, RECONNECTING_HINT_MS } from '../../src/connection/computerStore'
 
@@ -18,7 +19,7 @@ afterEach(() => {
 
 const HELD: ControlState = { phase: 'held', health: 'ok', usable: true, typable: true }
 const AGENT: ControlState = { phase: 'view', health: 'ok', usable: false, typable: false }
-const stateAt = (url: string, extra: Partial<BrowserState> = {}): BrowserState => ({ open: true, control: 'owner', tab: { url, title: url }, tabs: [], loading: false, windowed: false, holder: 'this-view', ...extra })
+const stateAt = (url: string, extra: Partial<BrowserState> = {}): BrowserState => browserState({ holder: 'this-view', tab: { url, title: url, pageKey: url }, ...extra })
 
 /** The Browser screen with a control that records what it sends; `held` says who has the page. */
 function screenWith(held: boolean, url = 'https://a.test/', extra: Partial<BrowserState> = {}) {
@@ -34,7 +35,7 @@ function screenWith(held: boolean, url = 'https://a.test/', extra: Partial<Brows
     current,
   } as never
   const handle = { state: current, control }
-  const view = render(<BrowserView state={stateAt(url, held ? extra : { control: 'bot', holder: 'bot', ...extra })} live control={handle} onRestart={() => undefined} />)
+  const view = render(<BrowserView state={stateAt(url, held ? extra : { holder: 'bot', ...extra })} live control={handle} onRestart={() => undefined} />)
   return { sent, takes, view, handle }
 }
 
@@ -205,7 +206,7 @@ describe('Android Back on the Browser screen', () => {
 
   it('works as before without control', () => {
     const { view } = screenWith(false)
-    view.rerender(<BrowserView state={stateAt('https://b.test/', { control: 'bot', holder: 'bot' })} live />)
+    view.rerender(<BrowserView state={stateAt('https://b.test/', { holder: 'bot' })} live />)
     expect(closeTopLayer()).toBe(false)
   })
 })
@@ -244,23 +245,14 @@ describe('reconnecting', () => {
   })
 })
 
-describe('the page’s problem', () => {
-  it('shows in the toast, calmly, not as a red alert', () => {
-    render(<BrowserView state={{ open: true, control: 'bot', tab: { url: 'https://a.test/', title: 'A' }, tabs: [], loading: false, windowed: false, problem: 'a.test can’t be reached.' }} />)
-    const toast = screen.getByText('a.test can’t be reached.').closest('.m-browser__toast')
-    expect(toast).toHaveAttribute('role', 'status')
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-})
-
 describe('the address with the rest of the Browser screen', () => {
   const held = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true, focus: { kind: 'text' as const, generation: 1 } }
-  const state = { open: true, control: 'owner' as const, tab: { url: 'https://a.test/', title: 'A' }, tabs: [], loading: false, windowed: false, holder: 'this-view' as const, focus: { kind: 'text' as const, generation: 1 } }
+  const state = stateAt('https://a.test/', { focus: { kind: 'text' as const, generation: 1 } })
 
   it('never sends a typed address to the page as text, with the page’s keyboard on screen', () => {
     const sent: BrowserInput[] = []
     const control = { send: (input: BrowserInput) => { sent.push(input); return { seq: 1, done: new Promise(() => undefined) } }, setInputReady: () => undefined, current: held } as never
-    render(<BrowserView state={state} live control={{ state: held, control, focusChecks: true }} />)
+    render(<BrowserView state={state} live control={{ state: held, control }} />)
     expect(screen.getByRole('button', { name: 'Keyboard' }).closest('.m-browser__dock')).not.toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Address: https://a.test/' }))
     const field = screen.getByRole('textbox', { name: 'Address' })
@@ -276,7 +268,7 @@ describe('the address with the rest of the Browser screen', () => {
     vi.useFakeTimers()
     const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, current: held } as never
     const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 360, height: 640, at: 1 }
-    render(<BrowserView state={state} live={false} stale picture={picture} control={{ state: held, control, focusChecks: true }} pip />)
+    render(<BrowserView state={state} live={false} stale picture={picture} control={{ state: held, control }} pip />)
     act(() => { vi.advanceTimersByTime(RECONNECTING_HINT_MS + 100) })
     expect(screen.queryByRole('button', { name: /^Address/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'More' })).toBeNull()

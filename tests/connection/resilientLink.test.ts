@@ -9,6 +9,8 @@ import { NOT_CONNECTED } from '../../src/connection/liveApi'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
 import { isLinkDown, unreachable } from '../../src/connection/types'
+import type { LiveBrowser } from '../../src/connection/browserView'
+import type { ThreadViewHandlers } from '../../src/net/engine/threadView'
 import type { BotChatMessage, ComputerBots } from '../../src/connection/bots'
 import { NetError } from '../../src/net/errors'
 
@@ -27,12 +29,10 @@ class Session {
     sandbox: vi.fn(async () => ({})),
     browsers: {
       offered: vi.fn(async () => true),
-      browser: vi.fn(async () => ({ open: true, control: 'bot', tabs: [], loading: false, windowed: false })),
+      browser: vi.fn(async () => ({ open: true, holder: 'bot', tabs: [] })),
       holdBrowser: vi.fn(async () => ({})),
-      browserTabs: vi.fn(async () => true),
-      tabBrowser: vi.fn(async () => ({ state: { open: true, control: 'bot', tabs: [], loading: false, windowed: false } })),
-      browserResume: vi.fn(async () => true),
-      resumeBrowser: vi.fn(async () => ({ state: { open: true, control: 'bot', tabs: [], loading: false, windowed: false } })),
+      tabBrowser: vi.fn(async () => ({ state: { open: true, holder: 'bot', tabs: [] } })),
+      resumeBrowser: vi.fn(async () => ({ state: { open: true, holder: 'bot', tabs: [] } })),
     },
     send: vi.fn(async (botId: string, text: string, _replyTo?: string, key?: string): Promise<BotChatMessage> => {
       const failure = this.sendFails.shift()
@@ -375,7 +375,7 @@ describe('what screens hold across a reconnect', () => {
     sessions[0]!.close('lost')
     const offered = browsers.offered()
     const read = browsers.browser('bot-1')
-    const hold = browsers.holdBrowser('bot-1', 'v1', { op: 'take', platform: 'other' }).catch((error: unknown) => error)
+    const hold = browsers.holdBrowser('bot-1', 'v1', { op: 'take' }).catch((error: unknown) => error)
     expect(isLinkDown(await hold)).toBe(true)
     await vi.advanceTimersByTimeAsync(1_000)
     await expect(offered).resolves.toBe(true)
@@ -386,33 +386,48 @@ describe('what screens hold across a reconnect', () => {
     store.dispose()
   })
 
-  it('reads a bot browser’s tab capability through the link, and changes a tab only on a link open now, never later', async () => {
+  it('changes a bot browser’s tab and resumes its bot only on a link open now, never later', async () => {
     const { store, sessions } = setup()
     await vi.advanceTimersByTimeAsync(0)
     const browsers = store.bots()!.browsers!
     sessions[0]!.close('lost')
-    const capable = browsers.browserTabs!()
-    const shown = browsers.tabBrowser!('bot-1', 'v1', { op: 'show', tabId: 't2' }).catch((error: unknown) => error)
+    const shown = browsers.tabBrowser('bot-1', 'v1', { op: 'show', tabId: 't2' }).catch((error: unknown) => error)
+    const resumed = browsers.resumeBrowser('bot-1', 'v1', 'h1', 'r1').catch((error: unknown) => error)
     expect(isLinkDown(await shown)).toBe(true)
+    expect(isLinkDown(await resumed)).toBe(true)
     await vi.advanceTimersByTimeAsync(1_000)
-    await expect(capable).resolves.toBe(true)
     expect(sessions[1]!.bots.browsers.tabBrowser).not.toHaveBeenCalled()
-    await browsers.tabBrowser!('bot-1', 'v1', { op: 'close', tabId: 't2' })
+    expect(sessions[1]!.bots.browsers.resumeBrowser).not.toHaveBeenCalled()
+    await browsers.tabBrowser('bot-1', 'v1', { op: 'close', tabId: 't2' })
     expect(sessions[1]!.bots.browsers.tabBrowser).toHaveBeenCalledWith('bot-1', 'v1', { op: 'close', tabId: 't2' })
     store.dispose()
   })
 
-  it('reads a bot browser’s Resume route through the link, and resumes only on a link open now, never later', async () => {
+  it('opens a bot browser’s lost live view again on the next session', async () => {
     const { store, sessions } = setup()
     await vi.advanceTimersByTimeAsync(0)
-    const browsers = store.bots()!.browsers!
+    const opened: Array<{ session: number; botId: string; handlers: ThreadViewHandlers }> = []
+    const views = (session: number) => {
+      Object.assign(sessions[session]!.bots.browsers, {
+        openView: (botId: string, _watchId: string, handlers: ThreadViewHandlers) => {
+          opened.push({ session, botId, handlers })
+          return { watch: async () => { handlers.answer({ tabs: [] }); return {} }, close: () => undefined }
+        },
+      })
+    }
+    views(0)
+    const seen: LiveBrowser[] = []
+    const watch = store.bots()!.browsers!.watchBrowser('bot-1', { width: 480, fps: 2 }, (live) => seen.push(live))
+    expect(seen.at(-1)).toMatchObject({ connected: true })
     sessions[0]!.close('lost')
-    const route = browsers.browserResume!()
-    const resumed = browsers.resumeBrowser!('bot-1', 'v1', 'h1', 'r1').catch((error: unknown) => error)
-    expect(isLinkDown(await resumed)).toBe(true)
+    opened[0]!.handlers.ended(new NetError('peer_offline'))
+    expect(seen.at(-1)).not.toHaveProperty('connected')
     await vi.advanceTimersByTimeAsync(1_000)
-    await expect(route).resolves.toBe(true)
-    expect(sessions[1]!.bots.browsers.resumeBrowser).not.toHaveBeenCalled()
+    views(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(opened.map(({ session, botId }) => [session, botId])).toEqual([[0, 'bot-1'], [1, 'bot-1']])
+    expect(seen.at(-1)).toMatchObject({ connected: true })
+    watch.stop()
     store.dispose()
   })
 

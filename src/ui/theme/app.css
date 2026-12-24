@@ -2057,12 +2057,6 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser__ask-icon { flex: none; color: var(--accent-text); }
 .m-browser__ask-text { flex: 1; min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .m-browser__ask > svg:last-child { flex: none; color: var(--text-secondary); }
-.m-browser__card-float { width: min(100%, 420px); }
-.m-browser__card-float .m-browser__close-prompt { margin: 0; background: var(--floating-surface); box-shadow: var(--ui-menu-drop), inset 0 0 0 1px var(--ui-line); }
-.m-browser__close-prompt { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 10px; padding: 8px 10px; border-radius: 12px; background: color-mix(in srgb, var(--warning, var(--accent)) 14%, transparent); }
-.m-browser__close-prompt > .m-browser__note { flex: 1 1 180px; margin: 0; font-size: 13px; overflow-wrap: anywhere; }
-.m-browser__close-actions { display: flex; gap: 8px; }
-.m-browser__close-actions > .m-browser__control { min-height: 44px; min-width: 64px; margin: 0; padding: 0 14px; font-size: 14px; }
 .m-browser__control { flex: none; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .m-browser__control:disabled { opacity: 0.6; }
 .m-browser__control--ask { display: block; margin-top: 8px; padding: 6px 14px; font-size: 14px; background: var(--accent); color: var(--accent-ink); }
@@ -2234,9 +2228,6 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-browser__mark[data-state="refused"], .m-browser__mark[data-state="again"] { border-color: var(--text-secondary, #aaa); }
 .m-browser__mark-text { position: absolute; top: 32px; left: 50%; transform: translateX(-50%); padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--bg-primary, #000) 80%, transparent); color: var(--text-primary, #fff); font-size: 12px; white-space: nowrap; }
 .m-browser__float-line { max-width: 100%; margin: 0; padding: 6px 12px; border-radius: 14px; background: color-mix(in srgb, var(--bg-primary, #000) 85%, transparent); box-shadow: 0 0 0 1px var(--border); color: var(--text-primary, #fff); font-size: 12px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; }
-.m-browser__sheet-actions { display: flex; gap: 8px; justify-content: flex-end; }
-.m-browser__sheet-message { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.m-browser__sheet-input { width: 100%; }
 @media (prefers-reduced-motion: reduce) { .m-browser__mark { transition: none; } }
 
 /* Picture-in-picture (Android): only the page, fitted whole in the small window (the panel shows as in full screen). */

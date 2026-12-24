@@ -1,5 +1,5 @@
 import type { BotFileReadOptions, LiveViewHandlers } from './engine/client'
-import type { ThreadViewHandlers, ThreadViewStream } from './engine/threadView'
+import type { BrowserTarget, ThreadViewHandlers, ThreadViewStream } from './engine/threadView'
 import type { LiveSubject } from './live'
 import type { LiveOpened } from './liveReader'
 
@@ -75,13 +75,8 @@ export interface SessionLink {
   ): Promise<string[]>
   /** The computer's `net.info`, read once for the link (an engine link); absent where each caller reads it. */
   netInfo?(): Promise<Record<string, unknown>>
-  /**
-   * Opens a live view of a thread agent's browser (an engine link: a view stream of its own, `ThreadViewStream`).
-   * Absent on a link that has none.
-   */
-  openThreadView?(threadId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream
-  /** Opens a live view of a bot's browser (a `mousse.botview` stream of its own). Absent on a link that has none. */
-  openBotView?(botId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream
+  /** Opens a live view of a thread's or a bot's browser, on a stream of its own (`ThreadViewStream`). */
+  openBrowserView?(on: BrowserTarget, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream
   /**
    * The version of a routed method the computer offers (its `net.info` `routed`), 0 for none: what keys a call may
    * carry. Absent on a link that is not routed (v1), whose computer's versions the phone cannot read.

@@ -6,10 +6,11 @@ import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { LiveBrowser } from '../../src/connection/browserView'
 import { FakeThreadPanels } from '../../src/ui/dev/fakePanels'
 import { FakeTerminals } from '../../src/ui/dev/fakeTerminals'
-import { BROWSER_POLL_MS, PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
+import { PICTURE_WAIT_MS } from '../../src/ui/screens/ThreadPanelViews'
 import { PAGE_RESIZE_MS } from '../../src/ui/browser/BrowserView'
 import { closeTopLayer, openLayerCount } from '../../src/ui/state/backLayers'
 import { Markdown } from '../../src/ui/timeline/Markdown'
+import { browserState } from './browserFixture'
 import { browserMenuItem, installMatchMedia, renderApp } from './helpers'
 import { sendModeWhileReplying, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 
@@ -384,9 +385,7 @@ describe('a thread’s page', () => {
       expect(screen.getByRole('button', { name: 'Back to panels' }).closest('.m-browser__bar')).not.toBeNull()
       expect(screen.getByRole('img', { name: 'The page “Mousse” in the thread’s browser' })).toHaveAttribute('src', expect.stringMatching(/^blob:page-/))
       expect(screen.getByText('Live')).toBeInTheDocument()
-      // This demo computer offers no control rows: no switch, and the address says why with an eye... once it is known.
-      expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull()
-      expect(screen.queryByText('The agent uses it')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Take control' })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: '2 tabs' }))
       expect(within(screen.getByRole('list', { name: 'Tabs' })).getAllByRole('listitem')).toHaveLength(2)
       expect(screen.queryByText(/shows in Mousse on the computer/)).not.toBeInTheDocument()
@@ -432,13 +431,13 @@ describe('a thread’s page', () => {
       expect(screen.getByRole('button', { name: 'Address: http://localhost:5173/' })).toBeInTheDocument()
     })
 
-    it('leaves full screen, and everything it holds, once the page can’t show: closed, in a window, or the panel gone', async () => {
+    it('leaves full screen, and everything it holds, once the page can’t show: closed, or the panel gone', async () => {
       const listeners: Array<(live: LiveBrowser) => void> = []
       vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
         listeners.push(listener)
         return { resize: () => undefined, stop: () => undefined }
       })
-      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      const state = browserState({ tab: { url: 'https://example.com/', title: 'Example Domain', pageKey: 'k1' } })
       const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }
       const marked = () => document.documentElement.hasAttribute('data-browser-fullscreen')
       const topBar = () => document.querySelector('.m-browser-panel .m-topbar, .m-browser-panel .m-browser__bar')
@@ -451,15 +450,6 @@ describe('a thread’s page', () => {
       renderApp({ signedIn: true, routes: pageAt('browser') })
       await waitFor(() => expect(listeners).toHaveLength(1))
       act(() => listeners[0]!({ state, picture, live: true }))
-      // Moved into a window on the computer.
-      enter()
-      act(() => listeners[0]!({ state: { ...state, windowed: true }, picture, live: true }))
-      expect(marked()).toBe(false)
-      expect(openLayerCount()).toBe(0)
-      expect(topBar()).toBeInTheDocument()
-      // Back as a page: full screen stays off until asked again.
-      act(() => listeners[0]!({ state, picture, live: true }))
-      expect(screen.queryByRole('button', { name: 'Leave full screen' })).not.toBeInTheDocument()
       // The browser closed.
       enter()
       act(() => listeners[0]!({ state: { ...state, open: false }, live: true }))
@@ -481,15 +471,20 @@ describe('a thread’s page', () => {
       }
     })
 
-    it('says calmly when the computer only lets the phone watch the page', async () => {
+    it('shows no switch on a browser this phone may only watch', async () => {
+      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        queueMicrotask(() => listener({ state: browserState({ canUse: false, tab: { url: 'https://example.com/', title: 'Example Domain', pageKey: 'k1' } }), live: true, connected: true }))
+        return { resize: () => undefined, stop: () => undefined }
+      })
       renderApp({ signedIn: true, routes: pageAt('browser') })
-      expect(await screen.findByText(/^Update Mousse on .+ to use the page from the phone\.$/)).toBeInTheDocument()
+      expect(await screen.findByText('This computer lets this phone view the page only.')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Take control' })).toBeNull()
     })
 
     it('asks the page at a new size only once the box keeps it for a moment', async () => {
       const resizes: unknown[] = []
       vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
-        queueMicrotask(() => listener({ state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }, live: true }))
+        queueMicrotask(() => listener({ state: browserState({ tab: { url: 'https://example.com/', title: 'Example Domain', pageKey: 'k1' } }), live: true }))
         return { resize: (need) => { resizes.push(need) }, stop: () => undefined }
       })
       const viewport = Object.assign(new EventTarget(), { height: window.innerHeight })
@@ -536,20 +531,11 @@ describe('a thread’s page', () => {
     /** The fake computer's browser, live, as `change` makes it. */
     const liveAs = (change: (live: LiveBrowser) => LiveBrowser) => vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
       queueMicrotask(() => listener(change({
-        state: { open: true, control: 'bot', tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false },
+        state: browserState({ tab: { url: 'https://example.com/', title: 'Example Domain', pageKey: 'k1' } }),
         picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 },
         live: true,
       })))
       return { resize: () => undefined, stop: () => undefined }
-    })
-
-    it('says the agent uses another tab, as the desktop’s view does, while the followed one is behind', async () => {
-      liveAs((live) => ({ ...live, state: { ...live.state!, behind: true } }))
-      renderApp({ signedIn: true, routes: pageAt('browser') })
-      expect(await screen.findByText('On another tab')).toBeInTheDocument()
-      expect(screen.queryByText('Live')).not.toBeInTheDocument()
-      expect(screen.getByText('The agent is using another of its tabs. This picture updates when it’s back on this one.')).toBeInTheDocument()
-      expect(screen.getByRole('img', { name: /Example Domain/ }).closest('.m-browser__frame')).not.toHaveAttribute('data-live')
     })
 
     it('never says Live over an empty frame, and says calmly why there is no picture yet', async () => {
@@ -582,7 +568,7 @@ describe('a thread’s page', () => {
         listeners.push(listener)
         return { resize: () => undefined, stop: () => undefined }
       })
-      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      const state = browserState({ tab: { url: 'https://example.com/', title: 'Example Domain', pageKey: 'k1' } })
       const picture = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }
       renderApp({ signedIn: true, routes: pageAt('browser') })
       await waitFor(() => expect(listeners).toHaveLength(1))
@@ -611,7 +597,7 @@ describe('a thread’s page', () => {
         listeners.push(listener)
         return { resize: () => undefined, stop: () => undefined }
       })
-      const state = { open: true, control: 'bot' as const, tab: { url: 'https://example.com/', title: 'Example Domain' }, tabs: [], loading: false, windowed: false }
+      const state = browserState({ tab: { url: 'https://example.com/', title: 'Example Domain', pageKey: 'k1' } })
       renderApp({ signedIn: true, routes: pageAt('browser') })
       await waitFor(() => expect(listeners).toHaveLength(1))
       act(() => listeners[0]!({ state, picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1 }, live: true }))
@@ -634,7 +620,7 @@ describe('a thread’s page', () => {
         listeners.push(listener)
         return { resize: () => undefined, stop: () => undefined }
       })
-      const page = (key: string, title: string) => ({ open: true, control: 'bot' as const, tab: { url: `https://${key}.test/`, title, pageKey: key }, tabs: [], loading: false, windowed: false })
+      const page = (key: string, title: string) => browserState({ tab: { url: `https://${key}.test/`, title, pageKey: key } })
       const picture = (key: string, byte: number) => ({ bytes: new Uint8Array([byte]), type: 'image/jpeg', width: 640, height: 400, at: byte, pageKey: key })
       // What was on screen after each of React's commits, the ones an effect makes in between too.
       const seen: Array<{ title: string; live: boolean; src: string | null }> = []
@@ -664,7 +650,7 @@ describe('a thread’s page', () => {
         return { resize: () => undefined, stop: () => undefined }
       })
       try {
-        const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+        const state = browserState({ tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' } })
         const a = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a', id: 1, viewport: { width: 360, height: 640 } }
         renderApp({ signedIn: true, routes: pageAt('browser') })
         await waitFor(() => expect(listeners).toHaveLength(1))
@@ -695,7 +681,7 @@ describe('a thread’s page', () => {
       drawsOnCanvas()
       vi.stubGlobal('createImageBitmap', vi.fn(() => (decodes++ === 0 ? Promise.resolve({ width: 640, height: 400, close: () => undefined }) : new Promise(() => undefined))))
       try {
-        const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+        const state = browserState({ tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' } })
         const a = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a', id: 1, viewport: { width: 360, height: 640 } }
         const b = { ...a, bytes: new Uint8Array([2]), at: 2, id: 2 }
         renderApp({ signedIn: true, routes: pageAt('browser') })
@@ -718,7 +704,7 @@ describe('a thread’s page', () => {
         listeners.push(listener)
         return { resize: () => undefined, stop: () => undefined }
       })
-      const state = { open: true, control: 'bot' as const, tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+      const state = browserState({ tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' } })
       const before = { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 640, height: 400, at: 1, pageKey: 'a' }
       const seen: Array<{ live: boolean; dimmed: boolean; src: string | null }> = []
       const look = () => seen.push({
@@ -749,45 +735,16 @@ describe('a thread’s page', () => {
       expect(screen.queryByText('Live')).not.toBeInTheDocument()
     })
 
-    it('reads the state instead only while the app is in front, and again as it comes back', async () => {
-      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
-        queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))
-        return { resize: () => undefined, stop: () => undefined }
-      })
-      // The panel's reads every few seconds, as intervals that are running now.
-      const polls = new Set<number>()
-      const every = window.setInterval.bind(window)
-      const stop = window.clearInterval.bind(window)
-      vi.spyOn(window, 'setInterval').mockImplementation(((handler: TimerHandler, ms?: number) => {
-        const id = every(handler, ms)
-        if (ms === BROWSER_POLL_MS) polls.add(id)
-        return id
-      }) as typeof window.setInterval)
-      vi.spyOn(window, 'clearInterval').mockImplementation(((id?: number) => {
-        if (id !== undefined) polls.delete(id)
-        stop(id)
-      }) as typeof window.clearInterval)
-      const { connection } = renderApp({ signedIn: true, routes: pageAt('browser') })
-      expect(await screen.findByRole('button', { name: 'Address: http://localhost:5173/' })).toBeInTheDocument()
-      const reads = () => panelsOf(connection).calls.filter((call) => call.method === 'browser').length
-      expect(polls.size).toBe(1)
-      setShown(false)
-      expect(polls.size).toBe(0)
-      const before = reads()
-      setShown(true)
-      await waitFor(() => expect(reads()).toBe(before + 1))
-      expect(polls.size).toBe(1)
-    })
-
-    it('reads the state instead, and says to update, when the computer has no live views', async () => {
-      vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
-        queueMicrotask(() => listener({ live: false, unsupported: 'Update Mousse on this computer to watch the page live from the phone.' }))
+    it('says why there is no live view, with Try again', async () => {
+      const watch = vi.spyOn(FakeThreadPanels.prototype, 'watchBrowser').mockImplementation((_threadId, _need, listener) => {
+        queueMicrotask(() => listener({ live: false, unsupported: 'This computer lets this phone view threads only.' }))
         return { resize: () => undefined, stop: () => undefined }
       })
       renderApp({ signedIn: true, routes: pageAt('browser') })
-      expect(await screen.findByRole('button', { name: 'Address: http://localhost:5173/' })).toBeInTheDocument()
-      expect(screen.getByText('Update Mousse on this computer to watch the page live from the phone.')).toBeInTheDocument()
+      expect(await screen.findByText('This computer lets this phone view threads only.')).toBeInTheDocument()
       expect(screen.queryByRole('img', { name: /The page/ })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+      await waitFor(() => expect(watch).toHaveBeenCalledTimes(2))
     })
   })
 

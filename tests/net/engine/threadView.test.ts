@@ -3,24 +3,24 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EngineClient } from '../../../src/net/engine/client'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { RoutedSessionLink } from '../../../src/net/engine/routedSession'
-import { ThreadViewStream, type ThreadViewPicture } from '../../../src/net/engine/threadView'
+import { ThreadViewStream, type BrowserTarget, type ThreadViewPicture } from '../../../src/net/engine/threadView'
 import { FakeConnection, flush, type Handler, type ServerStream } from './harness'
 
-const BROWSER = { open: true, control: 'bot', tabs: [], loading: false }
+const BROWSER = { holder: 'bot', canUse: true, tabs: [], loading: false }
 
 /** A computer that answers each watch with the browser's state. */
 const answering: Handler = (stream, message) => {
   if (message.header.t === 'browser.watch') stream.send({ t: 'view', browser: BROWSER, acks: true })
 }
 
-function make(handler: Handler = answering) {
+function make(handler: Handler = answering, on: BrowserTarget = { threadId: 't1' }) {
   const connection = new FakeConnection(handler)
   const client = new EngineClient(connection)
   const updates: Array<{ event: Record<string, unknown>; picture?: ThreadViewPicture }> = []
   /** What the view heard, in order: each answer and each update. */
   const heard: string[] = []
   const ended = vi.fn()
-  const view = new ThreadViewStream(client, 't1', 'w1', {
+  const view = new ThreadViewStream(client, on, 'w1', {
     answer: () => heard.push('answer'),
     update: (event, picture) => {
       heard.push('update')
@@ -46,6 +46,13 @@ describe('ThreadViewStream', () => {
     await view.watch({ width: 900, fps: 5 })
     expect(connection.opened).toHaveLength(1)
     expect(server().received.map((message) => message.header.width)).toEqual([640, 900])
+  })
+
+  it('watches a bot’s browser on a bot view stream, named by the bot, and never sizes its page', async () => {
+    const { connection, view, server } = make(answering, { botId: 'b1' })
+    expect(await view.watch({ width: 640, fps: 5, viewId: 'v1', page: { width: 360, height: 640, scale: 2 } })).toEqual(BROWSER)
+    expect(connection.opened[0]).toMatchObject({ label: 'mousse.botview', priority: PIPE_PRIORITY.BULK })
+    expect(server().received[0]!.header).toEqual({ t: 'browser.watch', botId: 'b1', watchId: 'w1', width: 640, fps: 5, acks: 1, viewId: 'v1' })
   })
 
   it('hears an answer and the update read with it in the stream’s order, before the watch’s promise settles', async () => {
@@ -141,10 +148,10 @@ describe('ThreadViewStream', () => {
   it('is opened by an engine link, and not once the link closed', async () => {
     const connection = new FakeConnection(answering)
     const link = new RoutedSessionLink(new EngineClient(connection))
-    const view = link.openThreadView('t1', 'w1', { answer: () => undefined, update: () => undefined, ended: () => undefined })
+    const view = link.openBrowserView({ threadId: 't1' }, 'w1', { answer: () => undefined, update: () => undefined, ended: () => undefined })
     expect(await view.watch({ width: 320, fps: 5 })).toEqual(BROWSER)
     connection.drop('closed')
-    expect(() => link.openThreadView('t1', 'w2', { answer: () => undefined, update: () => undefined, ended: () => undefined })).toThrow()
+    expect(() => link.openBrowserView({ threadId: 't1' }, 'w2', { answer: () => undefined, update: () => undefined, ended: () => undefined })).toThrow()
   })
 
   it('sends the view’s id and the page’s size on the watch and its renewals, only when given', async () => {
@@ -160,22 +167,22 @@ describe('ThreadViewStream', () => {
     expect(server().received.at(-1)!.header).not.toHaveProperty('page')
   })
 
-  it('keeps each picture’s number, page and stillness, with the page’s size said last on the stream', async () => {
+  it('keeps each picture’s number and page, with the page’s size said last on the stream', async () => {
     const { view, updates, server } = make((stream, message) => {
       if (message.header.t === 'browser.watch') stream.send({ t: 'view', browser: { ...BROWSER, viewport: { width: 360, height: 640 } }, acks: true })
     })
     await view.watch({ width: 720, fps: 5 })
     expect(view.viewport).toEqual({ width: 360, height: 640 })
-    const frame = { mimeType: 'image/jpeg', width: 720, height: 1280, at: 1, id: 4, pageKey: 'p', sharp: true }
+    const frame = { mimeType: 'image/jpeg', width: 720, height: 1280, at: 1, id: 4, pageKey: 'p' }
     server().send({ t: 'update', event: { watchId: 'w1', frame }, pieces: 1, n: 1 }, [bytes(1)])
     // The size changes, said beside the picture, then a picture without it keeps the new one.
-    server().send({ t: 'update', event: { watchId: 'w1', viewport: { width: 720, height: 1280 }, frame: { ...frame, id: 5, sharp: false } }, pieces: 1, n: 2 }, [bytes(2)])
+    server().send({ t: 'update', event: { watchId: 'w1', viewport: { width: 720, height: 1280 }, frame: { ...frame, id: 5 } }, pieces: 1, n: 2 }, [bytes(2)])
     server().send({ t: 'update', event: { watchId: 'w1', frame: { ...frame, id: 6 } }, pieces: 1, n: 3 }, [bytes(3)])
     await flush()
-    expect(updates.map((update) => update.picture && { id: update.picture.id, pageKey: update.picture.pageKey, sharp: update.picture.sharp, viewport: update.picture.viewport })).toEqual([
-      { id: 4, pageKey: 'p', sharp: true, viewport: { width: 360, height: 640 } },
-      { id: 5, pageKey: 'p', sharp: undefined, viewport: { width: 720, height: 1280 } },
-      { id: 6, pageKey: 'p', sharp: true, viewport: { width: 720, height: 1280 } },
+    expect(updates.map((update) => update.picture && { id: update.picture.id, pageKey: update.picture.pageKey, viewport: update.picture.viewport })).toEqual([
+      { id: 4, pageKey: 'p', viewport: { width: 360, height: 640 } },
+      { id: 5, pageKey: 'p', viewport: { width: 720, height: 1280 } },
+      { id: 6, pageKey: 'p', viewport: { width: 720, height: 1280 } },
     ])
   })
 

@@ -88,12 +88,9 @@ export const ENGINE_LIMITS = {
   busyRetryMs: 30_000,
 }
 
-/** A bot call rides on the bot label (its own places and credit); every other on the thread one. */
-export function isBotMethod(method: string | undefined): boolean {
-  return method?.startsWith('bots.') === true
-}
-
-const rpcLabel = (method: string | undefined): EngineLabel => (isBotMethod(method) ? 'mousse.botrpc' : 'mousse.rpc')
+/** A bot call, one to a bot's browser (`botId`) too, rides on the bot label (its own places and credit); every other on the thread one. */
+const rpcLabel = (method: string | undefined, params?: unknown): EngineLabel =>
+  method?.startsWith('bots.') || (method?.startsWith('browser.') && (params as { botId?: unknown } | null)?.botId !== undefined) ? 'mousse.botrpc' : 'mousse.rpc'
 
 /** The numbers a refusal may name, kept in the error's `details`: a computer's free disk, or the limit a file went over. */
 const ENGINE_ERROR_NUMBERS = ['freeBytes', 'limitBytes'] as const
@@ -485,7 +482,7 @@ export class EngineClient {
   rpc(method: string, params: unknown, options: EngineRpcOptions = {}): Promise<unknown> {
     const deadlineMs = options.deadlineMs ?? ENGINE_LIMITS.rpcDeadlineMs
     return this.exchange(
-      rpcLabel(method),
+      rpcLabel(method, params),
       {
         t: 'call',
         id: options.id ?? newId('rpc'),

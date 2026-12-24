@@ -4,6 +4,7 @@ import { NOT_CONFIRMED_TYPING, PageKeyboard, SENTINEL, notTypedText } from '../.
 import { NOT_CONFIRMED_TEXT, NOT_SENT_TEXT } from '../../src/connection/browserInput'
 import { BrowserKeyboard, currentFocus, FOCUS_PENDING, focusToSend, NO_FIELD, SECURE_NOTE, typingMode, WAITING_MS } from '../../src/ui/browser/BrowserKeyboard'
 import { BrowserInputSender, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent } from '../../src/connection/browserInput'
+import { asking, browserState } from './browserFixture'
 import * as toasts from '../../src/ui/toast/toastStore'
 
 afterEach(() => {
@@ -295,7 +296,7 @@ describe('typing into the page', () => {
 
 describe('the focus typed text goes with', () => {
   const field: BrowserFocus = { kind: 'text', generation: 7 }
-  it('is attached only with a current report on a computer that checks it', () => {
+  it('is attached only with a current report', () => {
     expect(focusToSend({ kind: 'type', text: 'a' }, 'field', field)).toBe(7)
     expect(focusToSend({ kind: 'compose', text: 'a' }, 'field', field)).toBe(7)
     expect(focusToSend({ kind: 'keys', type: 'down', key: 'Enter' }, 'field', field)).toBeUndefined()
@@ -305,12 +306,11 @@ describe('the focus typed text goes with', () => {
   })
 
   it('types into a field only with a report; otherwise only through the explicit Secure keyboard', () => {
-    expect(typingMode({ usable: true, focusChecks: true, focus: field, secure: false })).toBe('field')
-    expect(typingMode({ usable: true, focusChecks: true, focus: { kind: 'none', generation: 1 }, secure: true })).toBe('none')
-    expect(typingMode({ usable: true, focusChecks: true, focus: undefined, secure: false })).toBe('none')
-    expect(typingMode({ usable: true, focusChecks: false, focus: field, secure: false })).toBe('none')
-    expect(typingMode({ usable: true, focusChecks: false, focus: undefined, secure: true })).toBe('secure')
-    expect(typingMode({ usable: false, focusChecks: true, focus: field, secure: true })).toBe('none')
+    expect(typingMode({ usable: true, focus: field, secure: false })).toBe('field')
+    expect(typingMode({ usable: true, focus: { kind: 'none', generation: 1 }, secure: true })).toBe('none')
+    expect(typingMode({ usable: true, focus: undefined, secure: false })).toBe('none')
+    expect(typingMode({ usable: true, focus: undefined, secure: true })).toBe('secure')
+    expect(typingMode({ usable: false, focus: field, secure: true })).toBe('none')
   })
 
   it('skips a focus-changed refusal and never sends it again', async () => {
@@ -346,20 +346,20 @@ function fakeControl() {
 describe('the keyboard bar', () => {
   it('switches to the password field when the page’s field is a password, blurring the text field', () => {
     const { control } = fakeControl()
-    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks />)
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} />)
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     const textarea = container.querySelector('textarea')!
     const password = container.querySelector('input[type="password"]')!
     expect(document.activeElement).toBe(textarea)
-    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 2 }} focusChecks />)
+    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 2 }} />)
     expect(document.activeElement).toBe(password)
     expect(password.getAttribute('autocomplete')).toBe('off')
     expect(password.getAttribute('spellcheck')).toBe('false')
   })
 
-  it('offers the Secure keyboard on a computer without focus checks, typing with no generation', () => {
+  it('offers the Secure keyboard while no field was reported, typing with no generation', () => {
     const { control, sent } = fakeControl()
-    const { container } = render(<BrowserKeyboard control={control} usable focus={undefined} focusChecks={false} />)
+    const { container } = render(<BrowserKeyboard control={control} usable focus={undefined} />)
     expect(screen.queryByRole('button', { name: 'Keyboard' })).toBeNull()
     expect(screen.queryByText(SECURE_NOTE)).toBeNull()
     // One tap turns it on and opens the keyboard; the line says how it types while it is open.
@@ -373,23 +373,23 @@ describe('the keyboard bar', () => {
 
   it('keeps the Keyboard icon in place, dimmed, while no field on the page takes text', () => {
     const { control } = fakeControl()
-    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'none', generation: 3 }} focusChecks />)
+    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'none', generation: 3 }} />)
     expect(screen.getByRole('button', { name: 'Keyboard' })).toBeDisabled()
-    view.rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 4 }} focusChecks />)
+    view.rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 4 }} />)
     expect(screen.getByRole('button', { name: 'Keyboard' })).toBeEnabled()
-    view.rerender(<BrowserKeyboard control={control} usable={false} focus={{ kind: 'text', generation: 4 }} focusChecks />)
+    view.rerender(<BrowserKeyboard control={control} usable={false} focus={{ kind: 'text', generation: 4 }} />)
     expect(screen.queryByRole('button', { name: 'Keyboard' })).toBeNull()
   })
 
   it('drops the composition and closes the keyboard when the page stops being usable', () => {
     const { control, sent } = fakeControl()
-    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks />)
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} />)
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     const textarea = container.querySelector('textarea')!
     const soft = ime(textarea)
     soft.update('hal')
     // The link dropped: the generation went on, so the page isn't usable until a fresh picture and focus report.
-    rerender(<BrowserKeyboard control={control} usable={false} focus={undefined} focusChecks />)
+    rerender(<BrowserKeyboard control={control} usable={false} focus={undefined} />)
     expect(textarea.value).toBe(SENTINEL)
     expect(document.activeElement).not.toBe(textarea)
     const count = sent.length
@@ -401,9 +401,9 @@ describe('the keyboard bar', () => {
   it('keeps typing after the page blips unusable and back (the fields it listens on stay)', () => {
     const { control, sent } = fakeControl()
     const focus = { kind: 'text' as const, generation: 1 }
-    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={focus} focusChecks />)
-    rerender(<BrowserKeyboard control={control} usable={false} focus={focus} focusChecks />)
-    rerender(<BrowserKeyboard control={control} usable focus={focus} focusChecks />)
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={focus} />)
+    rerender(<BrowserKeyboard control={control} usable={false} focus={focus} />)
+    rerender(<BrowserKeyboard control={control} usable focus={focus} />)
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     ime(container.querySelector('textarea')!).text('h')
     expect(sent).toEqual([{ input: { kind: 'type', text: 'h' }, focus: 1 }])
@@ -412,13 +412,13 @@ describe('the keyboard bar', () => {
   it('after a tap on the page, sends no text and moves to the password field until the answer says where focus went', () => {
     const { control, sent } = fakeControl()
     const text = { kind: 'text' as const, generation: 1 }
-    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={text} focusChecks />)
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={text} />)
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     const textarea = container.querySelector('textarea')!
     const password = container.querySelector('input[type="password"]')!
     expect(document.activeElement).toBe(textarea)
     // A tap went to the page; its answer hasn't come.
-    rerender(<BrowserKeyboard control={control} usable focus={text} focusChecks focusPending />)
+    rerender(<BrowserKeyboard control={control} usable focus={text} focusPending />)
     expect(document.activeElement).toBe(password)
     const soft = ime(password)
     soft.text('p')
@@ -426,7 +426,7 @@ describe('the keyboard bar', () => {
     expect(sent).toEqual([])
 
     // The answer: a password field, newer generation. It stays on the password field and types with that generation.
-    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 2 }} focusChecks />)
+    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 2 }} />)
     expect(document.activeElement).toBe(password)
     soft.end()
     soft.text('q')
@@ -436,11 +436,11 @@ describe('the keyboard bar', () => {
   it('goes back to the text field when the answer says text', () => {
     const { control } = fakeControl()
     const text = { kind: 'text' as const, generation: 1 }
-    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={text} focusChecks />)
+    const { rerender, container } = render(<BrowserKeyboard control={control} usable focus={text} />)
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
-    rerender(<BrowserKeyboard control={control} usable focus={text} focusChecks focusPending />)
+    rerender(<BrowserKeyboard control={control} usable focus={text} focusPending />)
     expect(document.activeElement).toBe(container.querySelector('input[type="password"]'))
-    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 3 }} focusChecks />)
+    rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 3 }} />)
     expect(document.activeElement).toBe(container.querySelector('textarea'))
   })
 
@@ -449,7 +449,7 @@ describe('the keyboard bar', () => {
     const toast = vi.spyOn(toasts, 'showToast')
     const { control, refuse } = fakeControl()
     refuse({ seq: 1, status: 'refused', reason: 'focus-changed', text: 'The focused field changed: check it, then type again' })
-    const { container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 3 }} focusChecks />)
+    const { container } = render(<BrowserKeyboard control={control} usable focus={{ kind: 'password', generation: 3 }} />)
     fireEvent.click(screen.getByRole('button', { name: 'Type password' }))
     const password = container.querySelector('input[type="password"]')!
     ime(password).text('hunter2-dummy')
@@ -474,8 +474,8 @@ describe('the keyboard in picture-in-picture', () => {
     const { BrowserView } = await import('../../src/ui/browser/BrowserView')
     const current = { phase: 'held' as const, health: 'ok' as const, usable: true, typable: true, focus: { kind: 'text' as const, generation: 1 } }
     const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, current } as never
-    const handle = { state: current, control, focusChecks: true }
-    const state = { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false, holder: 'this-view' as const, focus: { kind: 'text' as const, generation: 1 } }
+    const handle = { state: current, control }
+    const state = browserState({ holder: 'this-view', focus: { kind: 'text', generation: 1 } })
     const view = render(<BrowserView state={state} live control={handle} />)
     expect(screen.getByRole('button', { name: 'Keyboard' })).toBeInTheDocument()
     view.rerender(<BrowserView state={state} live control={handle} pip />)
@@ -502,7 +502,7 @@ describe('the focus the keyboard types with', () => {
     return { control, sent }
   }
   const draw = (control: import('../../src/connection/browserControl').BrowserControl) => (
-    <BrowserKeyboard control={control} usable={control.current.typable} focus={control.current.focus} focusChecks focusPending={control.current.focusPending === true} />
+    <BrowserKeyboard control={control} usable={control.current.typable} focus={control.current.focus} focusPending={control.current.focusPending === true} />
   )
 
   it('keeps the newest report: a late answer carrying an older text field never puts it back over a password field', async () => {
@@ -529,21 +529,18 @@ describe('the focus the keyboard types with', () => {
     const { renderHook } = await import('@testing-library/react')
     const { useBrowserControl } = await import('../../src/ui/browser/BrowserControlBar')
     const panels = {
-      browserControl: async () => true,
-      browserFocusChecks: async () => true,
-      holdBrowser: async () => ({ hold: { id: 'h', lastSeq: 0 } }),
+      holdBrowser: async () => ({ state: browserState(), hold: { id: 'h', lastSeq: 0 } }),
       sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
     } as never
-    const base = { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false }
-    const liveOn = (tabId: string, focus?: BrowserFocus) => ({ live: true, state: { ...base, tabId, ...(focus ? { focus } : {}) } })
-    const hook = renderHook(({ live }) => useBrowserControl(panels, 't', 'v', live, true, true), { initialProps: { live: liveOn('A') } })
+    const liveOn = (tabId: string, focus?: BrowserFocus) => ({ live: true, state: browserState({ tabId, ...(focus ? { focus } : {}) }) })
+    const hook = renderHook(({ live }) => useBrowserControl(panels, 't', 'v', live, true), { initialProps: { live: liveOn('A') } })
     await act(async () => { await Promise.resolve(); await Promise.resolve() })
     await act(async () => { await hook.result.current.control!.take() })
     hook.result.current.control!.setInputReady(true)
     hook.rerender({ live: liveOn('A', { kind: 'text', generation: 9 }) })
     expect(hook.result.current.state.focus).toEqual({ kind: 'text', generation: 9 })
     const { control, sent } = fakeControl()
-    const keyboard = () => <BrowserKeyboard control={control} usable focus={hook.result.current.state.focus} focusChecks focusPending={hook.result.current.state.focusPending === true} />
+    const keyboard = () => <BrowserKeyboard control={control} usable focus={hook.result.current.state.focus} focusPending={hook.result.current.state.focusPending === true} />
     const view = render(keyboard())
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     // Tab B, with no report yet: unknown, so nothing is typed and the keyboard keeps to the password field.
@@ -609,18 +606,11 @@ describe('focus across tabs and while it is unknown', () => {
     expect(sent.map((s) => [s.input.kind, s.input.text, s.focus])).toEqual([['type', 'ha', 1]])
   })
 
-  it('keeps the Secure keyboard on a computer without focus checks when focus goes unknown', () => {
-    const { control } = fakeControl()
-    render(<BrowserKeyboard control={control} usable focus={undefined} focusChecks={false} focusPending />)
-    fireEvent.click(screen.getByRole('button', { name: 'Secure keyboard' }))
-    expect(screen.getByText(SECURE_NOTE)).toBeInTheDocument()
-  })
-
   it('offers the Secure keyboard after 2 s of unknown focus; a report takes it back', async () => {
     vi.useFakeTimers()
     const { control, sent } = fakeControl()
     const focus = { kind: 'text' as const, generation: 1 }
-    const view = render(<BrowserKeyboard control={control} usable focus={focus} focusChecks focusPending />)
+    const view = render(<BrowserKeyboard control={control} usable focus={focus} focusPending />)
     await act(async () => { await vi.advanceTimersByTimeAsync(WAITING_MS - 100) })
     expect(screen.getByRole('button', { name: 'Keyboard' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Secure keyboard' })).toBeNull()
@@ -635,7 +625,7 @@ describe('focus across tabs and while it is unknown', () => {
     // Through the password field, without a generation.
     expect(sent).toEqual([{ input: { kind: 'type', text: 'x' } }])
     // A report comes: the Secure keyboard and its line go, and typing goes into the reported field again.
-    view.rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 2 }} focusChecks />)
+    view.rerender(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 2 }} />)
     expect(screen.queryByText(SECURE_NOTE)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     ime(view.container.querySelector('textarea')!).text('y')
@@ -666,7 +656,7 @@ describe('a refusal made on the phone while it holds the page', () => {
 
   it('refuses typing while the page hasn’t said where the cursor went, saying so', async () => {
     const { control, sent } = fakeControl()
-    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks focusPending />)
+    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusPending />)
     // Waiting for a tap's answer: the keyboard is open on the password field, and nothing goes.
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     ime(view.container.querySelector('input[type="password"]')!).text('x')
@@ -707,7 +697,7 @@ describe('a refusal the phone has no words for', () => {
   it('shows the computer’s words in the line over the page, never what was typed', async () => {
     const { control, refuse } = fakeControl()
     refuse({ seq: 1, status: 'refused', reason: 'tab-closed', text: 'The tab you took has closed' })
-    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} focusChecks />)
+    const view = render(<BrowserKeyboard control={control} usable focus={{ kind: 'text', generation: 1 }} />)
     fireEvent.click(screen.getByRole('button', { name: 'Keyboard' }))
     ime(view.container.querySelector('textarea')!).text('hello there')
     await act(async () => { await Promise.resolve() })
@@ -717,7 +707,7 @@ describe('a refusal the phone has no words for', () => {
 
     const echo = fakeControl()
     echo.refuse({ seq: 1, status: 'refused', reason: 'failed', text: 'Could not type "hunter2-dummy"' })
-    const again = render(<BrowserKeyboard control={echo.control} usable focus={{ kind: 'password', generation: 3 }} focusChecks />)
+    const again = render(<BrowserKeyboard control={echo.control} usable focus={{ kind: 'password', generation: 3 }} />)
     fireEvent.click(screen.getByRole('button', { name: 'Type password' }))
     ime(again.container.querySelector('input[type="password"]')!).text('hunter2-dummy')
     await act(async () => { await Promise.resolve() })
@@ -734,13 +724,11 @@ describe('the idle give-back and an ask', () => {
     for (const [askTab, keeps] of [['tab_1', true], ['tab_2', false]] as const) {
       const holds: string[] = []
       const panels = {
-        browserControl: async () => true,
-        browserFocusChecks: async () => true,
-        holdBrowser: async (_t: string, _v: string, r: { op: string }) => { holds.push(r.op); return r.op === 'take' ? { hold: { id: 'h', lastSeq: 0 } } : {} },
+        holdBrowser: async (_t: string, _v: string, r: { op: string }) => { holds.push(r.op); return { state: browserState(), ...(r.op === 'take' ? { hold: { id: 'h', lastSeq: 0 } } : {}) } },
         sendBrowser: async () => ({ acks: [], lastSeq: 0 }),
       } as never
-      const live = { live: true, state: { open: true, control: 'owner' as const, tabs: [], loading: false, windowed: false, tabId: 'tab_1', asks: 'Check the form', ask: { tabId: askTab, requestId: 'r' } } }
-      const hook = renderHook(() => useBrowserControl(panels, 't', 'v', live, true, true))
+      const live = { live: true, state: browserState({ tabId: 'tab_1', ...asking('Check the form', askTab) }) }
+      const hook = renderHook(() => useBrowserControl(panels, 't', 'v', live, true))
       await act(async () => { await Promise.resolve(); await Promise.resolve() })
       vi.useFakeTimers()
       await act(async () => { await hook.result.current.control!.take() })

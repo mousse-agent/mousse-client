@@ -9,7 +9,7 @@ import { endUpload, reportUpload } from '../../connection/uploadProgress'
 import { NetError } from '../../net/errors'
 import { DEMO_LONG_REPLY, DEMO_PASTED_LOG, DEMO_UNBROKEN, demoReminders } from './longMessages'
 import type { AppletSubmission } from '../../connection/types'
-import type { BotBrowsers } from '../../connection/botBrowser'
+import type { BrowserSource } from '../../connection/browserView'
 import { fakeFollow, refreshChats } from './fakeFollow'
 import { fakeFolders } from './fakeFolders'
 import type { FolderList } from '../../connection/folders'
@@ -281,18 +281,10 @@ export class FakeBots implements ComputerBots {
 
   /**
    * Each bot's own browser: the thread panels' fixture page and its fake computer (`FakeThreadPanels`), named by the bot's
-   * id, with control offered. Tests may set its flags.
+   * id. Tests may set its flags.
    */
-  readonly browserFixture = Object.assign(new FakeThreadPanels(), { controlOffered: true })
-  readonly browsers: BotBrowsers = {
-    offered: async () => true,
-    browser: (botId) => this.browserFixture.browser(botId),
-    watchBrowser: (botId, need, listener) => this.browserFixture.watchBrowser(botId, need, listener),
-    browserControl: () => this.browserFixture.browserControl(),
-    browserFocusChecks: () => this.browserFixture.browserFocusChecks(),
-    holdBrowser: (botId, viewId, request) => this.browserFixture.holdBrowser(botId, viewId, request),
-    sendBrowser: (botId, viewId, holdId, inputs) => this.browserFixture.sendBrowser(botId, viewId, holdId, inputs),
-  }
+  readonly browserFixture = new FakeThreadPanels()
+  readonly browsers: BrowserSource = this.browserFixture
 
   /** A folder of a bot's files folder, from the demo files (Pip's alone have any). */
   async folder(botId: string, path = ''): Promise<BotFolderListing | undefined> {

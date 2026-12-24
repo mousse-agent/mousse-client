@@ -8,8 +8,7 @@ import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOpt
 import { isComputerAccessLoss, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
-import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
-import { ThreadBrowserWatch } from './browserView'
+import { BROWSER_READS, LiveBrowserWatch, type BrowserSource } from './browserView'
 import { NetError } from '../net/errors'
 import { newId } from '../net/canonical'
 import { Outbox } from './outbox'
@@ -843,48 +842,32 @@ export class ComputerStore {
   }
 
   private botsView?: ComputerBots
-  private browsersApi?: BotBrowsers
+  private browsersApi?: BrowserSource
 
   /**
-   * A computer's bots' browsers across reconnects: reads wait for the link (`BOT_BROWSER_READS`), hold and input act
+   * A computer's bots' browsers across reconnects: reads wait for the link (`BROWSER_READS`), hold and input act
    * only on a link open now, and each live view opens its stream on the session open at that time, so a view that
    * lost its stream opens it again on the next session, quietly, as a thread's does.
    */
-  private botBrowsers(): BotBrowsers {
+  private botBrowsers(): BrowserSource {
     if (this.browsersApi) return this.browsersApi
     const source = {
       latest: () => this.latestSession(),
       whenOpen: () => this.whenOpen(),
       openNow: () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined),
     }
-    const calls = liveApi<BotBrowsers>(source, (session) => session.bots?.browsers, this.outbox, {}, (name) => BOT_BROWSER_READS.has(name))
-    this.browsersApi = {
-      offered: () => calls.offered(),
-      browser: (botId) => calls.browser(botId),
-      browserControl: () => calls.browserControl(),
-      browserFocusChecks: () => calls.browserFocusChecks(),
-      holdBrowser: (botId, viewId, request) => calls.holdBrowser(botId, viewId, request),
-      sendBrowser: (botId, viewId, holdId, inputs) => calls.sendBrowser(botId, viewId, holdId, inputs),
-      // Older sessions have no tab operations: the tabs are only listed.
-      browserTabs: () => (calls.browserTabs ? calls.browserTabs() : Promise.resolve(false)),
-      browserResume: () => (calls.browserResume ? calls.browserResume() : Promise.resolve(false)),
-      // An action: only on a link open now, never queued, retried or replayed.
-      resumeBrowser: (botId, viewId, holdId, requestId) => calls.resumeBrowser!(botId, viewId, holdId, requestId),
-      // An action: only on a link open now, never queued or replayed.
-      tabBrowser: (botId, viewId, request) => calls.tabBrowser!(botId, viewId, request),
-      watchBrowser: (botId, need, listener) => {
-        // A session whose bots' browsers open no view streams of their own (no engine link) watches as it can.
-        const latest = this.latestSession()?.bots?.browsers
-        if (latest && !latest.openView) return latest.watchBrowser(botId, need, listener)
-        return new ThreadBrowserWatch(botId, need, listener, (id, watchId, handlers) => {
-          const session = source.openNow()
-          if (!session) throw new NetError('peer_offline')
-          const open = session.bots?.browsers?.openView
-          if (!open) throw new NetError('not_supported')
-          return open(id, watchId, handlers)
-        })
-      },
+    const watchBrowser: BrowserSource['watchBrowser'] = (botId, need, listener) => {
+      // A session whose bots' browsers open no view streams of their own (the dev fixtures) watches as it can.
+      const latest = this.latestSession()?.bots?.browsers
+      if (latest && !latest.openView) return latest.watchBrowser(botId, need, listener)
+      return new LiveBrowserWatch((watchId, handlers) => {
+        const open = source.openNow()?.bots?.browsers?.openView
+        if (!open) throw new NetError('peer_offline')
+        return open(botId, watchId, handlers)
+      }, need, listener)
     }
+    const calls = liveApi<BrowserSource>(source, (session) => session.bots?.browsers, this.outbox, {}, (name) => BROWSER_READS.has(name))
+    this.browsersApi = new Proxy(calls, { get: (target, name) => (name === 'watchBrowser' ? watchBrowser : Reflect.get(target, name)) })
     return this.browsersApi
   }
 

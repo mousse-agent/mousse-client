@@ -1,9 +1,10 @@
-// One live view of a thread agent's browser on an engine pairing, as desktop's own viewer of another computer's thread
-// browser speaks it (`src/mms/bridge/routed/remoteViews.ts`, served by `src/mms/bridge/remote/RemoteThreadBrowsers.ts`).
+// One live view of a thread's or a bot's browser on an engine pairing, as the desktop's own viewer of another
+// computer's browser speaks it (`src/mms/bridge/routed/remoteBrowsers.ts`, served by `src/mms/bridge/remote/browserViews.ts`).
 //
-// - The view is a `mousse.rpc` stream on the bulk lane whose first message is a watch (`browser.watch`); the same watch
-//   sent again renews it (or changes its size). Each watch is answered in order: `view` with the browser's state, or
-//   `error` with why it was refused (the stream then ends).
+// - The view is a stream on the bulk lane (`mousse.rpc` for a thread's, `mousse.botview` for a bot's) whose first message
+//   is a watch (`browser.watch`) naming the thread or the bot; the same watch sent again renews it (or changes its size).
+//   Each watch is answered in order: `view` with the browser's state, or `error` with why it was refused (the stream
+//   then ends).
 // - Pictures come as updates: a head (`update` with the picture's metadata, `pieces` and its number `n`) that carries
 //   the first part, then one `part` message for each further part, back to back. Any other message means the picture in
 //   progress is not whole, and it is dropped. Each whole picture is acked (`{ t: 'ack', n }`): the computer keeps a few
@@ -26,10 +27,13 @@ export const THREAD_VIEW_PART_BYTES = 48 * 1024
 export const THREAD_VIEW_MAX_PICTURE_BYTES = Math.floor(((1024 * 1024 - 64 * 1024) * 3) / 4)
 const MAX_PARTS = Math.ceil(THREAD_VIEW_MAX_PICTURE_BYTES / THREAD_VIEW_PART_BYTES)
 
+/** Whose browser: a thread's or a bot's. */
+export type BrowserTarget = { threadId: string } | { botId: string }
+
 /** Ends that are the computer's refusal: the view is not opened again. */
 export const THREAD_VIEW_REFUSALS: ReadonlySet<string> = new Set(['forbidden', 'stream_unknown', 'not_supported', 'bad_request', 'incompatible_peer'])
 
-/** The page's size a full view asks for: its CSS pixels and the screen's pixel ratio (`WatchedBrowserPageSize`). */
+/** The page's size a full view asks for: its CSS pixels and the screen's pixel ratio. */
 export interface ThreadViewPage {
   width: number
   height: number
@@ -65,8 +69,6 @@ export interface ThreadViewPicture {
   pageKey?: string
   /** The computer's number for it (`frame.id`): input names the picture it was aimed at. */
   id?: number
-  /** The page was still when it was taken. */
-  sharp?: boolean
   /** The page's size it shows, as the stream last said it; undefined until the computer said one. */
   viewport?: ThreadViewViewport
 }
@@ -77,7 +79,7 @@ export interface ThreadViewHandlers {
    * returns settles after: an update read just after the answer is heard after it here, never before.
    */
   answer(browser: Record<string, unknown>): void
-  /** An update of the browser (`WatchedBrowserUpdate` without its picture), and its picture when it has one. */
+  /** What changed of the browser, and its picture when the update has one. */
   update(event: Record<string, unknown>, picture?: ThreadViewPicture): void
   /** The stream ended without `close`: the computer refused it (`THREAD_VIEW_REFUSALS`) or it was lost. */
   ended(error: NetError): void
@@ -86,12 +88,6 @@ export interface ThreadViewHandlers {
 export interface ThreadViewOptions {
   answerMs?: number
   lingerMs?: number
-  /**
-   * Whose browser: a thread agent's (the default, a `mousse.rpc` stream whose watch is `browser.watch`), or a bot's (a
-   * `mousse.botview` stream of its own whose watch is `watch` with the bot's id, `RemoteBotBrowsers`). A bot's view never
-   * lays the bot's page out at the viewer's size: its watch carries no `page`.
-   */
-  target?: 'thread' | 'bot'
 }
 
 interface Answer {
@@ -138,13 +134,13 @@ export class ThreadViewStream {
 
   constructor(
     client: EngineClient,
-    readonly threadId: string,
+    private readonly on: BrowserTarget,
     readonly watchId: string,
     private readonly handlers: ThreadViewHandlers,
     private readonly options: ThreadViewOptions = {},
   ) {
     if (client.state() !== 'open') throw client.closeReason ?? new NetError('peer_offline')
-    this.channel = client.open(options.target === 'bot' ? 'mousse.botview' : 'mousse.rpc', PIPE_PRIORITY.BULK)
+    this.channel = client.open('botId' in on ? 'mousse.botview' : 'mousse.rpc', PIPE_PRIORITY.BULK)
     this.channel.onMessage((message) => this.heard(message))
     this.channel.onEnd((reason) => this.end(this.endReason ?? reason))
     this.offClosed = client.onClosed(() => this.end('peer_offline'))
@@ -171,16 +167,17 @@ export class ThreadViewStream {
       }, this.options.answerMs ?? THREAD_VIEW_ANSWER_MS)
       this.answers.push({ resolve, reject, timer })
       try {
-        const sized = { width: Math.max(1, Math.round(need.width)), fps: Math.max(1, Math.round(need.fps)), acks: 1, ...(need.viewId ? { viewId: need.viewId } : {}) }
-        this.channel.send(this.options.target === 'bot'
-          ? { t: 'watch', botId: this.threadId, watchId: this.watchId, ...sized }
-          : {
-              t: 'browser.watch',
-              threadId: this.threadId,
-              watchId: this.watchId,
-              ...sized,
-              ...(need.page ? { page: { width: Math.round(need.page.width), height: Math.round(need.page.height), scale: need.page.scale } } : {}),
-            })
+        this.channel.send({
+          t: 'browser.watch',
+          ...this.on,
+          watchId: this.watchId,
+          width: Math.max(1, Math.round(need.width)),
+          fps: Math.max(1, Math.round(need.fps)),
+          acks: 1,
+          ...(need.viewId ? { viewId: need.viewId } : {}),
+          // A bot's page is never laid out at the phone's size.
+          ...(need.page && !('botId' in this.on) ? { page: { width: Math.round(need.page.width), height: Math.round(need.page.height), scale: need.page.scale } } : {}),
+        })
       } catch {
         this.end('peer_offline')
       }
@@ -220,7 +217,7 @@ export class ThreadViewStream {
         if (answer) {
           clearTimeout(answer.timer)
           const browser = obj(header.browser)
-          this.viewportNow = viewportOf(browser.viewport) ?? viewportOf(obj(browser.frame).viewport) ?? this.viewportNow
+          this.viewportNow = viewportOf(browser.viewport) ?? this.viewportNow
           try {
             this.handlers.answer(browser)
           } catch {
@@ -300,14 +297,12 @@ export class ThreadViewStream {
     const meta = obj(frame)
     this.deliver(event, {
       bytes,
-      // The computer's pictures are JPEGs (`WatchedBrowserFrame.mimeType`).
       type: 'image/jpeg',
       width: finite(meta.width),
       height: finite(meta.height),
       at: finite(meta.at),
       ...(typeof meta.pageKey === 'string' ? { pageKey: meta.pageKey } : {}),
       ...(typeof meta.id === 'number' && Number.isFinite(meta.id) ? { id: meta.id } : {}),
-      ...(meta.sharp === true ? { sharp: true } : {}),
       ...(this.viewportNow ? { viewport: { ...this.viewportNow } } : {}),
     })
   }

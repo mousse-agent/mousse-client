@@ -19,6 +19,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot sets a reminder or an automation, its chat shows it in one line. Pause, cancel or undo right there.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
 - When a thread's agent needs you to sign in or solve a captcha, a card shows it. Tap Done and it goes on by itself.
+- A thread's browser and a bot's work the same way on the phone now. Update Mousse on your computers too.
 - When a workflow step waits for you, a card in the thread shows it. Allow or refuse it, or answer its question, there.
 - The phone also connects directly over IPv6, which helps on mobile networks that block it over IPv4.
 - On another Wi-Fi than your computer's, the phone connects about 3 seconds sooner.

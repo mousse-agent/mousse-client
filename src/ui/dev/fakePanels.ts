@@ -1,10 +1,9 @@
 // A thread's Changes, Pull request and Browser panels for the fake connection: the dev preview and UI tests show them
 // without a desktop.
 import { NetError } from '../../net/errors'
-import { pageIdentity } from '../../connection/browserView'
 import type { BrowserAck, BrowserInput, BrowserSent } from '../../connection/browserInput'
-import type { BrowserHold, HoldRequest } from '../../connection/browserControl'
-import type { BrowserAccess, BrowserDialog, BrowserNeed, BrowserState, BrowserTab, BrowserTabAnswer, BrowserTabRequest, BrowserWatch, LiveBrowser } from '../../connection/browserView'
+import type { HoldRequest } from '../../connection/browserControl'
+import type { BrowserAnswer, BrowserNeed, BrowserSource, BrowserState, BrowserTab, BrowserTabRequest, BrowserWatch, LiveBrowser } from '../../connection/browserView'
 import type { ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
@@ -44,12 +43,14 @@ const PULL_REQUEST: PullRequestDetail = {
 
 const BROWSER: BrowserState = {
   open: true,
-  control: 'bot',
-  tab: { url: 'http://localhost:5173/', title: 'Mousse' },
+  holder: 'bot',
+  canUse: true,
+  tab: { url: 'http://localhost:5173/', title: 'Mousse', pageKey: 'tab-1.1' },
   tabId: 'tab-1',
   tabs: [{ id: 'tab-1', url: 'http://localhost:5173/', title: 'Mousse' }, { id: 'tab-2', url: 'https://developer.android.com/', title: 'Android Developers' }],
+  tabOperations: ['show', 'new', 'close'],
   loading: false,
-  windowed: false,
+  hostAsks: [],
 }
 
 /** A drawn page for the live view's picture: a title bar and a few lines of text. */
@@ -58,9 +59,6 @@ const PAGE_TEXT = [
   'Start a thread on the computer, then follow it from your phone: read its messages, answer its questions and watch the page its browser shows.',
   'The page is laid out for the screen that watches it, so its text stays readable without zooming in.',
 ]
-
-/** The demo page laid out at `page` (CSS px), drawn at its scale: wrapped text, as a real page reflows at that width. */
-const DEMO_OPTIONS = [{ index: 0, label: 'India' }, { index: 1, label: 'Germany' }, { index: 2, label: 'Japan' }, { index: 3, label: 'United States' }]
 
 /** The fixture's two fields, in page pixels for a page of `width` × `height`: a name and a password. */
 export function fixtureFields(width: number, height: number): Record<'name' | 'password', { x: number; y: number; width: number; height: number }> {
@@ -78,7 +76,8 @@ export interface FixtureFields {
   focused?: 'name' | 'password'
 }
 
-export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number }; said?: string } = {}, clock?: string, fields?: FixtureFields, header: { title: string; color: string } = { title: 'Mousse', color: '#2b2622' }): { bytes: Uint8Array; width: number; height: number } {
+/** The demo page laid out at `page` (CSS px), drawn at its scale: wrapped text, as a real page reflows at that width. */
+export function pagePicture(page: { width: number; height: number; scale: number } = { width: 1280, height: 800, scale: 1 }, printed: { click?: { x: number; y: number } } = {}, clock?: string, fields?: FixtureFields, header: { title: string; color: string } = { title: 'Mousse', color: '#2b2622' }): { bytes: Uint8Array; width: number; height: number } {
   const { width, height } = page
   const margin = 16
   const lines: Array<{ text: string; size: number; bold?: boolean }> = []
@@ -125,8 +124,8 @@ function fieldMarks(fields: FixtureFields, width: number, height: number): strin
   return box('name', 'Name', `${clean(fields.name)}${composing}`) + box('password', 'Password', '•'.repeat(fields.passwordLength))
 }
 
-/** The fixture's own words on the page: a cross at the last click and its page point, and what was answered. */
-function printedMarks(printed: { click?: { x: number; y: number }; said?: string }, width: number, height: number): string {
+/** The fixture's own words on the page: a cross at the last click and its page point. */
+function printedMarks(printed: { click?: { x: number; y: number } }, width: number, height: number): string {
   let out = ''
   const at = height - 40
   if (printed.click) {
@@ -134,7 +133,6 @@ function printedMarks(printed: { click?: { x: number; y: number }; said?: string
     out += `<path d="M${x - 10} ${y}H${x + 10}M${x} ${y - 10}V${y + 10}" stroke="#c2410c" stroke-width="2"/>`
     out += `<text x="16" y="${at}" font-family="monospace" font-size="16" fill="#c2410c">Last click: ${x.toFixed(1)}, ${y.toFixed(1)}</text>`
   }
-  if (printed.said) out += `<text x="16" y="${at + 22}" font-family="monospace" font-size="16" fill="#2b2622">${xmlText(printed.said)}</text>`
   return width > 0 ? out : ''
 }
 
@@ -173,7 +171,9 @@ function demoNumber(name: string): number {
 /** The header colour of each demo tab's page, so their pictures tell apart. */
 const DEMO_TAB_COLORS = ['#2b2622', '#1f4e79', '#5b3a6e', '#2f5d3a', '#7a3b1d']
 
-export class FakeThreadPanels implements ThreadPanelsApi {
+export class FakeThreadPanels implements ThreadPanelsApi, BrowserSource {
+  /** One fake browser, for its threads (and, in `FakeBots`, its bots). */
+  readonly browsers: BrowserSource = this
   /** Every call, for tests. */
   readonly calls: Array<{ method: string; threadId: string }> = []
   /** The live watches open now, and the size each asks for, for tests. */
@@ -183,25 +183,11 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   heldElsewhere = demoFlag('heldElsewhere')
   /** The agent asks for a person (`?browserAsks` in the demo). */
   browserAsks = demoFlag('browserAsks') ? 'Sign in to GitHub so I can open the pull request.' : undefined
-  /** The computer lets this phone use the page (`?browserControl`, or either flag above, in the demo). */
-  /** The page shows a confirm (`?browserDialog`) until it is answered. */
-  browserDialog: BrowserDialog | undefined = demoFlag('browserDialog') ? { type: 'confirm', message: 'Leave the sign-in page? Your changes may not be saved.' } : undefined
-  /** A tap on the page opens a dropdown (`?browserSelect`). */
-  browserSelect = demoFlag('browserSelect')
-  controlOffered = demoFlag('browserControl') || this.heldElsewhere || Boolean(this.browserAsks) || Boolean(this.browserDialog) || this.browserSelect
-  /** What the fixture page prints: the last click's page point, and what was last picked or answered. */
-  private printed: { click?: { x: number; y: number }; said?: string } = {}
-  /** A computer without focus checks (`?oldFocus`): no focus reports, and `browser.view.send` at version 1. */
-  oldFocus = demoFlag('oldFocus')
-  /**
-   * A computer with shared pages (`?browserTabs`): each view shows, opens and closes tabs (`browser.view.tab`). Set only
-   * then, so other demos and tests see a computer without the tab row, as before.
-   */
-  browserTabs?: () => Promise<boolean>
-  tabBrowser?: (threadId: string, viewId: string, request: BrowserTabRequest) => Promise<BrowserTabAnswer>
-  /** What this phone may do with the computer's threads (`?browserViewOnly`: watch only). */
-  browserAccess?: () => Promise<BrowserAccess>
-  /** The demo's tabs while it runs shared pages, and the one this view shows. */
+  /** The computer lets this phone use the page; `?browserViewOnly` in the demo: watch only. */
+  canUse = !demoFlag('browserViewOnly')
+  /** What the fixture page prints: the last click's page point. */
+  private printed: { click?: { x: number; y: number } } = {}
+  /** The demo's tabs, and the one this view shows. */
   private demoTabs: BrowserTab[] = BROWSER.tabs.map((tab) => ({ ...tab }))
   private demoShown = 'tab-1'
   private demoTabCount = BROWSER.tabs.length
@@ -213,8 +199,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   /** The page size the fixture was last drawn at, to find which field a click hit. */
   private drawnAt = { width: 1280, height: 800 }
 
-  private focusReport(): { kind: 'text' | 'password' | 'none'; generation: number } | undefined {
-    if (this.oldFocus) return undefined
+  private focusReport(): { kind: 'text' | 'password' | 'none'; generation: number } {
     return { kind: this.fields.focused === 'name' ? 'text' : this.fields.focused === 'password' ? 'password' : 'none', generation: this.focusGeneration }
   }
   /** Each live watch's "send the page again" (an input changed what it shows). */
@@ -223,21 +208,12 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   readonly holds: HoldRequest[] = []
   readonly sent: BrowserSent[][] = []
   private holdCount = 0
+  private held?: BrowserAnswer['hold']
 
-  constructor(private readonly latencyMs = 0) {
-    if (demoFlag('browserViewOnly')) {
-      this.controlOffered = true
-      this.browserAccess = async () => 'view'
-    }
-    if (demoFlag('browserTabs')) {
-      this.controlOffered = true
-      this.browserTabs = async () => true
-      this.tabBrowser = (threadId, viewId, request) => this.demoTab(request)
-    }
-  }
+  constructor(private readonly latencyMs = 0) {}
 
-  /** A tab operation of the demo's shared pages: the view's tab changes, and its answer is the view after it. */
-  private async demoTab(request: BrowserTabRequest): Promise<BrowserTabAnswer> {
+  /** The view's tab changes, and the answer is the view after it. */
+  async tabBrowser(_threadId: string, _viewId: string, request: BrowserTabRequest): Promise<BrowserAnswer> {
     await this.wait()
     if (request.op === 'show' && this.demoTabs.some((tab) => tab.id === request.tabId)) this.showDemoTab(request.tabId)
     else if (request.op === 'new') {
@@ -264,8 +240,19 @@ export class FakeThreadPanels implements ThreadPanelsApi {
 
   /** The state a watch says now. */
   private demoState(focus?: BrowserState['focus']): BrowserState {
-    const tabs = this.browserTabs ? { tabs: this.demoTabs.map((tab) => ({ ...tab })), tabId: this.demoShown, tabOperations: ['show', 'new', 'close'] as BrowserState['tabOperations'] } : { tabs: [...BROWSER.tabs] }
-    return { ...BROWSER, ...tabs, ...(this.browserTabs ? { tab: this.shownTab() } : {}), ...(this.browserAsks ? { asks: this.browserAsks } : {}), ...(this.browserDialog ? { dialog: this.browserDialog } : {}), ...(focus ? { focus } : {}), ...(demoFlag('longUrl') ? { tab: { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } } : {}), ...(this.visited.length ? { tab: this.visited[this.at]! } : {}), ...(this.pageLoading ? { loading: true } : {}) }
+    const tab = this.visited[this.at] ?? this.shownTab()
+    const ask = { tabId: this.demoShown, requestId: 'ask-1' }
+    return {
+      ...BROWSER,
+      holder: this.held ? 'this-view' : 'bot',
+      canUse: this.canUse,
+      tabs: this.demoTabs.map((entry) => ({ ...entry })),
+      tabId: this.demoShown,
+      tab: { ...tab, pageKey: `${this.demoShown}.${this.loads + 1}` },
+      loading: this.pageLoading,
+      ...(this.browserAsks ? { ask, hostAsks: [{ ...ask, reason: this.browserAsks }] } : {}),
+      ...(focus ? { focus } : {}),
+    }
   }
 
   private wait(): Promise<void> {
@@ -323,7 +310,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   async browser(threadId: string): Promise<BrowserState> {
     this.calls.push({ method: 'browser', threadId })
     await this.wait()
-    return { ...BROWSER, tabs: [...BROWSER.tabs] }
+    return this.demoState()
   }
 
   watchBrowser(threadId: string, need: BrowserNeed, listener: (live: LiveBrowser) => void): BrowserWatch {
@@ -337,14 +324,14 @@ export class FakeThreadPanels implements ThreadPanelsApi {
       const page = watch.need.page ?? { width: 1280, height: 800, scale: 1 }
       this.drawnAt = { width: page.width, height: page.height }
       const state = this.demoState(this.focusReport())
-      const shownAt = this.browserTabs ? Math.max(0, this.demoTabs.findIndex((tab) => tab.id === this.demoShown)) : 0
+      const shownAt = Math.max(0, this.demoTabs.findIndex((tab) => tab.id === this.demoShown))
       const picture = pagePicture(page, this.printed, clock ? new Date().toLocaleTimeString('en-GB') : undefined, this.fields, { title: state.tab?.title || 'New tab', color: DEMO_TAB_COLORS[shownAt % DEMO_TAB_COLORS.length]! })
       // Demo builds with `?liveClock` count the pictures sent, to check from outside when the watch sends.
       if (clock) (window as { fakeBrowserFrames?: number }).fakeBrowserFrames = ((window as { fakeBrowserFrames?: number }).fakeBrowserFrames ?? 0) + 1
       if (dropped) return
       listener({
         state,
-        picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: pageIdentity(state), id: ++id, sharp: true, viewport: { width: page.width, height: page.height } },
+        picture: { bytes: picture.bytes, type: 'image/svg+xml', width: picture.width, height: picture.height, at: Date.now(), pageKey: state.tab!.pageKey, id: ++id, viewport: { width: page.width, height: page.height } },
         live: true,
         // As a real watch says once answered: actions (a tab's Show, New, Close) can go now.
         connected: true,
@@ -389,20 +376,27 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     }
   }
 
-  async browserControl(): Promise<boolean> {
-    return this.controlOffered
+  async offered(): Promise<boolean> {
+    return true
   }
 
-  async holdBrowser(_threadId: string, _viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: { kind: 'text' | 'password' | 'none'; generation: number } }> {
+  async holdBrowser(_threadId: string, _viewId: string, request: HoldRequest): Promise<BrowserAnswer> {
     this.holds.push(request)
     await this.wait()
     if (request.op === 'take') {
       if (this.heldElsewhere && !request.force) throw new NetError('held_elsewhere', 'Held in another window.')
       this.heldElsewhere = false
-      const focus = this.focusReport()
-      return { hold: { id: `hold-${++this.holdCount}`, lastSeq: 0 }, ...(focus ? { focus } : {}) }
-    }
-    return {}
+      this.held = { id: `hold-${++this.holdCount}`, lastSeq: 0 }
+    } else if (request.op === 'release') this.held = undefined
+    return { state: this.demoState(this.focusReport()), ...(this.held ? { hold: this.held } : {}) }
+  }
+
+  /** The person's hand back answers the ask; the hold stays until it is given back. */
+  async resumeBrowser(): Promise<BrowserAnswer> {
+    await this.wait()
+    this.browserAsks = undefined
+    for (const repaint of this.repaints) repaint()
+    return { state: this.demoState(this.focusReport()), ...(this.held ? { hold: this.held } : {}) }
   }
 
   async sendBrowser(_threadId: string, _viewId: string, _holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
@@ -413,9 +407,8 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     let changed = false
     const acks = inputs.map((sent): BrowserAck => {
       const answer = this.answer(sent)
-      const focus = this.focusReport()
       if (answer.changed) changed = true
-      return { ...answer.ack, ...(focus ? { focus } : {}) }
+      return { ...answer.ack, focus: this.focusReport() }
     })
     if (changed) for (const repaint of this.repaints) repaint()
     return { acks, lastSeq: inputs.at(-1)?.seq ?? 0 }
@@ -425,10 +418,9 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   private answer(sent: BrowserSent): { ack: BrowserAck; changed?: boolean } {
     if ('skip' in sent) return { ack: { seq: sent.seq, status: 'refused', reason: 'skipped' } }
     const input = sent.input
-    if (this.browserDialog && input.kind !== 'dialog') return { ack: { seq: sent.seq, status: 'refused', reason: 'dialog', text: 'Answer the page\'s dialog first' } }
     const typing = input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste'
     // As the computer does: text made for a focus that has moved on is refused whole, and none of it typed.
-    if (typing && !this.oldFocus && sent.focus !== undefined && sent.focus !== this.focusGeneration) return { ack: { seq: sent.seq, status: 'refused', reason: 'focus-changed' } }
+    if (typing && sent.focus !== undefined && sent.focus !== this.focusGeneration) return { ack: { seq: sent.seq, status: 'refused', reason: 'focus-changed' } }
     if (typing || input.kind === 'keys' || input.kind === 'key') {
       if (!this.fields.focused) return { ack: { seq: sent.seq, status: 'applied' } }
       this.edit(input)
@@ -468,11 +460,8 @@ export class FakeThreadPanels implements ThreadPanelsApi {
 
   /** The page the demo shows before any navigation. */
   private shownTab(): { url: string; title: string } {
-    if (this.browserTabs) {
-      const tab = this.demoTabs.find((entry) => entry.id === this.demoShown) ?? this.demoTabs[0]!
-      return { url: tab.url, title: tab.title }
-    }
-    return demoFlag('longUrl') ? { ...BROWSER.tab!, url: 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' } : { ...BROWSER.tab! }
+    const tab = this.demoTabs.find((entry) => entry.id === this.demoShown) ?? this.demoTabs[0]!
+    return { url: demoFlag('longUrl') ? 'https://github.com/login?return_to=%2Fmousse-agent%2Fmousse-client%2Fpull%2F158%2Ffiles' : tab.url, title: tab.title }
   }
 
   /** The demo page's history, as navigation moves it (empty: the fixture's own page). */
@@ -495,7 +484,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     else if (input.kind === 'forward') this.at = Math.min(this.visited.length - 1, this.at + 1)
     // The shown tab's entry follows its page, as the grid lists it.
     const now = this.visited[this.at]
-    if (this.browserTabs && now) this.demoTabs = this.demoTabs.map((tab) => (tab.id === this.demoShown ? { ...tab, url: now.url, title: now.title } : tab))
+    if (now) this.demoTabs = this.demoTabs.map((tab) => (tab.id === this.demoShown ? { ...tab, url: now.url, title: now.title } : tab))
     this.pageLoading = true
     // Only the latest load ends the loading: an earlier one's timer finds a newer load and leaves it.
     const load = ++this.loads
@@ -508,30 +497,9 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   }
 
   private answerOther(sent: BrowserSent & { input: BrowserInput }): { ack: BrowserAck; changed?: boolean } {
-    let changed = false
-    const ack = ((): BrowserAck => {
-      const input = sent.input
-      // As the computer does: an open dialog takes nothing else until it is answered.
-      if (this.browserDialog && input.kind !== 'dialog') return { seq: sent.seq, status: 'refused', reason: 'dialog', text: 'Answer the page\'s dialog first' }
-      if (this.navigated(input)) changed = true
-      else if (input.kind === 'dialog') {
-        this.browserDialog = undefined
-        this.printed = { ...this.printed, said: input.accept ? 'Dialog: OK' : 'Dialog: Cancel' }
-        changed = true
-      } else if (input.kind === 'pick') {
-        this.printed = { ...this.printed, said: `Picked: ${String(input.label)}` }
-        changed = true
-      } else if (input.kind === 'click') {
-        this.printed = { ...this.printed, click: { x: Number(input.x), y: Number(input.y) } }
-        changed = true
-        if (this.browserSelect) return { seq: sent.seq, status: 'applied', picker: { options: DEMO_OPTIONS, selected: 0 } }
-      }
-      return { seq: sent.seq, status: 'applied' }
-    })()
-    return { ack, changed }
-  }
-
-  async browserFocusChecks(): Promise<boolean> {
-    return !this.oldFocus
+    const input = sent.input
+    const click = input.kind === 'click'
+    if (click) this.printed = { click: { x: Number(input.x), y: Number(input.y) } }
+    return { ack: { seq: sent.seq, status: 'applied' }, changed: this.navigated(input) || click }
   }
 }

@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { ComputerBots, ListBot } from '../../src/connection/bots'
-import type { BrowserNeed, LiveBrowser } from '../../src/connection/browserView'
+import type { BrowserNeed, BrowserState, LiveBrowser } from '../../src/connection/browserView'
 import { BOT_PAGE_TABS } from '../../src/ui/bots/BotPage'
 import { BotPanelsTab, browserChip, PANEL_PREVIEW_WATCH, PANELS_EMPTY_TEXT } from '../../src/ui/bots/BotPanelsTab'
 import { useBrowserPageOpen } from '../../src/ui/bots/BotChat'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
+import { asking, browserState } from './browserFixture'
 import { installMatchMedia, renderApp } from './helpers'
 import type { BotChatMessage } from '../../src/connection/bots'
 
 const bot = { id: 'bot-chat', name: 'Chat', state: 'needs_you', needsOwner: true } as ListBot
-const state = (extra: Record<string, unknown> = {}) => ({ open: true, control: 'bot' as const, tab: { url: 'https://netbanking.kaveri.test/pay', title: 'Kaveri' }, tabs: [], loading: false, windowed: false, ...extra })
+const state = (extra: Partial<BrowserState> = {}) => browserState({ tab: { url: 'https://netbanking.kaveri.test/pay', title: 'Kaveri', pageKey: 't1.1' }, ...extra })
 
 /** A bot's computer whose browser shows `live`, with `entries` in its files folder. */
 function botsWith(live: LiveBrowser | undefined, entries: Array<{ name: string; kind: 'file' | 'directory' }> = []) {
@@ -57,14 +58,14 @@ describe('the bot page’s Panels tab', () => {
 
   it('says Needs you, The bot uses it, or Live on the browser card', () => {
     const live = { live: true, state: state() }
-    expect(browserChip({ live: true, state: state({ asks: 'Type the OTP' }) }, { needsOwner: undefined, state: 'working' })).toBe('Needs you')
+    expect(browserChip({ live: true, state: state(asking('Type the OTP')) }, { needsOwner: undefined, state: 'working' })).toBe('Needs you')
     expect(browserChip(live, { needsOwner: true, state: 'needs_you' })).toBe('Needs you')
     expect(browserChip(live, { needsOwner: undefined, state: 'working' })).toBe('The bot uses it')
     expect(browserChip(live, { needsOwner: undefined, state: 'idle' })).toBe('Live')
   })
 
   it('opens the bot’s browser from the preview and from Open page, and lists its files a folder at a time', async () => {
-    const live = { live: true, state: state({ asks: 'type the OTP from your bank' }), picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 480, height: 300, at: 1 } }
+    const live = { live: true, state: state(asking('type the OTP from your bank')), picture: { bytes: new Uint8Array([1]), type: 'image/jpeg', width: 480, height: 300, at: 1 } }
     const { bots, folders } = botsWith(live, [{ name: 'inbox', kind: 'directory' }])
     const opened = vi.fn()
     render(<BotPanelsTab bot={bot} bots={bots} onOpenBrowser={opened} />)

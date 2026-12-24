@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { BrowserControl, HOLD_BEAT_MS, IDLE_GIVE_BACK_MS, type ControlState, type HoldRequest } from '../../src/connection/browserControl'
+import { BrowserControl, HOLD_BEAT_MS, CONTROL_VIEW_ONLY_TEXT, IDLE_GIVE_BACK_MS, RECONNECT_PASSIVE_TEXT, RESUME_UNKNOWN_TEXT, type ControlState, type HoldRequest } from '../../src/connection/browserControl'
 import { BrowserInputSender, GIVE_UP_AFTER_MS, NOT_CONFIRMED_TEXT, NOT_SENT_TEXT, MAX_UNANSWERED, MERGE_MS, UNREACHABLE_AFTER_MS, type BrowserAck, type BrowserSent } from '../../src/connection/browserInput'
 
 const click = (x = 1) => ({ kind: 'click', x, y: 2 })
@@ -43,7 +43,7 @@ describe('taking control of the browser', () => {
   it('takes once without force, renews every 5 s, and releases on Hand back', async () => {
     const { control, holds, last } = setup()
     await control.take()
-    expect(holds).toEqual([{ op: 'take', platform: 'other' }])
+    expect(holds).toEqual([{ op: 'take' }])
     expect(last().phase).toBe('held')
     control.setAsks(true)
     await vi.advanceTimersByTimeAsync(HOLD_BEAT_MS * 2)
@@ -62,7 +62,7 @@ describe('taking control of the browser', () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(holds.every((h) => h.op !== 'take' || !h.force)).toBe(true)
     await control.takeOver()
-    expect(holds.at(-1)).toEqual({ op: 'take', platform: 'other', force: true })
+    expect(holds.at(-1)).toEqual({ op: 'take', force: true })
     expect(last().phase).toBe('held')
   })
 
@@ -117,7 +117,7 @@ describe('taking control of the browser', () => {
     expect(last().ended).toBe('idle')
   })
 
-  it('keeps a Take over made with the switch, and takes a kept hold again as kept after a drop', async () => {
+  it('keeps a Take over made with the switch, until the app goes to the background', async () => {
     const elsewhere = setup({ heldElsewhere: true })
     await elsewhere.control.take({ keep: true })
     expect(elsewhere.last().phase).toBe('elsewhere')
@@ -126,18 +126,9 @@ describe('taking control of the browser', () => {
     expect(elsewhere.last()).toMatchObject({ phase: 'held', kept: true })
     await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 2)
     expect(elsewhere.last().phase).toBe('held')
-
-    const { control, last } = setup()
-    await control.take({ keep: true })
-    control.disconnected()
-    control.reconnected('bot')
-    await flush()
-    expect(last()).toMatchObject({ phase: 'held', kept: true })
-    await vi.advanceTimersByTimeAsync(IDLE_GIVE_BACK_MS * 2)
-    expect(last().phase).toBe('held')
     // The app going to the background still gives it back at once.
-    control.background()
-    expect(last()).toMatchObject({ phase: 'view', ended: 'background' })
+    elsewhere.control.background()
+    expect(elsewhere.last()).toMatchObject({ phase: 'view', ended: 'background' })
   })
 
   it('keeps a kept hold kept when a tab operation moves it; a hold given to a view without one goes back when idle', async () => {
@@ -194,19 +185,6 @@ describe('taking control of the browser', () => {
     expect(sent).toHaveLength(1)
   })
 
-  it('lets a dialog answer go while held without a fresh picture, but no page gesture', async () => {
-    const { control, sent } = setup()
-    await control.take()
-    expect(await control.send(click()).done).toMatchObject({ status: 'refused', reason: 'not-ready' })
-    const answer = control.send({ kind: 'dialog', accept: true })
-    await vi.advanceTimersByTimeAsync(0)
-    expect(await answer.done).toMatchObject({ status: 'applied' })
-    expect(sent.flat().map((one) => (one as { input?: { kind: string } }).input?.kind)).toEqual(['dialog'])
-    // Not held: refused like anything else.
-    await control.release()
-    expect(await control.send({ kind: 'dialog', accept: true }).done).toMatchObject({ status: 'refused', reason: 'not-held' })
-  })
-
   it('lets a held button go when the picture blips, but no new press', async () => {
     const { control, sent } = setup()
     await control.take()
@@ -223,7 +201,7 @@ describe('taking control of the browser', () => {
     expect(sent.flat().map((one) => (one as { input?: { type?: string } }).input?.type)).toEqual(['down', 'up'])
   })
 
-  it('on a drop bumps the generation, drops what waits, and takes a fresh hold once back, never going on from lastSeq + 1', async () => {
+  it('on a drop ends control and drops what waits; once back it gives the old hold back and only the person takes a fresh one', async () => {
     const pending: Array<() => void> = []
     const { control, holds, sent, last } = setup({
       answer: (inputs) => new Promise((resolve) => pending.push(() => resolve({ acks: inputs.map((i) => ({ seq: i.seq, status: 'applied' as const })), lastSeq: 99 }))),
@@ -241,9 +219,14 @@ describe('taking control of the browser', () => {
     await flush()
     await vi.advanceTimersByTimeAsync(HOLD_BEAT_MS * 2)
     expect(holds.filter((h) => h.op === 'renew')).toHaveLength(0)
-    control.reconnected('bot')
+    control.reconnected()
     await flush()
-    expect(holds.filter((h) => h.op === 'take')).toEqual([{ op: 'take', platform: 'other' }, { op: 'take', platform: 'other' }])
+    expect(holds.filter((h) => h.op !== 'renew')).toEqual([{ op: 'take' }, { op: 'release', holdId: 'h1' }])
+    expect(last()).toMatchObject({ phase: 'view', note: RECONNECT_PASSIVE_TEXT })
+    // Nothing more goes back when the view is heard again.
+    control.reconnected()
+    await control.take()
+    expect(holds.filter((h) => h.op !== 'renew')).toHaveLength(3)
     expect(last().phase).toBe('held')
     // Input waits for a fresh picture after the drop.
     expect(last().usable).toBe(false)
@@ -265,8 +248,8 @@ describe('taking control of the browser', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(sent.flat().map((s) => ('input' in s ? s.input.kind : 'skip'))).toEqual(['type'])
     control.disconnected()
-    control.reconnected('bot')
-    await flush()
+    control.reconnected()
+    await control.take()
     expect(control.current.phase).toBe('held')
     expect((await control.send({ kind: 'type', text: 'c' }).done).reason).toBe('not-ready')
     control.setInputReady(true)
@@ -343,22 +326,196 @@ describe('taking control of the browser', () => {
     expect(control.current.focus).toEqual({ kind: 'text', generation: 7 })
   })
 
-  it('after a drop stays view only when someone else has it', async () => {
-    const { control, holds, last } = setup()
+  it('gives the hold from before the drop back first: a take waits for that release, as the computer may name it the same', async () => {
+    let released: () => void = () => undefined
+    const holds: string[] = []
+    const control = new BrowserControl({
+      transport: {
+        hold: (request) => {
+          holds.push(request.op)
+          return request.op === 'release' ? new Promise((done) => { released = () => done({}) }) : Promise.resolve({ hold: { id: 'h1', lastSeq: 0 } })
+        },
+        send: async () => ({ acks: [], lastSeq: 0 }),
+      },
+      listener: () => undefined,
+    })
     await control.take()
     control.disconnected()
-    control.reconnected('another-view')
-    expect(last().phase).toBe('elsewhere')
-    expect(holds.filter((h) => h.op === 'take')).toHaveLength(1)
+    control.reconnected()
+    const taking = control.take()
+    await flush()
+    expect(holds).toEqual(['take', 'release'])
+    released()
+    await taking
+    expect(holds).toEqual(['take', 'release', 'take'])
+    expect(control.current.phase).toBe('held')
+    // Nothing held at the next drop: nothing to give back.
+    control.release()
+    control.disconnected()
+    control.reconnected()
+    expect(holds).toHaveLength(4)
   })
 
-  it('says a computer without holds or a view-only phone calmly', async () => {
-    const outdated = new BrowserControl({ transport: { hold: async () => { throw new NetError('upgrade_required') }, send: async () => ({ acks: [], lastSeq: 0 }) }, listener: () => undefined })
-    await outdated.take()
-    expect(outdated.current).toMatchObject({ phase: 'unsupported', note: expect.stringContaining('Update Mousse') })
+  it('takes a view heard again while a take is on its way as no reconnect', async () => {
+    const { control, holds, last } = setup()
+    const taking = control.take()
+    control.reconnected()
+    await taking
+    expect(last().phase).toBe('held')
+    expect(last().note).toBeUndefined()
+    expect(holds.map((h) => h.op)).toEqual(['take'])
+  })
+
+  it('ends when the browser closes, gives the hold back, and never takes it again by itself', async () => {
+    const { control, holds } = setup()
+    await control.take()
+    control.closed()
+    expect(control.current).toMatchObject({ phase: 'view', ended: 'closed' })
+    control.disconnected()
+    control.reconnected()
+    await flush()
+    expect(holds).toEqual([{ op: 'take' }, { op: 'release', holdId: 'h1' }])
+  })
+
+  it('says a view-only phone calmly', async () => {
     const viewOnly = new BrowserControl({ transport: { hold: async () => { throw new NetError('forbidden') }, send: async () => ({ acks: [], lastSeq: 0 }) }, listener: () => undefined })
     await viewOnly.take()
     expect(viewOnly.current.phase).toBe('unsupported')
+  })
+})
+
+describe('a hold a tab operation gives', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  it('is held as if taken, with a fresh input count and focus unknown, and a later one replaces it without a release', async () => {
+    const holds: HoldRequest[] = []
+    const sends: Array<{ holdId: string; seqs: number[] }> = []
+    const control = new BrowserControl({
+      transport: {
+        hold: async (request) => { holds.push(request); return {} },
+        send: async (holdId, inputs) => { sends.push({ holdId, seqs: inputs.map((input) => input.seq) }); return { acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)!.seq } },
+      },
+      listener: () => undefined,
+    })
+    control.adoptHold({ id: 'h1', lastSeq: 5 })
+    expect(control.current.phase).toBe('held')
+    expect(control.current.focus).toBeUndefined()
+    control.setInputReady(true)
+    await control.send({ kind: 'reload' }).done
+    expect(sends.at(-1)).toEqual({ holdId: 'h1', seqs: [6] })
+    // The same hold again changes nothing.
+    control.adoptHold({ id: 'h1', lastSeq: 0 })
+    await control.send({ kind: 'reload' }).done
+    expect(sends.at(-1)).toEqual({ holdId: 'h1', seqs: [7] })
+    control.adoptHold({ id: 'h2', lastSeq: 0 })
+    await control.send({ kind: 'reload' }).done
+    expect(sends.at(-1)).toEqual({ holdId: 'h2', seqs: [1] })
+    expect(holds).toEqual([])
+    control.dispose()
+  })
+
+  it('refuses all input but letting go of a button while a tab operation is on its way, and types only after a new focus report', async () => {
+    const control = new BrowserControl({
+      transport: {
+        hold: async () => ({}),
+        send: async (_holdId, inputs) => ({ acks: inputs.map((input) => ({ seq: input.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)!.seq }),
+      },
+      listener: () => undefined,
+    })
+    control.adoptHold({ id: 'h1', lastSeq: 0 })
+    control.setInputReady(true)
+    control.heardFocus({ kind: 'text', generation: 2 })
+    expect(control.current.typable).toBe(true)
+    control.setSwitching(true)
+    expect(control.current.typable).toBe(false)
+    expect(control.current.usable).toBe(false)
+    expect((await control.send({ kind: 'type', text: 'x' }).done).status).toBe('refused')
+    expect((await control.send({ kind: 'reload' }).done).status).toBe('refused')
+    expect((await control.send({ kind: 'pointer', type: 'up', x: 1, y: 1 } as never).done).status).toBe('applied')
+    // Answered without a new hold: still held, but the field known before is not the one now.
+    control.setSwitching(false)
+    expect(control.current.phase).toBe('held')
+    expect(control.current.focus).toBeUndefined()
+    expect(control.current.focusPending).toBe(true)
+    control.heardFocus({ kind: 'text', generation: 1 })
+    expect(control.current.focusPending).toBeUndefined()
+    control.dispose()
+  })
+})
+
+describe('BrowserControl.resume', () => {
+  beforeEach(() => vi.useRealTimers())
+
+  function control(sendDelay?: Promise<void>) {
+    const holds: HoldRequest[] = []
+    const order: string[] = []
+    const made = new BrowserControl({
+      transport: {
+        hold: async (r) => { holds.push(r); order.push(`hold:${r.op}`); return r.op === 'take' ? { hold: { id: 'h1', lastSeq: 0 } } : {} },
+        send: async (_h, inputs) => { if (sendDelay) await sendDelay; order.push('send'); return { acks: inputs.map((i) => ({ seq: i.seq, status: 'applied' as const })), lastSeq: inputs.at(-1)!.seq } },
+      },
+      listener: () => undefined,
+    })
+    return { made, holds, order }
+  }
+
+  it('answers input already taken first, then resumes with this hold, then gives back that same hold', async () => {
+    let letGo: () => void = () => undefined
+    const { made, holds, order } = control(new Promise<void>((done) => { letGo = done }))
+    await made.take()
+    made.setInputReady(true)
+    made.send({ kind: 'reload' })
+    const call = vi.fn(async (holdId: string) => { order.push(`resume:${holdId}`) })
+    const resumed = made.resume('r1', call)
+    await new Promise((done) => setTimeout(done, 30))
+    expect(call).not.toHaveBeenCalled()
+    letGo()
+    expect(await resumed).toBe(true)
+    expect(order).toEqual(['hold:take', 'send', 'resume:h1', 'hold:release'])
+    expect(holds.at(-1)).toEqual({ op: 'release', holdId: 'h1' })
+    expect(made.current.phase).toBe('view')
+  })
+
+  it('keeps control and says why on a refusal or an unknown outcome, and never sends it again', async () => {
+    for (const [error, note, phase] of [
+      [new NetError('stale_ask'), 'The agent no longer asks on this page.', 'held'],
+      [new NetError('deadline_exceeded'), RESUME_UNKNOWN_TEXT, 'held'],
+      [new NetError('forbidden'), CONTROL_VIEW_ONLY_TEXT, 'held'],
+      [new NetError('hold_ended'), undefined, 'view'],
+    ] as const) {
+      const { made, holds } = control()
+      await made.take()
+      const call = vi.fn(async () => { throw error })
+      expect(await made.resume('r1', call)).toBe(false)
+      expect(call).toHaveBeenCalledTimes(1)
+      expect([made.current.phase, made.current.note]).toEqual([phase, note])
+      expect(holds.filter((h) => h.op === 'release')).toEqual([])
+      made.dispose()
+    }
+  })
+
+  it('gives back nothing when the link dropped or another hold replaced this one while the Resume was on its way', async () => {
+    for (const how of ['dropped', 'replaced'] as const) {
+      const { made, holds } = control()
+      await made.take()
+      let answer: () => void = () => undefined
+      const resumed = made.resume('r1', () => new Promise<void>((done) => { answer = done }))
+      await new Promise((done) => setTimeout(done, 0))
+      if (how === 'dropped') made.disconnected()
+      else made.adoptHold({ id: 'h2', lastSeq: 0 })
+      answer()
+      expect(await resumed).toBe(true)
+      expect(holds.filter((h) => h.op === 'release')).toEqual([])
+      // A second Resume while one is on its way is not sent.
+      made.dispose()
+    }
+    const { made } = control()
+    await made.take()
+    const call = vi.fn(() => new Promise<void>(() => undefined))
+    void made.resume('r1', call)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(await made.resume('r1', call)).toBe(false)
+    expect(call).toHaveBeenCalledTimes(1)
   })
 })
 

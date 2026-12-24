@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
-import type { BrowserPicture, BrowserState } from '../../src/connection/browserView'
+import type { BrowserPicture } from '../../src/connection/browserView'
 import { BrowserView, imageStyle, type BrowserPageHandle } from '../../src/ui/browser/BrowserView'
+import { asking, browserState } from './browserFixture'
 import { fitted, pageAt, pinched } from '../../src/ui/browser/viewTransform'
 
-const state: BrowserState = { open: true, control: 'bot', tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' }, tabs: [], loading: false, windowed: false }
+const state = browserState({ tab: { url: 'https://a.test/', title: 'Page A', pageKey: 'a' } })
 const pictureOf = (id: number, viewport = { width: 400, height: 400 }): BrowserPicture => ({ bytes: new Uint8Array([id]), type: 'image/jpeg', width: viewport.width, height: viewport.height, at: id, pageKey: 'a', id, viewport })
 const frame = () => document.querySelector('.m-browser__frame')!
 
@@ -152,7 +153,7 @@ describe('the Browser screen’s view', () => {
     bitmapsAndCanvas()
     const current = { phase: 'held' as const, health: 'unreachable' as const, usable: true, typable: true, focus: { kind: 'text' as const, generation: 1 } }
     const control = { send: () => ({ seq: 1, done: new Promise(() => undefined) }), setInputReady: () => undefined, release: vi.fn(), current } as never
-    const view = render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live picture={pictureOf(1)} control={{ state: current, control, focusChecks: true }} />)
+    const view = render(<BrowserView state={{ ...state, holder: 'this-view' }} live picture={pictureOf(1)} control={{ state: current, control }} />)
     await act(async () => { await Promise.resolve() })
     // Over the page, beside it rather than in it: the page keeps its box whatever the toast says.
     const line = screen.getByText('Can’t reach the page')
@@ -167,7 +168,7 @@ describe('the Browser screen’s view', () => {
     expect(document.querySelector('.m-browser__keyboard')).toBeNull()
     // The agent's page: the bot side is pressed, and no Keyboard.
     const agent = { ...current, phase: 'view' as const, health: 'ok' as const, usable: false, typable: false }
-    view.rerender(<BrowserView state={state} live picture={pictureOf(1)} control={{ state: agent, control, focusChecks: true }} />)
+    view.rerender(<BrowserView state={state} live picture={pictureOf(1)} control={{ state: agent, control }} />)
     expect(screen.getByRole('button', { name: 'The agent has control' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'Take control' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByRole('button', { name: 'Keyboard' })).toBeNull()
@@ -186,14 +187,14 @@ describe('a tap the page can’t take', () => {
     // Held, but no picture ready for input: nothing a finger does may go to the page.
     const current = { phase: 'held' as const, health: 'ok' as const, usable: false, typable: true }
     const control = { send: (input: unknown) => { sent.push(input); return { seq: 1, done: new Promise(() => undefined) } }, setInputReady: () => undefined, release: vi.fn(), current } as never
-    return { sent, handle: { state: current, control, focusChecks: true } }
+    return { sent, handle: { state: current, control } }
   }
 
   it('says the page is updating while this phone holds it, never to take control', async () => {
     const { frames } = bitmapsAndCanvas()
     const { sent, handle } = heldControl()
     // The picture on screen came before the view opened again: not ready for input until a new one comes.
-    render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live picture={pictureOf(1)} stale control={handle} />)
+    render(<BrowserView state={{ ...state, holder: 'this-view' }} live picture={pictureOf(1)} stale control={handle} />)
     await act(async () => { await Promise.resolve() })
     frames.run()
     expect(frame()).not.toHaveAttribute('data-input-ready')
@@ -206,7 +207,7 @@ describe('a tap the page can’t take', () => {
 
   it('says so with no picture on screen yet too', () => {
     const { sent, handle } = heldControl()
-    render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live control={handle} />)
+    render(<BrowserView state={{ ...state, holder: 'this-view' }} live control={handle} />)
     tap()
     expect(sent).toEqual([])
     expect(screen.getByText('The page is updating. Tap again.')).toBeInTheDocument()
@@ -252,7 +253,7 @@ describe('the bot | person switch', () => {
     const taking = screen.getByRole('button', { name: 'Taking control…' })
     expect(taking).toBeDisabled()
     expect(taking).toHaveAttribute('aria-busy', 'true')
-    view.rerender(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view' }} live control={{ state: HELD, control }} />)
+    view.rerender(<BrowserView state={{ ...state, holder: 'this-view' }} live control={{ state: HELD, control }} />)
     fireEvent.click(screen.getByRole('button', { name: 'You have control' }))
     fireEvent.click(screen.getByRole('button', { name: 'Hand back to the agent' }))
     expect(calls).toEqual(['take kept', 'release'])
@@ -260,7 +261,7 @@ describe('the bot | person switch', () => {
 
   it('shows a monitor while the page is in use on another device, where the person side takes it over', () => {
     const { calls, control } = controlOf()
-    render(<BrowserView state={{ ...state, control: 'owner', holder: 'another-view' }} live control={{ state: { ...VIEW, phase: 'elsewhere' }, control }} />)
+    render(<BrowserView state={{ ...state, holder: 'another-view' }} live control={{ state: { ...VIEW, phase: 'elsewhere' }, control }} />)
     expect(screen.getByRole('button', { name: 'In use on another device' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText('In use on another device', { selector: '.m-browser__toast span' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Take over' }))
@@ -270,19 +271,19 @@ describe('the bot | person switch', () => {
   it('answers the agent’s ask from the bot side (Resume), with an accent dot on it', () => {
     const { calls, control } = controlOf()
     const resume = { busy: false, run: vi.fn() }
-    const view = render(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view', asks: 'Sign in' }} live control={{ state: HELD, control }} resume={resume} />)
+    const view = render(<BrowserView state={{ ...state, holder: 'this-view', ...asking('Sign in') }} live control={{ state: HELD, control }} resume={resume} />)
     const bot = screen.getByRole('button', { name: 'Resume agent' })
     expect(bot.querySelector('.m-browser__side-dot')).not.toBeNull()
     fireEvent.click(bot)
     expect(resume.run).toHaveBeenCalledOnce()
     expect(calls).toEqual([])
-    view.rerender(<BrowserView state={{ ...state, control: 'owner', holder: 'this-view', asks: 'Sign in' }} live control={{ state: HELD, control }} resume={{ busy: true, run: vi.fn() }} />)
+    view.rerender(<BrowserView state={{ ...state, holder: 'this-view', ...asking('Sign in') }} live control={{ state: HELD, control }} resume={{ busy: true, run: vi.fn() }} />)
     expect(screen.getByRole('button', { name: 'Resume agent' })).toBeDisabled()
   })
 
   it('shows the agent’s ask as one card over the dock that takes control, and rings the person side', () => {
     const { calls, control } = controlOf()
-    render(<BrowserView state={{ ...state, asks: 'Sign in to GitHub so I can open the pull request.' }} live control={{ state: VIEW, control }} />)
+    render(<BrowserView state={{ ...state, ...asking('Sign in to GitHub so I can open the pull request.') }} live control={{ state: VIEW, control }} />)
     const card = screen.getByRole('button', { name: 'The agent needs a person: Sign in to GitHub so I can open the pull request.. Take control' })
     expect(card.closest('.m-browser__foot')).not.toBeNull()
     expect(card).toHaveTextContent('Sign in to GitHub so I can open the pull request.')

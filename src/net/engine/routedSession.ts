@@ -8,7 +8,7 @@ import type { LiveSubject } from '../live'
 import type { LiveOpened } from '../liveReader'
 import type { RpcOptions, SessionLink, SessionState, StagedValue } from '../session'
 import type { BotFileReadOptions, EngineClient, LiveViewHandlers } from './client'
-import { ThreadViewStream, type ThreadViewHandlers } from './threadView'
+import { ThreadViewStream, type BrowserTarget, type ThreadViewHandlers } from './threadView'
 import { Gate } from '../gate'
 import type { ComputerId } from '../ref'
 
@@ -109,6 +109,8 @@ const obj = (value: unknown): Record<string, unknown> =>
 /** What a v1 call is sent as to an engine owner. */
 export function routedCall(method: string, params: unknown, options: RpcOptions = {}): RoutedCall {
   if (isPassthroughMethod(method)) return { method, params, routed: false }
+  // A browser's calls go as themselves, and answer as a routed one does.
+  if (method.startsWith('browser.')) return { method, params, routed: true }
   switch (method) {
     case 'reply.page':
       return { method: 'routed.page', params, routed: true }
@@ -455,16 +457,10 @@ export class RoutedSessionLink implements SessionLink {
     }
   }
 
-  /** A live view of a thread agent's browser: its own stream to the computer, opened now. */
-  openThreadView(threadId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream {
+  /** A live view of a thread's or a bot's browser: its own stream to the computer, opened now. */
+  openBrowserView(on: BrowserTarget, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream {
     if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
-    return new ThreadViewStream(this.client, threadId, watchId, handlers)
-  }
-
-  /** A live view of a bot's browser: a `mousse.botview` stream of its own to the bot's computer, opened now. */
-  openBotView(botId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream {
-    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
-    return new ThreadViewStream(this.client, botId, watchId, handlers, { target: 'bot' })
+    return new ThreadViewStream(this.client, on, watchId, handlers)
   }
 
   async routedVersion(method: string): Promise<number> {

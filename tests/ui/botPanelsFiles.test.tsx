@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { BotFolderListing, ComputerBots, ListBot } from '../../src/connection/bots'
-import type { BrowserNeed, LiveBrowser } from '../../src/connection/browserView'
+import type { BrowserState, LiveBrowser } from '../../src/connection/browserView'
 import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
 import { BotPanelsTab, FILES_FAILED_TEXT, PANEL_RETRY_MS } from '../../src/ui/bots/BotPanelsTab'
 import { useBrowserPageOpen } from '../../src/ui/bots/BotChat'
+import { browserState } from './browserFixture'
 
 const opened = vi.hoisted(() => ({ names: [] as string[], replies: [] as string[] }))
 vi.mock('../../src/ui/bots/saveBotFile', async (actual) => ({
@@ -18,7 +19,7 @@ vi.mock('../../src/ui/lib/replyFiles', async (actual) => ({
 }))
 
 const bot = { id: 'bot-chat', name: 'Chat', state: 'idle' } as ListBot
-const state = (extra: Record<string, unknown> = {}) => ({ open: true, control: 'bot' as const, tab: { url: 'https://kaveri.test/', title: 'Kaveri' }, tabs: [], loading: false, windowed: false, ...extra })
+const state = (extra: Partial<BrowserState> = {}) => browserState({ tab: { url: 'https://kaveri.test/', title: 'Kaveri', pageKey: 't1.1' }, ...extra })
 const ROOT: BotFolderListing = { entries: [{ name: 'inbox', kind: 'directory' }, { name: 'report.pdf', kind: 'file', size: 3 }] }
 const INBOX: BotFolderListing = { entries: [{ name: 'report.pdf', kind: 'file', size: 4 }] }
 
@@ -133,37 +134,23 @@ describe('the Panels tab’s files', () => {
 
 describe('the Panels tab’s browser', () => {
   /** A browser `offered` answers for, whose live watch says `live`. */
-  function browsersWith(offered: () => Promise<boolean>, live: LiveBrowser, read = state()) {
-    const watches: BrowserNeed[] = []
-    return {
-      watches,
-      bots: {
-        browsers: {
-          offered,
-          watchBrowser: (_botId: string, need: BrowserNeed, listener: (next: LiveBrowser) => void) => {
-            watches.push(need)
-            queueMicrotask(() => listener(live))
-            return { stop: () => undefined }
-          },
-          browser: async () => read,
-        },
-      } as unknown as ComputerBots,
-    }
-  }
+  const browsersWith = (offered: () => Promise<boolean>, live: LiveBrowser) => ({
+    browsers: {
+      offered,
+      watchBrowser: (_botId: string, _need: unknown, listener: (next: LiveBrowser) => void) => {
+        queueMicrotask(() => listener(live))
+        return { stop: () => undefined }
+      },
+    },
+  }) as unknown as ComputerBots
 
   it('asks again quietly when the first browser check fails, and shows the card once it answers', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     let tries = 0
-    const { bots } = browsersWith(() => (++tries === 1 ? Promise.reject(new Error('timed out')) : Promise.resolve(true)), { live: true, state: state() })
+    const bots = browsersWith(() => (++tries === 1 ? Promise.reject(new Error('timed out')) : Promise.resolve(true)), { live: true, state: state() })
     render(<BotPanelsTab bot={bot} bots={bots} onOpenBrowser={() => undefined} />)
     await act(async () => { await vi.advanceTimersByTimeAsync(PANEL_RETRY_MS + 100) })
     expect(await screen.findByRole('region', { name: 'Browser' })).toBeInTheDocument()
-  })
-
-  it('reads the browser’s state where this link has no live view (the web build), so the card still shows', async () => {
-    const { bots } = browsersWith(() => Promise.resolve(true), { live: false, unsupported: 'Live view isn’t available here.' })
-    render(<BotPanelsTab bot={bot} bots={bots} onOpenBrowser={() => undefined} />)
-    expect(await screen.findByText('Kaveri')).toBeInTheDocument()
   })
 })
 

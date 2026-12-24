@@ -104,8 +104,6 @@ export interface ThreadPanelPageProps {
   threadId: string
   /** The thread's name, under the list's title. */
   threadTitle: string
-  /** The computer's name, where a panel names it. */
-  computerName?: string
   view: ThreadPanelView
   /** In Files: the folder shown and the file; in Changes: the file whose diff shows. */
   path?: string
@@ -131,7 +129,7 @@ export interface ThreadPanelPageProps {
   closing?: boolean
 }
 
-export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, view, path, file, pullRequest, offers, panels, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, closing }: ThreadPanelPageProps) {
+export function ThreadPanelPage({ nodeId, threadId, threadTitle, view, path, file, pullRequest, offers, panels, onShow, onClose, onBack, onStep, onOpenThread, onOpenInBrowser, closing }: ThreadPanelPageProps) {
   const toThread = <IconButton label="Back to thread" onClick={onClose}><ChevronLeft size={22} /></IconButton>
   // A panel's Back goes to the list of panels, as Android's back does; the list's Back goes to the thread.
   const toPanels = <IconButton label="Back to panels" onClick={() => onShow('choose')}><ChevronLeft size={22} /></IconButton>
@@ -163,7 +161,7 @@ export function ThreadPanelPage({ nodeId, threadId, threadTitle, computerName, v
   } else if (panels && view === 'pullRequest') {
     content = <PullRequestPanel key={pullRequest ? `linked-${openingOf(pullRequest)}` : 'own'} panels={panels} threadId={threadId} threadTitle={threadTitle} bar={bar} {...(pullRequest ? { linked: pullRequest, onCantShow: onOpenInBrowser } : {})} />
   } else if (panels && view === 'browser') {
-    content = <BrowserPanel panels={panels} threadId={threadId} threadTitle={threadTitle} {...(computerName ? { computerName } : {})} bar={bar} />
+    content = <BrowserPanel panels={panels.browsers} threadId={threadId} threadTitle={threadTitle} bar={bar} />
   } else {
     content = (
       <div className="m-screen m-panels">

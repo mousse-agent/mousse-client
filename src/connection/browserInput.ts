@@ -1,6 +1,5 @@
-// The phone's end of a browser hold's input channel, as the desktop's (mousse `browserInputChannel.ts`): each input the
-// person makes gets the hold's next number and the picture it was made on, goes to the computer in order
-// (`browser.view.send`), and stays until the computer answers it.
+// The phone's end of a browser hold's input channel: each input the person makes gets the hold's next number and the
+// picture it was made on, goes to the computer in order (`browser.send`), and stays until the computer answers it.
 //
 // - Numbered once, per hold, from the hold's `lastSeq` + 1. A new hold starts a new sender: numbers never carry over.
 // - A pointer move or a scroll waits `MERGE_MS` to merge with the next of its kind; anything else goes at once.
@@ -12,22 +11,22 @@
 //   `GIVE_UP_AFTER_MS` is dropped and its number goes as a skip, so the computer's count never waits on a hole.
 // - No outbox: `close()` (the hold ended, or the link dropped) drops everything waiting, and nothing is sent later.
 
-/** One input of a person on the page (the desktop's `WatchedBrowserInput`): its `kind`, and the rest as the kind says. */
+/** One input of a person on the page: its `kind`, and the rest as the kind says. */
 export type BrowserInput = { kind: string } & Record<string, unknown>
 
-/** One numbered input of a hold, or a number to skip (`WatchedBrowserSent`). */
-/** `focus`: for `type`, `compose` and `paste`, the focus generation the text was typed for (the computer refuses it once that moved on). */
+/**
+ * One numbered input of a hold, or a number to skip. `focus`: for `type`, `compose` and `paste`, the focus generation the
+ * text was typed for (the computer refuses it once that moved on).
+ */
 export type BrowserSent = { seq: number; picture?: number; focus?: number; input: BrowserInput } | { seq: number; skip: true }
 
-/** The computer's answer to one numbered input (`WatchedBrowserAck`). */
+/** The computer's answer to one numbered input. */
 export interface BrowserAck {
   seq: number
   status: 'applied' | 'duplicate' | 'refused'
   reason?: string
   text?: string
-  /** A press that opened a native dropdown: its list, for the phone to draw (`BrowserSelectPicker`). */
-  picker?: BrowserSelectPicker
-  /** The field that has the keyboard after this input (`WatchedBrowserFocus`). */
+  /** The field that has the keyboard after this input. */
   focus?: BrowserFocus
 }
 
@@ -35,12 +34,6 @@ export interface BrowserAck {
 export interface BrowserFocus {
   kind: 'text' | 'password' | 'textarea' | 'contenteditable' | 'none'
   generation: number
-}
-
-/** A native `<select>`'s list as the computer sends it with an ack: a browser without a window never draws it. */
-export interface BrowserSelectPicker {
-  options: Array<{ index: number; label: string; group?: string; disabled?: true }>
-  selected: number
 }
 
 export type InputHealth = 'ok' | 'sending' | 'unreachable'
@@ -58,7 +51,7 @@ export const NOT_CONFIRMED_TEXT = 'Not confirmed: the page didn’t answer in ti
 export const NOT_SENT_TEXT = 'Not sent: the page didn’t answer in time'
 /** The most inputs waiting for an answer. */
 export const MAX_UNANSWERED = 24
-/** The most inputs one call carries (the desktop's `MAX_WATCHED_BROWSER_SENT`). */
+/** The most inputs one call carries. */
 export const MAX_SENT_PER_CALL = 64
 const RESEND_FIRST_MS = 250
 const RESEND_MAX_MS = 4_000
@@ -66,7 +59,7 @@ const RESEND_MAX_MS = 4_000
 type Timer = { clear(): void }
 
 export interface InputSenderOptions {
-  /** Sends a batch of the hold (`browser.view.send`); resolves with the computer's answers. */
+  /** Sends a batch of the hold (`browser.send`); resolves with the computer's answers. */
   send(inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
   /** The hold's last number when it was taken: numbering goes on after it. */
   lastSeq?: number

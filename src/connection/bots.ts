@@ -20,7 +20,7 @@ import { jpegLocationRanges, withoutLocation } from './photoLocation'
 import { replyWords } from './chatOnly'
 import type { HeardPart } from './heardReply'
 import type { BotChatCacheScope } from './botChatCache'
-import { SessionBotBrowsers, type BotBrowsers, type OpenBotView } from './botBrowser'
+import type { BrowserSource } from './browserView'
 import { SECRET_SHARE_TOO_LARGE, SecretShareUncertainError, newSecretShareRequestId, secretShareFits, secretShareOf, secretShareParams, secretSharesOf, withoutValues, type BotSecretShare, type SecretShareView } from './botSecrets'
 import { endUpload, reportUpload, startUpload } from './uploadProgress'
 import type { HandedFilePiece } from './handedFiles'
@@ -872,8 +872,8 @@ export interface FollowedBotChat {
 export interface ComputerBots {
   /** Bot chats saved on this phone for this account and computer; a copy to show, never proof of access. */
   readonly saved?: BotChatCacheScope
-  /** The bots' own browsers, watched and used as a thread's (`SessionBotBrowsers`); absent where the phone has none. */
-  readonly browsers?: BotBrowsers
+  /** The bots' own browsers, watched and used as a thread's (`SessionBrowsers`); absent where the phone has none. */
+  readonly browsers?: BrowserSource
   /**
    * Follows a bot's chat: `onChat` gets it at once, with what the phone has saved of it until the computer answers, and
    * after every change. What it answers acts on that chat.
@@ -2470,13 +2470,8 @@ export class SessionBots implements ComputerBots {
     ) => Promise<string[]>,
     /** A bot's file in one stream (`SessionLink.readBotFile`); absent on a link without it. */
     private readonly readBotFile?: BotFileStream,
-    /** A bot's browser's live view (`SessionLink.openBotView`); absent on a link without it. */
-    openBotView?: OpenBotView,
-  ) {
-    this.browsers = new SessionBotBrowsers((method, params) => this.rpc(method, params), () => this.botVersions(), openBotView)
-  }
-
-  readonly browsers: BotBrowsers
+    readonly browsers?: BrowserSource,
+  ) {}
 
   /** The computer's whole `net.info` answer, once in. */
   private netInfoKnown?: Record<string, unknown>

@@ -6,6 +6,7 @@ import { SessionSecretRequests } from './secretRequests'
 import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
+import { SessionBrowsers } from './browserView'
 import { SessionThreadPanels } from './threadPanels'
 import { SessionQuickActions, type QuickActionsApi } from './quickActions'
 import { SessionUsageLimits, type UsageLimitsApi } from './usageLimits'
@@ -371,8 +372,7 @@ export class RealComputerSession implements ComputerSession {
       this.leaf.sendStaged ? (values, open, one, onProgress) => this.leaf.sendStaged!(values, open, one, onProgress) : undefined,
       // A bot's file read for the person goes as one stream on the bulk lane where the link has it (`mousse.blob`).
       this.leaf.readBotFile ? (botId, path, maxBytes, readOptions) => this.leaf.readBotFile!(botId, path, maxBytes, readOptions) : undefined,
-      // A bot's browser's pictures come on a view stream of their own (`mousse.botview`) where the link has one.
-      this.leaf.openBotView ? (botId, watchId, handlers) => this.leaf.openBotView!(botId, watchId, handlers) : undefined,
+      new SessionBrowsers(this.leaf, 'bot'),
     )
     this.secretRequests = new SessionSecretRequests(
       (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
@@ -391,7 +391,6 @@ export class RealComputerSession implements ComputerSession {
     )
     this.background = new SessionBackground(this.leaf, notes)
     const stopAccess = this.leaf.onAccessChange?.((mine) => {
-      this.panels.invalidateAccess()
       const saved = this.bots.saved
       if (isObject(mine) && mine.bots === 'off' && saved) void saved.refused(saved.begin())
       // While it is blocked every view would be refused again.

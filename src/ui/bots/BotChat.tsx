@@ -2195,7 +2195,7 @@ export function useBrowserPageOpen(bots: ComputerBots, botId: string, waitsOnOwn
     let current = true
     void browsers.offered()
       .then((offered) => (offered ? browsers.browser(botId) : undefined))
-      .then((state) => { if (current) setOpen(Boolean(state?.open && !state.windowed)) }, () => { if (current) setOpen(false) })
+      .then((state) => { if (current) setOpen(state?.open === true) }, () => { if (current) setOpen(false) })
     return () => { current = false }
   }, [browsers, botId, waitsOnOwner, refresh])
   return open

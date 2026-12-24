@@ -6,7 +6,6 @@ import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { demoRoutesFromQuery } from '../../src/ui/dev/demoRoutes'
 import { act } from '@testing-library/react'
-import { chooserText } from '../../src/ui/browser/BrowserView'
 import { installMatchMedia, renderApp } from './helpers'
 import { render } from '@testing-library/react'
 import type { ComputerBots, ListBot } from '../../src/connection/bots'
@@ -44,11 +43,6 @@ describe('a bot’s browser on the phone', () => {
     render(<BotBrowserPage bot={bot} bots={bots} computerName="Studio Mac" view={OPEN} onRetry={() => undefined} onClose={() => undefined} />)
     expect(await screen.findByText(botBrowserUnavailableText('Studio Mac', 'Chat'))).toBeInTheDocument()
     expect(botBrowserUnavailableText('Studio Mac', 'Chat')).toBe('Update Mousse on Studio Mac to see Chat’s browser from the phone.')
-  })
-
-  it('says a page’s file picker is answered on the computer', () => {
-    expect(chooserText({ multiple: false, site: 'kaveri.test' })).toBe('kaveri.test asks for a file. Choose it in Mousse on the computer.')
-    expect(chooserText({ multiple: true })).toBe('The page asks for files. Choose them in Mousse on the computer.')
   })
 
   it('never carries one bot’s take-control over to another bot shown in its place', async () => {

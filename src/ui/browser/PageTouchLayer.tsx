@@ -1,9 +1,8 @@
 // The Browser screen's touch input to the page (`PageTouch`), with what the person sees of it: a mark where a tap went
 // (pending, then applied or not), and a short "Tap again" when the page moved under it. A tap the page can't take calls
-// `blocked`: it points to the switch, or, while the person holds the page, says the picture is updating. A tap that
-// opened a dropdown hands its list to the picker sheet.
+// `blocked`: it points to the switch, or, while the person holds the page, says the picture is updating.
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
-import type { BrowserAck, BrowserInput, BrowserSelectPicker } from '../../connection/browserInput'
+import type { BrowserAck } from '../../connection/browserInput'
 import type { BrowserControl } from '../../connection/browserControl'
 import { PageTouch, type TouchTarget } from './touchInput'
 import type { TouchHooks } from './useZoomPan'
@@ -32,9 +31,6 @@ export function markState(ack: BrowserAck): MarkState {
 export interface PageTouchApi {
   hooks: MutableRefObject<TouchHooks | null>
   marks: TapMark[]
-  picker?: BrowserSelectPicker
-  closePicker(): void
-  pick(index: number, label: string): void
 }
 
 /**
@@ -42,53 +38,36 @@ export interface PageTouchApi {
  * reads the picture on screen; `box` is the element the marks are placed in. A tap while the page can't take it calls
  * `blocked`.
  */
-export function usePageTouch(control: BrowserControl | undefined, ready: boolean, target: MutableRefObject<TouchTarget | null>, box: MutableRefObject<HTMLElement | null>, page?: string, blocked?: () => void): PageTouchApi {
+export function usePageTouch(control: BrowserControl | undefined, ready: boolean, target: MutableRefObject<TouchTarget | null>, box: MutableRefObject<HTMLElement | null>, blocked?: () => void): PageTouchApi {
   const hooks = useRef<TouchHooks | null>(null)
   const [marks, setMarks] = useState<TapMark[]>([])
-  const [picker, setPicker] = useState<BrowserSelectPicker>()
-  // The interaction a dropdown's list belongs to: a new touch, the end of control or another page starts a new one, and
-  // a list answering an older one never shows.
-  const interaction = useRef(0)
   const live = useRef({ control, ready, blocked })
   live.current = { control, ready, blocked }
   const serial = useRef(0)
 
-  const touch = useMemo(() => {
-    const send = (input: BrowserInput, picture?: number) => {
-      const sent = live.current.control?.send(input, picture) ?? { done: Promise.resolve<BrowserAck>({ seq: 0, status: 'refused', reason: 'not-held' }) }
-      // A press that opened a dropdown: its list is drawn here (a browser without a window never draws it).
-      const mine = interaction.current
-      void sent.done.then((ack) => { if (ack.picker && interaction.current === mine) setPicker(ack.picker) })
-      return sent
-    }
-    return new PageTouch(
-      {
-        pageAt: (x, y) => target.current?.pageAt(x, y),
-        frameId: () => target.current?.frameId(),
-        scale: () => target.current?.scale() ?? 0,
-      },
-      {
-        usable: () => Boolean(live.current.control?.current.usable && live.current.ready),
-        send,
-        hint: () => live.current.blocked?.(),
-        mark: (clientX, clientY, done) => {
-          const rect = box.current?.getBoundingClientRect()
-          const id = ++serial.current
-          setMarks((now) => [...now, { id, x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0), state: 'pending' }])
-          void done.then((ack) => {
-            setMarks((now) => now.map((mark) => (mark.id === id ? { ...mark, state: markState(ack) } : mark)))
-            window.setTimeout(() => setMarks((now) => now.filter((mark) => mark.id !== id)), MARK_MS)
-          })
-        },
-      },
-    )
-  }, [target, box])
-  // A finger down starts a new interaction.
-  hooks.current = useMemo(() => ({
-    down: (id: number, x: number, y: number) => {
-      interaction.current += 1
-      touch.down(id, x, y)
+  const touch = useMemo(() => new PageTouch(
+    {
+      pageAt: (x, y) => target.current?.pageAt(x, y),
+      frameId: () => target.current?.frameId(),
+      scale: () => target.current?.scale() ?? 0,
     },
+    {
+      usable: () => Boolean(live.current.control?.current.usable && live.current.ready),
+      send: (input, picture) => live.current.control?.send(input, picture) ?? { done: Promise.resolve<BrowserAck>({ seq: 0, status: 'refused', reason: 'not-held' }) },
+      hint: () => live.current.blocked?.(),
+      mark: (clientX, clientY, done) => {
+        const rect = box.current?.getBoundingClientRect()
+        const id = ++serial.current
+        setMarks((now) => [...now, { id, x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0), state: 'pending' }])
+        void done.then((ack) => {
+          setMarks((now) => now.map((mark) => (mark.id === id ? { ...mark, state: markState(ack) } : mark)))
+          window.setTimeout(() => setMarks((now) => now.filter((mark) => mark.id !== id)), MARK_MS)
+        })
+      },
+    },
+  ), [target, box])
+  hooks.current = useMemo(() => ({
+    down: touch.down.bind(touch),
     move: touch.move.bind(touch),
     up: touch.up.bind(touch),
     cancel: touch.cancel.bind(touch),
@@ -101,25 +80,7 @@ export function usePageTouch(control: BrowserControl | undefined, ready: boolean
     if (usable) return
     touch.cancel()
   }, [usable, touch])
-  // Control ended, the page stopped being usable, or the page changed: an open list is of the past, and never goes
-  // through a later hold.
-  useEffect(() => {
-    interaction.current += 1
-    setPicker(undefined)
-  }, [usable, page])
-
-  return {
-    hooks,
-    marks,
-    ...(picker ? { picker } : {}),
-    closePicker: () => setPicker(undefined),
-    pick: (index, label) => {
-      setPicker(undefined)
-      // Only while the list is of now: its page, under this hold.
-      if (!picker || !live.current.control?.current.usable) return
-      live.current.control.send({ kind: 'pick', index, label })
-    },
-  }
+  return { hooks, marks }
 }
 
 /** The marks over the page. */

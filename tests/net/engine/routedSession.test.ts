@@ -61,14 +61,12 @@ describe('RoutedSessionLink', () => {
       expect(readAccess).toHaveBeenCalledTimes(1)
       if (!watch) return
       expect(watch.ended).toBe(false)
-      expect(await session.panels.browserAccess()).toBe('view')
 
       bots = 'full'
       watch.send({ t: 'access.changed' })
       await flush()
       expect(readAccess).toHaveBeenCalledTimes(2)
       expect(await session.bots.newBotHost!()).toBe('ready')
-      expect(await session.panels.browserAccess()).toBe('use')
       expect(readAccess).toHaveBeenCalledTimes(2)
     } finally {
       session.close()

@@ -2,19 +2,16 @@
 // them: routed rows of the desktop (mousse/src/shared/bridge/routed.ts) that take the thread. Changes lists the files
 // the thread changed (`review.files`) and compares one (`review.file`); Pull request finds the thread's branch's pull
 // request (`pullRequests.get`) and reads it (`pullRequests.detail`), with the size of the change (`git.diffStats`), or
-// reads a pull request a message of the thread links (`pullRequests.view`, a link tapped in the thread); Browser reads
-// the state of the thread agent's browser (`browser.view.get`), and watches it live on a view stream of its own
-// (`ThreadBrowserWatch`). Replies too large for one RPC reply come paged (`routedRead`). Side chats need no call: they
-// are threads of the lists.
+// reads a pull request a message of the thread links (`pullRequests.view`, a link tapped in the thread). Replies too
+// large for one RPC reply come paged (`routedRead`). Browser has calls of its own (`browsers`, browserView.ts). Side
+// chats need no call: they are threads of the lists.
 import { NetError } from '../net/errors'
 import type { SessionLink } from '../net/session'
-import type { BrowserAck, BrowserFocus, BrowserSent } from './browserInput'
-import type { BrowserHold, HoldRequest } from './browserControl'
-import { BROWSER_CONTROL_ROWS, BROWSER_FOCUS_CHECKS_VERSION, BROWSER_TAB_ROW, browserStateOf, holdAnswerOf, sendAnswerOf, tabAnswerOf, ThreadBrowserWatch, type BrowserAccess, type BrowserNeed, type BrowserState, type BrowserTabAnswer, type BrowserTabRequest, type BrowserWatch, type LiveBrowser } from './browserView'
+import { SessionBrowsers, type BrowserSource } from './browserView'
 import { needsComputerGrant } from './terminals'
 import { routedRead } from './workspaceFiles'
 
-type Link = Pick<SessionLink, 'rpc' | 'openThreadView'>
+type Link = Pick<SessionLink, 'rpc' | 'netInfo' | 'openBrowserView'>
 
 export type ReviewScopeKind = 'thread' | 'worktree'
 export type ReviewFileStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'typechange' | 'untracked'
@@ -104,61 +101,20 @@ export interface ThreadPanelsApi {
   viewPullRequest(threadId: string, pullRequest: PullRequestIdentity, force?: boolean): Promise<PullRequestDetail>
   /** The size of the thread's change; undefined where the computer does not tell it or this phone may not read it. */
   diffStats(threadId: string): Promise<DiffStats | undefined>
-  browser(threadId: string): Promise<BrowserState>
-  /**
-   * Watches the browser live while the panel shows it: its state, and pictures of its page at `need`. `listener` hears
-   * each change; `stop` ends the watch.
-   */
-  watchBrowser(threadId: string, need: BrowserNeed, listener: (live: LiveBrowser) => void): BrowserWatch
-  /**
-   * Whether this computer lets a device use the page (`browser.view.hold` and `browser.view.send`), apart from the rows
-   * the panel needs: a computer without them still shows the page.
-   */
-  browserControl(): Promise<boolean>
-  /**
-   * Whether this computer checks the focus typed text was made for (`browser.view.send` version 2 or higher): only then
-   * does the phone type into a field it knows of.
-   */
-  browserFocusChecks(): Promise<boolean>
-  /** Takes, renews or gives back this view's hold of the browser (`browser.view.hold`). */
-  holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }>
-  /** Sends numbered inputs of a hold (`browser.view.send`). Never queued, never replayed. */
-  sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }>
-  /**
-   * Whether this computer accepts a view's tab operations (`browser.view.tab`). Which ones it does for a browser is that
-   * browser's `tabOperations`; without both, the tabs are only listed. Absent where the phone never asks.
-   */
-  browserTabs?(): Promise<boolean>
-  /**
-   * What this computer lets this phone do with its threads now (`bridge.access.mine`): `use` (work on threads, so take
-   * and use a browser), `view` (read only), or `unknown` (an older computer, or no answer): then the rows decide and a
-   * refusal says why. Asked again by each new session (a changed role ends the old one).
-   */
-  browserAccess?(): Promise<BrowserAccess>
-  /** Whether this computer takes a deliberate Resume of an ask (`browser.view.resume`). Absent where the phone never asks. */
-  browserResume?(): Promise<boolean>
-  /**
-   * Lets the agent go on from its ask `requestId` on the page this view holds with `holdId` (`browser.view.resume`). The
-   * hold stays: giving it back is the caller's next step. Never queued, retried or replayed.
-   */
-  resumeBrowser?(threadId: string, viewId: string, holdId: string, requestId: string): Promise<{ state: BrowserState }>
-  /** Whether a close may answer the page's leave question (`answer`): a thread's browser only, never a bot's. */
-  readonly answersClosePrompts?: boolean
-  /** Shows, opens or closes a tab for this view (`browser.view.tab`). Never queued, never replayed. */
-  tabBrowser?(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer>
+  /** The threads' browsers, each named by its thread. */
+  readonly browsers: BrowserSource
 }
 
-/** The rows each panel needs. */
+/** The rows each panel of routed rows needs. */
 export const PANEL_ROWS = {
   changes: ['review.files', 'review.file'],
   pullRequest: ['pullRequests.get', 'pullRequests.detail'],
-  browser: ['browser.view.get'],
 } as const
 
 export const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
-export const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
-export const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0)
+const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0)
 export const bad = (what: string): never => {
   throw new NetError('bad_request', `The computer sent an unexpected answer to ${what}.`)
 }
@@ -200,7 +156,7 @@ function pullRequestInfo(value: unknown, what: string): PullRequestInfo {
   }
 }
 
-export const list = <T>(value: unknown, read: (entry: Record<string, unknown>) => T | undefined): T[] =>
+const list = <T>(value: unknown, read: (entry: Record<string, unknown>) => T | undefined): T[] =>
   Array.isArray(value) ? value.flatMap((entry) => {
     if (!isObject(entry)) return []
     const item = read(entry)
@@ -254,7 +210,11 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   private routes?: Promise<Record<string, unknown> | undefined>
   private readonly offers = new Map<string, Promise<PanelOffer>>()
 
-  constructor(private readonly link: Link) {}
+  readonly browsers: BrowserSource
+
+  constructor(private readonly link: Link) {
+    this.browsers = new SessionBrowsers(link, 'thread')
+  }
 
   /** The routed rows this computer accepts (`net.info`'s `routed`); undefined from a Mousse that does not say. */
   private routed(): Promise<Record<string, unknown> | undefined> {
@@ -281,14 +241,18 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   }
 
   private async ask(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<PanelOffer> {
-    const routed = await this.routed()
-    if (!routed || !PANEL_ROWS[kind].every((row) => row in routed)) return undefined
+    if (kind === 'browser') {
+      if (!(await this.browsers.offered())) return undefined
+    } else {
+      const routed = await this.routed()
+      if (!routed || !PANEL_ROWS[kind].every((row) => row in routed)) return undefined
+    }
     // A pull request read asks GitHub, so it is not made just to ask: its panel says why it was refused, if it is.
     if (kind === 'pullRequest') return true
-    // `net.info` lists the rows whether or not this phone may call them: one call tells.
+    // `net.info` lists them whether or not this phone may call them: one call tells.
     try {
       if (kind === 'changes') await this.changedFiles(threadId, 'thread')
-      else await this.browser(threadId)
+      else await this.browsers.browser(threadId)
       return true
     } catch (error) {
       const refused = panelRefusal(error)
@@ -352,71 +316,5 @@ export class SessionThreadPanels implements ThreadPanelsApi {
       // The size is a detail of the pull request: without it the rest still shows.
       return undefined
     }
-  }
-
-  async browser(threadId: string): Promise<BrowserState> {
-    const result = await routedRead(this.link, 'browser.view.get', { threadId })
-    return browserStateOf(isObject(result.browser) ? result.browser : bad('browser.view.get'))
-  }
-
-  watchBrowser(threadId: string, need: BrowserNeed, listener: (live: LiveBrowser) => void): BrowserWatch {
-    const open = this.link.openThreadView?.bind(this.link)
-    return new ThreadBrowserWatch(threadId, need, listener, open)
-  }
-
-  async browserFocusChecks(): Promise<boolean> {
-    const routed = await this.routed()
-    const version = routed?.['browser.view.send']
-    return typeof version === 'number' && version >= BROWSER_FOCUS_CHECKS_VERSION
-  }
-
-  async browserControl(): Promise<boolean> {
-    const routed = await this.routed()
-    return Boolean(routed && BROWSER_CONTROL_ROWS.every((row) => row in routed))
-  }
-
-  async holdBrowser(threadId: string, viewId: string, request: HoldRequest): Promise<{ hold?: BrowserHold; focus?: BrowserFocus }> {
-    return holdAnswerOf(await routedRead(this.link, 'browser.view.hold', { threadId, viewId, request }))
-  }
-
-  readonly answersClosePrompts = true
-
-  private access?: Promise<BrowserAccess>
-  invalidateAccess(): void {
-    this.access = undefined
-  }
-
-  browserAccess(): Promise<BrowserAccess> {
-    if (this.access) return this.access
-    const read = this.link.rpc('bridge.access.mine', {}).then(
-      (mine) => (isObject(mine) && typeof mine.work === 'boolean' ? (mine.work ? 'use' : 'view') : 'unknown'),
-      // No answer is not a refusal: asked again next time.
-      () => { if (this.access === read) this.access = undefined; return 'unknown' as const },
-    )
-    this.access = read
-    return read
-  }
-
-  async browserResume(): Promise<boolean> {
-    const routed = await this.routed()
-    return Boolean(routed && 'browser.view.resume' in routed)
-  }
-
-  async resumeBrowser(threadId: string, viewId: string, holdId: string, requestId: string): Promise<{ state: BrowserState }> {
-    const result = await routedRead(this.link, 'browser.view.resume', { threadId, viewId, holdId, requestId })
-    return { state: browserStateOf(isObject(result.browser) ? result.browser : bad('browser.view.resume')) }
-  }
-
-  async browserTabs(): Promise<boolean> {
-    const routed = await this.routed()
-    return Boolean(routed && BROWSER_TAB_ROW in routed)
-  }
-
-  async tabBrowser(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer> {
-    return tabAnswerOf(await routedRead(this.link, BROWSER_TAB_ROW, { threadId, viewId, request }), BROWSER_TAB_ROW)
-  }
-
-  async sendBrowser(threadId: string, viewId: string, holdId: string, inputs: BrowserSent[]): Promise<{ acks: BrowserAck[]; lastSeq: number }> {
-    return sendAnswerOf(await routedRead(this.link, 'browser.view.send', { threadId, viewId, holdId, inputs }))
   }
 }

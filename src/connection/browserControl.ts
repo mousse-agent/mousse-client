@@ -1,32 +1,31 @@
-// Taking control of a thread agent's browser from the phone, as the desktop's view does (mousse
-// `watchedBrowserStore.ts`): a hold of the browser (`browser.view.hold`) for this Browser screen's view (`viewId`), and
-// the input channel of that hold (`BrowserInputSender`, `browser.view.send`).
+// Taking control of a browser (a thread agent's or a bot's) from the phone: a hold of it (`browser.hold`) for this
+// Browser screen's view (`viewId`), and the input channel of that hold (`BrowserInputSender`, `browser.send`).
 //
 // - Take control asks once, never with `force`. Another view's hold is told (`elsewhere`), and only the person's own
 //   Take over sends `force`.
 // - Held: renewed every `HOLD_BEAT_MS`. The phone gives it back after `IDLE_GIVE_BACK_MS` without input (the computer
-//   does not), except while the agent asks for a person, and except a hold taken with the take-over switch (`keep`, the
-//   desktop's `kept`): that one stays until the person hands it back. Hand back, the app going to the background, and
+//   does not), except while the agent asks for a person, and except a hold taken with the take-over switch (`keep`):
+//   that one stays until the person hands it back. Hand back, the app going to the background, and
 //   the screen closing give it back at once.
 // - Why it ended is told apart: handed back, idle, taken by someone else, the lease expired, the tab or browser closed.
 // - A dropped link or view stream (`disconnected`) bumps the generation at once: timers stop, inputs waiting are
-//   dropped, and answers of the old generation are ignored. Once it is back (`reconnected`), a person who still wanted
-//   control takes a fresh hold (numbered anew, never from the old `lastSeq`) if nobody else has it; otherwise the page
-//   is view only. Input waits for a fresh picture (`setInputReady`).
+//   dropped, and answers of the old generation are ignored. Once it is back (`reconnected`) the page is watched only: the
+//   hold from before is given back, and only the person takes control again. Input waits for a fresh picture
+//   (`setInputReady`).
 import { NetError } from '../net/errors'
 import { BrowserInputSender, NOT_CONFIRMED_TEXT, type BrowserAck, type BrowserFocus, type BrowserInput, type BrowserSent, type InputHealth } from './browserInput'
 
 /** A refusal made here while the page is held but can't take the input yet (`send`): it is updating, not someone else's. */
 export const NOT_READY = 'not-ready'
 
-/** How often a hold is renewed (the desktop's `WATCHED_BROWSER_HOLD_BEAT_MS`). */
+/** How often a hold is renewed. */
 export const HOLD_BEAT_MS = 5_000
-/** The phone gives the browser back after this long without input (the desktop's `WATCHED_BROWSER_IDLE_GIVE_BACK_MS`). */
+/** The phone gives the browser back after this long without input. */
 export const IDLE_GIVE_BACK_MS = 15_000
 
-export type HoldRequest = { op: 'take'; force?: boolean; platform: 'other' } | { op: 'renew'; holdId: string } | { op: 'release'; holdId: string }
+export type HoldRequest = { op: 'take'; force?: boolean } | { op: 'renew'; holdId: string } | { op: 'release'; holdId: string }
 
-/** The computer's hold of this view (`WatchedBrowserHold`). */
+/** The computer's hold of this view. */
 export interface BrowserHold {
   id: string
   lastSeq: number
@@ -92,14 +91,10 @@ export const CONTROL_END_TEXT: Record<ControlEnd, string> = {
 
 export const RECONNECT_PASSIVE_TEXT = 'Back online. Take control again to use the page.'
 export const RESUME_UNKNOWN_TEXT = 'Couldn’t tell whether the agent went on. Check the page before trying again.'
-export const CONTROL_UPDATE_TEXT = 'Update Mousse on this computer to use the page from the phone.'
 export const CONTROL_VIEW_ONLY_TEXT = 'This computer lets this phone view the page only.'
 
-const isHeldElsewhere = (error: unknown): boolean =>
-  error instanceof NetError && (error.code === 'held_elsewhere' || error.reason === 'held_elsewhere')
+const isHeldElsewhere = (error: unknown): boolean => error instanceof NetError && error.code === 'held_elsewhere'
 const isForbidden = (error: unknown): boolean => error instanceof NetError && (error.code === 'forbidden' || error.reason === 'work_off')
-const isOutdated = (error: unknown): boolean =>
-  error instanceof NetError && ['not_supported', 'unknown_method', 'upgrade_required', 'unsupported_version', 'incompatible_peer'].includes(error.code)
 
 const defaultTimer = (fn: () => void, ms: number) => {
   const timer = setTimeout(fn, ms)
@@ -118,9 +113,6 @@ export class BrowserControl {
   private inputReady = false
   /** A tab operation is on its way: no input of any kind goes until it answers (the tab it lands on is not known). */
   private switching = false
-  private passiveReconnect = false
-  /** The link dropped and is not back yet (`disconnected`, until `reconnected`). */
-  private dropping = false
   /** A Resume is on its way: another waits for it to settle. */
   private resuming = false
   /** The hold this view had when the link dropped, until the link is back. */
@@ -140,9 +132,7 @@ export class BrowserControl {
   private readonly sentEpoch = new Map<number, number>()
   /** A fresh picture was on screen since this hold began (or since the link came back). */
   private readyOnce = false
-  /** The person wants control: kept through a dropped link, so it is taken again once back. */
-  private wanted = false
-  /** The hold wanted or held was taken with the take-over switch: no idle give-back (the desktop's `kept`). */
+  /** The hold taken or being taken with the take-over switch: no idle give-back. */
   private kept = false
   private disposed = false
   private readonly setTimer: (fn: () => void, ms: number) => { clear(): void }
@@ -181,7 +171,6 @@ export class BrowserControl {
    */
   adoptHold(hold: BrowserHold): void {
     if (this.disposed || this.hold?.id === hold.id) return
-    this.wanted = true
     const generation = ++this.generation
     this.stopTimers()
     this.sender?.close()
@@ -203,19 +192,12 @@ export class BrowserControl {
     else this.publish({})
   }
 
-  /** A computer with shared pages (`tabOperations`): a reconnect never takes control again by itself. */
-  setPassiveReconnect(passive: boolean): void {
-    this.passiveReconnect = passive
-  }
-
   /**
    * The browser closed (its last tab): control ends at once, its waiting input is dropped, and the hold is given back
    * (the computer ended it too; a release it no longer knows changes nothing). Never taken again by itself.
    */
   closed(): void {
-    if (!this.hold && this.state.phase !== 'taking') return
-    this.wanted = false
-    this.end('closed', true)
+    if (this.hold || this.state.phase === 'taking') this.end('closed', true)
   }
 
   /**
@@ -238,7 +220,7 @@ export class BrowserControl {
       } catch (error) {
         if (generation !== this.generation) return false
         const code = error instanceof NetError ? error.code : undefined
-        if (code === 'hold_ended') { this.wanted = false; this.end('expired', false); return false }
+        if (code === 'hold_ended') { this.end('expired', false); return false }
         if (isForbidden(error)) { this.publish({ note: CONTROL_VIEW_ONLY_TEXT }); return false }
         if (code === 'stale_ask') { this.publish({ note: 'The agent no longer asks on this page.' }); return false }
         // Sent, and no answer: whether the agent goes on is not known; nothing is sent again.
@@ -246,10 +228,7 @@ export class BrowserControl {
         return false
       }
       // The agent goes on: the hold it was resumed with is given back, never another one taken since.
-      if (generation === this.generation && this.hold?.id === hold.id) {
-        this.wanted = false
-        this.end('released', true)
-      }
+      if (generation === this.generation && this.hold?.id === hold.id) this.end('released', true)
       return true
     } finally {
       this.resuming = false
@@ -258,22 +237,17 @@ export class BrowserControl {
 
   /** The person's Hand back. */
   release(): void {
-    this.wanted = false
     this.end('released', true)
   }
 
   /** The app went to the background: given back at once. */
   background(): void {
-    if (this.hold || this.state.phase === 'taking') {
-      this.wanted = false
-      this.end('background', true)
-    }
+    if (this.hold || this.state.phase === 'taking') this.end('background', true)
   }
 
   /** The Browser screen closed: given back, and nothing more is done. */
   dispose(): void {
     if (this.disposed) return
-    this.wanted = false
     if (this.hold || this.state.phase === 'taking') this.end(undefined, true)
     this.disposed = true
   }
@@ -332,18 +306,12 @@ export class BrowserControl {
       return
     }
     const ended = update.holdEnded
-    if (ended === 'taken' || ended === 'expired' || ended === 'closed' || ended === 'tab-closed') {
-      this.wanted = false
-      this.end(ended, false)
-    } else if (update.holder === 'another-view') {
-      this.wanted = false
-      this.end('taken', false)
-    }
+    if (ended === 'taken' || ended === 'expired' || ended === 'closed' || ended === 'tab-closed') this.end(ended, false)
+    else if (update.holder === 'another-view') this.end('taken', false)
   }
 
   /** The link or the view stream dropped: the generation goes on at once; what waits is dropped. */
   disconnected(): void {
-    this.dropping = true
     // The hold this view had: the computer may still keep it for this view after the link is back.
     if (this.hold) this.dropped = this.hold.id
     this.generation += 1
@@ -359,51 +327,31 @@ export class BrowserControl {
     else if (this.state.focus) this.publish({ focus: undefined })
   }
 
-  /** Back after a drop: a person who still wants control takes a fresh hold, unless someone else has it. */
-  reconnected(holder?: string): void {
-    // Only after a drop: a holder heard while a take is on its way (or at any other time) is no reconnect.
-    if (!this.dropping) return
-    this.dropping = false
-    if (!this.wanted || this.hold || this.disposed) return
-    // Shared pages: a reconnect watches only. Control is taken again by the person, never by itself.
-    if (this.passiveReconnect) {
-      this.wanted = false
-      this.kept = false
-      // The computer may still hold the page for this view: given back, so the agent is not kept waiting on nobody.
-      const dropped = this.dropped
-      this.dropped = undefined
-      // A Take right after waits for it: the computer may hand back the same hold id, which this must not let go of.
-      if (dropped) this.releasing = this.options.transport.hold({ op: 'release', holdId: dropped }).then(() => undefined, () => undefined)
-      this.publish({ phase: 'view', note: RECONNECT_PASSIVE_TEXT })
-      return
-    }
+  /** Back after a drop, which watches only: the person takes control again, never this by itself. */
+  reconnected(): void {
+    const dropped = this.dropped
     this.dropped = undefined
-    if (holder === 'another-view') {
-      this.wanted = false
-      this.kept = false
-      this.publish({ phase: 'elsewhere' })
-      return
-    }
-    // Taken again as it was taken before: a hold taken with the switch stays kept.
-    void this.ask(false, this.kept)
+    if (dropped === undefined || this.hold || this.disposed) return
+    // The computer may still hold the page for this view: given back, so the agent is not kept waiting on nobody. A Take
+    // right after waits for it: the computer may hand back the same hold id, which this must not let go of.
+    this.releasing = this.options.transport.hold({ op: 'release', holdId: dropped }).then(() => undefined, () => undefined)
+    this.publish({ phase: 'view', note: RECONNECT_PASSIVE_TEXT })
   }
 
   /**
-   * The person's input on picture `pictureId` (P4/P5 send through here), refused here unless it may go now: an answer to
-   * the page's dialog aims at no point of a picture, so it needs only the hold; text and keys need a fresh picture seen
-   * this hold (`typable`); a point on the page needs the picture on screen now (`usable`).
+   * The person's input on picture `pictureId`, refused here unless it may go now: text and
+   * keys need a fresh picture seen this hold (`typable`); a point on the page needs the picture on screen now (`usable`).
    */
   send(input: BrowserInput, pictureId?: number, focus?: number): { seq: number; done: Promise<BrowserAck> } {
-    // A dialog answer, and letting go of a held button, aim at no point of a picture: they need only the hold (the
-    // computer lets go of a held button without a spot), so a press never stays down when the picture blips. Text and
-    // keys aim at no point either: a fresh picture seen this hold is enough. A point on the page needs the one on screen.
-    const holdOnly = input.kind === 'dialog' || (input.kind === 'pointer' && input.type === 'up')
+    // Letting go of a held button aims at no point of a picture: it needs only the hold (the computer lets go of one
+    // without a spot), so a press never stays down when the picture blips. Text and keys aim at no point either: a fresh
+    // picture seen this hold is enough. A point on the page needs the one on screen.
+    const releaseOnly = input.kind === 'pointer' && input.type === 'up'
     const textual = input.kind === 'type' || input.kind === 'compose' || input.kind === 'paste' || input.kind === 'keys' || input.kind === 'key'
     // Navigation (`navigate`, `back`, `forward`, `reload`) aims at no point either: it needs only the hold too.
     const navigation = input.kind === 'navigate' || input.kind === 'back' || input.kind === 'forward' || input.kind === 'reload'
     // While a tab operation is on its way only letting go of a held button goes: everything else may land on another tab.
-    const releaseOnly = input.kind === 'pointer' && input.type === 'up'
-    const allowed = this.switching && !releaseOnly ? false : holdOnly || navigation ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
+    const allowed = this.switching && !releaseOnly ? false : releaseOnly || navigation ? this.state.phase === 'held' : textual ? this.state.typable : this.state.usable
     if (!this.sender || !allowed) {
       // Held, but the page can't take this yet (no fresh picture this hold, or a tab change on its way): it says so, and
       // never tells the person to take control they already have.
@@ -433,7 +381,6 @@ export class BrowserControl {
 
   private async ask(force: boolean, keep: boolean): Promise<void> {
     if (this.disposed || this.hold || this.state.phase === 'taking') return
-    this.wanted = true
     this.kept = keep
     const generation = ++this.generation
     this.publish({ phase: 'taking', ended: undefined, note: undefined })
@@ -442,15 +389,13 @@ export class BrowserControl {
     try {
       if (this.releasing) await this.releasing
       if (generation !== this.generation) return
-      const answer = await this.options.transport.hold({ op: 'take', platform: 'other', ...(force ? { force: true } : {}) })
+      const answer = await this.options.transport.hold({ op: 'take', ...(force ? { force: true } : {}) })
       hold = answer.hold
       focus = answer.focus
     } catch (error) {
       if (generation !== this.generation) return
-      this.wanted = false
       this.kept = false
       if (isHeldElsewhere(error)) return this.publish({ phase: 'elsewhere' })
-      if (isOutdated(error)) return this.publish({ phase: 'unsupported', note: CONTROL_UPDATE_TEXT })
       if (isForbidden(error)) return this.publish({ phase: 'unsupported', note: CONTROL_VIEW_ONLY_TEXT })
       return this.publish({ phase: 'view', note: 'Couldn’t take control. Try again.' })
     }
@@ -460,7 +405,6 @@ export class BrowserControl {
       return
     }
     if (!hold) {
-      this.wanted = false
       this.kept = false
       return this.publish({ phase: 'view', note: 'Couldn’t take control. Try again.' })
     }
@@ -512,10 +456,8 @@ export class BrowserControl {
       }, (error: unknown) => {
         if (generation !== this.generation) return
         // A hold the computer no longer has ended there; a renewal that did not arrive is tried at the next beat.
-        if (error instanceof NetError && !error.retryable) {
-          this.wanted = false
-          this.end('expired', false)
-        } else this.renewLater(generation)
+        if (error instanceof NetError && !error.retryable) this.end('expired', false)
+        else this.renewLater(generation)
       })
     }, HOLD_BEAT_MS)
   }
@@ -530,9 +472,7 @@ export class BrowserControl {
     if (!this.hold || this.asks || this.kept) return
     const generation = this.generation
     this.idle = this.setTimer(() => {
-      if (generation !== this.generation || !this.hold) return
-      this.wanted = false
-      this.end('idle', true)
+      if (generation === this.generation && this.hold) this.end('idle', true)
     }, IDLE_GIVE_BACK_MS)
   }
 

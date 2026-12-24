@@ -18,14 +18,12 @@ export const PANEL_PREVIEW_WATCH = { width: 480, fps: 2 } as const
 export const PANELS_EMPTY_TEXT = 'This bot has nothing open right now.'
 /** How long between quiet tries of a read that failed. */
 export const PANEL_RETRY_MS = 5_000
-/** How often the browser's state is read while its live view isn't offered on this link (the web build). */
-export const PANEL_POLL_MS = 5_000
 export const FILES_FAILED_TEXT = 'Couldn’t read this folder.'
 
 /** What the card's chip says of the bot's browser. */
 export function browserChip(live: LiveBrowser, bot: Pick<ListBot, 'needsOwner' | 'state'>): 'Needs you' | 'The bot uses it' | 'Live' {
-  if (live.state?.asks || bot.needsOwner) return 'Needs you'
-  if (live.state?.control === 'bot' && bot.state === 'working') return 'The bot uses it'
+  if (live.state?.hostAsks.length || bot.needsOwner) return 'Needs you'
+  if (live.state?.holder === 'bot' && bot.state === 'working') return 'The bot uses it'
   return 'Live'
 }
 
@@ -78,10 +76,7 @@ function useQuietRead<T>(key: string, read: (() => Promise<T>) | undefined): { v
   return { ...('value' in state && state.key === key ? { value: state.value as T, valueKey: state.key } : {}), failed: state.key === key && state.failed, retry }
 }
 
-/**
- * The bot's browser, watched small and slow while the tab shows and the app is in front. Where this link has no live
- * view (the web build), its state is read every few seconds instead, as the full browser does.
- */
+/** The bot's browser, watched small and slow while the tab shows and the app is in front. */
 function usePreview(bots: ComputerBots, botId: string, shown: boolean): LiveBrowser | undefined {
   const [live, setLive] = useState<LiveBrowser>()
   const browsers = bots.browsers
@@ -96,18 +91,6 @@ function usePreview(bots: ComputerBots, botId: string, shown: boolean): LiveBrow
       watch.stop()
     }
   }, [browsers, botId, shown, offered])
-  const unsupported = live?.unsupported !== undefined
-  useEffect(() => {
-    if (!browsers || !shown || !unsupported) return undefined
-    let current = true
-    const read = () => void browsers.browser(botId).then((state) => { if (current) setLive((now) => ({ ...(now ?? { live: false }), state })) }, () => undefined)
-    read()
-    const timer = window.setInterval(read, PANEL_POLL_MS)
-    return () => {
-      current = false
-      window.clearInterval(timer)
-    }
-  }, [browsers, botId, shown, unsupported])
   return offered ? live : undefined
 }
 
@@ -138,6 +121,7 @@ function BrowserCard({ bot, live, onOpen }: { bot: ListBot; live: LiveBrowser; o
   const needs = chip === 'Needs you'
   const title = live.state?.tab?.title || siteOf(live.state?.tab?.url) || 'Browser'
   const site = siteOf(live.state?.tab?.url)
+  const asks = live.state?.hostAsks[0]?.reason
   return (
     <section className="bot-panels__section" aria-label="Browser">
       <h3 className="bot-panels__heading">Browser</h3>
@@ -149,7 +133,7 @@ function BrowserCard({ bot, live, onOpen }: { bot: ListBot; live: LiveBrowser; o
         <div className="bot-panels__body">
           <p className="bot-panels__title">{title}</p>
           {site && <p className="bot-panels__site"><Globe size={12} aria-hidden="true" /> {site}</p>}
-          {live.state?.asks && <p className="bot-panels__ask">{`${bot.name} asks: ${live.state.asks}`}</p>}
+          {asks && <p className="bot-panels__ask">{`${bot.name} asks: ${asks}`}</p>}
           {needs && <Button variant="primary" block icon={<Globe size={16} aria-hidden="true" />} onClick={onOpen}>Open page</Button>}
         </div>
       </div>
@@ -259,7 +243,7 @@ export function BotPanelsTab({ bot, bots, computerName = 'the computer', onOpenB
   // The rows of a listing show only for the folder they were read for, never under another path.
   const read = files.valueKey === `files:${bot.id}:${path}`
   const listing = read ? files.value : undefined
-  const browserOpen = Boolean(live?.state?.open && !live.state.windowed)
+  const browserOpen = live?.state?.open === true
   // A computer that answered "not offered" hides the section; a read that failed keeps it, with Retry.
   const filesShown = path !== '' || files.failed || Boolean(listing && listing.entries.length > 0)
   const loadingFiles = folder !== undefined && !read && !files.failed
