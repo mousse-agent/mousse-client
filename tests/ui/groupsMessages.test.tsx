@@ -196,6 +196,40 @@ it('reads nothing while the person is in another app, so no message counts as re
   expect(since()).toContain('list')
 })
 
+it('reads no message when a list that began before the person left ends while they are away', async () => {
+  const { state, next, message, tell, since, openGeneral } = await mount()
+  await openGeneral()
+  const list = held()
+  next['groups.list'] = [list.asked]
+  await tell({ reason: 'discovery', groupId: '' })
+  await message('g', 'beacon')
+  since()
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  state.messages = ['one', 'two']
+  await list.answer({ groups: structuredClone(state.groups) })
+  expect(since().filter(call => call === 'open' || call.startsWith('info beacon'))).toEqual([])
+  expect(screen.queryByText('two')).toBeNull()
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+  visibility.mockReturnValue('visible')
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await openGeneral()
+  expect(screen.getByText('two')).toBeVisible()
+})
+
+it('reads nothing in the old view for a message that comes just as the person returns', async () => {
+  const { tell, since, openGeneral } = await mount()
+  await openGeneral()
+  since()
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    // Before React closed the sheet.
+    void tell({ reason: 'message', channelId: 'g', head: '9' })
+  })
+  const asked = since()
+  expect(asked).toContain('list')
+  expect(asked).not.toContain('open')
+})
+
 it('reads the list again when it failed while a message elsewhere waited for it', async () => {
   const { next, message, tell, since } = await mount()
   since()

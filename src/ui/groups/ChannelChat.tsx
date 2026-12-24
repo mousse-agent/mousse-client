@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
 import { mentionedBots } from './mentions'
-import { codeOf, isRefusal } from './problems'
+import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
 
 // The person may no longer read the channel.
@@ -50,7 +50,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       shown.current = read
       setMessages(page.messages)
     } catch (reason) {
-      if (!live.current || read < shown.current) return
+      // The return to the app opens everything anew.
+      if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
       if (refused(codeOf(reason))) {
         // Nothing read before it stays or comes back.
         shown.current = read

@@ -2,7 +2,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
 import { nativeGroups } from './native'
-import { codeOf, isRefusal } from './problems'
+import { codeOf, isRefusal, UNSEEN } from './problems'
 
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
@@ -115,6 +115,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     /** By Group: the last list that had begun when access was refused. That one, and those before it, may still have it. */
     const refused = new Map<string, number>()
     let sessionVersion = 0
+    /** Counts each time it is asked anew who is signed in. */
+    let identity = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
     let opened = !optIn
@@ -165,7 +167,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     async function runQuiet(run: NonNullable<typeof quiet>) {
-      while (live && opened && quiet === run && (run.list || run.groups.size)) {
+      while (live && opened && quiet === run && document.visibilityState === 'visible' && (run.list || run.groups.size)) {
         // Also when a list failed while this waited.
         if (run.list || owed) {
           run.list = false
@@ -247,6 +249,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const current = () => live && version === generation
       const wanted = () => live && version >= generation
       const sourceSession = session
+      const sourceIdentity = identity
       const canWrite = () => current() && session?.writable === true
       // Bind even a captured request function to this list generation. Only a
       // completed list gets a writable session, never a loading or failed view.
@@ -258,6 +261,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
             // Join requests, leave, delete, devices and their status run through manageV1, not the edit flag.
             const managed = sourceSession.manage === true && MANAGED.has(method)
             if ('opId' in input && (!ready || !current() || (!managed && !canWrite()))) return Promise.reject({ code: 'offline' })
+            // To read messages marks them as read. Not while nobody sees them, nor in a view that is about to close.
+            if (method === 'groups.open' && (identity !== sourceIdentity || document.visibilityState !== 'visible')) return Promise.reject({ code: UNSEEN })
             return sourceSession.request(method, input)
           },
         }
@@ -301,6 +306,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
 
     function identify(foreground = false) {
       const version = generation = ++started
+      ++identity
       const prior = previous.current
       session = undefined
       owed = false

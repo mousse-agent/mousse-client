@@ -28,6 +28,8 @@ struct Node {
     opened: u64,
     /// The revision of the Group that the app has read.
     known: Option<u64>,
+    /// The Group changes during so many starts.
+    stale: usize,
     /// No start succeeds: the reason.
     refuses: Option<&'static str>,
     /// The phone has a pass, and whether Plus gives another.
@@ -53,6 +55,10 @@ impl Node {
 
     fn watch(&mut self, input: &Value, events: Events) -> Result<Value, SpacesError> {
         self.starts += 1;
+        if self.stale > 0 {
+            self.stale -= 1;
+            return Err(failure("stale_revision"));
+        }
         if let Some(code) = self.refuses {
             return Err(failure(code));
         }
@@ -78,7 +84,11 @@ impl Node {
             for seq in known("cursors", id).unwrap_or(head) + 1..=head {
                 let _ = events.send(Ok(message(id, seq)));
             }
-            channels.push(json!({"channelId": id, "head": head.to_string(), "maxRead": read.to_string()}));
+            let mut channel = json!({"channelId": id, "head": head.to_string()});
+            if self.limit.is_none() {
+                channel["maxRead"] = json!(read.to_string());
+            }
+            channels.push(channel);
         }
         self.watching.push((ids, events));
         let mut ack = json!({"groupId": GROUP, "channels": channels, "revision": self.revision.to_string()});
@@ -513,13 +523,13 @@ async fn on_an_older_server_the_channel_on_screen_is_live() {
     sleep(LONG).await;
     assert_eq!((phone.coverage().len(), phone.counts().0), (0, 2));
 
-    // Another network: the same channels are left out, and the app knows it.
+    // Another network. A read elsewhere may have been missed: the app is told each time, and reads the counts.
     phone.network.send_modify(|_| {});
     settle().await;
     assert_eq!((phone.coverage(), phone.counts().0), (vec![vec!["c9".to_owned()]], 3));
     phone.network.send_modify(|_| {});
     settle().await;
-    assert_eq!((phone.coverage().len(), phone.counts().0), (0, 4));
+    assert_eq!((phone.coverage(), phone.counts().0), (vec![vec!["c9".to_owned()]], 4));
 
     // The server is updated. The next connection has them all, and what c9 missed.
     phone.node().limit = None;
@@ -527,6 +537,21 @@ async fn on_an_older_server_the_channel_on_screen_is_live() {
     phone.breaks("unavailable");
     settle().await;
     assert_eq!((phone.coverage(), phone.told()), (vec![vec![]], vec!["message c98".to_owned()]));
+}
+
+/// An older server cannot say what a member may read of the channels that it
+/// leaves out, when the Group changed in between.
+#[tokio::test(start_paused = true)]
+async fn a_group_that_changes_while_the_watch_begins_is_read_again() {
+    let phone = Phone::start(5, |node| (node.limit, node.stale) = (Some(8), 1)).await;
+    assert_eq!((phone.told().len(), phone.counts().0, phone.connections()), (0, 2, 1));
+    assert_eq!(phone.coverage(), [["c9"]]);
+
+    // It never holds still: no busy loop, and it goes on once it does.
+    let phone = Phone::start(5, |node| node.stale = 6).await;
+    assert!(phone.counts().0 <= 2);
+    sleep(LONG).await;
+    assert_eq!((phone.counts().0, phone.connections()), (7, 1));
 }
 
 #[tokio::test(start_paused = true)]

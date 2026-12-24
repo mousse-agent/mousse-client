@@ -39,8 +39,8 @@ Plus says that this device may enroll (`3: 1` on `/v1/spaces/list`).
 While a Group is open and the app is in front, the engine keeps one live watch
 of all its channels (`spaces/live.rs`). Whatever ends it, it goes on from the
 last message, revision and read mark it had, so no message in between is
-missed. An older server does not say what else changed in between; the counts
-are read when each watch begins.
+missed. An older server does not say what was read in between: the counts are
+read when each watch on it begins.
 It renews its pass once for each start and in place while it is up. Only a lost
 connection is tried again after a wait, from 1 to 30 seconds. A refusal waits
 until Plus tells of a change or the app comes back to the front. The app hears

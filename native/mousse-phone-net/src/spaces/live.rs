@@ -53,6 +53,8 @@ struct Place {
     channels: Vec<String>,
     /// Those of them that the server does not watch, as it said last.
     not_live: BTreeSet<String>,
+    /// An older server does not say how far each channel was read.
+    reads_unknown: bool,
     seen: BTreeMap<String, u64>,
     read: BTreeMap<String, u64>,
     revision: Option<u64>,
@@ -110,6 +112,7 @@ impl Place {
     fn started(&mut self, input: &Value, ack: &Value) -> Vec<Value> {
         let ids = ack["notLive"]["channelIds"].as_array().into_iter().flatten();
         self.not_live = ids.filter_map(|id| Some(id.as_str()?.to_owned())).collect();
+        self.reads_unknown = false;
         let mut moved = Vec::new();
         for channel in ack["channels"].as_array().into_iter().flatten() {
             let Some(id) = channel["channelId"].as_str() else {
@@ -122,6 +125,8 @@ impl Place {
                 if self.read.insert(id.into(), read).is_some_and(|before| before != read) {
                     moved.push(json!({"reason": "read", "channelId": id, "maxRead": read.to_string()}));
                 }
+            } else {
+                self.reads_unknown = true;
             }
         }
         if let Some(revision) = number(&ack["revision"]) {
@@ -185,10 +190,11 @@ pub(crate) fn after_opened(input: &mut Value, revision: Option<u64>, opened: imp
     }
 }
 
-/// Nobody refused: the connection, or the way to Plus, was lost.
+/// Nobody refused: the connection, or the way to Plus, was lost, or the Group
+/// changed while the watch began, and a new start reads it again.
 fn lost(error: &SpacesError) -> bool {
     let SpacesError::Failed { code } = error;
-    matches!(code.as_str(), "unavailable" | "offline" | "busy")
+    matches!(code.as_str(), "unavailable" | "offline" | "busy" | "stale_revision")
 }
 
 fn is(error: &SpacesError, wanted: &str) -> bool {
@@ -280,7 +286,8 @@ pub(crate) async fn keep<W, S, R>(
                 if ended.take().is_some() {
                     moved = vec![json!({"reason": "resumed"})];
                 }
-                if not_live.as_ref() != Some(&place.not_live) {
+                // Also when a read elsewhere may have been missed: the app then reads the counts.
+                if place.reads_unknown || not_live.as_ref() != Some(&place.not_live) {
                     moved.push(json!({"reason": "coverage", "notLive": place.not_live}));
                     not_live = Some(place.not_live.clone());
                 }
