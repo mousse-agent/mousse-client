@@ -8,7 +8,7 @@
 import { ControlSwitch, controlLine, type BrowserControlHandle } from './BrowserControlBar'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import type { BrowserNeed, BrowserPageSize, BrowserPicture, BrowserState, BrowserWatch, LiveBrowser, BrowserSource } from '../../connection/threadPanels'
-import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
+import { BROWSER_PICTURE_CAP, BROWSER_VIEW_FPS, browserPageSize, keyboardShown, pageAsk, pageWhileTyping, pictureTakesInput, showsOtherPage } from '../../connection/threadPanels'
 import { ChevronRight, Globe, Hand, Minimize, MoreVertical } from '../components/icons'
 import { IconButton, Notice, Spinner } from '../components/primitives'
 import { useBackLayer } from '../state/backLayers'
@@ -73,9 +73,11 @@ function suspended(live: LiveBrowser): LiveBrowser {
 /**
  * What a new watch says, with what the one before it showed kept until the new one says its own: the picture (stale)
  * until it sends one, and the state until it answers. A new watch that fails before its first answer leaves the last
- * page shown, dimmed, while it opens again; any state it does give (a closed browser too) is what shows.
+ * page shown, dimmed, while it opens again; any state it does give (a closed browser too) is what shows. A watch the
+ * computer refuses keeps nothing.
  */
 function carried(previous: LiveBrowser | undefined, next: LiveBrowser): LiveBrowser {
+  if (next.unsupported !== undefined) return next
   const picture = !next.picture && previous?.picture
   const state = !next.state && previous?.state
   if (!picture && !state) return next
@@ -490,7 +492,7 @@ export function BrowserView({ state, live, picture, stale, note, error, layout, 
   const inputReady = !pip && !switching && Boolean(shown) && !otherPage && !canvasHidden && pictureTakesInput(shown, shownStale)
   const title = state.tab?.title || state.tab?.url || ''
   // The agent's ask is said on its own page only: one that names another tab waits there (the tab count marks it).
-  const shownAsk = state.ask ? (state.ask.tabId === state.tabId ? state.asks : undefined) : state.asks
+  const shownAsk = pageAsk(state)
   // Input goes to the page only once the picture on screen takes it: the one drawn, of the page shown, current.
   const controller = control?.control
   useEffect(() => controller?.setInputReady(inputReady), [controller, inputReady])

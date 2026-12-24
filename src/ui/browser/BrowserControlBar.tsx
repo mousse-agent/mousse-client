@@ -4,7 +4,7 @@
 // toast (`controlLine`).
 import { useEffect, useRef, useState } from 'react'
 import { BrowserControl, CONTROL_END_TEXT, type ControlState } from '../../connection/browserControl'
-import type { BrowserSource, LiveBrowser } from '../../connection/threadPanels'
+import { pageAsk, type BrowserSource, type LiveBrowser } from '../../connection/threadPanels'
 import { Bot, Monitor, User } from '../components/icons'
 import { Spinner } from '../components/primitives'
 
@@ -100,7 +100,7 @@ export function useBrowserControl(panels: BrowserSource, threadId: string, viewI
 
   // The idle give-back waits only for an ask on the page shown (one that names another page is said on its tab).
   const asked = live?.state
-  const asks = Boolean(asked?.asks) && (!asked?.ask || asked.ask.tabId === asked.tabId)
+  const asks = asked !== undefined && pageAsk(asked) !== undefined
   useEffect(() => control?.setAsks(asks), [control, asks])
 
 

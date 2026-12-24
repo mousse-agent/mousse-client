@@ -23,6 +23,9 @@ export const NOT_READY = 'not-ready'
 export const HOLD_BEAT_MS = 5_000
 /** The phone gives the browser back after this long without input (the desktop's `WATCHED_BROWSER_IDLE_GIVE_BACK_MS`). */
 export const IDLE_GIVE_BACK_MS = 15_000
+/** The pause before a hand-back that got no answer is sent again, and how long until the computer ends a hold by itself. */
+export const RELEASE_AGAIN_MS = 1_000
+export const HOLD_LEASE_MS = 120_000
 
 export type HoldRequest = { op: 'take'; force?: boolean; platform: 'other' } | { op: 'renew'; holdId: string } | { op: 'release'; holdId: string }
 
@@ -125,7 +128,8 @@ export class BrowserControl {
   private resuming = false
   /** The hold this view had when the link dropped, until the link is back. */
   private dropped?: string
-  /** That hold's release on its way: a take waits for it. */
+  /** The hold being given back, until the computer answered, and the try on its way: a take waits for that. */
+  private leaving?: string
   private releasing?: Promise<void>
   /** Presses sent and not answered yet: while any wait, where the keyboard is isn't known. */
   private pressesOut = 0
@@ -373,7 +377,7 @@ export class BrowserControl {
       const dropped = this.dropped
       this.dropped = undefined
       // A Take right after waits for it: the computer may hand back the same hold id, which this must not let go of.
-      if (dropped) this.releasing = this.options.transport.hold({ op: 'release', holdId: dropped }).then(() => undefined, () => undefined)
+      if (dropped) this.giveBack(dropped)
       this.publish({ phase: 'view', note: RECONNECT_PASSIVE_TEXT })
       return
     }
@@ -441,6 +445,7 @@ export class BrowserControl {
     let focus: BrowserFocus | undefined
     try {
       if (this.releasing) await this.releasing
+      this.leaving = undefined
       if (generation !== this.generation) return
       const answer = await this.options.transport.hold({ op: 'take', platform: 'other', ...(force ? { force: true } : {}) })
       hold = answer.hold
@@ -456,7 +461,7 @@ export class BrowserControl {
     }
     if (generation !== this.generation) {
       // Answered after the screen moved on: given back, so the agent is not left waiting on nobody.
-      if (hold) void this.options.transport.hold({ op: 'release', holdId: hold.id }).catch(() => undefined)
+      if (hold) this.giveBack(hold.id)
       return
     }
     if (!hold) {
@@ -548,8 +553,22 @@ export class BrowserControl {
     this.sender?.close()
     this.sender = undefined
     this.hold = undefined
-    if (tell && hold) void this.options.transport.hold({ op: 'release', holdId: hold.id }).catch(() => undefined)
+    if (tell && hold) this.giveBack(hold.id)
     this.publish({ phase: 'view', health: 'ok', focus: undefined, ...(reason ? { ended: reason } : {}) })
+  }
+
+  /**
+   * Gives a hold back, and again while no answer comes: lost on its way, it would keep the agent waiting until the hold
+   * ran out there. A refusal is an answer (the computer has no such hold); a take ends it.
+   */
+  private giveBack(holdId: string, until = (this.options.now ?? Date.now)() + HOLD_LEASE_MS): void {
+    this.leaving = holdId
+    this.releasing = this.options.transport.hold({ op: 'release', holdId }).then(() => undefined, (error: unknown) => {
+      if (error instanceof NetError && !error.retryable) return
+      this.setTimer(() => {
+        if (this.leaving === holdId && this.hold?.id !== holdId && (this.options.now ?? Date.now)() < until) this.giveBack(holdId, until)
+      }, RELEASE_AGAIN_MS)
+    })
   }
 
   private stopTimers(): void {

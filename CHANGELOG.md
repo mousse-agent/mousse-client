@@ -7,6 +7,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - In voice chat, ask for a faster voice, a longer pause or no fillers, or to end it, and the phone does so and keeps it.
+- When an agent needs you on a page, to sign in or solve a captcha, the browser screen says why. Tap it to take control.
+- When you hand a page back and the connection drops just then, the agent now goes on by itself. Before, it could wait.
+- A computer that stops sharing its browser with this phone no longer leaves the last page on the bot's Panels tab.
 - Archive a thread and its row slides away while the ones below move up. If your computer says no, it slides back.
 - When a thread can't be archived because something is left in it, the phone says what, and you can hide it instead.
 - Swipe back while you pick threads and the picking ends. It no longer closes the app. A search ends the same way.
