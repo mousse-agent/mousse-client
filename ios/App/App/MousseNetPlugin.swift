@@ -13,7 +13,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         "plusOpen", "plusStatus", "plusLinkStart", "plusLinkCode", "plusLinkCancel", "plusUnlink", "accountStatus",
         "accountDevices", "accountRefresh", "accountConnect", "accountDisconnect", "accountShortId",
-        "hostedSession", "hostedRequest", "hostedWatch", "hostedUnwatch", "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
+        "hostedSession", "hostedRequest", "hostedWatch", "hostedUnwatch", "hostedLook", "start", "stop", "engineProtocol", "bytePathEndpoint", "listComputers", "connectionInfo",
         "reaches", "forgetComputer", "proofContext", "probeDirectNow", "parsePairingInput", "startPairing", "pairWithIp",
         "cancelPairing", "onForeground", "onBackground", "onNetworkChange", "perfSpans",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
@@ -117,6 +117,7 @@ public class MousseNetPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func hostedRequest(_ call: CAPPluginCall) { run(call, "hostedRequest") }
     @objc func hostedWatch(_ call: CAPPluginCall) { run(call, "hostedWatch", needs: ["sessionId", "groupId"]) }
     @objc func hostedUnwatch(_ call: CAPPluginCall) { run(call, "hostedUnwatch", needs: ["sessionId", "groupId"]) }
+    @objc func hostedLook(_ call: CAPPluginCall) { run(call, "hostedLook") }
     @objc func stop(_ call: CAPPluginCall) { run(call, "stop") }
     @objc func engineProtocol(_ call: CAPPluginCall) { run(call, "engineProtocol") }
     @objc func bytePathEndpoint(_ call: CAPPluginCall) { run(call, "bytePathEndpoint") }
@@ -316,6 +317,9 @@ final class MousseNetHost: @unchecked Sendable {
             case "hostedWatch":
                 let channels = (options["channelIds"] as? [String]) ?? []
                 return try engine.hostedWatch(sessionId: text("sessionId"), groupId: text("groupId"), channelIds: channels)
+            case "hostedLook":
+                engine.hostedLook()
+                return nil
             case "hostedUnwatch":
                 engine.hostedUnwatch(sessionId: text("sessionId"), groupId: text("groupId"))
                 return nil

@@ -167,6 +167,7 @@ internal class MousseNetUniffiBackend(context: Context, events: MousseNetEvents)
                 val channels = (0 until array.length()).map { array.getString(it) }
                 engine.hostedWatch(text("sessionId"), text("groupId"), channels)
             }
+            "hostedLook" -> { engine.hostedLook(); null }
             "hostedUnwatch" -> {
                 engine.hostedUnwatch(text("sessionId"), text("groupId"))
                 null

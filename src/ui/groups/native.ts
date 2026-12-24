@@ -48,6 +48,11 @@ const hosted: GroupsSource = {
   },
 }
 
+/** Another device of the Mousse ID changed its Groups: look for them now. `groups.changed` tells of what is found. */
+export function lookForGroups(): void {
+  void nativeMousseNet()?.hostedLook?.()?.catch(() => { /* The usual look finds them. */ })
+}
+
 // This is a phone-local capability. Never send these requests through a paired computer.
 // Native rejects a stale sessionId before dispatch, including if the same profile signs in again.
 interface PhoneGroups {

@@ -41,6 +41,8 @@ type PhoneEngine = MousseNetPluginInterface & {
   hostedRequest<T>(args: { sessionId: string; method: string; inputJson: string }): Promise<T>
   hostedWatch?(args: { sessionId: string; groupId: string; channelIds: string[] }): Promise<unknown>
   hostedUnwatch?(args: { sessionId: string; groupId: string }): Promise<void>
+  /** Ask Plus for the account's Groups soon, and a few times more. A build without it asks at its usual times. */
+  hostedLook?(): Promise<void>
   addListener(
     eventName: 'groups.changed',
     listener: (event: import('../../ui/groups/contract').Changed) => void,

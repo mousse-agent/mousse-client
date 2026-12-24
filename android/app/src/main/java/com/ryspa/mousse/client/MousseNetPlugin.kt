@@ -188,6 +188,7 @@ class MousseNetPlugin : Plugin() {
     @PluginMethod fun hostedRequest(call: PluginCall) = run(call, "hostedRequest")
     @PluginMethod fun hostedWatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedWatch") }
     @PluginMethod fun hostedUnwatch(call: PluginCall) { if (needs(call, "sessionId", "groupId")) run(call, "hostedUnwatch") }
+    @PluginMethod fun hostedLook(call: PluginCall) = run(call, "hostedLook")
     @PluginMethod fun plusStatus(call: PluginCall) = run(call, "plusStatus")
     @PluginMethod fun plusLinkStart(call: PluginCall) = run(call, "plusLinkStart")
     @PluginMethod fun plusLinkCode(call: PluginCall) { if (needs(call, "code")) run(call, "plusLinkCode") }
