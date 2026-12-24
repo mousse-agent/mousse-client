@@ -2,9 +2,12 @@
 // one (example.com). Build server has no bots.
 //
 // - One Claude account (Max, an organization, a long email) is read on four computers, each at another time. The
-//   newest reading has no model pool, which an older one tells; Older laptop's names no account.
-// - Two ChatGPT accounts, one of them also read on Older laptop without its name: they stay two accounts.
-// - Antigravity names no account, and its reading is a few hours old.
+//   newest reading has no model pool, which an older one tells; Older laptop's names no account. The pool has less left
+//   than the account's week.
+// - Two ChatGPT accounts, one with its week used up, the other also read on Older laptop without its name: they stay
+//   two accounts.
+// - Antigravity has two model pools, and its reading is a few hours old.
+// - xAI names no account, and has a week and a month.
 import type { Computer } from '../../connection/types'
 import { parseDeviceUsage, type DeviceUsage, type UsageLimitsApi } from '../../connection/usageLimits'
 
@@ -36,7 +39,7 @@ export function demoUsageAnswer(nodeId: string, now: number): unknown {
       limits: [
         { id: 'five_hour', label: '5-hour', left: fiveHour, resetsAt: hoursFromNow(now, 3.3) },
         { id: 'seven_day', label: 'Weekly', left: 41, resetsAt: hoursFromNow(now, 52) },
-        ...(pool ? [{ id: 'seven_day_fable', label: 'Weekly · Fable (research preview models)', left: 88, resetsAt: hoursFromNow(now, 52) }] : []),
+        ...(pool ? [{ id: 'seven_day_fable', label: 'Weekly · Fable', left: 12, resetsAt: hoursFromNow(now, 52) }] : []),
       ],
     }],
   })
@@ -58,14 +61,31 @@ export function demoUsageAnswer(nodeId: string, now: number): unknown {
     case 'node-studio':
       return answer([claude(4, 72), dev])
     case 'node-home':
-      return answer([claude(25, 80), chatgpt('alex@example.com', 'demoChatgptAlex', 'Plus', [8, 57], [2.2, 121])])
+      return answer([claude(25, 80), chatgpt('alex@example.com', 'demoChatgptAlex', 'Plus', [100, 0], [5, 17])])
     case 'node-build':
       return answer([
         // The newest reading of the Claude account, without the model pool Studio Mac's tells.
         claude(1, 70, false),
         {
           id: 'antigravity', provider: 'antigravity', label: 'Antigravity', state: 'shown', readAt: minutesAgo(now, 190),
-          accounts: [{ limits: [{ id: 'daily', label: 'Daily', left: 55, resetsAt: hoursFromNow(now, 9) }] }],
+          accounts: [{
+            key: key('demoAntigravityJo'), email: 'jo.park@example.com',
+            limits: [
+              { id: 'gemini-models:5h', label: 'Gemini Models · 5-hour limit', left: 89, resetsAt: hoursFromNow(now, 1.2) },
+              { id: 'gemini-models:weekly', label: 'Gemini Models · Weekly limit', left: 7, resetsAt: hoursFromNow(now, 74) },
+              { id: 'claude-and-gpt-models:5h', label: 'Claude and GPT models · 5-hour limit', left: 100, resetsAt: hoursFromNow(now, 5) },
+              { id: 'claude-and-gpt-models:weekly', label: 'Claude and GPT models · Weekly limit', left: 50, resetsAt: hoursFromNow(now, 50) },
+            ],
+          }],
+        },
+        {
+          id: 'xai', provider: 'xai', label: 'xAI', state: 'shown', readAt: minutesAgo(now, 2),
+          accounts: [{
+            limits: [
+              { id: 'weekly', label: 'Weekly', left: 62, resetsAt: hoursFromNow(now, 90) },
+              { id: 'monthly', label: 'Monthly', left: 74, resetsAt: hoursFromNow(now, 400) },
+            ],
+          }],
         },
         { id: 'openai', provider: 'openai', label: 'OpenAI', state: 'no_info', accounts: [] },
       ])

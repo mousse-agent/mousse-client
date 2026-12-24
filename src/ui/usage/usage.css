@@ -10,28 +10,33 @@
 .usage-bar__reset { font-size: 12px; color: var(--text-secondary); }
 .usage-note { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-secondary); }
 
-/* The Usage limits page. One grid for the whole page, so every bar starts and ends on the same lines whatever the
-   labels, the share and the time need at any text size; each login's header takes a row of its own. */
+/* The Usage limits page. One grid for the whole page, so both columns start and end on the same lines whatever the
+   names and numbers need at any text size. */
 .usage-page { padding-top: 0; }
 .usage-list {
-  display: grid; grid-template-columns: fit-content(46%) minmax(28px, 1fr) auto auto; align-items: center;
-  column-gap: 12px; font-size: 14px; line-height: 20px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(72px, auto) minmax(72px, auto); align-items: center;
+  column-gap: 12px; font-size: 14px; line-height: 18px;
 }
-.usage-heads, .usage-login, .usage-limit { display: contents; }
-.usage-heads > span { font-size: 12px; line-height: 16px; text-align: right; color: var(--an-foreground-muted); }
-.usage-heads > span:first-child { grid-column: 3; }
-/* Wraps rather than truncates: a long email drops to its own line in full. */
-.usage-login__head { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; padding: 9px 0 3px; color: var(--text-secondary); font-size: 13px; }
-.usage-login ~ .usage-login > .usage-login__head { margin-top: 10px; border-top: 1px solid var(--ui-line); }
-.usage-login__head h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); }
-.usage-login__email { min-width: 0; overflow-wrap: anywhere; }
-.usage-login__old { grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 16px; color: var(--warning); }
-.usage-limit__label { overflow-wrap: anywhere; color: var(--text-primary); }
-.usage-limit__track { height: 4px; border-radius: 999px; background: var(--ui-pressed); overflow: hidden; }
-.usage-limit__track > div { height: 100%; border-radius: inherit; background: var(--accent); }
-.usage-limit__left, .usage-limit__reset { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
-.usage-limit[data-tone='tight'] > .usage-limit__track > div { background: var(--warning); }
-.usage-limit[data-tone='low'] > .usage-limit__track > div { background: var(--danger); }
-.usage-limit[data-tone='tight'] > .usage-limit__left { color: var(--warning); }
-.usage-limit[data-tone='low'] > .usage-limit__left { color: var(--danger); }
+.usage-list small { font-size: 12px; line-height: 15px; color: var(--an-foreground-muted); }
+.usage-group, .usage-line { display: contents; }
+.usage-group > h2, .usage-head { margin: 0; padding: 10px 0 4px; font-size: 12px; font-weight: 400; line-height: 16px; color: var(--an-foreground-muted); }
+.usage-group > h2 { grid-column: 1 / 3; }
+.usage-group ~ .usage-group > h2 { grid-column: 1 / -1; }
+/* Wraps rather than truncates: two long names stay two names. */
+.usage-who { display: flex; flex-direction: column; justify-content: center; min-height: 40px; padding: 3px 0; overflow-wrap: anywhere; color: var(--text-primary); }
+.usage-old { white-space: nowrap; color: var(--warning); }
+.usage-cells { display: flex; flex-direction: column; gap: 6px; padding: 3px 0; }
+/* A line with a named window under a number starts at the top, so its first numbers stay beside each other. */
+.usage-line[data-tall] > * { align-self: start; }
+.usage-line[data-tall] > .m-provider-icon { margin-top: 9px; }
+.usage-line[data-tall] > :is(.usage-who, .usage-cells) { justify-content: flex-start; padding-top: 8px; }
+.usage-cell { display: flex; flex-direction: column; --tone: var(--accent); }
+.usage-cell[data-tone='tight'] { --tone: var(--warning); }
+.usage-cell[data-tone='low'] { --tone: var(--danger); }
+.usage-cell__left { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.usage-cell__left > b { font-weight: 500; color: var(--text-primary); }
+.usage-cell:is([data-tone='tight'], [data-tone='low']) b { color: var(--tone); }
+.usage-cell__bar { height: 3px; margin-top: 3px; border-radius: 999px; background: var(--ui-pressed); overflow: hidden; }
+.usage-cell > small { margin-top: 1px; }
+.usage-cell__bar > div { height: 100%; border-radius: inherit; background: var(--tone); }
 .usage-foot { margin: 8px 0 0; font-size: 13px; line-height: 18px; color: var(--an-foreground-muted); }
