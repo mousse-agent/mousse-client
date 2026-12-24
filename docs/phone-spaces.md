@@ -97,8 +97,9 @@ Use the method names from the client directly. For private creation,
 `groups.confirm` and pass its server handle to `groups.create`.
 
 Omit absent fields. The client limits each input to less than 64 MiB and
-applies a 30-second request timeout. An output has no limit: it grows with the
-people and bots of the Group. Keep the signing callback
+applies a 30-second request timeout. There is no general limit on an output: it
+grows with the people and bots of the Group. A page of messages stays within
+256 KiB. Keep the signing callback
 bounded, since a blocking platform call cannot be interrupted by Tokio.
 Joins and Group commands are journaled by their operation ID: after any outcome that is not a definite answer (`uncertain`, `unavailable`, a timeout, or a denied or expired lookup), ask `groups.join.status` or `groups.commands.status`, and repeat a join with the same ID and input only when its state is `retry`. On an uncertain send, retry explicitly with the original client message ID
 and unchanged content. Surface the returned failure code without logging
