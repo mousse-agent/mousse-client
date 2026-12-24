@@ -200,3 +200,31 @@ it.each(['untouched', 'moved'])('restores focus after Back during a foreground c
     visible.mockRestore()
   }
 })
+
+it('keeps saying why when private Groups cannot be opened again, and recovers', async () => {
+  const { request, identify, availability } = phone()
+  request.mockRejectedValueOnce({ code: 'offline' })
+  start()
+  fireEvent.click(await screen.findByRole('button', { name: 'Open Groups' }))
+  const retry = 'Try loading Groups again'
+  await screen.findByRole('button', { name: retry })
+  // The connection changes while it is asked for again, which asks once more.
+  const fails: (() => void)[] = []
+  const pending = () => new Promise<never>((_, reject) => { fails.push(() => reject({ code: 'storage_unavailable' })) })
+  identify.mockImplementationOnce(pending).mockImplementationOnce(pending)
+  click(retry)
+  availability(false)
+  for (const fail of fails) {
+    // Never the sign-in screen meanwhile: Groups would take its place again.
+    expect(screen.getByText('Loading Groups…')).toBeVisible()
+    expect(button('Back to start')).toBeEnabled()
+    expect(screen.queryByRole('button', { name: signIn })).toBeNull()
+    await act(async () => fail())
+  }
+  expect(fails).toHaveLength(2)
+  expect(await screen.findByText(/could not read its saved Groups/)).toBeVisible()
+  click(retry)
+  expect(await screen.findByRole('button', { name: 'New Group' })).toBeEnabled()
+  act(() => { closeTopLayer() })
+  expect(await screen.findByRole('button', { name: 'Open Groups' })).toBeVisible()
+})
