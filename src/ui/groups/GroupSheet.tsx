@@ -137,8 +137,14 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const watchable = !target.create && !summary.discovered && !!data
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
   useEffect(() => {
-    if (watchable && channelIds) void watch?.(groupId, channelIds.split(',')).catch(() => {})
-  }, [directory.sessionVersion, groupId, watchable, channelIds])
+    // The one on screen first: an older server watches only the first few.
+    const ids = channelIds.split(',').sort((a, b) => Number(b === channelId) - Number(a === channelId))
+    if (watchable && channelIds) void watch?.(groupId, ids).catch(() => {})
+  }, [directory.sessionVersion, groupId, channelId, watchable, channelIds])
+  const notLive = directory.notLive?.get(groupId) ?? []
+  const late = !watchable ? undefined : !channelId
+    ? notLive.length > 0 && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
+    : notLive.includes(channelId) && 'New messages do not show by themselves here. This Group’s server needs an update.'
   const stop = useRef(unwatch)
   stop.current = unwatch
   useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
@@ -249,6 +255,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
         {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
+        {late && <Notice tone="info">{late}</Notice>}
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>

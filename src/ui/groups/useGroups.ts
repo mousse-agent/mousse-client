@@ -12,6 +12,8 @@ export type Directory = {
   version: number
   readVersion?: number
   groups: GroupSummary[]
+  /** By Group: the channels whose messages do not show by themselves until its server is updated. */
+  notLive?: ReadonlyMap<string, readonly string[]>
   status: 'loading' | 'ready' | 'failed'
   /** Why it failed (a code). */
   problem?: string
@@ -96,6 +98,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let owed = false
     /** The quiet reload under way. */
     let quiet: { again: boolean } | undefined
+    let notLive: ReadonlyMap<string, readonly string[]> = new Map()
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -149,6 +152,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // of a Group that stopped, and why the list says so, or went on.
       if (event?.reason && ['discovery', 'message', 'ended', 'resumed'].includes(event.reason)) return silentRefresh(false)
       if (event?.reason === 'connected') return owed ? silentRefresh(false) : undefined
+      if (event?.reason === 'coverage') {
+        const channels = event.notLive ?? []
+        if ((notLive.get(event.groupId) ?? []).join() === channels.join()) return
+        notLive = new Map(notLive).set(event.groupId, channels)
+        return setDirectory(shown => shown && { ...shown, notLive })
+      }
       refresh()
     }
 
@@ -188,7 +197,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const groups = await list(sourceSession, wanted)
         if (!wanted()) return
         generation = version
-        const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, status: 'ready' }
+        const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready' }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = false
         setDirectory(ready)
@@ -214,8 +223,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       owed = false
       // One of the session before holds up nothing.
       quiet = undefined
+      // The next watch says it again.
+      notLive = new Map()
       if (foreground && opened) {
-        setDirectory(old => old && { ...old, status: 'loading', groups: [], canWrite: () => false })
+        setDirectory(old => old && { ...old, status: 'loading', groups: [], notLive, canWrite: () => false })
       } else {
         setDirectory(undefined)
         if (optIn) setEntry(undefined)

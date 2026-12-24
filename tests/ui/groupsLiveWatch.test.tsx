@@ -27,12 +27,12 @@ async function mount() {
   const source: GroupsSource = {
     session: async () => ({
       profileId: 'p', sessionId: 's', writable: true, chat: true, watch, unwatch,
-      request: ((method: string, input: object) => {
+      request: ((method: string, input: { channelId?: string }) => {
         if (method === 'groups.list') return list()
         if (method === 'groups.info') return infos.length ? infos.shift()!() : Promise.resolve(group)
         if (method === 'groups.open') return Promise.resolve({ ...input, messages: [] })
         const { revision, members, bots, channels } = group
-        return Promise.resolve({ ...channels[0], groupId: 'atlas', revision, memberIds: members.map(m => m.memberId), botIds: bots.map(b => b.botId), canManage: true, adminsOnly: false, muted: false })
+        return Promise.resolve({ ...channels.find(c => c.channelId === input.channelId), groupId: 'atlas', revision, memberIds: members.map(m => m.memberId), botIds: bots.map(b => b.botId), canManage: true, adminsOnly: false, muted: false })
       }) as unknown as Request,
     }),
     listen: async notify => { changed = notify; return () => {} },
@@ -58,7 +58,8 @@ it('watches every channel of the open Group once, however often it is read again
   await tell({ reason: 'revision', revision: '1' })
   fireEvent.click(await screen.findByLabelText('Open #general'))
   await screen.findByRole('textbox')
-  const ids = many.channels.map(c => c.channelId).sort()
+  // The one on screen first.
+  const ids = ['g', ...many.channels.map(c => c.channelId).filter(id => id !== 'g').sort()]
   expect(watch.mock.calls).toEqual([['atlas', ids]])
 
   for (const reason of ['message', 'read', 'ended', 'resumed']) await tell({ reason })
@@ -69,7 +70,7 @@ it('watches every channel of the open Group once, however often it is read again
   await tell({ reason: 'message' })
   has(many)
   await tell({ reason: 'message' })
-  expect(watch.mock.calls.slice(1)).toEqual([['atlas', [...ids, 'new'].sort()], ['atlas', ids]])
+  expect(watch.mock.calls.slice(1)).toEqual([['atlas', [...ids, 'new']], ['atlas', ids]])
   expect(unwatch).not.toHaveBeenCalled()
 
   fireEvent.click(screen.getByLabelText('Close'))
@@ -98,6 +99,38 @@ it('reads the list again, with the sheet open, when the live watch ends or goes 
     expect(screen.getByRole('textbox')).toBe(text)
   }
   expect(text).toHaveValue('half a thought')
+})
+
+it('asks for the channel on screen first, and says which ones an older server leaves out until it is updated', async () => {
+  const { watch, list, has, tell } = await mount()
+  const many = atlas()
+  many.channels.push(...Array.from({ length: 9 }, (_, i) => channel(`c${i}`)))
+  has(many)
+  await tell({ reason: 'revision', revision: '1' })
+  fireEvent.click(await screen.findByLabelText('Expand Atlas').catch(() => screen.getByRole('region', { name: 'Atlas' })))
+  fireEvent.click(await screen.findByLabelText('Open #c8'))
+  await screen.findByRole('textbox')
+  expect(watch.mock.calls[0][1][0]).toBe('c8')
+  expect([...watch.mock.calls[0][1]].sort()).toEqual(many.channels.map(c => c.channelId).sort())
+
+  const reads = list.mock.calls.length
+  const here = 'New messages do not show by themselves here. This Group’s server needs an update.'
+  await tell({ reason: 'coverage', notLive: ['c8', 'g'] })
+  const text = screen.getByRole('textbox')
+  expect(screen.getByText(here)).toBeVisible()
+  // Others are not this channel's business, and it stays with a list that is read again.
+  await tell({ reason: 'coverage', notLive: ['c1', 'g'] })
+  expect(screen.queryByText(here)).toBeNull()
+  await tell({ reason: 'message' })
+  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Group info for Atlas'))
+  const some = 'New messages in 2 of the channels do not show by themselves. This Group’s server needs an update.'
+  expect(await screen.findByText(some)).toBeVisible()
+  // The server is updated.
+  await tell({ reason: 'coverage', notLive: [] })
+  expect(screen.queryByText(some)).toBeNull()
+  expect(list).toHaveBeenCalledTimes(reads + 1)
+  expect(text).not.toBeInTheDocument()
 })
 
 it('hands the phone each watch only after the one before it', async () => {
