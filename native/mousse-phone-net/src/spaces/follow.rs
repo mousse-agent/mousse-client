@@ -117,6 +117,11 @@ pub(crate) async fn follow<S, L, Fut>(
                 _ = signals.network.changed() => break,
                 _ = signals.session.changed() => return,
             };
+            if event.is_none() {
+                // The stream ended for good. Only a new session has another.
+                marks.stream(Stream::Down);
+                return;
+            }
             let mut next = event;
             // Changes that came together are one. One that was told of is read
             // even when the stream broke right after it.
