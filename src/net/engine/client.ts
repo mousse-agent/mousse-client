@@ -387,22 +387,23 @@ export class EngineClient {
 
   /**
    * Says this phone forgot the computer, so that it takes the phone off its list, and waits at most `ms` until it was
-   * heard. Never throws: a computer that didn't hear it lists the phone as offline until it is removed there.
+   * heard. Never throws: false when the computer didn't say it heard.
    */
-  async sayForgotten(ms = FORGOTTEN_HEARD_MS): Promise<void> {
-    if (this.state() !== 'open') return
+  async sayForgotten(ms = FORGOTTEN_HEARD_MS): Promise<boolean> {
+    if (this.state() !== 'open') return false
     let channel: Channel | undefined
     try {
       channel = new Channel(this.connection.open('mousse.hello'))
       const said = channel
-      const heard = new Promise<void>((resolve) => {
-        said.onMessage(({ header }) => { if (header.t === 'access.heard') resolve() })
-        said.onEnd(() => resolve())
+      const heard = new Promise<boolean>((resolve) => {
+        said.onMessage(({ header }) => { if (header.t === 'access.heard') resolve(true) })
+        said.onEnd(() => resolve(false))
       })
       said.send({ t: 'access.state', granted: false, uses: false })
-      await this.bounded(heard, ms)
+      return await this.bounded(heard, ms)
     } catch {
       // The connection went, or no answer came in time.
+      return false
     } finally {
       channel?.end()
     }

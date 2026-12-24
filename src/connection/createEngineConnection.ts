@@ -8,6 +8,7 @@ import { followForeground } from '../ui/lib/pictureInPicture'
 import type { MousseNetPluginInterface } from '../net/engine'
 import { appComputerIdentity, appComputerPins } from './computerProofPort'
 import { EngineMousseConnection } from './engineConnection'
+import { untoldComputerStorage } from '../storage'
 import type { MousseConnection } from './types'
 
 export interface CreateEngineConnectionOptions {
@@ -32,6 +33,7 @@ export async function createNativeEngineConnection(
     plugin,
     deviceName,
     forgotten: (identity) => appComputerPins().forget(identity),
+    untoldStorage: untoldComputerStorage,
   })
   await plugin.start()
   // Links that name a computer by its id read the pins before any hello; the computer key loads (or is made, when

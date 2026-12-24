@@ -41,6 +41,7 @@ import {
   type AccountComputersApi,
 } from './accountComputers'
 import type { SessionLink } from '../net/session'
+import { UntoldComputers, type UntoldComputersStorage } from './untoldComputers'
 import { readBootCache, updateBootCache, type BootStorage } from './bootCache'
 import { RealComputerSession } from './computerSession'
 import { botChatCache, type CachedBotChat } from './botChatCache'
@@ -74,6 +75,8 @@ export interface EngineConnectionDeps {
   botChatCache?: ThreadCache<CachedBotChat> | null
   /** Told when a computer is forgotten here, after the engine forgot it (its computer id pin goes too). */
   forgotten?: (identity: string) => void | Promise<void>
+  /** Where the computers still to be told that they were forgotten are kept. Without it, none is told later. */
+  untoldStorage?: UntoldComputersStorage
   /** Where the connected account computers are kept; the webview's localStorage by default. */
   accountStorage?: AccountComputerStorage
 }
@@ -82,8 +85,8 @@ export interface EngineConnectionDeps {
 /** How long after forgetting the account computers the engine's list is read again (for ones paired too). */
 export const RELIST_AFTER_FORGET_MS = 1000
 
-/** How long forgetting a connected computer waits for a session to tell it so. */
-const OPEN_TO_FORGET_MS = 1_500
+/** How soon a connected computer that didn't say it heard that it was forgotten is told again. */
+export const TELL_AGAIN_MS = 10_000
 
 const SIGNED_OUT_CODES = new Set(['not_linked', 'plus_off'])
 
@@ -125,6 +128,17 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly sessions = new Map<string, { generation: string; opening: Promise<ComputerSession>; leaf?: SessionLink }>()
   /** Each computer's dropped session until it has closed: the next open waits for it (`dropSession`). */
   private readonly leaving = new Map<string, Promise<void>>()
+  /** Forgotten here, and still to be told: the engine lists them, the app doesn't. */
+  private readonly untold: UntoldComputers
+  /** The ones being told now. */
+  private readonly telling = new Set<string>()
+  /** Pairings under way: a computer paired again meanwhile must not be told that it was forgotten. */
+  private startingPairings = 0
+  private readonly pairings = new Set<string>()
+  /** Ended before `startPairing` answered with their id. */
+  private readonly endedPairings = new Set<string>()
+  /** The engine's last states, with the computers still to be told. */
+  private snapshot?: PeerSnapshot
   private control?: LoopbackPipeClient
   /** Settles once `control` brought the engine's first list, or closed without it. */
   private listed?: Promise<void>
@@ -162,6 +176,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.deviceName = deps.deviceName
     this.storage = deps.bootStorage
     this.forgotten = deps.forgotten
+    this.untold = new UntoldComputers(deps.untoldStorage)
     this.now = deps.now ?? (() => Date.now())
     this.threads = deps.threadCache === null ? undefined : deps.threadCache ?? new ThreadCache(indexedDbThreadCacheBackend())
     this.botChats = deps.botChatCache === null ? undefined : deps.botChatCache ?? botChatCache()
@@ -183,6 +198,8 @@ export class EngineMousseConnection implements MousseConnection {
   /** Starts the engine and follows its computer list. Safe to call more than once. */
   start(): Promise<void> {
     this.started ??= this.span('engine.start', '', async () => {
+      // Before the engine lists anything: those are not shown.
+      await this.untold.load()
       const started = await this.plugin.start()
       this.controlEndpoint = started.bytePath
       this.deviceName ??= started.deviceName?.trim() || undefined
@@ -197,9 +214,11 @@ export class EngineMousseConnection implements MousseConnection {
         if (event.phase === 'paired' && event.identity) {
           this.endAccess(event.identity)
           this.newlyPaired.add(event.identity)
+          this.showAgain(event.identity)
         }
         for (const listener of this.pairingListeners) listener(event)
         this.announcePaired()
+        if (event.phase === 'paired' || event.phase === 'failed' || event.phase === 'cancelled') this.pairingOver(event.attemptId)
       }))
       // A build without account trust has nothing to tell.
       await Promise.resolve()
@@ -228,6 +247,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.controlEndpoint = undefined
     this.control?.close()
     this.control = undefined
+    this.snapshot = undefined
     if (this.peerStates) {
       this.peerStates = undefined
       publishPeerStates(undefined)
@@ -247,6 +267,7 @@ export class EngineMousseConnection implements MousseConnection {
     const lost = () => {
       if (this.control !== pipe) return
       this.control = undefined
+      this.snapshot = undefined
       this.candidates.clear()
       // Their clients closed with the pipe.
       this.proved.retain(new Set())
@@ -265,9 +286,10 @@ export class EngineMousseConnection implements MousseConnection {
 
   private applyPeerStates(pipe: LoopbackPipeClient, snapshot: PeerSnapshot): void {
     if (this.control !== pipe) return
+    this.snapshot = snapshot
     const previous = this.peerStates
     const first = !previous
-    const peers = new Map(snapshot.computers.map((state) => [state.identity, state]))
+    const peers = new Map(snapshot.computers.filter((state) => !this.untold.has(state.identity)).map((state) => [state.identity, state]))
     this.peerStates = peers
     for (const [identity, state] of peers) {
       if (state.state === 'removed' || accessRefused(state.reason)) this.endAccess(identity)
@@ -298,6 +320,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.proved.retain(new Set([...offers, ...[...peers.values()].map((state) => state.generation).filter((g): g is string => !!g)]))
     for (const listener of this.peerListeners) listener()
     if (first) this.announceAccounts()
+    this.tellUntold()
   }
 
   private proofFor(identity: string) {
@@ -363,6 +386,7 @@ export class EngineMousseConnection implements MousseConnection {
     if (!force && revision <= this.revision) return
     this.revision = Math.max(this.revision, revision)
     const previous = this.computers
+    computers = computers.filter((c) => !this.untold.has(c.identity))
     this.computers = new Map(computers.filter((c) => c.kind !== 'removed').map((c) => [c.identity, c]))
     for (const identity of previous.keys()) if (!this.computers.has(identity)) this.endAccess(identity)
     for (const c of computers) {
@@ -488,6 +512,7 @@ export class EngineMousseConnection implements MousseConnection {
       }
       if (this.legacyStopped.delete(identity)) saveStoppedAccountComputers(this.legacyStopped, this.accountStorage)
       this.saveAccounts([...this.accountComputers.filter((c) => c.identity !== identity), { identity, name: label }])
+      this.showAgain(identity)
       this.announceAccounts()
     })
   }
@@ -724,11 +749,28 @@ export class EngineMousseConnection implements MousseConnection {
   }
 
   startPairing(raw: string, code?: string, scanned = false, confirmed?: string): Promise<{ attemptId: string }> {
-    return this.span('pair.start', '', () => this.plugin.startPairing({ raw, ...(code ? { code } : {}), scanned, ...(confirmed ? { confirmed } : {}), ...(this.deviceName ? { deviceName: this.deviceName } : {}) }))
+    return this.pairing(() => this.span('pair.start', '', () => this.plugin.startPairing({ raw, ...(code ? { code } : {}), scanned, ...(confirmed ? { confirmed } : {}), ...(this.deviceName ? { deviceName: this.deviceName } : {}) })))
   }
 
   pairWithIp(host: string, code: string, port?: number): Promise<{ attemptId: string }> {
-    return this.span('pair.ip', host, () => this.plugin.pairWithIp({ host, code, ...(port ? { port } : {}), ...(this.deviceName ? { deviceName: this.deviceName } : {}) }))
+    return this.pairing(() => this.span('pair.ip', host, () => this.plugin.pairWithIp({ host, code, ...(port ? { port } : {}), ...(this.deviceName ? { deviceName: this.deviceName } : {}) })))
+  }
+
+  private async pairing(start: () => Promise<{ attemptId: string }>): Promise<{ attemptId: string }> {
+    this.startingPairings++
+    try {
+      const attempt = await start()
+      if (!this.endedPairings.delete(attempt.attemptId)) this.pairings.add(attempt.attemptId)
+      return attempt
+    } finally {
+      this.startingPairings--
+      this.tellUntold()
+    }
+  }
+
+  private pairingOver(attemptId: string): void {
+    if (!this.pairings.delete(attemptId) && this.startingPairings) this.endedPairings.add(attemptId)
+    this.tellUntold()
   }
 
   cancelPairing(attemptId: string): Promise<void> {
@@ -788,36 +830,85 @@ export class EngineMousseConnection implements MousseConnection {
     return this.span('probe.direct', identity, () => this.plugin.probeDirectNow({ identity }))
   }
 
-  /** Tells a connected computer that this phone forgets it, opening a session for that when no screen has one. */
-  private async sayForgotten(identity: string): Promise<void> {
-    if ((this.peerStates?.get(identity)?.state ?? this.computers.get(identity)?.kind) !== 'connected') return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, OPEN_TO_FORGET_MS) })
-    await Promise.race([this.openComputer(identity).then(() => undefined, () => undefined), late])
-    clearTimeout(timer)
-    await this.sessions.get(identity)?.leaf?.sayForgotten?.()
+  // --- Forgetting ---
+
+  /** Every computer still to be told that it was forgotten is told, if it is connected now. */
+  private tellUntold(): void {
+    for (const state of this.snapshot?.computers ?? []) if (this.untold.has(state.identity)) void this.tellForgotten(state)
+  }
+
+  /**
+   * Tells `state`'s computer that this phone forgot it, so that it takes the phone off its list, and then lets the
+   * engine drop the pairing. One that removed this phone itself has nothing to hear.
+   */
+  private async tellForgotten({ identity, state, reason, generation }: PeerConnectionState): Promise<void> {
+    const pipe = this.control
+    const pairing = () => this.startingPairings > 0 || this.pairings.size > 0
+    if (!pipe || this.telling.has(identity) || pairing()) return
+    const removedThere = state === 'removed' || accessRefused(reason)
+    if (!removedThere && (state !== 'connected' || !generation)) return
+    this.telling.add(identity)
+    const heard = removedThere || await this.sayForgotten(identity, generation!, pipe)
+    this.telling.delete(identity)
+    if (!this.untold.has(identity)) return
+    if (heard && !pairing()) {
+      try {
+        await this.dropPairing(identity)
+        this.untold.delete(identity)
+        return
+      } catch {
+        /* The engine could not save it: tried again below. */
+      }
+    }
+    setTimeout(() => this.tellUntold(), TELL_AGAIN_MS)
+  }
+
+  private async sayForgotten(identity: string, generation: string, pipe: LoopbackPipeClient): Promise<boolean> {
+    let leaf: SessionLink | undefined
+    try {
+      // The app's own session closes first: a computer takes one hello at a time on a connection.
+      await this.leaving.get(identity)
+      leaf = await this.openPeer(identity, generation, pipe)
+      return (await leaf.sayForgotten?.()) ?? false
+    } catch (error) {
+      return error instanceof NetError && isComputerAccessLoss(error.code)
+    } finally {
+      leaf?.close()
+    }
+  }
+
+  /** The pairing goes from the engine, and the computer id it proved with it. */
+  private async dropPairing(identity: string): Promise<void> {
+    await this.plugin.forgetComputer({ identity })
+    await this.forgetProof(identity)
+  }
+
+  private async forgetProof(identity: string): Promise<void> {
+    try {
+      await this.forgotten?.(identity)
+    } catch {
+      /* The pin of a forgotten pairing is only a name; the next pairing has a new enrollment anyway. */
+    }
+  }
+
+  /** A computer forgotten here is paired or connected again before it heard so. */
+  private showAgain(identity: string): void {
+    if (!this.untold.delete(identity)) return
+    if (this.control && this.snapshot) this.applyPeerStates(this.control, this.snapshot)
+    void this.relist()
   }
 
   async forgetComputer(identity: string): Promise<void> {
     // Decided in order with the account calls for it: a join still on its way lands first, and once saved the
     // computer is an account computer, disconnected as one.
     await this.inOrder(identity, async () => {
-      if (this.isAccountComputer(identity)) {
-        // The engine stops reaching it through the account; a pairing of the same computer goes too, if there is one.
-        await this.disconnectAccountNow(identity)
-        await this.plugin.forgetComputer({ identity }).catch(() => undefined)
-      } else {
-        // First, while there is a connection to say it over: the computer takes this phone off its list.
-        await this.sayForgotten(identity)
-        await this.plugin.forgetComputer({ identity })
-        // On the account too, it isn't reached through the account instead on its own: Connect brings it back.
-      }
+      const ofAccount = this.isAccountComputer(identity)
+      // The engine stops reaching it through the account; a pairing of the same computer goes too, if there is one.
+      if (ofAccount) await this.disconnectAccountNow(identity)
+      // On the account too, it isn't reached through the account instead on its own: Connect brings it back.
+      if ((!ofAccount || await this.isPaired(identity)) && await this.untold.add(identity)) return this.forgetProof(identity)
+      await this.dropPairing(identity).catch((error: unknown) => { if (!ofAccount) throw error })
     })
-    try {
-      await this.forgotten?.(identity)
-    } catch {
-      /* The pin of a forgotten pairing is only a name; the next pairing has a new enrollment anyway. */
-    }
     this.endAccess(identity)
     if (this.computers.delete(identity)) {
       updateBootCache((cache) => {
@@ -827,7 +918,13 @@ export class EngineMousseConnection implements MousseConnection {
       }, this.storage)
       for (const listener of this.computerListeners) listener()
     }
+    if (this.control && this.snapshot) this.applyPeerStates(this.control, this.snapshot)
     // Its chats leave Android's share sheet; with the last computer of either kind, every shortcut goes.
     await forgetShareComputer(identity, this.noComputerLeft())
+  }
+
+  /** Whether this phone is paired with `identity`, and not only reaches it through the account. */
+  private async isPaired(identity: string): Promise<boolean> {
+    return !!(await Promise.resolve(this.plugin.proofContext?.({ identity })).catch(() => undefined))
   }
 }

@@ -219,6 +219,23 @@ describe('EngineMousseConnection account computers', () => {
     expect(conn.accounts.has(DESK)).toBe(false)
   })
 
+  it('tells an account computer that is also paired that it was forgotten, before the pairing goes', async () => {
+    const { plugin: p, order } = plugin({ paired: true })
+    p.proofContext = async () => ({ endpoint: 'aa', enrollment: 'e' })
+    const engine = fakeEngine([peer(DESK, { state: 'offline', generation: null })])
+    const conn = new EngineMousseConnection({
+      plugin: p, bootStorage: memoryStorage(), accountStorage: memoryStorage(),
+      untoldStorage: { read: async () => null, write: async () => undefined },
+      openSessionLink: async () => ({ close: () => undefined, sayForgotten: async () => { order.push('told'); return true } }) as unknown as SessionLink,
+    })
+    await conn.start()
+    await conn.accounts.connect(DESK, 'Mac')
+    await conn.forgetComputer(DESK)
+    expect(order).not.toContain('forget')
+    engine.list([peer(DESK)])
+    await vi.waitFor(() => expect(order.slice(-2)).toEqual(['told', 'forget']))
+  })
+
   it('runs a Cancel made during a Connect after it, so the computer stays forgotten', async () => {
     let finish!: () => void
     const slowConnect = new Promise<void>((resolve) => { finish = resolve })
