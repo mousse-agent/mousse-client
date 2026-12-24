@@ -121,3 +121,15 @@ it('owes nothing to another account, nor once the list is closed', async () => {
   await connected()
   expect(list).toHaveBeenCalledTimes(4)
 })
+
+it('owes nothing to another account that is reached before its first list is in', async () => {
+  let answer!: (page: unknown) => void
+  const slow = () => new Promise(resolve => { answer = resolve })
+  const { list, discovered, connected, reset } = await mount(works, fails, slow)
+  await discovered()
+  await reset()
+  await connected()
+  await act(async () => answer(await works()))
+  expect(row('Atlas')).toBeVisible()
+  expect(list).toHaveBeenCalledTimes(3)
+})

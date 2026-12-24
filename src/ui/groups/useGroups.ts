@@ -193,6 +193,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const version = generation = ++started
       const prior = previous.current
       session = undefined
+      owed = false
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: [], canWrite: () => false })
       } else {
