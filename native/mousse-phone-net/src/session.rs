@@ -2895,9 +2895,10 @@ struct OpenedPath {
 }
 
 /// Dial `peer` on its ways in cost order: its own routes as one search (which
-/// dials them cheapest class first), then the relay. Ways backing off are skipped
-/// while another is due. A computer that answered and refused ends it. `give_up` moves on
-/// each time the computer is reached, before it has let this phone in.
+/// dials them cheapest class first), then the relay, which does not wait for a slow
+/// search ([`RELAY_HEAD_START`]). Ways backing off are skipped while another is due. A
+/// computer that answered and refused ends it. `give_up` moves on each time the computer
+/// is reached, before it has let this phone in.
 async fn dial(
     peer: &Peer,
     pin: PublicKey,
@@ -2920,38 +2921,60 @@ async fn dial(
     };
     let mut last = CallFailureKind::Offline;
     let direct = direct_ways(&order);
+    let relay_too = order.contains(&Way::Relay);
     let mut direct_failed = false;
+    let mut relayed = None;
     if !direct.is_empty() {
         let network = peer.finder.network();
-        match search_direct(peer, pin, learned, &direct, give_up).await {
-            Ok((connection, route)) => {
-                *learned = Some(Learned::new(&route.route, network));
-                timer.note("direct");
-                let way = route.class.way();
-                return Ok(((connection, Some(route), None, None), way, false));
-            }
-            Err(error) => {
-                let kind = CallFailureKind::from_net(&error);
-                crate::perf::log(&format!("direct failed: {error:?}"));
-                // A computer that answered and refused decides; do not go around it.
-                if routes::peer_refused(&error)
-                    || matches!(
-                        kind,
-                        CallFailureKind::AccessDenied
-                            | CallFailureKind::UpdateNeeded
-                            | CallFailureKind::Busy
-                    )
-                {
-                    return Err(kind);
+        let (search, _) = direct_search(peer, learned, &direct);
+        let search = Box::pin(peer.caller.search_step1(search, pin));
+        let found = if relay_too {
+            let access = &mut *access;
+            let (found, opened) = with_head_start(
+                search,
+                || peer.finder.answered(),
+                decides,
+                move || Box::pin(peer.dial_relay(pin, access, give_up)),
+            )
+            .await;
+            relayed = opened;
+            found
+        } else {
+            Some(search.await)
+        };
+        // No answer yet: the relay was there first, and the search goes on beside it
+        // (`climb`).
+        if let Some(found) = found {
+            let reached = match found {
+                Ok(found) => let_in(peer, pin, learned, &direct, give_up, found).await,
+                Err(error) => Err(error),
+            };
+            match reached {
+                Ok((connection, route)) => {
+                    *learned = Some(Learned::new(&route.route, network));
+                    timer.note("direct");
+                    let way = route.class.way();
+                    return Ok(((connection, Some(route), None, None), way, false));
                 }
-                failed(peer, selector, &direct);
-                direct_failed = true;
-                last = kind;
+                Err(error) => {
+                    let kind = CallFailureKind::from_net(&error);
+                    crate::perf::log(&format!("direct failed: {error:?}"));
+                    if decides(&error) {
+                        return Err(kind);
+                    }
+                    failed(peer, selector, &direct);
+                    direct_failed = true;
+                    last = kind;
+                }
             }
         }
     }
-    if order.contains(&Way::Relay) {
-        match Box::pin(peer.dial_relay(pin, access, give_up)).await {
+    if relay_too {
+        let relayed = match relayed {
+            Some(relayed) => relayed,
+            None => Box::pin(peer.dial_relay(pin, access, give_up)).await,
+        };
+        match relayed {
             Ok(opened) => {
                 timer.note("relay");
                 return Ok((opened, Way::Relay, direct_failed));
@@ -2966,16 +2989,69 @@ async fn dial(
     Err(last)
 }
 
-/// Search the computer on its own routes. `give_up` moves on once one of them led to it.
-async fn search_direct(
+/// A computer that answered and refused decides: no other way goes around it.
+fn decides(error: &NetError) -> bool {
+    routes::peer_refused(error)
+        || matches!(
+            CallFailureKind::from_net(error),
+            CallFailureKind::AccessDenied | CallFailureKind::UpdateNeeded | CallFailureKind::Busy
+        )
+}
+
+/// How long the search for the computer has before the relay is dialled beside it, and
+/// as long again when a computer answered on the network by then. So at home the relay
+/// stays unused; on a foreign Wi-Fi nothing answers, and the browse alone takes
+/// [`direct::BROWSE_WAIT`].
+const RELAY_HEAD_START: Duration = Duration::from_millis(500);
+
+/// Run `search`, and once it is late also `relay`; `near` says that it is about to end.
+/// Returns what each said: `None` for the search when the relay was open first, and for
+/// the relay when it was not needed. A search that ends without an answer leaves the
+/// relay its time, unless what it met `decides`.
+async fn with_head_start<F, R, E, Relay>(
+    search: impl Future<Output = Result<F, E>>,
+    near: impl Fn() -> bool,
+    decides: impl Fn(&E) -> bool,
+    relay: impl FnOnce() -> Relay,
+) -> (Option<Result<F, E>>, Option<Result<R, E>>)
+where
+    Relay: Future<Output = Result<R, E>>,
+{
+    let mut search = std::pin::pin!(search);
+    let mut found = time::timeout(RELAY_HEAD_START, &mut search).await;
+    if found.is_err() && near() {
+        found = time::timeout(RELAY_HEAD_START, &mut search).await;
+    }
+    if let Ok(found) = found {
+        return (Some(found), None);
+    }
+    let mut relay = std::pin::pin!(relay());
+    tokio::select! {
+        biased;
+        found = &mut search => {
+            let relayed = match &found {
+                Err(error) if !decides(error) => Some(relay.await),
+                _ => None,
+            };
+            (Some(found), relayed)
+        }
+        opened = &mut relay => match opened {
+            Ok(opened) => (None, Some(Ok(opened))),
+            Err(error) => (Some(search.await), Some(Err(error))),
+        }
+    }
+}
+
+/// The rest of a search that reached the computer on one of its own routes: it lets
+/// this phone in. `give_up` moves on, for that takes a time of its own.
+async fn let_in(
     peer: &Peer,
     pin: PublicKey,
     learned: &mut Option<Learned>,
     ways: &[Way],
     give_up: &GiveUp,
+    found: mousse_net_io::caller::Found,
 ) -> Result<(Connection, Reached), NetError> {
-    let (search, _) = direct_search(peer, learned, ways);
-    let found = peer.caller.search_step1(search, pin).await?;
     give_up.allow(ADMIT_WITHIN);
     match peer.caller.search_passed(found).await {
         // It refuses this way alone: the full search goes on with the others. That one
@@ -3405,6 +3481,58 @@ mod same_record_tests {
     }
 }
 
+#[cfg(test)]
+mod head_start_tests {
+    use super::*;
+
+    const LONG: Duration = Duration::from_secs(3);
+
+    /// Runs a search and a relay dial that end after `search` and `relay`, `Err(true)`
+    /// being an answer that decides. Returns what [`with_head_start`] said, and when.
+    async fn race(
+        (search, found): (Duration, Result<(), bool>),
+        (relay, opened): (Duration, Result<(), bool>),
+    ) -> (Option<Result<(), bool>>, Option<Result<(), bool>>, Duration) {
+        let started = time::Instant::now();
+        let ends = async |after, said| {
+            time::sleep(after).await;
+            said
+        };
+        let (found, opened) = with_head_start(
+            ends(search, found),
+            || false,
+            |decides| *decides,
+            || ends(relay, opened),
+        )
+        .await;
+        (found, opened, started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_way_to_reach_the_computer_wins() {
+        let ms = Duration::from_millis;
+        // Found within the head start, or before the relay is there.
+        for after in [ms(400), ms(600)] {
+            let said = race((after, Ok(())), (ms(300), Ok(()))).await;
+            assert_eq!(said, (Some(Ok(())), None, after));
+        }
+        let said = race((LONG, Ok(())), (ms(300), Ok(()))).await;
+        assert_eq!(said, (None, Some(Ok(())), ms(800)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_way_that_fails_leaves_the_other_its_time() {
+        let ms = Duration::from_millis;
+        let said = race((LONG, Ok(())), (ms(300), Err(false))).await;
+        assert_eq!(said, (Some(Ok(())), Some(Err(false)), LONG));
+        let said = race((ms(600), Err(false)), (LONG, Ok(()))).await;
+        assert_eq!(said, (Some(Err(false)), Some(Ok(())), LONG + ms(500)));
+        // The computer answered and refused: the relay does not go around it.
+        let said = race((ms(600), Err(true)), (LONG, Ok(()))).await;
+        assert_eq!(said, (Some(Err(true)), None, ms(600)));
+    }
+}
+
 #[cfg(all(test, feature = "quic"))]
 mod learned_tests {
     use super::*;
@@ -3465,6 +3593,101 @@ mod learned_tests {
             }
         });
         (route, knocks)
+    }
+
+    /// The direct part of [`dial`], with no relay beside it.
+    async fn search_direct(
+        peer: &Peer,
+        pin: PublicKey,
+        learned: &mut Option<Learned>,
+        ways: &[Way],
+        give_up: &GiveUp,
+    ) -> Result<(Connection, Reached), NetError> {
+        let (search, _) = direct_search(peer, learned, ways);
+        let found = peer.caller.search_step1(search, pin).await?;
+        let_in(peer, pin, learned, ways, give_up, found).await
+    }
+
+    /// Says after a while that `computer` is on this network.
+    struct AnswersAfter(Duration, std::net::SocketAddr);
+
+    impl direct::LocalNetworkBrowser for AnswersAfter {
+        fn browse(&self, _wait_ms: u32, results: Arc<direct::LocalNetworkBrowse>) {
+            let (after, at) = (self.0, self.1);
+            tokio::spawn(async move {
+                time::sleep(after).await;
+                results.found(vec![at.to_string()]);
+            });
+        }
+    }
+
+    /// Dials `computer`, which answers on the network after `after` and has a relay too.
+    /// Returns the way that connected and how often the relay was called.
+    async fn dialled(computer: &Computer, after: Duration) -> (Option<Way>, usize) {
+        use mousse_net_core::{
+            pairing::{InvitationId, InvitationKind, Ticket, TicketSecret, TICKET_VERSION},
+            relay::RelayId,
+            relay_endpoint::{RelayEndpoint, RelayRoute},
+            UnixTime,
+        };
+        let (mut peer, _sandbox) = worker(computer);
+        let pin = computer.pin();
+        let (relay, calls) = stranger().await;
+        let relay = relay.uri();
+        let relay = RelayRoute {
+            relay: RelayId([1; 32]),
+            endpoint: RelayEndpoint::parse(relay.strip_prefix("tcp://").unwrap()).unwrap(),
+            handle: [2; 32],
+        };
+        peer.paired = true;
+        peer.record.routes = vec![relay.to_hint()];
+        let ticket = Ticket {
+            version: TICKET_VERSION,
+            kind: InvitationKind::SendLink,
+            host_identity: pin,
+            invitation: InvitationId([7; 16]),
+            secret: TicketSecret::from_bytes([9; 16]),
+            expires_at: UnixTime(u64::MAX / 2),
+            routes: Vec::new(),
+        };
+        peer.identity.relay().remember_tag(pin, &ticket).unwrap();
+        peer.finder
+            .set_browser(Some(Arc::new(AnswersAfter(after, computer.lan))));
+        let mut selector = Selector::new(ways_of(&peer), Backoff::DEFAULT);
+        assert!(selector.allows(Way::Lan) && selector.allows(Way::Relay));
+        let timer = crate::perf::Timer::start_in("connect", "test", "test");
+        let (mut learned, mut access) = (None, None);
+        let give_up = GiveUp::after(OPEN_WITHIN);
+        let dialling = dial(
+            &peer,
+            pin,
+            &mut selector,
+            &mut learned,
+            &timer,
+            &mut access,
+            &give_up,
+        );
+        let way = match time::timeout(Duration::from_millis(1_500), dialling).await {
+            Ok(Ok((_, way, _))) => Some(way),
+            _ => None,
+        };
+        (way, calls.load(SeqCst))
+    }
+
+    /// At home the computer answers on the network at once: the relay is never called.
+    /// On another network nothing answers, and the relay does not wait for the search.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_relay_is_called_only_when_the_search_is_late() {
+        let ways = WaySet::of(&[Way::Lan, Way::Relay]);
+        let computer = computer_with(Role::new("work").unwrap(), ways).await;
+        for after in [0, 100, 400] {
+            let home = dialled(&computer, Duration::from_millis(after)).await;
+            assert_eq!(home, (Some(Way::Lan), 0), "answered after {after} ms");
+        }
+        let (way, calls) = dialled(&computer, Duration::from_secs(60)).await;
+        assert_eq!(way, None);
+        assert!(calls > 0, "still waiting for the search");
+        computer.host.close_all(ErrorCode::NoError);
     }
 
     async fn search(peer: &Peer, pin: PublicKey, learned: Learned) -> Result<Connection, NetError> {

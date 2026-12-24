@@ -194,6 +194,14 @@ impl LanFinder {
             .map(|kept| kept.found.clone())
     }
 
+    /// Whether the browse running now has found a computer already.
+    pub fn answered(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.running.as_ref().is_some_and(|(running, browse)| {
+            *running == state.generation && browse.borrow().first_at.is_some()
+        })
+    }
+
     /// The last answer on this network, however old: why direct is unavailable.
     pub fn last_outcome(&self) -> Option<LocalNetworkOutcome> {
         let state = self.state.lock().unwrap();

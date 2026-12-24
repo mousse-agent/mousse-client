@@ -12,6 +12,10 @@ checks the current link before dispatch and before returning the result.
 It posts authenticated CBOR to Plus. The embedded profile stores device keys
 in its private database and validates signed passes before opening WSS.
 
+- `groups.list` returns one Group per page. One that cannot be read right now
+  has `unreachable`, a code for the reason, and never fails the list. The
+  whole list fails only for all Groups at once: `offline`, `signed_out`,
+  `closed` or `storage_unavailable`. `src/ui/groups/problems.ts` has the words.
 - `groups.usage` returns the used and allowed hosted Group counts.
 - `groups.create` takes one immutable operation ID, name, display name and
   hosted target. Reuse the submission to check or resume it after a restart.

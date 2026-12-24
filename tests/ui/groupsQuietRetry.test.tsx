@@ -65,7 +65,7 @@ it('tries again when the newest reload fails, though an older one works after it
   const { discovered } = await mount(works, slow, fails, finds)
   await discovered()
   await discovered()
-  await act(async () => answer(await finds()))
+  await act(async () => answer(await works()))
   expect(row('Found')).toBeNull()
   await after(10)
   expect(row('Found')).toBeVisible()

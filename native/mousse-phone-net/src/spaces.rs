@@ -867,7 +867,12 @@ impl PhoneNetEngine {
                     if !current() {
                         return None;
                     }
-                    link.post_bearer_raw(path, &body, 2).await.ok()
+                    match link.post_bearer_raw(path, &body, 2).await {
+                        Ok(answer) => Some(answer),
+                        // No longer linked reads as the refusal it is, not as no answer.
+                        Err(error) if error.is_signed_out() => Some((401, Vec::new())),
+                        Err(_) => None,
+                    }
                 })
                 .await
                 .map_err(Into::into)
