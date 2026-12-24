@@ -147,6 +147,15 @@ describe('changes to threads of a computer out of reach', () => {
     expect(desk.calls).toEqual([['archive', 't', true]])
   })
 
+  it('gives a thread renamed on both sides the name from the phone', async () => {
+    const { store, row, desk, back } = await away()
+    await store.threadChanges.change('t', 'title', 'From the phone')
+    desk.threads = [thread({ updatedAt: 200, title: 'Renamed there' })]
+    await back()
+    expect(desk.calls).toEqual([['rename', 't', 'From the phone']])
+    expect(row().title).toBe('From the phone')
+  })
+
   it('never stops work to archive: a refusal leaves the thread as it is there', async () => {
     const { store, row, desk, back } = await away()
     await store.threadChanges.change('t', 'settled', true)
