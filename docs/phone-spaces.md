@@ -34,6 +34,14 @@ older Plus or on a network that lets none through, Plus is read once each time
 the app opens. Groups from other devices are listed only when
 Plus says that this device may enroll (`3: 1` on `/v1/spaces/list`).
 
+While a Group is open and the app is in front, the engine keeps one live watch
+of all its channels (`spaces/live.rs`). Whatever ends it, it goes on from the
+last message, revision and read mark it had, so nothing in between is missed.
+It renews its pass once for each start and in place while it is up. Only a lost
+connection is tried again after a wait, from 1 to 30 seconds. A refusal waits
+until Plus tells of a change or the app comes back to the front. The app hears
+`ended` with the reason, and `resumed` when it must read everything again.
+
 ## Prepare the sources
 
 From the repository root, use Node 22 and Git with SHA-256 repository support.
