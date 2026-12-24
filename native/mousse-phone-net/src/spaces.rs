@@ -467,25 +467,27 @@ struct Discovery {
     started: std::sync::atomic::AtomicU64,
     /// The newest read that was answered, and the answer saved in the profile.
     saved: Mutex<(u64, Option<String>)>,
+    /// A change was saved that the app was not told of yet. A list of the app
+    /// may save one too, and then be dropped for a newer list that missed it.
+    untold: std::sync::atomic::AtomicBool,
 }
 
 impl Discovery {
-    /// Read the account's Groups and save them. True when they changed.
-    /// `always` saves an unchanged answer too. A failed read changes nothing.
+    /// Read the account's Groups and save them. `always` saves an unchanged
+    /// answer too. A failed read changes nothing.
     async fn sync<F, Fut>(
         &self,
         profile: &tokio::sync::Mutex<Profile>,
         post: F,
         still_current: impl Fn() -> bool,
         always: bool,
-    ) -> bool
-    where
+    ) where
         F: FnMut(Vec<u8>) -> Fut,
         Fut: std::future::Future<Output = Option<(u16, Vec<u8>)>>,
     {
         let read = 1 + self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let Some((spaces, complete)) = fetch_discovered_spaces(post, &still_current).await else {
-            return false;
+            return;
         };
         let payload = discovery_sync_payload(&spaces, complete);
         // Answers are saved one at a time, under the profile lock.
@@ -494,12 +496,12 @@ impl Discovery {
             let mut saved = self.saved.lock().unwrap();
             // A read that started later knows better than this one.
             if !still_current() || saved.0 > read {
-                return false;
+                return;
             }
             if saved.1.as_ref() == Some(&payload) {
                 saved.0 = read;
                 if !always {
-                    return false;
+                    return;
                 }
             }
             saved.1.clone()
@@ -508,7 +510,7 @@ impl Discovery {
             Ok(found) => found,
             Err(error) => {
                 crate::perf::log(&format!("hosted discovery sync failed: {error}"));
-                return false;
+                return;
             }
         };
         let changed = match &before {
@@ -519,7 +521,14 @@ impl Discovery {
                 .any(|count| found[count].as_u64().unwrap_or(0) > 0),
         };
         *self.saved.lock().unwrap() = (read, Some(payload));
-        changed
+        if changed {
+            self.untold.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Whether there is a change to tell the app of. True once for each.
+    fn take_untold(&self) -> bool {
+        self.untold.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -673,14 +682,14 @@ impl PhoneNetEngine {
                 };
                 // A read that is under way asks for no more pages once the app closes.
                 let wanted = || *open.borrow() && still_current();
-                let changed = hosted
+                hosted
                     .discovery
                     .sync(&hosted.profile, spaces_list(&hosted.link), wanted, false)
                     .await;
                 if !still_current() {
                     return false;
                 }
-                if let Some(listener) = listener.filter(|_| changed) {
+                if let Some(listener) = listener.filter(|_| wanted() && hosted.discovery.take_untold()) {
                     listener.groups_changed(
                         serde_json::json!({
                             "ev": "groups.changed",

@@ -573,7 +573,12 @@ async fn discovery_tells_of_a_group_made_elsewhere_once() {
     let discovery = Discovery::default();
     let told = |answer: Option<(u16, Vec<u8>)>, current: bool| {
         let post = move |_| std::future::ready(answer.clone());
-        discovery.sync(&profile, post, move || current, false)
+        let read = discovery.sync(&profile, post, move || current, false);
+        let discovery = &discovery;
+        async move {
+            read.await;
+            discovery.take_untold()
+        }
     };
 
     // Nothing to tell while enrollment is off, however often it asks.
@@ -597,6 +602,13 @@ async fn discovery_tells_of_a_group_made_elsewhere_once() {
     assert!(told(spaces_page(&more, true), true).await);
     assert!(told(spaces_page(&[], true), true).await);
     assert_eq!(listed(&profile).await, 0);
+
+    // The app's own list saved this one, and may have been dropped for a newer
+    // list that did not see it. The next read tells of it, though it is the same.
+    let own = |_| std::future::ready(spaces_page(&[GROUP], true));
+    discovery.sync(&profile, own, || true, true).await;
+    assert!(told(spaces_page(&[GROUP], true), true).await);
+    assert!(!told(spaces_page(&[GROUP], true), true).await);
 
     // Enrollment turned off hides what was only found.
     assert!(told(spaces_page(&more, true), true).await);
@@ -687,7 +699,8 @@ async fn a_read_stops_when_the_app_closes_under_it() {
         let (discovery, profile) = (&discovery, &profile);
         async move {
             let read = discovery.sync(profile, post, || *wanted.borrow(), false);
-            assert!(!read.await);
+            read.await;
+            assert!(!discovery.take_untold());
             false
         }
     };
