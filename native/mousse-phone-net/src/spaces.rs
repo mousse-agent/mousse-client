@@ -224,6 +224,7 @@ pub(crate) struct Hosted {
     generation: u64,
     profile: Arc<tokio::sync::Mutex<Profile>>,
     watches: Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>,
+    discovery: Discovery,
 }
 
 impl Drop for Hosted {
@@ -456,6 +457,99 @@ fn discovery_sync_payload(spaces: &[DiscoveredSpaceRow], complete: bool) -> Stri
     serde_json::json!({ "spaces": entries, "complete": complete }).to_string()
 }
 
+/// Plus sends nothing when another device of the account makes or joins a
+/// Group, so the phone asks this often while the app is open.
+const DISCOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What Plus last said the account's Groups are.
+#[derive(Default)]
+struct Discovery {
+    started: std::sync::atomic::AtomicU64,
+    /// The newest read that was answered, and the answer saved in the profile.
+    saved: Mutex<(u64, Option<String>)>,
+    /// A change was saved that the app was not told of yet. A list of the app
+    /// may save one too, and then be dropped for a newer list that missed it.
+    untold: std::sync::atomic::AtomicBool,
+}
+
+impl Discovery {
+    /// Read the account's Groups and save them. `always` saves an unchanged
+    /// answer too. A failed read changes nothing.
+    async fn sync<F, Fut>(
+        &self,
+        profile: &tokio::sync::Mutex<Profile>,
+        post: F,
+        still_current: impl Fn() -> bool,
+        always: bool,
+    ) where
+        F: FnMut(Vec<u8>) -> Fut,
+        Fut: std::future::Future<Output = Option<(u16, Vec<u8>)>>,
+    {
+        let read = 1 + self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let Some((spaces, complete)) = fetch_discovered_spaces(post, &still_current).await else {
+            return;
+        };
+        let payload = discovery_sync_payload(&spaces, complete);
+        // Answers are saved one at a time, under the profile lock.
+        let mut profile = profile.lock().await;
+        let before = {
+            let mut saved = self.saved.lock().unwrap();
+            // A read that started later knows better than this one.
+            if !still_current() || saved.0 > read {
+                return;
+            }
+            if saved.1.as_ref() == Some(&payload) {
+                saved.0 = read;
+                if !always {
+                    return;
+                }
+            }
+            saved.1.clone()
+        };
+        let found = match profile.request(Operation::HostedSync, &payload).await {
+            Ok(found) => found,
+            Err(error) => {
+                crate::perf::log(&format!("hosted discovery sync failed: {error}"));
+                return;
+            }
+        };
+        let changed = match &before {
+            Some(before) => *before != payload,
+            // The first answer changes nothing when there are no Groups in it.
+            None => ["active", "pruned"]
+                .iter()
+                .any(|count| found[count].as_u64().unwrap_or(0) > 0),
+        };
+        *self.saved.lock().unwrap() = (read, Some(payload));
+        if changed {
+            self.untold.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Whether there is a change to tell the app of. True once for each.
+    fn take_untold(&self) -> bool {
+        self.untold.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Run `step` now, every `interval` and on each return to the app, until it
+/// says to stop. No step starts while the app is in the background.
+async fn while_open<F, Fut>(
+    mut open: tokio::sync::watch::Receiver<bool>,
+    interval: std::time::Duration,
+    mut step: F,
+) where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    while open.wait_for(|open| *open).await.is_ok() && step().await {
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {}
+            _ = open.changed() => {}
+        }
+    }
+}
+
 fn is_first_list_page(input_json: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(input_json) else {
         return false;
@@ -561,58 +655,41 @@ impl PhoneNetEngine {
         }
     }
 
-    pub(crate) fn spawn_hosted_discovery(&self) {
-        let Some(hosted) = self.hosted.lock().ok().and_then(|g| g.clone()) else {
-            return;
-        };
-        if !hosted.is_current(self) {
-            return;
-        }
+    /// Keep the list of `hosted` up to date while the app is open.
+    fn follow_hosted_discovery(&self, hosted: &Arc<Hosted>) {
         let Ok(runtime) = crate::pairing::runtime() else {
             return;
         };
+        // Held only during a read, so an ended session frees its database.
+        let hosted = Arc::downgrade(hosted);
         let plus = self.plus.clone();
-        let gen = self.hosted_generation.load(std::sync::atomic::Ordering::SeqCst);
         let gen_ref = self.hosted_generation_arc();
         let listener = self.groups_listener.lock().ok().and_then(|g| g.clone());
-        runtime.spawn(async move {
-            let still_current = || {
-                gen_ref.load(std::sync::atomic::Ordering::SeqCst) == gen
-                    && plus.group_link().is_some_and(|(link, id, _)| {
-                        id == hosted.endpoint && Arc::ptr_eq(&link, &hosted.link)
-                    })
-            };
-            let Some((spaces, complete)) = fetch_discovered_spaces(
-                |body| {
-                    let link = hosted.link.clone();
-                    async move { link.post_bearer_raw("/v1/spaces/list", &body, 2).await.ok() }
-                },
-                still_current,
-            )
-            .await
-            else {
-                return;
-            };
-            if !still_current() {
-                return;
-            }
-            let payload = discovery_sync_payload(&spaces, complete);
-            let changed = {
-                let mut profile = hosted.profile.lock().await;
+        let open = self.app_foreground.subscribe();
+        let step = move || {
+            let hosted = hosted.upgrade();
+            let open = open.clone();
+            let (plus, gen_ref, listener) = (plus.clone(), gen_ref.clone(), listener.clone());
+            async move {
+                let Some(hosted) = hosted else {
+                    return false;
+                };
+                let still_current = || {
+                    gen_ref.load(std::sync::atomic::Ordering::SeqCst) == hosted.generation
+                        && plus.group_link().is_some_and(|(link, id, _)| {
+                            id == hosted.endpoint && Arc::ptr_eq(&link, &hosted.link)
+                        })
+                };
+                // A read that is under way asks for no more pages once the app closes.
+                let wanted = || *open.borrow() && still_current();
+                hosted
+                    .discovery
+                    .sync(&hosted.profile, spaces_list(&hosted.link), wanted, false)
+                    .await;
                 if !still_current() {
-                    return;
+                    return false;
                 }
-                profile
-                    .request(Operation::HostedSync, &payload)
-                    .await
-                    .ok()
-                    .is_some_and(|v| {
-                        v["active"].as_u64().unwrap_or(0) > 0
-                            || v["pruned"].as_u64().unwrap_or(0) > 0
-                    })
-            };
-            if changed && still_current() {
-                if let Some(listener) = listener {
+                if let Some(listener) = listener.filter(|_| wanted() && hosted.discovery.take_untold()) {
                     listener.groups_changed(
                         serde_json::json!({
                             "ev": "groups.changed",
@@ -625,8 +702,14 @@ impl PhoneNetEngine {
                         .to_string(),
                     );
                 }
+                true
             }
-        });
+        };
+        runtime.spawn(while_open(
+            self.app_foreground.subscribe(),
+            DISCOVERY_INTERVAL,
+            step,
+        ));
     }
 
     fn hosted_generation_arc(&self) -> Arc<std::sync::atomic::AtomicU64> {
@@ -634,28 +717,26 @@ impl PhoneNetEngine {
     }
 
     async fn sync_discovery_for(&self, hosted: &Arc<Hosted>) {
-        let still_current = || hosted.is_current(self);
-        let Some((spaces, complete)) = fetch_discovered_spaces(
-            |body| {
-                let link = hosted.link.clone();
-                async move { link.post_bearer_raw("/v1/spaces/list", &body, 2).await.ok() }
-            },
-            still_current,
-        )
-        .await
-        else {
-            return;
-        };
-        if !still_current() {
-            return;
-        }
-        let payload = discovery_sync_payload(&spaces, complete);
-        let mut profile = hosted.profile.lock().await;
-        if still_current() {
-            if let Err(error) = profile.request(Operation::HostedSync, &payload).await {
-                crate::perf::log(&format!("hosted discovery sync failed: {error}"));
-            }
-        }
+        hosted
+            .discovery
+            .sync(
+                &hosted.profile,
+                spaces_list(&hosted.link),
+                || hosted.is_current(self),
+                true,
+            )
+            .await;
+    }
+}
+
+/// One page of the account's Groups from Plus.
+fn spaces_list(
+    link: &Arc<mousse_plus_client::Plus>,
+) -> impl FnMut(Vec<u8>) -> futures_util::future::BoxFuture<'static, Option<(u16, Vec<u8>)>> {
+    let link = link.clone();
+    move |body| {
+        let link = link.clone();
+        Box::pin(async move { link.post_bearer_raw("/v1/spaces/list", &body, 2).await.ok() })
     }
 }
 
@@ -728,8 +809,10 @@ impl PhoneNetEngine {
                 session: crate::attempt_id(),
                 generation,
                 watches: Mutex::new(std::collections::HashMap::new()),
+                discovery: Discovery::default(),
             });
             *self.hosted.lock().map_err(|_| failure("unavailable"))? = Some(made.clone());
+            self.follow_hosted_discovery(&made);
             made
         } else {
             existing.ok_or_else(|| failure("closed"))?
@@ -743,7 +826,6 @@ impl PhoneNetEngine {
                 profile.pending_hosted()
             })?
         };
-        self.spawn_hosted_discovery();
         Ok(serde_json::json!({
             "sessionId": hosted.session,
             "profileId": mousse_net_io::store::hex(&endpoint),

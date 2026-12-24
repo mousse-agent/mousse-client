@@ -57,7 +57,7 @@ pub use status::*;
 use mousse_net_core::{pairing::DirectAddress, PROTOCOL_MINOR_VERSION, PROTOCOL_VERSION};
 use std::{
     collections::HashMap,
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{Arc, Mutex},
 };
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
@@ -304,7 +304,7 @@ pub struct PhoneNetEngine {
     quic: Arc<quic::DirectQuic>,
     /// The app's last lifecycle call (foreground until told otherwise), kept while
     /// the engine is stopped so a start honours a pause that came first.
-    app_foreground: std::sync::atomic::AtomicBool,
+    app_foreground: tokio::sync::watch::Sender<bool>,
     running: Mutex<Option<Running>>,
     attempts: Arc<Mutex<HashMap<String, Arc<PairingAttempt>>>>,
     /// Mousse Plus: sign-in, status and account trust.
@@ -577,7 +577,7 @@ impl PhoneNetEngine {
             events: Arc::from(events),
             browser: Mutex::new(None),
             quic,
-            app_foreground: std::sync::atomic::AtomicBool::new(true),
+            app_foreground: tokio::sync::watch::Sender::new(true),
             running: Mutex::new(None),
             attempts: Arc::new(Mutex::new(HashMap::new())),
             plus: Arc::new(plus),
@@ -610,7 +610,7 @@ impl PhoneNetEngine {
                 self.quic.clone(),
             )?;
             sessions.set_local_network_browser(self.browser.lock().unwrap().clone());
-            let foreground = self.app_foreground.load(Ordering::SeqCst);
+            let foreground = *self.app_foreground.borrow();
             sessions.set_foreground(foreground)?;
             let pipe = match pipe::start(
                 runtime.handle(),
@@ -881,15 +881,14 @@ impl PhoneNetEngine {
     }
 
     pub fn on_foreground(&self) -> Result<(), EngineError> {
-        self.app_foreground.store(true, Ordering::SeqCst);
+        self.app_foreground.send_replace(true);
         self.plus.set_foreground(true);
-        self.spawn_hosted_discovery();
         Ok(self.sessions()?.set_foreground(true)?)
     }
 
     /// Connections stay up for a grace period, so a quick return needs no handshake.
     pub fn on_background(&self) -> Result<(), EngineError> {
-        self.app_foreground.store(false, Ordering::SeqCst);
+        self.app_foreground.send_replace(false);
         self.plus.set_foreground(false);
         Ok(self.sessions()?.set_foreground(false)?)
     }

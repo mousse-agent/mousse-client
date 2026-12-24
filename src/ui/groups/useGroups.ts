@@ -6,6 +6,10 @@ import { nativeGroups } from './native'
 
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
+/** A quiet reload that failed is tried again after this long, then each time twice as long, up to the last. */
+const RETRY_FIRST_MS = 10_000
+const RETRY_LAST_MS = 5 * 60_000
+
 export type Directory = {
   session: Session
   sessionVersion: number
@@ -81,6 +85,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let live = true
     let generation = 0
     let readGeneration = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let retryWait = RETRY_FIRST_MS
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -156,12 +162,22 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         const groups = await (verify ? bounded(pages) : pages)
         if (!current()) return
         const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, status: 'ready' }
+        retryWait = RETRY_FIRST_MS
         setDirectory(ready)
         return ready
       } catch {
         expired = true
         if (current() && !silent) {
           setDirectory({ ...directory, status: 'failed' })
+        }
+        // Nobody sees a quiet one fail, and what it was for is not told again.
+        // Any newer reload replaces the retry. Coming back to the app is one.
+        if (current() && silent) {
+          clearTimeout(retry)
+          retry = setTimeout(() => {
+            if (current() && document.visibilityState === 'visible') silentRefresh()
+          }, retryWait)
+          retryWait = Math.min(retryWait * 2, RETRY_LAST_MS)
         }
       }
     }
@@ -233,6 +249,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false
+      clearTimeout(retry)
       if (optIn) previous.current = undefined
       stop?.()
       void appHandle?.remove()
