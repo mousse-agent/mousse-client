@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Ask in voice chat to speak faster, wait longer, stop the fillers or end voice chat, and the phone does it. It keeps your speed, for reading messages aloud too. Your computer needs the new Mousse.
+- In voice chat, ask for a faster voice, a longer pause or no fillers, or to end it, and the phone does so and keeps it.
 - Usage limits show what you can use now: each account on one line, its 5-hour and weekly limits side by side.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - When Groups can’t load, the phone says why. Trying again really starts over, and signed out it offers to sign in.
