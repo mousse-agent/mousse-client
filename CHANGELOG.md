@@ -16,6 +16,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pin, archive or rename a thread while its computer is offline. The computer gets it when it is back.
 - Opening or closing the keyboard no longer flashes a white or black block at the bottom of the screen.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
+- When a bot sets a reminder or an automation, its chat shows it in one line. Pause, cancel or undo right there.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
 - When a thread's agent needs you to sign in or solve a captcha, a card shows it. Tap Done and it goes on by itself.
 - When a workflow step waits for you, a card in the thread shows it. Allow or refuse it, or answer its question, there.

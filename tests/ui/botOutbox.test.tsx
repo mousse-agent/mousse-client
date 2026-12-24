@@ -20,7 +20,7 @@ function stubBots(): ComputerBots {
   const messages: BotChatMessage[] = [{ seq: 1, id: 'm1', at: '2026-11-12T10:00:00.000Z', author: 'bot', kind: 'text', text: 'Hello there', chips: [] }]
   return {
     ...fakeFollow, chat: vi.fn(async () => ({ messages })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
-    get: none, pause: none, resume: none, create: none, cancelReminder: none, memory: none, forgetMemory: none, attachment: none, removeSchedule: none, revokePermission: none,
+    get: none, pause: none, resume: none, create: none, cancelReminder: none, memory: none, forgetMemory: none, attachment: none, removeSchedule: none, setSchedulePaused: none, restoreReminder: none, revokePermission: none,
   } as ComputerBots
 }
 

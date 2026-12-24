@@ -3,7 +3,6 @@
 import { useEffect, type ReactNode } from 'react'
 import { BOTS_FULL_NEEDED } from '../../connection/bots'
 import type {
-  BotAutomationCard,
   BotChecklistCard,
   BotChecklistState,
   BotOfferCard,
@@ -11,17 +10,18 @@ import type {
   BotFactsCard,
   BotProgressCard,
   BotRemoteGalleryCard,
-  BotRunItem,
   ComputerBots,
   RemoteBotCard,
 } from '../../connection/bots'
-import { Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleMinus, Clock, Paperclip, ArrowTurnForward } from '../components/icons'
+import { Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleMinus, Paperclip, ArrowTurnForward } from '../components/icons'
 import { openLink } from '../timeline/actions'
 import { offerStateText, sandboxTitle } from './botChatShape'
 import { BOT_SANDBOX_WAITING, botSandboxCardPolicy, botSandboxReasonText } from './botSandbox'
 import { loadSandbox, useBotSandbox } from './botSandboxStore'
 import { BotSandboxActions } from './BotSandboxSettings'
 import { BotImageFiles } from './BotImages'
+import { BotReminderRows } from './BotReminderRows'
+import { isRowCard } from './reminderRows'
 
 /** A fact's value: plain words with inline `code`, **bold**, and [links](url). */
 export function CardValue({ text }: { text: string }) {
@@ -128,38 +128,6 @@ function GalleryCard({ card, bots, botId, messageId }: { card: BotRemoteGalleryC
   )
 }
 
-export function BotAutomationRow({ card, runs, onOpenAbout }: {
-  card: BotAutomationCard
-  runs?: readonly BotRunItem[]
-  onOpenAbout?(): void
-}) {
-  const run = runs?.find((entry) => entry.jobId === card.jobId)
-  const gone = runs !== undefined && !run
-  const paused = run?.paused === true
-  const note = gone ? 'Removed' : paused ? 'Paused' : null
-  const line = run?.label ?? card.label
-  return (
-    <div className="bot-started-card" data-testid="bot-automation-card" data-state={gone ? 'removed' : paused ? 'paused' : 'on'}>
-      <span className="bot-started-card__icon" aria-hidden><Clock size={14} /></span>
-      <span className="bot-started-card__body">
-        <span className="bot-started-card__head">
-          <span className="bot-started-card__title">{card.name}</span>
-          <span className="bot-started-card__tag">Automation</span>
-        </span>
-        <span className="bot-started-card__line">
-          {note && <span className="bot-started-card__note">{note} · </span>}
-          {line}
-        </span>
-      </span>
-      {!gone && onOpenAbout && (
-        <button type="button" className="bot-started-card__action" onClick={onOpenAbout}>
-          Manage
-        </button>
-      )}
-    </div>
-  )
-}
-
 /** A read-only notice Mousse made in the chat (an offer, a sandbox failure): what happened, and what to do on the computer. */
 function NoticeCard({ kind, icon, title, lines, footnote, children }: { kind: string; icon: ReactNode; title: string; lines: readonly string[]; footnote?: string; children?: ReactNode }) {
   return (
@@ -241,13 +209,11 @@ export function galleryIndices(cards: readonly RemoteBotCard[] | undefined): Rea
  * A message's cards in the order the bot made them. A background command (watcher) is not drawn here, as on the
  * computer: a running one is listed above the composer with its Stop, and the message's steps name it.
  */
-export function BotCards({ cards, bots, botId, messageId, runs, onOpenAbout }: {
+export function BotCards({ cards, bots, botId, messageId }: {
   cards: readonly RemoteBotCard[]
   bots: ComputerBots
   botId: string
   messageId: string
-  runs?: readonly BotRunItem[]
-  onOpenAbout?(): void
 }) {
   if (!cards.some((card) => card.type !== 'watcher')) return null
   return (
@@ -259,8 +225,10 @@ export function BotCards({ cards, bots, botId, messageId, runs, onOpenAbout }: {
         if (card.type === 'gallery') return <GalleryCard key={index} card={card} bots={bots} botId={botId} messageId={messageId} />
         if (card.type === 'offer') return <OfferCard key={index} card={card} />
         if (card.type === 'sandbox') return <SandboxCard key={index} card={card} bots={bots} botId={botId} cardKey={`${messageId}:${index}`} />
-        if (card.type === 'automation') return <BotAutomationRow key={index} card={card} runs={runs} onOpenAbout={onOpenAbout} />
-        return null
+        // The first of a run of automations and reminders draws them all, as one list.
+        if (!isRowCard(card) || (index > 0 && isRowCard(cards[index - 1]!))) return null
+        const end = cards.findIndex((next, at) => at > index && !isRowCard(next))
+        return <BotReminderRows key={index} bots={bots} botId={botId} cards={cards.slice(index, end < 0 ? undefined : end).filter(isRowCard)} />
       })}
     </div>
   )

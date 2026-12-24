@@ -661,7 +661,17 @@ export class FakeBots implements ComputerBots {
 
   async cancelReminder(botId: string, reminderId: string): Promise<BotDetail> {
     const entry = this.find(botId)
+    this.cancelled.push(...entry.reminders.filter((reminder) => reminder.id === reminderId))
     entry.reminders = entry.reminders.filter((reminder) => reminder.id !== reminderId)
+    return this.get(botId)
+  }
+
+  private readonly cancelled: BotReminderItem[] = []
+
+  async restoreReminder(botId: string, reminderId: string): Promise<BotDetail> {
+    const at = this.cancelled.findIndex((reminder) => reminder.id === reminderId)
+    if (at < 0) throw new Error('This reminder can no longer be brought back.')
+    this.find(botId).reminders.push(...this.cancelled.splice(at, 1))
     return this.get(botId)
   }
 
@@ -744,6 +754,12 @@ export class FakeBots implements ComputerBots {
   async removeSchedule(botId: string, scheduleId: string): Promise<BotDetail> {
     const entry = this.find(botId)
     entry.schedules = entry.schedules.filter((run) => run.id !== scheduleId)
+    return this.get(botId)
+  }
+
+  async setSchedulePaused(botId: string, scheduleId: string, paused: boolean): Promise<BotDetail> {
+    const entry = this.find(botId)
+    entry.schedules = entry.schedules.map(({ paused: _paused, ...run }) => (run.id === scheduleId ? { ...run, ...(paused ? { paused: true as const } : {}) } : run))
     return this.get(botId)
   }
 

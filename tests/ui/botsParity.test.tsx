@@ -105,6 +105,8 @@ function stubBots(overrides: Partial<ComputerBots> = {}): ComputerBots {
     editMemory: vi.fn(async (_botId, id, text): Promise<BotMemoryItem> => ({ id, kind: 'owner', text })),
     attachment: vi.fn(async () => ({ mimeType: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) })),
     removeSchedule: vi.fn(async () => ({ summary: stubBot(), permissions: [], runs: [], reminders: [] })),
+    setSchedulePaused: vi.fn(async () => ({ summary: stubBot(), permissions: [], runs: [], reminders: [] })),
+    restoreReminder: vi.fn(async () => ({ summary: stubBot(), permissions: [], runs: [], reminders: [] })),
     setPermission: vi.fn(async () => ({ summary: stubBot(), permissions: [], runs: [], reminders: [] })),
     revokePermission: vi.fn(async () => ({ summary: stubBot(), permissions: [], runs: [], reminders: [] })),
     pause: vi.fn(async () => stubBot({ state: 'paused', stateText: 'Paused' })),
@@ -619,7 +621,6 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
   })
 
   it('renders BotCards (facts, checklist, progress, automation; not watcher) and BotSteps open thread', () => {
-    const onOpenAbout = vi.fn()
     const onOpenThread = vi.fn()
     render(
       <>
@@ -627,8 +628,6 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
           bots={stubBots()}
           botId="b1"
           messageId="m1"
-          runs={[{ id: 'r1', jobId: 'j1', kind: 'schedule', label: 'every day · 08:00', name: 'Daily digest' }]}
-          onOpenAbout={onOpenAbout}
           cards={[
             { type: 'facts', title: 'Status', rows: [{ label: 'Build', value: 'Green' }] },
             { type: 'checklist', title: 'Ship', items: [{ text: 'Tests', state: 'done' }, { text: 'Tag', state: 'todo' }] },
@@ -646,8 +645,7 @@ describe('held action cards (#1390, #1556, #1545), quick replies, cards and step
     // A background command is not a card in the transcript (it is listed above the composer).
     expect(screen.queryByText('Wait for deploy')).toBeNull()
     expect(screen.queryByTestId('bot-watcher-card')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Manage' }))
-    expect(onOpenAbout).toHaveBeenCalled()
+    expect(within(screen.getByRole('list', { name: 'Reminders' })).getByText('Daily digest')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Open' }))
     expect(onOpenThread).toHaveBeenCalledWith('th-9')
   })

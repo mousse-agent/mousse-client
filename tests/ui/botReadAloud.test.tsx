@@ -23,7 +23,7 @@ function stubBots(messages: BotChatMessage[]): ComputerBots {
   return {
     ...fakeFollow, chat: vi.fn(async () => ({ messages })), send: none, stop: none, stopWork: none, markRead: vi.fn(async () => undefined), answer: none,
     get: vi.fn(async () => { throw new Error('offline') }), pause: none, resume: none, create: none, cancelReminder: none, memory: none,
-    forgetMemory: none, attachment: none, removeSchedule: none, revokePermission: none,
+    forgetMemory: none, attachment: none, removeSchedule: none, setSchedulePaused: none, restoreReminder: none, revokePermission: none,
   } as ComputerBots
 }
 
