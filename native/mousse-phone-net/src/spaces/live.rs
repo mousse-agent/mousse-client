@@ -109,7 +109,9 @@ impl Place {
             }
         }
         if let Some(revision) = number(&ack["revision"]) {
-            if self.revision.replace(revision).is_some_and(|before| before != revision) {
+            let before = number(&input["revision"]);
+            self.revision = Some(revision);
+            if before.is_some_and(|before| before != revision) {
                 moved.push(json!({"reason": "revision", "revision": revision.to_string()}));
             }
         }
@@ -144,12 +146,16 @@ impl Place {
     }
 }
 
-/// Begin each channel that has no cursor yet after the newest message the app
-/// has read of it. Call it while no page of the Group can be read, right
-/// before the watch starts: a message between the two is then told of.
-pub(crate) fn after_opened(input: &mut Value, opened: impl Fn(&str) -> Option<u64>) {
+/// Begin where the app is: at the `revision` of the Group it has read, and in
+/// each channel that has no cursor yet after the newest message it has read.
+/// Call it while nothing of the Group can be read, right before the watch
+/// starts: what changes between the two is then told of.
+pub(crate) fn after_opened(input: &mut Value, revision: Option<u64>, opened: impl Fn(&str) -> Option<u64>) {
     if input["cursors"].is_null() {
         return;
+    }
+    if let (true, Some(at)) = (input["revision"].is_null(), revision) {
+        input["revision"] = json!(at.to_string());
     }
     let ids = input["channelIds"].as_array().cloned().unwrap_or_default();
     for id in ids.iter().filter_map(Value::as_str) {
@@ -187,7 +193,7 @@ where
     loop {
         let mut input = place.input(group);
         if place.reset {
-            // From the newest there is: pages read before may be ahead of it.
+            // From the newest there is: what was read before may be ahead of it.
             input["cursors"] = Value::Null;
         }
         match start(input).await {

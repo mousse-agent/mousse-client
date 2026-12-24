@@ -24,6 +24,8 @@ struct Node {
     revision: u64,
     /// The newest message of c1 that the app has read.
     opened: u64,
+    /// The revision of the Group that the app has read.
+    known: Option<u64>,
     /// No start succeeds: the reason.
     refuses: Option<&'static str>,
     /// The phone has a pass, and whether Plus gives another.
@@ -130,8 +132,8 @@ impl Phone {
                     sleep(Duration::from_millis(5)).await;
                     let (events, stream) = mpsc::unbounded_channel();
                     let mut node = node.lock().unwrap();
-                    let opened = node.opened;
-                    live::after_opened(&mut input, |id| (id == "c1").then_some(opened));
+                    let (opened, known) = (node.opened, node.known);
+                    live::after_opened(&mut input, known, |id| (id == "c1").then_some(opened));
                     let ack = node.watch(&input, events)?;
                     Ok((input, ack, Stream(stream)))
                 }
@@ -322,8 +324,8 @@ async fn a_page_read_while_the_watch_starts_is_where_it_begins() {
     let node = Arc::new(Mutex::new(Node { opened: 5, ..Node::default() }));
     let mut input = json!({"channelIds": ["c1", "c2", "c3"], "cursors": {"c2": "4"}});
     let opened = |id: &str| (id != "c3").then(|| node.lock().unwrap().opened);
-    live::after_opened(&mut input, opened);
-    assert_eq!(input["cursors"], json!({"c1": "5", "c2": "4"}));
+    live::after_opened(&mut input, Some(7), opened);
+    assert_eq!((&input["cursors"], &input["revision"]), (&json!({"c1": "5", "c2": "4"}), &json!("7")));
 
     // It breaks before the missed one was told: the next start still has it.
     let phone = Phone::start(3, |node| node.refuses = Some("access_denied")).await;
@@ -333,6 +335,15 @@ async fn a_page_read_while_the_watch_starts_is_where_it_begins() {
     phone.word.send_replace(());
     settle().await;
     assert_eq!(phone.told(), ["resumed", "message c15"]);
+
+    // The Group changed after the app read it, before the first watch.
+    let phone = Phone::start(5, |node| node.known = Some(2)).await;
+    assert_eq!(phone.told(), ["revision 3"]);
+    let phone = Phone::start(5, |node| node.known = Some(3)).await;
+    assert_eq!(phone.told().len(), 0);
+    // It read a newer one than an older copy of the server has.
+    let phone = Phone::start(5, |node| node.known = Some(9)).await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
 }
 
 #[tokio::test(start_paused = true)]

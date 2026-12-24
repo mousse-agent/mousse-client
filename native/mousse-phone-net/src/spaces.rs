@@ -228,7 +228,8 @@ pub(crate) struct Hosted {
     generation: u64,
     profile: Arc<tokio::sync::Mutex<Profile>>,
     watches: Mutex<std::collections::HashMap<String, Watched>>,
-    /// The newest message of each channel that the app has read, by Group and channel.
+    /// What the app has read: the newest message of each channel, by Group
+    /// and channel, and the revision of each Group, under an empty channel.
     opened: Mutex<std::collections::HashMap<(String, String), u64>>,
     discovery: Discovery,
     /// Dropped with the session, which ends its stream.
@@ -260,14 +261,16 @@ impl Hosted {
         }
     }
 
-    /// The app has read this page of a channel.
-    fn note_opened(&self, page: &serde_json::Value) {
-        let text = |key: &str| page[key].as_str().map(str::to_owned);
-        let (Some(group), Some(channel), Some(head)) = (text("groupId"), text("channelId"), text("head")) else {
-            return;
+    /// The app has read this answer: a page of a channel, or a Group.
+    fn note_opened(&self, method: &str, answer: &serde_json::Value) {
+        let text = |key: &str| answer[key].as_str().unwrap_or_default();
+        let (channel, at) = match method {
+            "groups.open" => (text("channelId"), text("head")),
+            "groups.info" => ("", text("revision")),
+            _ => return,
         };
-        if let (Ok(head), Ok(mut opened)) = (head.parse(), self.opened.lock()) {
-            opened.insert((group, channel), head);
+        if let (Ok(at), Ok(mut opened)) = (at.parse(), self.opened.lock()) {
+            opened.insert((text("groupId").into(), channel.into()), at);
         }
     }
 
@@ -932,10 +935,8 @@ impl PhoneNetEngine {
                 })
                 .await?;
             // Under the profile lock, so a watch starts either before this
-            // page or after its newest message.
-            if method == "groups.open" {
-                hosted.note_opened(&answer);
-            }
+            // was read or from it on.
+            hosted.note_opened(&method, &answer);
             Ok(answer)
         });
         if !current() {
@@ -1013,10 +1014,11 @@ impl PhoneNetEngine {
                 async move {
                     let hosted = hosted.ok_or_else(|| failure("closed"))?;
                     let mut profile = hosted.profile.lock().await;
-                    live::after_opened(&mut input, |channel| {
+                    let opened = |channel: &str| {
                         let opened = hosted.opened.lock().ok()?;
                         opened.get(&(group.clone(), channel.to_owned())).copied()
-                    });
+                    };
+                    live::after_opened(&mut input, opened(""), opened);
                     let (ack, watch) = profile.watch(&input.to_string()).await?;
                     Ok((input, ack, watch))
                 }
