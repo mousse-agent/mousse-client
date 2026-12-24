@@ -1,0 +1,54 @@
+/** What a failed Groups call was, as the code native gives. Codes name no person, Group or server. */
+export function codeOf(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' && /^\w{1,40}$/.test(code) ? code : 'unknown'
+}
+
+const SERVER = 'The server does not answer right now. Try again in a few minutes.'
+const LATER = 'The server is not ready right now. Try again in a few minutes.'
+
+const why: Record<string, string> = {
+  offline: 'Mousse could not be reached. Check your internet connection, then try again.',
+  timeout: 'The answer took too long. Check your internet connection, then try again.',
+  signed_out: 'This phone is no longer signed in. Sign in again to see your Groups.',
+  closed: 'Your sign-in changed while your Groups were loading. Try again.',
+  busy: 'Mousse is still busy with your Groups. Try again in a moment.',
+  storage_unavailable: 'This phone could not read its saved Groups. Restart the phone, then try again.',
+  // One Group
+  unavailable: SERVER,
+  no_capacity: LATER,
+  conflict: LATER,
+  issuer_not_ready: LATER,
+  internal: LATER,
+  rate_limited: LATER,
+  not_plus: 'It needs a Mousse Plus plan, and the owner has none right now.',
+  trust_failed: 'Its server could not prove that it is the right one, so Mousse did not connect. If this stays, tell the owner.',
+  pass_expired: 'The date and time on this phone look wrong. Set them to automatic, then try again.',
+  access_denied: 'This device is no longer allowed in this Group.',
+  update_required: 'It needs a newer version of Mousse. Update the app.',
+}
+
+/** The reason in plain words and what to do about it. A code we have no words for is shown, so a report can name it. */
+export function whyFailed(code: string): string {
+  return why[code] ?? `Something went wrong (${code}). Try again. If this stays, update the app.`
+}
+
+const short: Record<string, string> = {
+  not_plus: 'No Plus plan',
+  trust_failed: 'Not trusted',
+  pass_expired: 'Check the clock',
+  access_denied: 'Not allowed',
+  update_required: 'Update the app',
+  unavailable: 'No answer',
+  timeout: 'No answer',
+  no_capacity: 'Not ready',
+  conflict: 'Not ready',
+  issuer_not_ready: 'Not ready',
+  internal: 'Not ready',
+  rate_limited: 'Not ready',
+}
+
+/** The same in two or three words, for a Group's row. Opening the row gives the rest. */
+export function shortly(code: string): string {
+  return short[code] ?? 'Not reachable'
+}

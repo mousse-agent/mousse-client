@@ -1,9 +1,15 @@
-import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComputerSession, QueuedMessage } from '../../src/connection/types'
 import { QueuedMessages } from '../../src/ui/components/QueuedMessages'
+import { SentAttachments } from '../../src/ui/timeline/SentFiles'
 import { useThreadQueue, type QueueHold } from '../../src/ui/hooks/useThreadQueue'
 import { ThreadPicturesProvider } from '../../src/ui/timeline/ReplyImages'
+import { resetPictures } from '../../src/ui/timeline/pictureStore'
+import { NetError } from '../../src/net/errors'
+
+URL.revokeObjectURL ??= () => undefined
+beforeEach(() => { cleanup(); resetPictures() })
 
 const DATA = 'iVBORwECAw=='
 const listed = (id: string, content: string, extra: Partial<QueuedMessage> = {}): QueuedMessage => ({ id, content, enqueuedAt: 1, intent: 'normal', state: 'pending', ...extra })
@@ -92,12 +98,24 @@ describe("a queued message's picture", () => {
       items: [listed('q1', 'Unable to enable', { images: [{ name: 'shot.png', mimeType: 'image/png' }] })], busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop,
       enqueue: async () => true, has: () => false, steer: noop, steersOnTheWay: [], beginSteer: noop, endSteer: noop, remove: noop, move: noop, startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
     }
-    render(<ThreadPicturesProvider session={session} threadId="t1" queued><QueuedMessages queue={queue} /></ThreadPicturesProvider>)
+    render(<ThreadPicturesProvider session={session} threadId="t1"><QueuedMessages queue={queue} /></ThreadPicturesProvider>)
     const picture = await screen.findByRole('button', { name: 'Open shot.png' })
     expect(queuedImage).toHaveBeenCalledWith('t1', 'q1', 0)
     expect(within(picture).getByRole('img', { name: 'shot.png' })).toHaveAttribute('src', 'blob:picture')
     fireEvent.click(picture)
     expect(within(screen.getByRole('dialog')).getByRole('img')).toHaveAttribute('src', 'blob:picture')
+    made.mockRestore()
+  })
+
+  it('is read from the thread, by the same id, when a reply read the message meanwhile', async () => {
+    URL.createObjectURL ??= () => ''
+    const made = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:picture')
+    const queuedImage = vi.fn(async () => { throw new NetError('image_not_found', 'There is no such image.') })
+    const messageImage = vi.fn(async () => ({ mimeType: 'image/png', bytes: Uint8Array.from([137, 80, 78, 71]) }))
+    const session = { nodeId: 'node', queuedImage, messageImage } as unknown as ComputerSession
+    render(<ThreadPicturesProvider session={session} threadId="t1"><SentAttachments messageId="q1" queued images={[{ name: 'shot.png', mimeType: 'image/png' }]} files={[]} /></ThreadPicturesProvider>)
+    expect(within(await screen.findByRole('button', { name: 'Open shot.png' })).getByRole('img')).toHaveAttribute('src', 'blob:picture')
+    expect(messageImage).toHaveBeenCalledWith('t1', 'q1', 0)
     made.mockRestore()
   })
 })

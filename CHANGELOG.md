@@ -7,13 +7,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - When a workflow step waits for you, a card in the thread shows it. Allow or refuse it, or answer its question, there.
+- One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
+- When Groups can’t load, the phone says why. Trying again really starts over, and signed out it offers to sign in.
 - Groups have their own tab now, next to Bots. Its round button makes a Group or joins one.
 - Usage limits open from the gauge next to Settings: one line per limit, and each account once across your computers.
+- A picture you send into a running reply shows at once and stays, with or without words.
 - A new thread's project list has a search at the bottom once it is long, and shows more projects at a time.
 - An agent's replies in a thread show in full, with no Show more to tap. A bot's newest reply does too.
 - Hold a message, then tap a word in it to select text from there. Swipe back to leave the selection.
 - When a thread's agent needs you to sign in or solve a captcha, a card shows it. Tap Done and it goes on by itself.
 - The phone also connects directly over IPv6, which helps on mobile networks that block it over IPv4.
+- On another Wi-Fi than your computer's, the phone connects about 3 seconds sooner.
 - The terminal is a real one now: full color, programs like vim, copy and paste, and swiping between terminals.
 - The terminal stays open when the connection drops for a moment, and goes on where it was.
 - A terminal open on both your phone and your computer fits the one you use last.

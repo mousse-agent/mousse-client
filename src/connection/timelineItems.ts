@@ -310,6 +310,22 @@ function cleanField(value: unknown, max = 4096): string | undefined {
   return clean && clean.length <= max ? clean : undefined
 }
 
+/** The words a message of pictures alone carries for the agent (the desktop's composer writes them too). */
+export const IMAGE_ONLY_TEXT = '[Image attachment]'
+
+/** A message's words as a person sees them beside its `images`: none when it is pictures alone. */
+export function wordsBesideImages(text: string, images: readonly unknown[] | undefined): string {
+  return images?.length && text.trim() === IMAGE_ONLY_TEXT ? '' : text
+}
+
+/** What shows of a message sent with `images`: its words, its other files, and what it points at. */
+export function shownContent(content: string, images: readonly ChatImage[] = []): ReturnType<typeof parseUserContent> {
+  if (!content.includes('[')) return { text: content, files: [], references: [] }
+  const { text, files, references } = parseUserContent(content)
+  const imageNames = new Set(images.map((image) => image.name))
+  return { text: wordsBesideImages(text, images), files: files.filter((file) => !imageNames.has(file.name)), references }
+}
+
 /** Lifts references, attached-file markers, voice markers and browser element blocks out of user text. */
 export function parseUserContent(content: string): { text: string; files: AttachedFileEntry[]; references: ChatReference[] } {
   const references: ChatReference[] = []
@@ -566,13 +582,7 @@ export function toChatItem(message: DesktopMessage): ChatItem | undefined {
   let files: AttachedFileEntry[] = []
   let references: ChatReference[] = []
   const images = imagesOf(message.images)
-  if (message.role === 'user' && text.includes('[')) {
-    const parsed = parseUserContent(text)
-    text = parsed.text
-    const imageNames = new Set(images.map((image) => image.name))
-    files = parsed.files.filter((file) => !imageNames.has(file.name))
-    references = parsed.references
-  }
+  if (message.role === 'user') ({ text, files, references } = shownContent(text, images))
   let parts: ChatPart[] | undefined
   let voiceText: string | undefined
   if (message.role === 'assistant') {

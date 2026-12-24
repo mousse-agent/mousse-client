@@ -1039,7 +1039,7 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
         {tab === 'groups' && (
           <>
             {directory
-              ? <GroupsTree key={JSON.stringify([directory.session.profileId, directory.session.sessionId])} directory={directory} needle={needle} add={addGroup}>{computerGroups}</GroupsTree>
+              ? <GroupsTree key={JSON.stringify([directory.session.profileId, directory.session.sessionId])} directory={directory} needle={needle} add={addGroup} onSignIn={onSignIn}>{computerGroups}</GroupsTree>
               : <NoGroupsHere searching={searching} onSignIn={onSignIn}>{computerGroups}</NoGroupsHere>}
             {searching && !model.groups.length && (!directory || (directory.status === 'ready' && !matchingGroups(directory, needle).length)) && (
               <p className="m-sb-empty">{`No Groups match “${query.trim()}”.`}</p>

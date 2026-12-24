@@ -12,12 +12,24 @@ checks the current link before dispatch and before returning the result.
 It posts authenticated CBOR to Plus. The embedded profile stores device keys
 in its private database and validates signed passes before opening WSS.
 
+- `groups.list` returns one Group per page. One that cannot be read right now
+  has `unreachable`, a code for the reason, and never fails the list. The
+  whole list fails only for all Groups at once: `offline`, `signed_out`,
+  `closed` or `storage_unavailable`. `src/ui/groups/problems.ts` has the words.
 - `groups.usage` returns the used and allowed hosted Group counts.
 - `groups.create` takes one immutable operation ID, name, display name and
   hosted target. Reuse the submission to check or resume it after a restart.
 - `groups.cancel` takes that submission. If initialization won the race,
   the result is a created Group. Only its owner can delete it.
 - Owners use `groups.delete` and members use `groups.leave`.
+
+While the app is open the engine reads the account's Groups from Plus every
+10 seconds and on each return to the app, and sends `groups.changed` with
+reason `discovery` when they changed. When the quiet reload after that fails,
+the app tries it again, less and less often. In the background nothing starts
+a read. Groups
+from other devices are listed only when Plus says that this device may enroll
+(`3: 1` on `/v1/spaces/list`, set by `PLUS_SPACES_AUTO_BIND_DEVICES`).
 
 ## Prepare the sources
 

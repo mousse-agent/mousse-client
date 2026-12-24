@@ -4,7 +4,9 @@ import type { ChatImage, ChatItem, ComputerSession, QueuedMessage } from '../../
 import { canReorderQueued, isSteerNotReady, isUncertain } from '../../connection/types'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer, stopSteer, useSteersWaiting } from '../lib/steerRetry'
-import { landedSteerCopies, placeMessages, steerOnTheWay, steersAfterRead, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
+import { wordsBesideImages } from '../../connection/timelineItems'
+import { hasContent, landedSteerCopies, placeMessages, steerKeyOf, steerOnTheWay, steersAfterRead, STEER_SETTLE_MS, type SteerOnTheWay } from '../lib/steersOnTheWay'
+import { keepSentPictures } from '../timeline/replyImageSources'
 import { showToast } from '../toast/toastStore'
 
 /** An open edit of a queued message: the text it started from (a save expects the message still has it) and the draft. */
@@ -104,6 +106,27 @@ function sendsAfterRead(sends: QueuedSend[], items: readonly QueuedMessage[]): Q
 }
 
 export const isOptimisticQueueItem = (item: QueuedMessage): boolean => item.id.startsWith('optimistic:')
+
+/**
+ * The words of a queued message an edit works on: without the line naming its files, which the editor puts back
+ * (QueuedEditor), and none for pictures alone.
+ */
+export function editableWords(item: Pick<QueuedMessage, 'content' | 'images'>): string {
+  return wordsBesideImages(splitAppendedFiles(item.content).text, item.images)
+}
+
+/**
+ * The queue as the computer lists it, with the pictures sent from here: it lists a message's pictures by name only. The
+ * same list when none was.
+ */
+function withSentPictures(listed: QueuedMessage[], sends: readonly QueuedSend[]): QueuedMessage[] {
+  const pictures = new Map(sends.flatMap((send) => (send.item.images ? [[send.key, send.item.images] as const] : [])))
+  if (!pictures.size) return listed
+  return listed.map((item) => {
+    const images = item.clientRequestId ? pictures.get(item.clientRequestId) : undefined
+    return images ? { ...item, images } : item
+  })
+}
 
 /** Whether the queue lets this item's text change: a pending message a person wrote. */
 export function canEditQueued(item: QueuedMessage): boolean {
@@ -264,8 +287,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   /** Draws a steer in the running reply from now on, when the reply takes steers now. */
   const drawSteer = (key: string, text: string, item?: QueuedMessage): boolean => {
     const { items: rows, takesSteer } = latestThread.current
-    if (!takesSteer || !text.trim()) return false
-    const drawn = steerOnTheWay(key, text, rows, { ...(item ? { itemId: item.id, agent: item.agent } : {}), queued: listed })
+    if (!takesSteer) return false
+    const drawn = steerOnTheWay(key, text, rows, { ...(item ? { itemId: item.id, images: item.images, agent: item.agent } : {}), queued: listed })
+    if (!hasContent(drawn)) return false
     setOnTheWay((current) => [...current.filter((steer) => steer.key !== key), drawn])
     return true
   }
@@ -303,12 +327,19 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       .map((steer) => ({ ...steer, known: [...steer.known, ...used.filter((id) => !steer.known.includes(id))] })))
   }, [onTheWay, rows, active, dropSteer])
 
+  // A picture sent from here shows from here, in the queue and in the reply, and still does once the thread is left and
+  // opened again, or its copy names it only.
+  const waiting = useMemo(() => withSentPictures(listed, sends), [listed, sends])
+  useEffect(() => {
+    if (waiting !== listed) for (const item of waiting) keepSentPictures(session.nodeId, threadId, item.id, item.images)
+  }, [waiting, listed, session, threadId])
+
   const steer = (itemId: string) => {
     // A second tap while the first is on its way sends nothing more, nor one (from the list or its menu) while the
     // phone already moves it in once the reply runs.
     if (busyIds.has(itemId) || steersWaiting.has(itemId)) return
     markBusy(itemId, true)
-    const item = listed.find((entry) => entry.id === itemId)
+    const item = waiting.find((entry) => entry.id === itemId)
     const asked = generation.current
     // The computer sends one that may have been delivered again as a turn of its own: it stays in the list, busy.
     if (item && isUncertain(item)) {
@@ -316,12 +347,11 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
       return
     }
     hide(itemId)
-    // Sent into a running reply, it shows there at once, where its copy will land. One with pictures or files shows
-    // once its copy, which has them, arrives. A reply that has not started its turn yet takes the message once it
-    // runs: it stays in the list, saying so, and is moved in quietly then, never shown as an error.
-    const key = `item:${itemId}`
-    const wordsOnly = !!item && !item.images?.length && !splitAppendedFiles(item.content).line
-    const drawn = wordsOnly && drawSteer(key, item.agentWords ?? item.content, item)
+    // Sent into a running reply, it shows there at once, where its copy will land, with its pictures and files. A reply
+    // that has not started its turn yet takes the message once it runs: it stays in the list, saying so, and is moved
+    // in quietly then, never shown as an error.
+    const key = steerKeyOf(itemId)
+    const drawn = !!item && drawSteer(key, item.agentWords ?? item.content, item)
     let notReady = false
     void run(async () => {
       await session.steerQueued(threadId, itemId)
@@ -372,15 +402,9 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
   const takesSteer = thread.takesSteer
   const { items, steersOnTheWay } = useMemo(() => {
     // Once the reply has ended, nothing is drawn in it.
-    const { queue, reply } = placeMessages({ listed, sent: active ? onTheWay : NO_STEERS, hidden, rows, takesSteer })
-    // A picture sent from here shows from here: the computer lists it without its bytes.
-    const pictures = new Map(sends.flatMap((send) => (send.item.images ? [[send.key, send.item.images] as const] : [])))
-    const waiting = pictures.size ? queue.map((item) => {
-      const images = item.clientRequestId ? pictures.get(item.clientRequestId) : undefined
-      return images ? { ...item, images } : item
-    }) : queue
-    return { items: [...waiting, ...sends.flatMap((send) => (send.listed ? [] : [send.item]))], steersOnTheWay: reply.length ? reply : NO_STEERS }
-  }, [listed, rows, takesSteer, active, hidden, onTheWay, sends])
+    const { queue, reply } = placeMessages({ listed: waiting, sent: active ? onTheWay : NO_STEERS, hidden, rows, takesSteer })
+    return { items: [...queue, ...sends.flatMap((send) => (send.listed ? [] : [send.item]))], steersOnTheWay: reply.length ? reply : NO_STEERS }
+  }, [waiting, rows, takesSteer, active, hidden, onTheWay, sends])
 
   // Up or down past the message shown next to it. The order sent to the computer has every message whose place can
   // change, also those the queue does not show, and no other: it refuses one with a message the reply has already.
@@ -438,8 +462,7 @@ export function useThreadQueue(session: ComputerSession, threadId: string, activ
     endSteer,
     remove,
     move,
-    // The words only: the line naming a message's files stays as it is (QueuedEditor puts it back).
-    startEdit: (item) => setEdit({ itemId: item.id, base: item.content, draft: splitAppendedFiles(item.content).text }),
+    startEdit: (item) => setEdit({ itemId: item.id, base: item.content, draft: editableWords(item) }),
     updateEdit: (patch) => { if (editDraft) setEdit({ ...editDraft, ...patch }) },
     closeEdit: () => setEdit(undefined),
     saveEdit,

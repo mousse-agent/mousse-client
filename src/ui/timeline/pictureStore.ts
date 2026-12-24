@@ -199,6 +199,11 @@ function step(key: string, event: PictureEvent): void {
   }
 }
 
+/** Frees the address of a picture made from bytes read; one kept as a `data:` address (`keepPicture`) holds nothing. */
+function release(state: PictureLoad | undefined): void {
+  if (state?.step === 'ready' && state.url.startsWith('blob:')) URL.revokeObjectURL(state.url)
+}
+
 /** Lets go of the oldest read pictures nothing shows now, past `KEPT_UNSHOWN`. */
 function trim(): void {
   let unshown = readOrder.filter((key) => !shownBy.get(key)).length
@@ -210,7 +215,7 @@ function trim(): void {
     }
     readOrder.splice(at, 1)
     const state = states.get(key)
-    if (state?.step === 'ready') URL.revokeObjectURL(state.url)
+    release(state)
     states.delete(key)
     readers.delete(key)
     unshown--
@@ -239,6 +244,16 @@ export function loadPicture(key: string, reader: Reader): void {
   // The newest reader: a session made again after a reconnect reads through the new link.
   readers.set(key, reader)
   step(key, { type: 'start' })
+}
+
+/** Takes a picture this phone has already, at the address `url`, as read: nothing asks its computer for it. */
+export function keepPicture(key: string, url: string): void {
+  if (pictureState(key).step !== 'idle') return
+  const state: PictureLoad = { step: 'ready', url }
+  states.set(key, state)
+  readOrder.push(key)
+  trim()
+  notify(key, state)
 }
 
 /** Whether a picture that can't be shown may show if read again (Retry): the computer was away, busy or unclear. */
@@ -291,7 +306,7 @@ export function usePicture(key: string, reader: Reader | undefined, near: boolea
 /** Forgets every picture; tests start clean. */
 export function resetPictures(): void {
   generation += 1
-  for (const state of states.values()) if (state.step === 'ready') URL.revokeObjectURL(state.url)
+  for (const state of states.values()) release(state)
   for (const timer of timers.values()) clearTimeout(timer)
   const known = [...states.keys()]
   states.clear()

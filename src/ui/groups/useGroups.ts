@@ -1,10 +1,14 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bounded } from './creation'
 import { nativeGroups } from './native'
+import { codeOf } from './problems'
 
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
+
+/** A quiet reload that failed is tried again after this long, then each time twice as long, up to the last. */
+const RETRY_FIRST_MS = 10_000
+const RETRY_LAST_MS = 5 * 60_000
 
 export type Directory = {
   session: Session
@@ -13,13 +17,25 @@ export type Directory = {
   readVersion?: number
   groups: GroupSummary[]
   status: 'loading' | 'ready' | 'failed'
+  /** Why it failed (a code). */
+  problem?: string
   current(): boolean
   canWrite(): boolean
   refresh(): void
   revalidate(): Promise<Directory | undefined>
 }
 
+function readable(group: GroupSummary) {
+  return !!group.myMemberId
+    && typeof group.revision === 'string' && /^\d+$/.test(group.revision)
+    && ['owner', 'admin', 'member'].includes(group.role)
+    && group.channels.filter(c => c.isGeneral).length === 1
+    && new Set(group.channels.map(c => c.channelId)).size === group.channels.length
+    && group.channels.every(c => c.channelId && Number.isSafeInteger(c.unread) && c.unread >= 0)
+}
+
 // Collect a complete authorized list before deciding that a saved selection disappeared.
+// A Group that cannot be read is listed with the reason. It never fails the list.
 async function list(session: Session, current: () => boolean) {
   const groups = new Map<string, GroupSummary>()
   const cursors = new Set<string>()
@@ -29,26 +45,23 @@ async function list(session: Session, current: () => boolean) {
     if (!current()) return []
     for (const group of page.groups) {
       if (!group.groupId || groups.has(group.groupId)) throw new Error()
-      if (group.discovered) {
-        groups.set(group.groupId, {
-          ...group,
-          name: group.name || `Group ${(group.spaceId ?? group.groupId).slice(0, 6)}`,
-          revision: group.revision ?? '0',
-          myMemberId: group.myMemberId ?? '',
-          role: group.role ?? 'member',
-          membersCanAddChannels: false,
-          membersCanInvite: false,
-          channels: [],
-        })
+      if (!group.discovered && !group.unreachable && readable(group)) {
+        groups.set(group.groupId, group)
         continue
       }
-      if (!group.myMemberId
-        || typeof group.revision !== 'string' || !/^\d+$/.test(group.revision)
-        || !['owner', 'admin', 'member'].includes(group.role)
-        || group.channels.filter(c => c.isGeneral).length !== 1
-        || new Set(group.channels.map(c => c.channelId)).size !== group.channels.length
-        || group.channels.some(c => !c.channelId || !Number.isSafeInteger(c.unread) || c.unread < 0)) throw new Error()
-      groups.set(group.groupId, group)
+      const unreachable = group.discovered ? undefined : group.unreachable ?? 'unreadable'
+      if (unreachable) console.warn(`[groups] a Group is not reachable: ${codeOf({ code: unreachable })}`)
+      groups.set(group.groupId, {
+        ...group,
+        unreachable,
+        name: group.name || `Group ${(group.spaceId ?? group.groupId).slice(0, 6)}`,
+        revision: '0',
+        myMemberId: '',
+        role: 'member',
+        membersCanAddChannels: false,
+        membersCanInvite: false,
+        channels: [],
+      })
     }
     cursor = page.next
     if (cursor && cursors.has(cursor)) throw new Error()
@@ -79,8 +92,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     if (!source) return
     const provider = source
     let live = true
+    let started = 0
+    // The read that holds the view. A quiet one takes it only once it has a list.
     let generation = 0
     let readGeneration = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let retryWait = RETRY_FIRST_MS
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -97,7 +114,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         close() {
           if (!live || !opened || sessionVersion !== ownerVersion) return
           opened = false
-          if (session) ++generation
+          if (session) generation = ++started
           else setEntry(undefined)
           setDirectory(undefined)
         },
@@ -105,12 +122,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     function refresh() {
-      if (opened) void reload(false, false)
+      if (opened) void reload()
     }
 
     function silentRefresh(bumpRead = false) {
       if (bumpRead) ++readGeneration
-      if (opened) void reload(false, true)
+      if (opened) void reload(true)
     }
 
     function onChanged(event?: Changed) {
@@ -120,11 +137,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       refresh()
     }
 
-    async function reload(verify: boolean, silent = false): Promise<Directory | undefined> {
+    async function reload(silent = false): Promise<Directory | undefined> {
       if (!live || !session) return
-      const version = ++generation
+      const version = ++started
+      if (!silent) generation = version
       const readVersion = readGeneration
       const current = () => live && version === generation
+      const wanted = () => live && version >= generation
       const sourceSession = session
       const canWrite = () => current() && session?.writable === true
       // Bind even a captured request function to this list generation. Only a
@@ -145,29 +164,43 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         session: scopedSession(false), sessionVersion, version, readVersion, groups: [], current,
         canWrite: () => false,
         refresh: () => { if (current()) refresh() },
-        revalidate: async () => current() && !!sourceSession.creation ? reload(true, false) : undefined,
+        revalidate: async () => current() && !!sourceSession.creation ? reload() : undefined,
       }
       if (!silent) {
         setDirectory({ ...directory, status: 'loading' })
       }
-      let expired = false
       try {
-        const pages = list(sourceSession, () => !expired && current())
-        const groups = await (verify ? bounded(pages) : pages)
-        if (!current()) return
+        const groups = await list(sourceSession, wanted)
+        if (!wanted()) return
+        generation = version
         const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, status: 'ready' }
+        retryWait = RETRY_FIRST_MS
         setDirectory(ready)
         return ready
-      } catch {
-        expired = true
-        if (current() && !silent) {
-          setDirectory({ ...directory, status: 'failed' })
+      } catch (error) {
+        if (current()) return void setDirectory(failed(directory, error))
+        // Nobody sees a quiet one fail, and what it was for is not told again.
+        // Any newer reload replaces the retry. Coming back to the app is one.
+        const newest = () => live && version === started
+        if (silent && newest()) {
+          clearTimeout(retry)
+          retry = setTimeout(() => {
+            if (newest() && document.visibilityState === 'visible') silentRefresh()
+          }, retryWait)
+          retryWait = Math.min(retryWait * 2, RETRY_LAST_MS)
         }
       }
     }
 
+    // Trying again starts over: the session itself may be what is gone.
+    function failed(directory: Omit<Directory, 'status'>, error: unknown): Directory {
+      const problem = codeOf(error)
+      console.warn(`[groups] list failed: ${problem}`)
+      return { ...directory, status: 'failed', problem, refresh: () => { if (live) identify(true) } }
+    }
+
     function identify(foreground = false) {
-      const version = ++generation
+      const version = generation = ++started
       const prior = previous.current
       session = undefined
       if (foreground && opened) {
@@ -188,7 +221,21 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (optIn) offer()
         if (!session) setDirectory(undefined)
         else refresh()
-      }, () => { if (live && version === generation) { previous.current = undefined; setDirectory(undefined); setEntry(undefined) } })
+      }, error => {
+        if (!live || version !== generation) return
+        previous.current = undefined
+        setEntry(undefined)
+        // No session opens without a sign-in: there are no Groups to show, unless the person just asked for them.
+        const signedOut = codeOf(error) === 'closed'
+        if (!opened || (signedOut && !foreground)) return setDirectory(undefined)
+        const reason = signedOut ? { code: 'signed_out' } : error
+        const request = () => Promise.reject(reason)
+        setDirectory(failed({
+          session: { profileId: '', sessionId: '', writable: false, request }, sessionVersion: version, version, groups: [],
+          current: () => live && version === generation, canWrite: () => false,
+          refresh: () => {}, revalidate: async () => undefined,
+        }, reason))
+      })
     }
 
     function reset() {
@@ -233,6 +280,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false
+      clearTimeout(retry)
       if (optIn) previous.current = undefined
       stop?.()
       void appHandle?.remove()

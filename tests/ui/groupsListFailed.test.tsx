@@ -1,0 +1,158 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import type { Changed, GroupsSource, Request } from '../../src/ui/groups/contract'
+import { GroupsTree } from '../../src/ui/groups/GroupsTree'
+import { useGroups } from '../../src/ui/groups/useGroups'
+import { atlas } from './atlas'
+
+afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks() })
+
+const retry = 'Try loading Groups again'
+const beacon = { groupId: 'beacon', name: 'Beacon', unreachable: 'no_capacity', channels: [] }
+
+type List = () => Promise<unknown>
+
+/** `sessions` and `lists` answer in turn; the last one goes on. */
+function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; lists: List[] }) {
+  let changed!: (event: Changed) => void
+  let reset!: () => void
+  const next = (answers: List[]) => (answers.length > 1 ? answers.shift()! : answers[0])()
+  let opened = 0
+  const session = vi.fn(async () => {
+    await next(sessions)
+    const sessionId = `s${++opened}`
+    const request = ((method: string, input: { groupId?: string }) => {
+      asked.push([sessionId, method])
+      if (method === 'groups.list') return next(lists)
+      if (method === 'groups.info' && input.groupId === 'atlas') return Promise.resolve(atlas())
+      return Promise.reject({ code: 'unavailable' })
+    }) as unknown as Request
+    return { profileId: 'p', sessionId, writable: false, chat: true, request }
+  })
+  const asked: [string, string][] = []
+  const source: GroupsSource = {
+    session,
+    listen: async (notify, switched) => {
+      changed = notify
+      reset = switched
+      return () => {}
+    },
+  }
+  function Chats() {
+    const directory = useGroups(true, source)
+    return directory ? <GroupsTree directory={directory} /> : <p>No Groups here</p>
+  }
+  render(<Chats />)
+  return {
+    session, asked,
+    changed: () => act(async () => changed({ groupId: 'atlas', state: 'changed' })),
+    discovered: () => act(async () => changed({ groupId: '', reason: 'discovery' })),
+    reset: () => act(async () => reset()),
+  }
+}
+
+const fails = (code: string) => () => Promise.reject({ code })
+const works = async () => ({ groups: [atlas()] })
+
+it('starts over with a new session when the person tries again', async () => {
+  const { asked } = mount({ lists: [fails('closed'), works] })
+  fireEvent.click(await screen.findByRole('button', { name: retry }))
+  await screen.findByRole('region', { name: 'Atlas' })
+  expect(asked).toEqual([['s1', 'groups.list'], ['s2', 'groups.list']])
+})
+
+// The phone looks for Groups on the account right after the session opens, and says so when it finds some.
+it('still tries again after a quiet reload failed too', async () => {
+  const { discovered } = mount({ lists: [fails('offline'), fails('offline'), works] })
+  await screen.findByRole('button', { name: retry })
+  await discovered()
+  fireEvent.click(screen.getByRole('button', { name: retry }))
+  await screen.findByRole('region', { name: 'Atlas' })
+})
+
+it('does not keep loading when a quiet reload overtakes the first one and fails', async () => {
+  let fail!: () => void
+  const slow = () => new Promise((_, reject) => { fail = () => reject({ code: 'offline' }) })
+  const { discovered } = mount({ lists: [slow, fails('offline')] })
+  await screen.findByText('Loading Groups…')
+  await discovered()
+  await act(async () => fail())
+  expect(screen.getByRole('button', { name: retry })).toBeEnabled()
+})
+
+it('keeps the shown list usable when a quiet reload fails', async () => {
+  const { discovered } = mount({ lists: [works, fails('offline')] })
+  await screen.findByRole('region', { name: 'Atlas' })
+  await discovered()
+  fireEvent.click(screen.getByRole('button', { name: 'Group info for Atlas' }))
+  expect(await screen.findByText(/2 people/)).toBeVisible()
+})
+
+it.each([
+  ['offline', /Check your internet connection/],
+  ['signed_out', /Sign in again/],
+  ['storage_unavailable', /could not read/],
+  ['unsupported', /\(unsupported\)/],
+])('says why the list failed: %s', async (code, reason) => {
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  mount({ lists: [fails(code)] })
+  expect(await screen.findByText(reason)).toBeVisible()
+  expect(screen.getByRole('button', { name: retry })).toBeEnabled()
+  expect(log).toHaveBeenCalledWith(`[groups] list failed: ${code}`)
+})
+
+it('says why no session opened, and opens one on the next try', async () => {
+  mount({ sessions: [fails('storage_unavailable'), async () => {}], lists: [works] })
+  expect(await screen.findByText(/could not read/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: retry }))
+  await screen.findByRole('region', { name: 'Atlas' })
+})
+
+it('hides Groups once the phone is signed out', async () => {
+  const { reset } = mount({ sessions: [async () => {}, fails('closed')], lists: [works] })
+  await screen.findByRole('region', { name: 'Atlas' })
+  await reset()
+  expect(screen.getByText('No Groups here')).toBeVisible()
+})
+
+it('says the phone is signed out when trying again finds no sign-in', async () => {
+  mount({ sessions: [async () => {}, fails('closed')], lists: [fails('offline')] })
+  fireEvent.click(await screen.findByRole('button', { name: retry }))
+  expect(await screen.findByText(/no longer signed in/)).toBeVisible()
+})
+
+it('marks a Group it cannot reach, keeps the others, and says why when opened', async () => {
+  const { asked } = mount({ lists: [
+    async () => ({ groups: [beacon], next: 'beacon' }), works,
+    async () => ({ groups: [{ ...atlas(), groupId: 'beacon', name: 'Beacon' }] }),
+  ] })
+  await screen.findByRole('region', { name: 'Atlas' })
+  expect(screen.getByLabelText('Open #general')).toBeVisible()
+  const row = screen.getByRole('button', { name: 'Group info for Beacon, not reachable right now: Not ready' })
+  expect(row).toHaveTextContent('Not ready')
+  expect(screen.queryByLabelText(/(Collapse|Expand) Beacon/)).toBeNull()
+  fireEvent.click(row)
+  expect(await screen.findByText(/not ready right now/)).toBeVisible()
+  expect(asked.map(([, method]) => method)).toEqual(['groups.list', 'groups.list'])
+
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(screen.queryByText(/not ready right now/)).toBeNull())
+  expect(await screen.findByLabelText('Collapse Beacon')).toBeInTheDocument()
+})
+
+it('marks a Group with details it cannot read instead of failing the list', async () => {
+  mount({ lists: [async () => ({ groups: [atlas(), { ...atlas(), groupId: 'beacon', name: 'Beacon', role: 'guest' }] })] })
+  await screen.findByRole('region', { name: 'Atlas' })
+  expect(screen.getByRole('button', { name: /Beacon, not reachable/ })).toBeVisible()
+})
+
+it('says why in an open channel whose Group can no longer be reached, and comes back to it', async () => {
+  const { changed } = mount({ lists: [works, async () => ({ groups: [{ ...beacon, groupId: 'atlas', name: 'Atlas' }] }), works] })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByRole('heading', { name: 'Channel info' })
+  await changed()
+  expect(await screen.findByText(/Atlas can’t be opened right now/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(screen.queryByText(/can’t be opened/)).toBeNull())
+  expect(screen.getByRole('heading', { name: 'Channel info' })).toBeVisible()
+})
