@@ -224,10 +224,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }, error => {
         if (!live || version !== generation) return
         previous.current = undefined
-        setEntry(undefined)
         // No session opens without a sign-in: there are no Groups to show, unless the person just asked for them.
         const signedOut = codeOf(error) === 'closed'
-        if (!opened || (signedOut && !foreground)) return setDirectory(undefined)
+        if (!opened || (signedOut && !foreground)) {
+          setEntry(undefined)
+          return setDirectory(undefined)
+        }
         const reason = signedOut ? { code: 'signed_out' } : error
         const request = () => Promise.reject(reason)
         setDirectory(failed({
@@ -249,7 +251,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (!live) return
       // Availability may arrive while a foreground identity check is in flight.
       // Re-read that identity without treating a reconnect as a sign-out.
-      if (!session) return identify()
+      // Private Groups that are open stay on screen meanwhile, with their way back.
+      if (!session) return identify(optIn && opened)
       if (sessionId !== session.sessionId || session.writable === writable) return
       session = { ...session, writable: writable === true }
       // Advance the generation in this callback, before React can render or
