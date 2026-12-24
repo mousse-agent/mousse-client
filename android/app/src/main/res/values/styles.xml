@@ -13,6 +13,8 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- Shows wherever the page is not drawn. The page sets its own colour once it runs (MousseWindowPlugin). -->
+        <item name="android:windowBackground">@android:color/black</item>
     </style>
 
 

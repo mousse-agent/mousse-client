@@ -5,6 +5,7 @@
 // stay owned by the theme CSS in tokens.css.
 import { Capacitor } from '@capacitor/core'
 import { StatusBar, Style } from '@capacitor/status-bar'
+import { setWindowBackground } from '../lib/pictureInPicture'
 import { buildAccentCssVars, parseHex } from './accentPalette'
 
 export type ThemePreference = 'mousse-dark' | 'light' | 'system'
@@ -146,13 +147,17 @@ export function applyAppearance(appearance: Appearance, root: HTMLElement = docu
   for (const name of THEME_OWNED_VARS) root.style.removeProperty(name)
   const surfaces = theme === 'light' ? LIGHT_SURFACE_VARS : MOUSSE_DARK_SURFACES
   for (const [name, value] of Object.entries(surfaces)) root.style.setProperty(name, value)
-  void syncNativeChrome(theme, canvasColor(theme, appearance.accentColor))
+  const canvas = canvasColor(theme, appearance.accentColor)
+  // Shows where the page has more room than it has drawn yet, such as when the keyboard closes (index.html starts it black).
+  root.style.background = canvas
+  void syncNativeChrome(theme, canvas)
   return theme
 }
 
-/** Status bar and browser chrome take the page colour, so the top of the screen reads as one surface. */
+/** Status bar, browser chrome and the window behind the page take the page colour, so the screen reads as one surface. */
 async function syncNativeChrome(theme: ThemeId, color: string): Promise<void> {
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', color)
+  void setWindowBackground(color)
   if (!Capacitor.isNativePlatform()) return
   try {
     await StatusBar.setStyle({ style: theme === 'light' ? Style.Light : Style.Dark })
