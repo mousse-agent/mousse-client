@@ -1,6 +1,7 @@
 import { EngineMousseConnection } from '../../src/connection/engineConnection'
 import type { MousseNetPluginInterface, PeerConnectionState } from '../../src/net/engine/contract'
 import { App } from '../../src/ui/App'
+import { ConnectionRoutes } from '../../src/ui/screens/ConnectionRoutes'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetVoicePrefs, setSpeechComputer, speechComputer, voicePill } from '../../src/ui/lib/voicePrefs'
@@ -109,6 +110,24 @@ describe('settings', () => {
     await act(async () => fireEvent.click(within(confirmation).getByRole('button', { name: 'Remove route' })))
     expect(edit).toHaveBeenCalledWith('studio', 'tunnel', 'remove')
     expect(within(routes).queryByRole('switch')).not.toBeInTheDocument()
+  })
+
+  it('calls a route available only once it worked on this network', async () => {
+    const route = { id: 'quic', host: '', kind: 'quic', automatic: true, enabled: true } as const
+    const why = 'No reply, so one of the two networks may block it'
+    const rows: Array<[Partial<PeerConnectionState['routes'][number]>, string]> = [
+      [{}, 'Not confirmed on this network'],
+      [{ proven: true }, 'Available'],
+      [{ active: true }, 'In use'],
+      [{ failure: why }, `Failed · ${why}`],
+      [{ enabled: false }, 'Off'],
+    ]
+    for (const [known, state] of rows) {
+      const snapshot = new Map([['studio', { identity: 'studio', routes: [{ ...route, ...known }] } as unknown as PeerConnectionState]])
+      const view = render(<ConnectionRoutes identity="studio" snapshot={() => snapshot} subscribe={() => () => undefined} addRoute={vi.fn()} editRoute={vi.fn()} />)
+      expect(view.getByRole('listitem').querySelector('[data-state]')).toHaveTextContent(new RegExp(`^${state}$`))
+      view.unmount()
+    }
   })
 
   it('explains Direct QUIC from an info button on its row and in its routes, and says End-to-end encrypted once', async () => {

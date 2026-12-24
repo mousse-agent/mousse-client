@@ -96,6 +96,8 @@ export interface AlternateRoute {
   readonly active?: boolean
   /** Why its last try failed, in plain words. */
   readonly failure?: string
+  /** It reached the computer on the network the phone is on now, and has not failed since. */
+  readonly proven?: boolean
 }
 
 export type AddRouteKind = 'address' | 'tunnel' | 'tailscale' | 'relay' | 'quic'
