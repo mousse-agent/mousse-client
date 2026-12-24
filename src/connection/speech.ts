@@ -54,6 +54,8 @@ export interface SpeechOptions {
   kind: SpeechKind
   selection: SpeechSelection | null
   voice?: string
+  /** Read aloud only: the speed the computer reads at unless a request names one. */
+  speed?: number
   providers: SpeechProviderModel[]
   local: SpeechLocalModel[]
 }
@@ -90,14 +92,21 @@ export interface SpeechRecordingUpload {
   transcribe(mimeType: string, options?: { onPartial?: (text: string) => void; signal?: AbortSignal }): Promise<string>
 }
 
+export interface SpeakOptions {
+  onClip: (clip: SpeechClip) => void
+  signal?: AbortSignal
+  /** One of `SPEECH_SPEEDS`. */
+  speed?: number
+}
+
 export interface ComputerSpeech {
   options(kind: SpeechKind): Promise<SpeechOptions>
   choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection>
   /** Downloads a local model on the computer; `onState` follows its progress. Abort cancels it. */
   download(kind: SpeechKind, modelId: string, options?: { onState?: (state: LocalModelState) => void; signal?: AbortSignal }): Promise<LocalModelState>
   startRecording(): SpeechRecordingUpload
-  /** Reads `markdown` aloud with the computer's voice; clips arrive as they are made. */
-  speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void>
+  /** Reads `markdown` aloud with the computer's voice, at `speed` or the computer's own; clips arrive as they are made. */
+  speak(markdown: string, options: SpeakOptions): Promise<void>
   /**
    * Asks the computer to load its dictation and read aloud models now, so the first turn of voice chat does not wait
    * for them. Best effort, never awaited: any failure, or a computer too old to know it, is ignored.
@@ -331,6 +340,7 @@ export class LeafComputerSpeech implements ComputerSpeech {
       kind,
       selection: selection(value.selection),
       ...(typeof value.voice === 'string' ? { voice: value.voice } : {}),
+      ...(typeof value.speed === 'number' ? { speed: value.speed } : {}),
       providers: Array.isArray(value.providers)
         ? value.providers.flatMap((row): SpeechProviderModel[] =>
             isObject(row) && typeof row.providerId === 'string' && typeof row.modelId === 'string'
@@ -387,9 +397,9 @@ export class LeafComputerSpeech implements ComputerSpeech {
     for (const kind of ['dictation', 'readAloud'] as const) void this.rpc('speech.warm', { kind }).catch(() => undefined)
   }
 
-  async speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void> {
+  async speak(markdown: string, options: SpeakOptions): Promise<void> {
     const parts = new Map<number, Uint8Array[]>()
-    const value = await this.rpc('speech.speak', { text: fitSpeakText(markdown) }, {
+    const value = await this.rpc('speech.speak', { text: fitSpeakText(markdown), ...(options.speed ? { speed: options.speed } : {}) }, {
       idem: crypto.randomUUID(),
       deadlineMs: SPEAK_DEADLINE_MS,
       ...(options.signal ? { signal: options.signal } : {}),

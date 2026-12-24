@@ -5,7 +5,7 @@ import {
   type ComputerSpeech,
   type LocalModelState,
   type SpeechChoice,
-  type SpeechClip,
+  type SpeakOptions,
   type SpeechKind,
   type SpeechLocalModel,
   type SpeechOptions,
@@ -63,6 +63,8 @@ export class FakeComputerSpeech implements ComputerSpeech {
   readonly states: Record<string, LocalModelState> = {}
   /** Texts read aloud, for tests. */
   readonly spoken: string[] = []
+  /** The speed each of `spoken` was asked at; none for the computer's own. */
+  readonly speeds: Array<number | undefined> = []
   /** Bytes of each recording transcribed, for tests. */
   readonly recordings: number[] = []
   /** How many times voice chat asked to warm the models, for tests. */
@@ -77,6 +79,7 @@ export class FakeComputerSpeech implements ComputerSpeech {
       kind,
       selection: this.selections[kind],
       ...(kind === 'readAloud' && this.selections.readAloud ? { voice: 'af_heart' } : {}),
+      ...(kind === 'readAloud' ? { speed: 1 } : {}),
       providers: this.providers[kind],
       local: LOCAL[kind].map((model) => ({
         ...model,
@@ -139,10 +142,11 @@ export class FakeComputerSpeech implements ComputerSpeech {
     this.warmed++
   }
 
-  async speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void> {
+  async speak(markdown: string, options: SpeakOptions): Promise<void> {
     await wait(this.delayMs, options.signal)
     if (!this.selections.readAloud) throw new SpeechError('no_model', 'No read aloud voice is chosen on this computer yet.')
     this.spoken.push(markdown)
+    this.speeds.push(options.speed)
     // With a real length, a clip for each sentence, as a computer sends them.
     const pieces = this.msPerChar ? markdown.split(/(?<=[.!?])\s+/) : [markdown]
     pieces.forEach((piece, index) => options.onClip({ index, bytes: demoWav(piece.length * this.msPerChar), mimeType: 'audio/wav', rate: 1 }))

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { flushSync } from 'react-dom'
 import { noteSentTo } from '../share/shareShortcuts'
 import type { ComputerSession, SendOptions, SteerOptions } from '../../connection/types'
+import type { VoiceAsk } from '../../connection/voiceAsk'
 import { isLinkDown, isSteerNotReady, isUnreachable, LinkDownError } from '../../connection/types'
 import { isOrdinaryThreadSend, THREAD_SEND, type ComputerStore } from '../../connection/computerStore'
 import { newId } from '../../net/canonical'
@@ -334,6 +335,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     if (!sent) returnToComposer(scope, text)
     return sent
   })
+  const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => session.onVoiceAsk?.(threadId, listener) ?? (() => undefined), [session, threadId])
   const voice = useVoiceChat(speech, {
     working: active || thread.sending,
     waiting: replyWaits(thread.display),
@@ -341,6 +343,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     send: sendSpoken,
     stop: () => void thread.stop(),
     noteHeard: (parts) => (connected ? session.noteHeard?.(threadId, parts) : Promise.reject(new LinkDownError())) ?? Promise.resolve(),
+    onVoiceAsk,
+    voiceAnswer: (askId, values) => session.voiceAnswer?.(threadId, askId, values) ?? Promise.resolve(),
   }, scope)
 
   const draftLength = useCallback((length: number) => {

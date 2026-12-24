@@ -26,6 +26,7 @@ import type { BotChatCacheScope } from './botChatCache'
 import { BotReadAhead } from './botReadAhead'
 import { LeafComputerSpeech, type ComputerSpeech } from './speech'
 import type { HeardPart } from './heardReply'
+import { voiceAsksTo, type VoiceAsk, type VoiceValues } from './voiceAsk'
 import type {
   ProjectBranches,
   ComposerOptions,
@@ -1076,6 +1077,14 @@ export class RealComputerSession implements ComputerSession {
   async noteHeard(threadId: string, parts: readonly HeardPart[]): Promise<void> {
     if (!this.leaf.routedVersion || (await this.leaf.routedVersion('threads.noteHeard')) < 1) return
     refusal(await this.leaf.rpc('threads.noteHeard', { threadId, parts }, { idem: crypto.randomUUID() }))
+  }
+
+  onVoiceAsk(threadId: string, listener: (ask: VoiceAsk) => void): () => void {
+    return this.views.hear(threadSubject(threadId), voiceAsksTo(listener))
+  }
+
+  async voiceAnswer(threadId: string, askId: string, values: VoiceValues): Promise<void> {
+    refusal(await this.leaf.rpc('threads.voiceAnswer', { threadId, askId, values }, { idem: crypto.randomUUID() }))
   }
 
   /** The images as the routed send's staged `images` value. */

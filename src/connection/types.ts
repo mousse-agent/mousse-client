@@ -15,6 +15,7 @@ import type { ThreadBackgroundApi } from './backgroundWork'
 import type { ComputerSpeech } from './speech'
 import type { ThreadActions } from './threadActions'
 import type { HeardPart } from './heardReply'
+import type { VoiceAsk, VoiceValues } from './voiceAsk'
 import type { ThreadPicture } from './threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
 import type { AttachedFileEntry } from './attachedFilesMarker'
@@ -814,6 +815,10 @@ export interface ComputerSession {
    * reads that with their next words. Does nothing on a computer from before the call.
    */
   noteHeard?(threadId: string, parts: readonly HeardPart[]): Promise<void>
+  /** Hears what the thread's agent asks of the voice chat here, while something follows the thread. */
+  onVoiceAsk?(threadId: string, listener: (ask: VoiceAsk) => void): () => void
+  /** Answers such an ask with how voice chat is set on this phone now. */
+  voiceAnswer?(threadId: string, askId: string, values: VoiceValues): Promise<void>
   /** Queues a message to run after the current turn; answers the queued message's id when the computer gives it. */
   enqueue(threadId: string, text: string, options?: SendOptions): Promise<string | void>
   listQueue(threadId: string): Promise<QueuedMessage[]>
