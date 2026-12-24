@@ -107,6 +107,9 @@ const NOTICE_VISIBLE_MS = 4000
 /** The person's words wait this long at most for the note of what they heard, then go without it (as on the desktop). */
 export const NOTE_HEARD_WAIT_MS = 1500
 
+/** Stop reply waits this long at most for words still on their way, so it does not overtake them; then it goes anyway. */
+export const STOP_WAIT_MS = 2000
+
 /** The desktop's default pause that ends a spoken turn (pill.voice.endOfTurnMs). */
 export const END_OF_TURN_MS = 800
 
@@ -295,6 +298,10 @@ export class VoiceModeController {
   private untold: (readonly HeardPart[])[] = []
   /** Sends the words that wait for `telling`. */
   private sendWaiting: (() => void) | null = null
+  /** The latest words on their way to the computer, until it answered. */
+  private sending: Promise<unknown> | null = null
+  /** Sends the Stop that waits for `sending`. */
+  private stopWaitingForWords: (() => void) | null = null
 
   constructor(private readonly deps: VoiceModeDeps) {
     this.endpointer = new Endpointer({ silenceEndMs: END_OF_TURN_MS, ...deps.endpointer })
@@ -621,10 +628,16 @@ export class VoiceModeController {
     // Runs up to the conversation's own send at once, so words let go as voice chat ends still go to this conversation.
     const go = async (): Promise<boolean> => {
       const conversation = this.conversation!
+      // A Stop tapped before these words were said is never for them.
+      this.stopWaitingForWords?.()
       turn.waiting = false
       turn.seen = new Set(conversation.messages.map((message) => message.id))
       turn.sentAt = this.now()
-      return conversation.send(text)
+      const sending = conversation.send(text)
+      this.sending = sending
+      const settled = () => { if (this.sending === sending) this.sending = null }
+      sending.then(settled, settled)
+      return sending
     }
     let sent = false
     try {
@@ -919,8 +932,25 @@ export class VoiceModeController {
     if (this.state.phase !== 'thinking' && this.state.phase !== 'speaking') return
     // Words still waiting for their note were said before Stop.
     this.releaseWords()
-    this.conversation?.stop()
+    this.stopAfterWords()
     this.listen()
+  }
+
+  /** Stops the reply once the words said before the tap have reached the computer: a Stop ahead of them would leave them to be answered. */
+  private stopAfterWords(): void {
+    const { conversation, sending, session } = this
+    if (!sending) return conversation?.stop()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stop = (): void => {
+      if (this.stopWaitingForWords !== stop) return
+      this.stopWaitingForWords = null
+      clearTimeout(timer)
+      // Voice chat may have ended meanwhile, and another conversation be open.
+      ;(session === this.session ? this.conversation : conversation)?.stop()
+    }
+    this.stopWaitingForWords = stop
+    timer = setTimeout(stop, STOP_WAIT_MS)
+    sending.then(stop, stop)
   }
 
   toggleMute = (): void => {

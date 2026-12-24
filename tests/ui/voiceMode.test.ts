@@ -4,10 +4,14 @@ import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
 import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
-import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, speakableEnd, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
+import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SpeechClip } from '../../src/connection/speech'
 import { LinkDownError } from '../../src/connection/types'
 import type { HeardPart } from '../../src/connection/heardReply'
+import { RealComputerSession } from '../../src/connection/computerSession'
+import { EngineClient } from '../../src/net/engine/client'
+import { RoutedSessionLink } from '../../src/net/engine/routedSession'
+import { FakeConnection } from '../net/engine/harness'
 
 describe('end of speech', () => {
   it('starts after sustained speech, ends after the pause, and reports each event once', () => {
@@ -1112,10 +1116,71 @@ describe('what was not heard of a reply', () => {
     expect(ctx.log).toEqual(['note'])
     leave(ctx)
     // At once, to the conversation they were said in.
-    expect(ctx.log).toEqual(['note', 'And the lids?', ...after])
+    expect(ctx.log).toEqual(['note', 'And the lids?'])
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?', ...after]))
     ctx.clock.ahead += NOTE_HEARD_WAIT_MS
     await pause(20)
     expect(ctx.log).toEqual(['note', 'And the lids?', ...after])
+  })
+
+  it.each([['a thread', false], ['a bot chat', true]])('stops the reply after the words said before the tap, as the connection of %s sees it', async (_, bot) => {
+    const calls: string[] = []
+    const connection = new FakeConnection((stream, { header }) => {
+      if (header.t !== 'call') return
+      const method = String(header.method).replace('routed.', '')
+      calls.push(method)
+      const info = { routed: { 'threads.noteHeard': 1, 'orchestrator.send': 99, 'orchestrator.abort': 1 }, bots: { 'bots.chat.heard': 1, 'bots.chat.send': 99, 'bots.chat.stop': 1 } }
+      // The computer never answers the note, and takes a moment for everything else.
+      if (/heard/i.test(method)) return
+      const message = { seq: 1, id: 'm1', at: '2026-12-01T00:00:00.000Z', author: 'owner', kind: 'text', text: 'And the lids?', chips: [] }
+      const value = method === 'net.info' ? info : method === 'bots.chat.send' ? { message } : { ok: true }
+      setTimeout(() => stream.send({ t: 'result', result: String(header.method).startsWith('routed.') ? { ok: true, result: value } : value }), 10)
+    })
+    const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)) })
+    const ctx = computer()
+    await ctx.hearReply(IN_SECOND)
+    ctx.change({
+      noteHeard: (parts) => (bot ? session.bots!.noteHeard!('b1', parts) : session.noteHeard('t1', parts)),
+      send: (text) => (bot ? session.bots!.send('b1', text, undefined, 'key-1', [], { spoken: true }) : session.send('t1', text, { spoken: true, clientRequestId: 'key-1', waitForAcceptance: true })).then(() => true),
+      stop: () => void (bot ? session.bots!.stop('b1') : session.abort('t1')),
+    })
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(calls.filter((method) => /heard/i.test(method))).toHaveLength(1))
+    ctx.voice.stopReply()
+    expect(ctx.voice.get().phase).toBe('listening')
+    await waitFor(() => expect(calls.filter((method) => method !== 'net.info')).toEqual(bot
+      ? ['bots.chat.heard', 'bots.chat.send', 'bots.chat.stop']
+      : ['threads.noteHeard', 'orchestrator.send', 'orchestrator.abort']))
+    session.close()
+  })
+
+  it('stops the reply after 2 seconds when the words do not get through, once', async () => {
+    expect(STOP_WAIT_MS).toBe(2000)
+    const ctx = computer()
+    await ctx.hearReply(IN_SECOND)
+    let arrive!: () => void
+    // The note is through already, and the words are still on their way.
+    ctx.change({ send: (text) => { ctx.log.push(text); return new Promise<boolean>((resolve) => { arrive = () => resolve(true) }) }, stop: () => ctx.log.push('stop') })
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?']))
+    ctx.voice.stopReply()
+    await pause(STOP_WAIT_MS - 300)
+    expect(ctx.log).toEqual(['note', 'And the lids?'])
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?', 'stop']))
+    arrive()
+    await pause(20)
+    expect(ctx.log).toEqual(['note', 'And the lids?', 'stop'])
+  })
+
+  it('never lets a Stop that waits reach words said after it', async () => {
+    const ctx = computer()
+    await ctx.hearReply(IN_SECOND)
+    ctx.change({ send: (text) => { ctx.log.push(text); return never().then(() => true) }, stop: () => ctx.log.push('stop') })
+    await ctx.say('And the lids?')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?']))
+    ctx.voice.stopReply()
+    await ctx.say('Tell me about hinges')
+    await waitFor(() => expect(ctx.log).toEqual(['note', 'And the lids?', 'stop', 'Tell me about hinges']))
   })
 
   it('sends the words when the connection drops during the wait', async () => {

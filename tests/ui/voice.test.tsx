@@ -7,8 +7,9 @@ import type { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeCon
 import { FAKE_TRANSCRIPT, FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { SpeechError } from '../../src/connection/speech'
+import { LinkDownError } from '../../src/connection/types'
 import { CANNOT_DICTATE_MESSAGE, NO_COMPUTER_MESSAGE, NO_SPEECH_MESSAGE, useDictation } from '../../src/ui/speech/useDictation'
-import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
+import { loadDraft, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { resetBackgroundVoice, type BackgroundAction, type BackgroundSpeech } from '../../src/ui/speech/backgroundVoice'
 import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
 import { COMPOSER_QUOTE_EVENT } from '../../src/ui/lib/composerQuotes'
@@ -1142,6 +1143,49 @@ describe('voice chat on the phone', () => {
     expect(session.sent).toHaveLength(before)
     fake.comeBack('node-studio')
     await waitFor(() => expect(fake.lastSession!.sent.map((entry) => entry.text)).toEqual([words]), { timeout: 15_000 })
+  }, 40_000)
+
+  it('puts words back in the message box when their steer does not get through, after what is written there', async () => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    micLevel = 0
+    setSendModeWhileReplying('steer')
+    const session = await open('t-voice-chat', { tickMs: 400 })
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    const box = () => screen.getByLabelText<HTMLTextAreaElement>('Message')
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    await screen.findByText('Voice chat: Listening')
+    const speak = async (words: string) => {
+      const { startRecording } = FakeComputerSpeech.prototype
+      vi.spyOn(session.speech, 'startRecording').mockImplementation(() => Object.assign(startRecording.call(session.speech), { transcribe: async () => words }))
+      micLevel = 0.5
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+      micLevel = 0
+    }
+    await speak('What is in the boxes?')
+    await screen.findByRole('button', { name: 'Speaking. Tap to stop the voice' }, { timeout: 8000 })
+    // The link is dead, and the phone does not know yet: the steer goes out and never gets an answer.
+    const lost: Array<() => void> = []
+    const steer = vi.spyOn(session, 'steer').mockImplementation(() => new Promise((_, reject) => { lost.push(() => reject(new LinkDownError())) }))
+    await speak('And who brings them?')
+    await waitFor(() => expect(steer).toHaveBeenCalledTimes(1), { timeout: 4000 })
+    act(() => lost[0]!())
+    expect(await screen.findByText('The message could not be sent.')).toBeInTheDocument()
+    expect(loadDraft('node-studio.t-voice-chat')).toBe('And who brings them?')
+
+    await speak('Please lock them again.')
+    await waitFor(() => expect(steer).toHaveBeenCalledTimes(2), { timeout: 4000 })
+    // This one fails with the message box back on screen and something typed in it.
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+    expect(await screen.findByLabelText('Message')).toHaveValue('And who brings them?')
+    fireEvent.change(box(), { target: { value: 'And who brings them? Today?' } })
+    act(() => lost[1]!())
+    await waitFor(() => expect(box()).toHaveValue('And who brings them? Today?\n\nPlease lock them again.'))
+    // Never again by themselves: the first try may have arrived.
+    expect(steer).toHaveBeenCalledTimes(2)
+    expect(session.sent.map((entry) => entry.text)).toEqual(['What is in the boxes?'])
   }, 40_000)
 
   it('says it when a bot’s computer refuses the words', async () => {

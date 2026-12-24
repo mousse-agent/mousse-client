@@ -8,7 +8,7 @@ import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type SendMode } from '../lib/composerPrefs'
+import { COMPOSER_RETURN_EVENT, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
@@ -531,6 +531,18 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     }
     field.current?.focus()
   }, [prefill])
+
+  useEffect(() => {
+    if (!draftKey) return undefined
+    const take = (event: Event) => {
+      const { draftKey: key, text: words } = (event as CustomEvent<ReturnedWords>).detail
+      if (key !== draftKey) return
+      event.preventDefault()
+      setText((current) => appendSharedText(current, words))
+    }
+    window.addEventListener(COMPOSER_RETURN_EVENT, take)
+    return () => window.removeEventListener(COMPOSER_RETURN_EVENT, take)
+  }, [draftKey])
 
   const commands = useMemo(
     () => (slashCommands ?? (controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name))),
