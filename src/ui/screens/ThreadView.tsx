@@ -495,6 +495,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
               starting={startingFirst}
               onApprovePlan={approvePlan}
               onAddToDraft={addToDraft}
+              onSendSteersNow={queue.sendSteersNow}
               onAnswer={thread.answer}
               onDismiss={thread.dismiss}
               {...(onOpenBrowser ? { onOpenBrowser } : {})}

@@ -96,7 +96,7 @@ describe("a queued message's picture", () => {
     const noop = () => undefined
     const queue = {
       items: [listed('q1', 'Unable to enable', { images: [{ name: 'shot.png', mimeType: 'image/png' }] })], busyIds: new Set<string>(), hold: null, clearError: noop, refresh: noop,
-      enqueue: async () => true, has: () => false, steer: noop, steersOnTheWay: [], beginSteer: noop, endSteer: noop, remove: noop, move: noop, startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
+      enqueue: async () => true, has: () => false, steer: noop, steersOnTheWay: [], beginSteer: noop, endSteer: noop, sendSteersNow: async () => false, remove: noop, move: noop, startEdit: noop, updateEdit: noop, closeEdit: noop, saveEdit: noop,
     }
     render(<ThreadPicturesProvider session={session} threadId="t1"><QueuedMessages queue={queue} /></ThreadPicturesProvider>)
     const picture = await screen.findByRole('button', { name: 'Open shot.png' })

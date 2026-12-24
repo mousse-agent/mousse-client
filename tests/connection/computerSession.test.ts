@@ -697,6 +697,13 @@ describe('composer controls', () => {
     expect((await remote.answer('queue.resolveUncertain', { outcome: 'resent', items: [] })).params).toEqual({ threadId: 't1', itemId: 'q1', action: 'resend', clientRequestId: expect.any(String) })
     await resending
 
+    // Send now names the wait it was shown for; a wait that changed meanwhile is no failure.
+    for (const [answer, sent] of [[{ ok: true }, true], [{ ok: false, reason: 'stale' }, false]] as const) {
+      const sending = session.sendSteersNow('t1', { runId: 'run-1', waitRev: 7 })
+      expect((await remote.answer('queue.interrupt', answer)).params).toEqual({ threadId: 't1', runId: 'run-1', waitRev: 7 })
+      await expect(sending).resolves.toBe(sent)
+    }
+
     // Steering a turn this phone did not start: queue the text, then move it into the turn.
     const steering = session.steer('t1', 'Use the other API')
     const steerQueue = await remote.answer('queue.enqueue', { ok: true, item: { id: 'q9' } })
