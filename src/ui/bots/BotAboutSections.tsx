@@ -58,6 +58,7 @@ import { Button, Spinner } from '../components/primitives'
 import { BotFace } from './face/BotFace'
 import { BotSandboxRow } from './BotSandboxSettings'
 import { permissionHasDetail, permissionSummary } from './permissionText'
+import { putBotDetail } from './botDetailStore'
 import { reminderTitle } from './reminderText'
 import { Sheet } from '../components/Sheet'
 import { useBotPose } from './BotHeader'
@@ -321,12 +322,14 @@ export function useBotAbout(bot: ListBot, bots: ComputerBots, onError: (message:
   /** Runs a change that answers with the bot's detail, and shows what it answers. */
   const change = useCallback(async (run: () => Promise<BotDetail>, what: string) => {
     try {
-      setDetail(await run())
+      const value = await run()
+      setDetail(value)
+      putBotDetail(bots, bot.id, value)
       setDetailRead(scope)
     } catch (error) {
       errorRef.current(isBotsUnsupported(error) ? `${what} on the computer: update Mousse there to do it from your phone.` : errorText(error))
     }
-  }, [scope])
+  }, [scope, bots, bot.id])
 
   return {
     detail: detailRead === scope ? detail : undefined,
@@ -608,9 +611,8 @@ function OwnedHeading({ title, count }: { title: string; count: number }) {
 }
 
 /**
- * Its automations, as cards. Remove is the one action a phone has: pausing one, or running it now, is done in
- * Automations on its computer, which another device can't reach for a bot's automations (the desktop's
- * `scheduled.pause`/`scheduled.run` answer only automations it shows other computers, and none of a bot's).
+ * Its automations, as cards, with Remove. Pause is on an automation's row in the chat (BotReminderRows); running one now
+ * is done in Automations on its computer, which another device can't reach for a bot's automations.
  */
 export function BotAutomationsSection({ bot, bots, about }: { bot: ListBot; bots: ComputerBots; about: BotAbout }) {
   const { detail, now } = about

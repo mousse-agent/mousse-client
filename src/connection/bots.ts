@@ -218,6 +218,19 @@ export interface BotAutomationCard {
   jobId: string
   name: string
   label: string
+  /** The fixed line it says, whole. Absent for one that runs a prompt. */
+  say?: string
+  /** Its time alone, "every weekday · 09:00". */
+  time?: string
+}
+
+/** A one-off reminder the bot set or listed. Whether it still waits is in the bot's `reminders`. */
+export interface BotReminderCard {
+  type: 'reminder'
+  reminderId: string
+  text: string
+  /** When it is said (ISO). */
+  dueAt: string
 }
 
 export interface BotWatcherCard {
@@ -441,6 +454,7 @@ export type RemoteBotCard =
   | BotProgressCard
   | BotRemoteGalleryCard
   | BotAutomationCard
+  | BotReminderCard
   | BotWatcherCard
 
 export type BotMessageKind = 'text' | 'run_report' | 'notice' | 'error'
@@ -637,7 +651,16 @@ export interface BotRunItem {
   does?: string
   lastAt?: string
   lastOutcome?: 'ok' | 'failed' | 'stopped'
+  /** Its repeating time. Absent for one that runs once or when started. */
+  when?: BotScheduleWhen
+  /** The fixed line it says, in full. Absent for one that runs a prompt. */
+  say?: string
+  /** Who made it: the bot, or the owner in Automations. */
+  createdBy?: 'owner' | 'bot'
 }
+
+/** A schedule's repeating time: every few minutes, or a five-field cron expression in the computer's time. */
+export type BotScheduleWhen = { kind: 'interval'; minutes: number } | { kind: 'cron'; expr: string }
 
 /** One waiting reminder (one-off, not yet said). `work`: it starts work at its time rather than only saying `text`. */
 export interface BotReminderItem {
@@ -647,6 +670,8 @@ export interface BotReminderItem {
   work?: true
   ownerSet?: boolean | null
   wake?: string
+  /** The owner snoozed it from its message. */
+  snoozed?: true
 }
 
 export interface BotTurnUsageSummary {
@@ -936,6 +961,8 @@ export interface ComputerBots {
   update?(botId: string, change: { name?: string; look?: BotLook }): Promise<ListBot>
   /** Cancels a waiting reminder; it never fires. */
   cancelReminder(botId: string, reminderId: string): Promise<BotDetail>
+  /** Undo on a reminder's row: one cancelled a moment ago waits again. Rejects when it can't come back. */
+  restoreReminder(botId: string, reminderId: string): Promise<BotDetail>
   /** What the bot remembers. */
   memory(botId: string): Promise<BotMemoryItem[]>
   forgetMemory(botId: string, id: string): Promise<void>
@@ -983,6 +1010,8 @@ export interface ComputerBots {
   appletSource?(botId: string, messageId: string, applet: BotAppletRef): Promise<AppletSubmission>
   /** About → Automations → Remove. */
   removeSchedule(botId: string, scheduleId: string): Promise<BotDetail>
+  /** Pauses or resumes one of its automations. */
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): Promise<BotDetail>
   /** About → Can use → Switch on/off. */
   setPermission?(botId: string, permissionId: string, enabled: boolean): Promise<BotDetail>
   /** About → Can use → Remove. */
@@ -1530,7 +1559,14 @@ function parseCard(value: unknown): RemoteBotCard | undefined {
     return files.length ? { type: 'gallery', ...(title ? { title } : {}), files } : undefined
   }
   if (value.type === 'automation' && str(value.jobId) && str(value.name) && typeof value.label === 'string') {
-    return { type: 'automation', jobId: value.jobId as string, name: value.name as string, label: value.label }
+    return {
+      type: 'automation', jobId: value.jobId as string, name: value.name as string, label: value.label,
+      ...(str(value.say) ? { say: value.say as string } : {}),
+      ...(str(value.time) ? { time: value.time as string } : {}),
+    }
+  }
+  if (value.type === 'reminder' && str(value.reminderId) && typeof value.text === 'string' && Number.isFinite(Date.parse(String(value.dueAt)))) {
+    return { type: 'reminder', reminderId: value.reminderId as string, text: value.text, dueAt: value.dueAt as string }
   }
   if (value.type === 'offer' && str(value.message)) {
     const state = OFFER_STATES.has(value.state as BotOfferState) ? (value.state as BotOfferState) : undefined
@@ -1838,6 +1874,12 @@ function parseContext(value: unknown): BotContextSummary | undefined {
   }
 }
 
+function scheduleWhen(value: unknown): { when?: BotScheduleWhen } {
+  if (!isObject(value)) return {}
+  if (value.kind === 'interval' && typeof value.minutes === 'number' && value.minutes > 0) return { when: { kind: 'interval', minutes: value.minutes } }
+  return value.kind === 'cron' && str(value.expr) ? { when: { kind: 'cron', expr: value.expr as string } } : {}
+}
+
 export function parseDetail(value: unknown): BotDetail | undefined {
   if (!isObject(value)) return undefined
   const summary = parseBot(value.summary)
@@ -1875,6 +1917,9 @@ export function parseDetail(value: unknown): BotDetail | undefined {
           ...(str(entry.does) ? { does: entry.does as string } : {}),
           ...(str(entry.lastAt) ? { lastAt: entry.lastAt as string } : {}),
           ...(entry.lastOutcome === 'ok' || entry.lastOutcome === 'failed' || entry.lastOutcome === 'stopped' ? { lastOutcome: entry.lastOutcome } : {}),
+          ...scheduleWhen(entry.when),
+          ...(str(entry.say) ? { say: entry.say as string } : {}),
+          ...(entry.createdBy === 'owner' || entry.createdBy === 'bot' ? { createdBy: entry.createdBy } : {}),
         }
         : undefined),
     ...(Array.isArray(value.reminders)
@@ -1888,6 +1933,7 @@ export function parseDetail(value: unknown): BotDetail | undefined {
               ...(entry.work === true ? { work: true as const } : {}),
               ...(typeof entry.ownerSet === 'boolean' || entry.ownerSet === null ? { ownerSet: entry.ownerSet } : {}),
               ...(typeof entry.wake === 'string' ? { wake: entry.wake } : {}),
+              ...(entry.snoozed === true ? { snoozed: true as const } : {}),
             }
             : undefined),
       }
@@ -2276,6 +2322,7 @@ const GONE: Record<string, string> = {
   'bots.reminders.cancel': 'This reminder is gone.',
   'bots.reminders.snooze': 'This reminder is gone.',
   'bots.schedules.remove': 'This schedule is gone.',
+  'bots.schedules.setPaused': 'This schedule is gone.',
   'bots.permissions.set': 'This permission is gone.',
   'bots.permissions.revoke': 'This permission is gone.',
   'bots.memory.forget': 'This memory is gone.',
@@ -2325,6 +2372,7 @@ const ANSWER_CONFLICTS: Record<string, string> = {
   'bots.sandbox.launch': 'This command is no longer waiting: it ran, the setting changed, or Mousse restarted.',
   'bots.sandbox.forward': "The server couldn't be opened on its computer. Try again, or choose Don't allow.",
   'bots.memory.export': "This computer doesn't save a memory export from other devices.",
+  'bots.reminders.restore': 'This reminder can no longer be brought back.',
 }
 
 /** Why the computer refused a message's files, by the reason it gives (its staging's codes); its own words don't cross. */
@@ -2967,6 +3015,12 @@ export class SessionBots implements ComputerBots {
     return value
   }
 
+  async restoreReminder(botId: string, reminderId: string): Promise<BotDetail> {
+    const value = parseDetail(await this.call('bots.reminders.restore', { botId, reminderId }, true))
+    if (!value) throw new Error('The computer sent an unexpected answer to bots.reminders.restore.')
+    return value
+  }
+
   async memory(botId: string): Promise<BotMemoryItem[]> {
     const value = parseMemory(await this.call('bots.memory.list', { botId }, false))
     if (!value) throw new Error('The computer sent an unexpected answer to bots.memory.list.')
@@ -3174,6 +3228,12 @@ export class SessionBots implements ComputerBots {
   async removeSchedule(botId: string, scheduleId: string): Promise<BotDetail> {
     const value = parseDetail(await this.call('bots.schedules.remove', { botId, scheduleId }, true))
     if (!value) throw new Error('The computer sent an unexpected answer to bots.schedules.remove.')
+    return value
+  }
+
+  async setSchedulePaused(botId: string, scheduleId: string, paused: boolean): Promise<BotDetail> {
+    const value = parseDetail(await this.call('bots.schedules.setPaused', { botId, scheduleId, paused }, true))
+    if (!value) throw new Error('The computer sent an unexpected answer to bots.schedules.setPaused.')
     return value
   }
 

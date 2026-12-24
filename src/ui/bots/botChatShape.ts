@@ -14,6 +14,7 @@ import type { LinkState } from '../../connection/computerStore'
 import type { LiveState } from '../../net/liveReader'
 import { botMessageFrom } from './botMessages'
 import { botGroupTime } from './messageGroups'
+import { reminderAtText } from './reminderRows'
 import { guardTextCharacters } from './textGuard'
 import { collapseBotLimits } from '../lib/usageLimit'
 
@@ -63,6 +64,7 @@ export function offerStateText(card: { state?: string; sentTo?: string }): strin
 
 export function plainCard(card: RemoteBotCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
+  if (card.type === 'reminder') return `Reminder: ${card.text} · ${reminderAtText(Date.parse(card.dueAt), new Date())}`
   if (card.type === 'watcher') return `Background: ${card.title} · ${card.command}`
   if (card.type === 'offer') return [card.to ? `Offer for ${card.to}` : 'Offer', card.message].join('\n')
   if (card.type === 'sandbox') return [sandboxTitle(card), card.text].join('\n')
