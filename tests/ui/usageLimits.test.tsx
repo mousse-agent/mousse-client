@@ -1,10 +1,10 @@
-// Usage limits, read from each computer itself (`usage.limits`), one block per login. Synthetic accounts only (example.com).
+// Usage limits, read from each computer itself (`usage.limits`), one card per login, drawn as a line per account and model. Synthetic accounts only (example.com).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { parseDeviceUsage, SessionUsageLimits, UsageLimitsRefusedError, type DeviceUsage, type UsageLimitsApi } from '../../src/connection/usageLimits'
 import { NetError } from '../../src/net/errors'
 import { forgetUsage, UsagePage } from '../../src/ui/usage/UsageScreen'
-import { agoWords, providerName, spanWords, USAGE_FRESH_MS, usageView, UsageStore, type UsageComputer, type UsageView } from '../../src/ui/usage/usage'
+import { agoWords, limitGroups, providerName, spanWords, USAGE_FRESH_MS, usageView, UsageStore, type UsageComputer, type UsageView } from '../../src/ui/usage/usage'
 import { installMatchMedia, renderApp } from './helpers'
 
 const NOW = Date.parse('2026-12-13T10:00:00.000Z')
@@ -55,8 +55,14 @@ const computer = (name: string, link: { limits?: UsageLimitsApi; key?: string } 
 /** What the page makes of computers A, B, C… that each told these providers. */
 const told = (...computers: unknown[][]): UsageView =>
   usageView(computers.map((providers, index) => ({ nodeId: `n${index}`, computer: 'ABCDEF'[index]!, usage: parseDeviceUsage(answer(...providers), NOW)!, fetchedAt: NOW })), NOW)
-/** Each block: who it is, what tells it apart, and the least left of each window. */
-const blocks = (view: UsageView) => view.cards.map((card) => [card.email ?? null, card.apart ?? null, card.limits.map((limit) => limit.left)])
+/** Each card: who it is, what tells it apart, and what is left of each window; by email, those without one last. */
+const blocks = (view: UsageView) => view.cards.map((card) => [card.email ?? null, card.apart ?? null, card.limits.map((limit) => limit.left)] as const)
+  .sort(([a], [b]) => (a ?? 'zz').localeCompare(b ?? 'zz'))
+/** Each group's lines: "name / model: 5h | Week", with a window's own name after its number and "–" for one that reset. */
+const lines = (...providers: unknown[]) => limitGroups(told(providers).cards, NOW).map(({ title, lines: list }) => [title, ...list.map(({ card, model, short, long }) => {
+  const column = (cells: typeof short) => cells.map(({ left, window }) => `${left ?? '–'}${window ? ` ${window}` : ''}`).join(', ')
+  return `${card.title}${model ? ` / ${model}` : ''}: ${column(short)} | ${column(long)}`
+})])
 
 describe('usage.limits on the phone', () => {
   it('reads an answer field by field, moves its times onto this phone’s clock and drops what is not one', () => {
@@ -119,7 +125,7 @@ describe('which readings are one login', () => {
   it('shows a login read on several computers once, with the freshest numbers, never a sum', () => {
     const view = told([login(SAM, { ...running, ago: 4 })], [login(SAM, { fiveHour: [80, 3 * H], weekly: [44, 52 * H], ago: 25 })], [login(SAM, { fiveHour: [66, 3 * H], weekly: [40, 52 * H], ago: 1 })])
     expect(view.cards).toHaveLength(1)
-    expect(view.cards[0]).toMatchObject({ name: 'Claude', email: 'sam@example.com', plan: 'Max', readAt: NOW - M, computer: 'C', old: false, offline: false })
+    expect(view.cards[0]).toMatchObject({ name: 'Claude', email: 'sam@example.com', title: 'sam', readAt: NOW - M, computer: 'C', old: false, offline: false })
     expect(blocks(view)).toEqual([['sam@example.com', null, [66, 40]]])
   })
 
@@ -152,8 +158,8 @@ describe('which readings are one login', () => {
   ])('keeps a reading with no account apart: %s', (_, other) => {
     const view = told([login(SAM, { ...running, ago: 3 })], [login({}, { ...other, ago: 1 })])
     expect(view.cards).toHaveLength(2)
-    // Beside another Claude it says which computer it is from; the named one needs nothing more.
-    if (!other.provider) expect(blocks(view).map(([email, apart]) => [email, apart]).sort()).toEqual([[null, 'on B'], ['sam@example.com', null]])
+    // The provider's name is enough beside a named one.
+    expect(blocks(view).map(([email, apart]) => [email, apart])).toEqual([['sam@example.com', null], [null, null]])
   })
 
   it('takes days between two readings into account', () => {
@@ -162,11 +168,11 @@ describe('which readings are one login', () => {
 
   it('leaves a reading with no account on its own when it fits two logins', () => {
     const view = told([login(SAM, running)], [login({ email: 'alex@example.com' }, running)], [login({}, running)])
-    expect(blocks(view).map(([email, apart]) => [email, apart])).toEqual([['alex@example.com', null], ['sam@example.com', null], [null, 'on C']])
+    expect(blocks(view).map(([email, apart]) => [email, apart])).toEqual([['alex@example.com', null], ['sam@example.com', null], [null, null]])
   })
 
   it('keeps two named accounts apart even when their numbers and resets are the same', () => {
-    expect(told([login(SAM, running)], [login({ email: 'alex@example.com' }, running)]).cards.map((card) => card.email)).toEqual(['alex@example.com', 'sam@example.com'])
+    expect(told([login(SAM, running)], [login({ email: 'alex@example.com' }, running)]).cards.map((card) => card.email).sort()).toEqual(['alex@example.com', 'sam@example.com'])
   })
 
   it('takes the same email for the same login, unless the numbers or the organizations say otherwise', () => {
@@ -183,7 +189,7 @@ describe('which readings are one login', () => {
 
   it('names the computer, not an organization’s id, to tell two alike apart', () => {
     const team = (organization: string) => login({ email: SAM.email, organization }, running)
-    expect(blocks(told([team('0f8fad5b-d9cb-469f-a165-70867728950e')], [team('7c9e6679-7425-40de-944b-e07fc1f90ae7')])).map(([, apart]) => apart).sort()).toEqual(['on A', 'on B'])
+    expect(blocks(told([team('0f8fad5b-d9cb-469f-a165-70867728950e')], [team('7c9e6679-7425-40de-944b-e07fc1f90ae7')])).map(([, apart]) => apart).sort()).toEqual(['A', 'B'])
   })
 
   it('never puts two sign-ins of one provider on one computer together', () => {
@@ -196,7 +202,7 @@ describe('which readings are one login', () => {
   it('takes a budget with the same share left for the same key', () => {
     const key = (budgetLeft: number) => ({ id: 'openrouter', provider: 'openrouter', label: 'OpenRouter', state: 'shown', readAt: iso(-M), accounts: [], budgetLeft })
     expect(told([key(47)], [key(47)]).cards).toHaveLength(1)
-    expect(told([key(47)], [key(12)]).cards.map((card) => [card.name, card.apart, card.budgetLeft])).toEqual([['OpenRouter', 'on B', 12], ['OpenRouter', 'on A', 47]])
+    expect(told([key(47)], [key(12)]).cards.map((card) => [card.title, card.apart, card.budgetLeft])).toEqual([['OpenRouter', 'A', 47], ['OpenRouter', 'B', 12]])
   })
 })
 
@@ -206,15 +212,6 @@ describe('what a login shows', () => {
     const at = (ago: number) => told([login(SAM, { fiveHour: [70, 3 * H] })], [login(SAM, { fiveHour: [75, 3 * H], more: [fable], ago })])
     expect(blocks(at(10))).toEqual([['sam@example.com', null, [70, 88]]])
     expect(blocks(at(120))).toEqual([['sam@example.com', null, [70]]])
-  })
-
-  it('puts the tightest login first, counting only limits that have not reset since', () => {
-    const view = told([
-      login({ email: 'reset@example.com' }, { fiveHour: [2, -M], weekly: [90, 9 * H] }),
-      login({ email: 'tight@example.com' }, { fiveHour: [88, H], weekly: [12, 9 * H], provider: 'codex' }),
-      login({ email: 'mid@example.com' }, { fiveHour: [30, H], weekly: [55, 9 * H], provider: 'antigravity' }),
-    ])
-    expect(view.cards.map((card) => card.email)).toEqual(['tight@example.com', 'mid@example.com', 'reset@example.com'])
   })
 
   it('says what could not be read, but not a login another computer tells', () => {
@@ -232,10 +229,81 @@ describe('what a login shows', () => {
     expect(providerName('toString', 'Label')).toBe('Label')
   })
 
+  it('calls an account by its email up to the @, or the whole email when another of its provider starts the same', () => {
+    const titles = (...emails: Array<[provider: string, email?: string]>) =>
+      told(...emails.map(([provider, email]) => [login(email ? { email } : {}, { provider, weekly: [50] })])).cards.map((card) => card.title).sort()
+    expect(titles(['claude', 'sam@example.com'], ['claude', 'alex@example.com'])).toEqual(['alex', 'sam'])
+    expect(titles(['claude', 'sam@example.com'], ['claude', 'Sam@example.org'])).toEqual(['Sam@example.org', 'sam@example.com'])
+    // Another provider has another logo.
+    expect(titles(['claude', 'sam@example.com'], ['openai-codex', 'sam@example.org'])).toEqual(['sam', 'sam'])
+    // No email: the provider's name, and an email that starts like it is told in full.
+    expect(titles(['claude'], ['claude', 'claude@example.com'])).toEqual(['Claude', 'claude@example.com'])
+  })
+
   it('words ages and the time to a reset in a few letters', () => {
     expect([10_000, 5 * M, 3 * H, 2 * D].map((ago) => agoWords(NOW - ago, NOW))).toEqual(['just now', '5m ago', '3h ago', '2d ago'])
     expect(agoWords(NOW - 9 * D, NOW)).toMatch(/^on /)
-    expect([20_000, 40 * M, 2 * H, 3 * H + 20 * M, 2 * D, 6 * D + 4 * H + 9 * M].map(spanWords)).toEqual(['1m', '40m', '2h', '3h 20m', '2d', '6d 4h'])
+    expect([20_000, 21 * M, 59.8 * M, 3 * H + 20 * M, 3 * H + 40 * M, 17 * H, 23.6 * H, 5 * D + 4 * H].map(spanWords)).toEqual(['1m', '21m', '1h', '3h', '4h', '17h', '1d', '5d'])
+  })
+})
+
+describe('the lines, by what can be used now', () => {
+  const who = (name: string, fiveHour: number, weekly: number) => login({ email: `${name}@example.com` }, { fiveHour: [fiveHour, H], weekly: [weekly, 9 * H] })
+  const claude = (own: Told, ...models: Array<[name: string, ...Window]>) =>
+    login(SAM, { ...own, more: models.map(([name, ...window]) => windowOf(`seven_day_${name.toLowerCase()}`, `Weekly · ${name}`, window)) })
+
+  it('groups by the lower limit: Ready over 25%, Low from 1%, Used up at 0%, most left first in each', () => {
+    expect(lines(who('a', 26, 90), who('b', 100, 25), who('c', 1, 100), who('d', 100, 0), who('e', 0, 60), who('f', 80, 70), who('g', 12, 11))).toEqual([
+      ['Ready', 'f: 80 | 70', 'a: 26 | 90'],
+      ['Low', 'b: 100 | 25', 'g: 12 | 11', 'c: 1 | 100'],
+      ['Used up', 'd: 100 | 0', 'e: 0 | 60'],
+    ])
+  })
+
+  it('leaves out an empty group, and groups by the whole percent it shows', () => {
+    expect(lines(who('a', 25.4, 90))).toEqual([['Low', 'a: 25 | 90']])
+    expect(lines(who('a', 0.4, 90))).toEqual([['Used up', 'a: 0 | 90']])
+  })
+
+  it('gives each model with limits of its own a line', () => {
+    const pool = (name: string, fiveHour: number, weekly: number) => [windowOf(`${name}:5h`, `${name} · 5-hour limit`, [fiveHour, H]), windowOf(`${name}:weekly`, `${name} · Weekly limit`, [weekly, D])]
+    expect(lines(login({ email: 'jo@example.com' }, { provider: 'antigravity', more: [...pool('Gemini Models', 100, 0), ...pool('Claude and GPT models', 100, 39)] }))).toEqual([
+      ['Ready', 'jo / Claude/GPT: 100 | 39'],
+      ['Used up', 'jo / Gemini: 100 | 0'],
+    ])
+  })
+
+  it('gives a model within the account’s week (Fable) a line only when it has less left, beside the account’s 5 hours', () => {
+    const own: Told = { fiveHour: [70, H], weekly: [41, D] }
+    expect(lines(claude(own, ['Fable', 41, D], ['Opus', 88, D]))).toEqual([['Ready', 'sam: 70 | 41']])
+    expect(lines(claude(own, ['Fable', 0, D], ['Opus', 88, D]))).toEqual([['Ready', 'sam: 70 | 41'], ['Used up', 'sam / Fable: 70 | 0']])
+    // The 5 hours count for it too.
+    expect(lines(claude({ fiveHour: [3, H], weekly: [90, D] }, ['Fable', 60, D]))).toEqual([['Low', 'sam: 3 | 90', 'sam / Fable: 3 | 60']])
+    // Nothing to be within: it is told.
+    expect(lines(claude({ fiveHour: [70, H] }, ['Fable', 88, D]))).toEqual([['Ready', 'sam: 70 | ', 'sam / Fable: 70 | 88']])
+  })
+
+  it('puts every other window under 5h or Week by its length, with its name', () => {
+    const only = (...more: unknown[]) => lines(login({ email: 'a@example.com' }, { more }))[0]
+    const plain = (label: string, left: number) => windowOf(label, label, [left, D])
+    expect(only(plain('Weekly', 62), plain('Monthly', 40))).toEqual(['Ready', 'a:  | 62, 40 Month'])
+    expect(only(plain('Rolling', 88), plain('Weekly', 60), plain('Monthly', 22))).toEqual(['Low', 'a: 88 Rolling | 60, 22 Month'])
+    expect(only(plain('Daily', 55))).toEqual(['Ready', 'a: 55 Day | '])
+    expect(only(plain('3-hour limit', 55), plain('30-day limit', 70), plain('3-day limit', 60))).toEqual(['Ready', 'a: 55 3h | 70 Month, 60 3d'])
+    expect(only(plain('Usage limit', 55))).toEqual(['Ready', 'a:  | 55 Usage'])
+    expect(lines({ id: 'openrouter', provider: 'openrouter', label: 'OpenRouter', state: 'shown', accounts: [], budgetLeft: 12 })).toEqual([['Low', 'OpenRouter:  | 12 Budget']])
+  })
+
+  it('shows Claude’s extra usage without counting it as the account’s limit', () => {
+    expect(lines(login(SAM, { fiveHour: [70, H], weekly: [41, D], more: [windowOf('extra_usage', 'Extra usage', [0])] }))).toEqual([['Ready', 'sam: 70 | 41, 0 Extra usage']])
+  })
+
+  it('does not count a limit that has reset since it was read; a line with no other is last in Ready', () => {
+    expect(lines(login({ email: 'reset@example.com' }, { fiveHour: [2, -M], weekly: [0, -M] }), login({ email: 'half@example.com' }, { fiveHour: [2, -M], weekly: [12, D] }), who('a', 30, 30))).toEqual([
+      ['Ready', 'a: 30 | 30', 'reset: – | –'],
+      ['Low', 'half: – | 12'],
+    ])
+    expect(lines(claude({ fiveHour: [70, H], weekly: [41, D] }, ['Fable', 2, -M]))).toEqual([['Ready', 'sam: 70 | 41']])
   })
 })
 
@@ -327,29 +395,36 @@ describe('Usage limits page', () => {
   const on = (name: string, ...providers: unknown[]) => computer(name, { limits: limitsApi(() => answer(...providers)) })
   beforeEach(() => forgetUsage(new UsageStore(20)))
 
-  it('draws a login as one line that names it and one line per limit, with no computer named', async () => {
+  it('draws an account as one line, its 5-hour limit beside its weekly one, and says all of it to a screen reader', async () => {
     render(page([on('Studio Mac', claude({ ago: 2 })), on('Build server', claude({ ago: 3 }, {}))]))
-    const block = await screen.findByRole('region', { name: 'Claude, sam@example.com' })
+    const line = await screen.findByRole('group', { name: 'Claude, sam@example.com' })
     await settled()
-    expect(block).toHaveTextContent(/^ClaudeMaxsam@example\.com5-\u2060hour70%3h 20mWeekly18%2d 4h$/)
-    expect(within(block).getByRole('meter', { name: 'Weekly limit' })).toHaveAttribute('aria-valuetext', expect.stringMatching(/^Weekly limit: 18 percent left, resets /))
-    expect(within(block).getByText('18%').parentElement).toHaveAttribute('data-tone', 'tight')
-    expect(screen.getAllByRole('region')).toHaveLength(1)
-    expect(screen.getByText('Updated 2m ago')).toBeInTheDocument()
-    expect(screen.queryByText(/Studio Mac|Build server/)).toBeNull()
+    expect(line).toHaveTextContent(/^sam70%3h18%2d$/)
+    expect(within(line).getByRole('meter', { name: 'Weekly limit' })).toHaveAttribute('aria-valuetext', expect.stringMatching(/^Weekly limit: 18 percent left, resets /))
+    expect(within(line).getByRole('meter', { name: 'Weekly limit' })).toHaveAttribute('data-tone', 'tight')
+    expect(screen.getAllByRole('region').map((group) => group.getAttribute('aria-label'))).toEqual(['Low'])
+    // No plan, organization, age or computer: nothing here needs them.
+    expect(document.querySelector('main')).toHaveTextContent(/^Usage limitsLow5hWeeksam70%3h18%2d$/)
   })
 
-  it('names the computer when the only numbers are from one that is offline', async () => {
-    const computers = [on('Studio Mac', claude())]
+  it('names the columns once, on the first group’s line, and gives no time to a limit that is full', async () => {
+    render(page([on('Studio Mac', claude({ fiveHour: [100, 5 * H], weekly: [60, D] }), claude({ provider: 'codex' }))]))
+    expect((await screen.findByRole('region', { name: 'Ready' }))).toHaveTextContent(/^Ready5hWeeksam100%60%1d$/)
+    expect(screen.getByRole('region', { name: 'Low' })).toHaveTextContent(/^Lowsam70%3h18%2d$/)
+  })
+
+  it('says how old the numbers of an offline computer are, and names it once', async () => {
+    const computers = [on('Studio Mac', claude(), claude({ provider: 'codex' }))]
     const { rerender } = render(page(computers))
-    await screen.findByText('Updated 1m ago')
+    await settled()
     vi.setSystemTime(NOW + 3 * H)
     rerender(page([computer('Studio Mac', 'offline')]))
-    expect(await screen.findByText('Studio Mac is offline · read 3h ago')).toBeInTheDocument()
-    expect(screen.queryByText(/Updated/)).toBeNull()
+    expect(await screen.findByText('Studio Mac is offline.')).toBeInTheDocument()
+    expect(screen.getAllByText('3h ago')).toHaveLength(2)
+    expect(screen.getByRole('group', { name: 'Claude, sam@example.com, read 3h ago on Studio Mac' })).toBeInTheDocument()
   })
 
-  it('asks again soon when a computer answers with old numbers, and names it only if they stay old', async () => {
+  it('asks again soon when a computer answers with old numbers, and says their age only if they stay old', async () => {
     vi.useRealTimers()
     vi.useFakeTimers({ now: NOW })
     const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
@@ -357,11 +432,11 @@ describe('Usage limits page', () => {
     const { unmount } = render(page([computer('Studio Mac', { limits })]))
     await wait(50)
     // Nothing is said of the old numbers while newer ones are on their way.
-    expect(screen.getByRole('region', { name: 'Claude, sam@example.com' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Claude, sam@example.com' })).toBeInTheDocument()
     expect(screen.queryByText(/ago/)).toBeNull()
     await wait(5_000)
     expect(limits.read).toHaveBeenCalledTimes(2)
-    expect(screen.getByText('Updated just now')).toBeInTheDocument()
+    expect(screen.queryByText(/ago|now/)).toBeNull()
     unmount()
 
     forgetUsage(new UsageStore(20))
@@ -369,14 +444,14 @@ describe('Usage limits page', () => {
     render(page([computer('Studio Mac', { limits })]))
     await wait(20_000)
     expect(limits.read).toHaveBeenCalledTimes(3)
-    expect(screen.getByText('Read 3h ago on Studio Mac')).toBeInTheDocument()
+    expect(screen.getByText('3h ago')).toBeInTheDocument()
   })
 
   it('shows a limit that has reset since it was read as unknown', async () => {
     render(page([on('Studio Mac', claude({ fiveHour: [2, -M] }))]))
     const meter = await screen.findByRole('meter', { name: '5-hour limit' })
     expect(meter).toHaveAttribute('aria-valuetext', '5-hour limit: reset since it was read')
-    expect(meter.parentElement).toHaveTextContent(/–reset$/)
+    expect(meter).toHaveTextContent(/^–reset$/)
   })
 
   it('reads again on Refresh', async () => {
@@ -422,10 +497,13 @@ describe('Usage limits page', () => {
     const gauge = await screen.findByRole('button', { name: 'Usage limits' })
     expect(gauge.nextElementSibling).toBe(screen.getByRole('button', { name: 'Settings' }))
     fireEvent.click(gauge)
-    // The demo's five computers read four logins; one reading of the Claude and one of the ChatGPT login name no account.
-    const names = () => screen.getAllByRole('region').map((region) => region.getAttribute('aria-label'))
-    await waitFor(() => expect(names()).toEqual([
-      'ChatGPT, alex@example.com', 'ChatGPT, dev@example.com', 'Claude, sam.rivera.longer-name@example-research-labs.com', 'Antigravity',
+    // The demo's computers read five accounts; one reading of the Claude and one of a ChatGPT account name nobody.
+    const drawn = () => screen.getAllByRole('region').map((group) => [group.getAttribute('aria-label'), ...within(group).getAllByRole('group').map((line) => line.getAttribute('aria-label')!.replace(/, read .*/, ''))])
+    const sam = 'Claude, sam.rivera.longer-name@example-research-labs.com'
+    await waitFor(() => expect(drawn()).toEqual([
+      ['Ready', 'xAI', 'Antigravity, jo.park@example.com, Claude/GPT', sam],
+      ['Low', 'ChatGPT, dev@example.com', `${sam}, Fable`, 'Antigravity, jo.park@example.com, Gemini'],
+      ['Used up', 'ChatGPT, alex@example.com'],
     ]))
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('tab', { name: 'Threads' })).toBeInTheDocument()

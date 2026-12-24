@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Usage limits show what you can use now: each account on one line, its 5-hour and weekly limits side by side.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - When Groups can’t load, the phone says why. Trying again really starts over, and signed out it offers to sign in.
 - Groups have their own tab now, next to Bots. Its round button makes a Group or joins one.
@@ -23,6 +24,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The phone also connects directly over IPv6, which helps on mobile networks that block it over IPv4.
 - On another Wi-Fi than your computer's, the phone connects about 3 seconds sooner.
 - With a VPN on, the phone still finds your computer on the same Wi-Fi.
+- Connection and speed calls a route Available only once it worked on the network you are on now.
 - The terminal is a real one now: full color, programs like vim, copy and paste, and swiping between terminals.
 - The terminal stays open when the connection drops for a moment, and goes on where it was.
 - A terminal open on both your phone and your computer fits the one you use last.

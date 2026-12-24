@@ -1,6 +1,7 @@
 package com.ryspa.mousse.client
 
 import android.content.Intent
+import android.net.ConnectivityManager
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -40,8 +41,11 @@ class MousseNetPlugin : Plugin() {
         }
     }
 
+    private val network = DefaultNetwork { notifyListeners("networkReplaced", JSObject(), true) }
+
     override fun load() {
         MousseNetEngine.events.take(events)
+        context.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
         // A cold start from the return link: the browser brought the sign-in code back to a killed app.
         activity?.intent?.let(::takePlusReturn)
     }
@@ -84,6 +88,7 @@ class MousseNetPlugin : Plugin() {
     override fun handleOnDestroy() {
         // A newer activity may have loaded first (an overlap): its listener stays.
         MousseNetEngine.events.release(events)
+        context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network)
     }
 
     override fun handleOnStart() {

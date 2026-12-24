@@ -1,6 +1,6 @@
 // Provider limits across the user's computers, one card per login. Each connected computer is read from itself
 // (`usage.limits`, src/connection/usageLimits.ts). A login read on several computers is one card with the freshest
-// numbers, never a sum; `sameLogin` says when two readings are of one login.
+// numbers, never a sum; `sameLogin` says when two readings are of one login. `limitGroups` draws the cards as lines.
 import { UsageLimitsRefusedError, type DeviceAccount, type DeviceLimit, type DeviceUsage, type UsageLimitsApi } from '../../connection/usageLimits'
 import { normalizeProviderId } from '../components/providerIcons'
 
@@ -49,8 +49,9 @@ export interface UsageCard {
   /** The provider's name ("Claude", "ChatGPT"). */
   name: string
   email?: string
-  plan?: string
-  /** What tells it from another card with the same header: its organization, or the computers it is on. */
+  /** What its lines call it: its email up to the @, the whole email beside another that starts the same, or `name`. */
+  title: string
+  /** What tells it from another card of its provider with the same title: its organization, or the computers it is on. */
   apart?: string
   limits: DeviceLimit[]
   budgetLeft?: number
@@ -64,7 +65,6 @@ export interface UsageCard {
 }
 
 export interface UsageView {
-  /** Tightest first. */
   cards: UsageCard[]
   /** What could not be read: "Claude on Studio Mac, Build server", or a whole computer. */
   missing: string[]
@@ -150,16 +150,9 @@ function byLogin(readings: readonly Reading[], now: number): Reading[][] {
   return logins.map((login) => login.sort((a, b) => b.readAt - a.readAt || Number(a.offline) - Number(b.offline)))
 }
 
-/** The least left of a card's limits that still count. */
-function leastLeft(card: UsageCard, now: number): number {
-  const counted = card.limits.filter((limit) => limit.resetsAt === undefined || limit.resetsAt > now)
-  return Math.min(...counted.map((limit) => limit.left), card.budgetLeft ?? Infinity)
-}
-
 function cardOf(login: readonly Reading[], now: number): UsageCard {
   const newest = login[0]!
   const { email } = login.find((reading) => reading.account.email)?.account ?? {}
-  const { plan } = login.find((reading) => reading.account.plan)?.account ?? {}
   // A window only another computer tells is shown too, while its reading is about as fresh.
   const limits: DeviceLimit[] = []
   for (const reading of login) {
@@ -168,7 +161,7 @@ function cardOf(login: readonly Reading[], now: number): UsageCard {
   }
   const offline = login.every((reading) => reading.offline)
   return {
-    provider: newest.provider, name: newest.name, ...(email ? { email } : {}), ...(plan ? { plan } : {}), limits,
+    provider: newest.provider, name: newest.name, ...(email ? { email } : {}), title: email?.split('@')[0] ?? newest.name, limits,
     ...(newest.budgetLeft !== undefined ? { budgetLeft: newest.budgetLeft } : {}),
     readAt: newest.readAt, computer: newest.computer, offline, old: offline || now - newest.readAt > USAGE_OLD_MS,
   }
@@ -208,18 +201,18 @@ export function usageView(computers: readonly ComputerReading[], now: number): U
     })
   }
   const shown = byLogin(readings, now).map((login) => ({ login, card: cardOf(login, now) }))
+  /** The cards a line of `card` could be taken for: the same logo and the same title. */
+  const alike = (card: UsageCard) => shown.filter((other) => other.card !== card && normalizeProviderId(other.card.provider) === normalizeProviderId(card.provider) && sameText(other.card.title, card.title))
+  for (const card of shown.map(({ card }) => card).filter((card) => alike(card).length)) card.title = card.email ?? card.title
   for (const { login, card } of shown) {
-    // Two cards a header cannot tell apart, or one that names no account beside others of its provider.
-    const alike = shown.filter((other) => other.card !== card && other.card.name === card.name && (!card.email || sameText(card.email, other.card.email)))
-    if (!alike.length) continue
+    const others = alike(card)
+    if (!others.length) continue
     const org = orgName(login)
-    card.apart = org && alike.every((other) => orgName(other.login) !== org) ? org : `on ${[...new Set(login.map((reading) => reading.computer))].join(', ')}`
+    card.apart = org && others.every((other) => orgName(other.login) !== org) ? org : [...new Set(login.map((reading) => reading.computer))].join(', ')
   }
   const cards = shown.map(({ card }) => card)
   // A login one computer could not read is not missing while another tells its numbers.
   const missing = failed.filter(({ provider, email }) => !email || !cards.some((card) => card.provider === provider && sameText(card.email, email)))
-  const left = new Map(cards.map((card) => [card, leastLeft(card, now)]))
-  cards.sort((a, b) => left.get(a)! - left.get(b)! || a.name.localeCompare(b.name) || Number(!a.email) - Number(!b.email) || (a.email ?? '').localeCompare(b.email ?? ''))
   return {
     cards,
     missing: [...where(missing), ...silent], pending: where(pending),
@@ -321,17 +314,105 @@ export function agoWords(at: number, now = Date.now()): string {
   return `on ${new Date(at).toLocaleDateString([], { day: 'numeric', month: 'short' })}`
 }
 
-/** The time until a limit resets, in at most two parts: "40m", "3h 20m", "6d 4h". */
+/** The time until a limit resets, to the nearest minute, hour or day: "21m", "17h", "5d". */
 export function spanWords(ms: number): string {
-  const minutes = Math.max(1, Math.floor(ms / MINUTE))
-  const days = Math.floor(minutes / (24 * 60))
-  const hours = Math.floor(minutes / 60) % 24
-  if (days) return hours ? `${days}d ${hours}h` : `${days}d`
-  if (!hours) return `${minutes}m`
-  return minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`
+  const minutes = Math.max(1, Math.round(ms / MINUTE))
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.round(minutes / 60)
+  return hours < 24 ? `${hours}h` : `${Math.round(minutes / (24 * 60))}d`
 }
 
 /** The ink of a share left: red when nearly out, amber when low. */
 export function shareTone(left: number): 'low' | 'tight' | 'ok' {
   return left <= 10 ? 'low' : left <= 25 ? 'tight' : 'ok'
+}
+
+/** One limit in a line, under "5h" or "Week". */
+export interface LimitCell {
+  /** The limit as its provider names it, for a screen reader. */
+  label: string
+  /** The window's short name, when it is not the column's: "Day", "Month", "Budget". */
+  window?: string
+  /** The whole percent left; undefined once it reset after it was read. */
+  left?: number
+  resetsAt?: number
+}
+
+/** What one account can use of one model, or of everything where its provider does not tell models apart. */
+export interface LimitLine {
+  card: UsageCard
+  model?: string
+  short: LimitCell[]
+  long: LimitCell[]
+}
+
+const UNIT_HOURS: Record<string, number> = { hour: 1, day: 24, dai: 24, week: 168, month: 720 }
+
+/** What a limit's label says: its window ("5-hour limit"), and the model it is for ("Gemini Models · Weekly limit"). */
+function readLabel(label: string): { hours?: number; window: string; model?: string } {
+  const hoursOf = (text: string) => {
+    const [, count, unit] = /\b(?:(\d+)[- ])?(hour|day|dai|week|month)/i.exec(text) ?? []
+    // A "Daily limit" is one day; "hour" without a number is not a length.
+    if (!unit || (unit.toLowerCase() === 'hour' && !count)) return undefined
+    return Number(count ?? 1) * UNIT_HOURS[unit.toLowerCase()]!
+  }
+  const parts = label.split(' · ')
+  const at = Math.max(0, parts.findIndex((part) => hoursOf(part) !== undefined))
+  const hours = hoursOf(parts[at]!)
+  const model = parts.filter((_, index) => index !== at).join(' · ').replace(/ models$/i, '').replace(/ and /g, '/')
+  const window = hours === undefined ? parts[at]!.replace(/ limit$/i, '') : hours === 24 ? 'Day' : hours === 720 ? 'Month' : hours < 24 ? `${hours}h` : `${hours / 24}d`
+  return { ...(hours !== undefined ? { hours } : {}), window, ...(model ? { model } : {}) }
+}
+
+/** Claude's paid use past the plan: it is no part of the plan's limits, so it never says the account is used up. */
+const isExtra = (cell: LimitCell) => cell.window === 'Extra usage'
+
+/** The least left of a line's limits; undefined when each has reset since it was read. */
+function leastLeft({ short, long }: LimitLine): number | undefined {
+  const known = [...short, ...long].flatMap((cell) => (cell.left === undefined || isExtra(cell) ? [] : cell.left))
+  return known.length ? Math.min(...known) : undefined
+}
+
+/**
+ * A card's lines: one for the limits on everything, one per model with limits of its own. A model with only a week of
+ * its own (Claude's Fable) also draws on the account's 5 hours and week: it gets a line, beside those 5 hours, only when
+ * its week is the lower one. Otherwise the account's line already says what is left for it.
+ */
+function linesOf(card: UsageCard, now: number): LimitLine[] {
+  const lines = new Map<string | undefined, LimitLine>()
+  const lineOf = (model?: string): LimitLine => {
+    const line = lines.get(model) ?? { card, ...(model ? { model } : {}), short: [], long: [] }
+    lines.set(model, line)
+    return line
+  }
+  for (const { label, left, resetsAt } of card.limits) {
+    const { hours, window, model } = readLabel(label)
+    const over = resetsAt !== undefined && resetsAt <= now
+    const cell = { label, ...(hours === 5 || hours === UNIT_HOURS.week ? {} : { window }), ...(over ? {} : { left: Math.round(left) }), ...(resetsAt !== undefined ? { resetsAt } : {}) }
+    // A length the provider does not say goes under Week with its name, but for one that says it rolls.
+    lineOf(model)[hours === undefined ? (/^rolling/i.test(window) ? 'short' : 'long') : hours <= 24 ? 'short' : 'long'].push(cell)
+  }
+  if (card.budgetLeft !== undefined) lineOf().long.push({ label: 'Budget', window: 'Budget', left: Math.round(card.budgetLeft) })
+  const account = lines.get(undefined)
+  const week = account?.long.find((cell) => !cell.window)
+  return [...lines.values()].flatMap((line) => {
+    if (!account || line === account || line.short.length) return [line]
+    const [own] = line.long
+    if (week && line.long.length === 1 && !own!.window && (own!.left ?? 100) >= (week.left ?? 100)) return []
+    return [{ ...line, short: account.short }]
+  })
+}
+
+const LIMIT_GROUPS = ['Ready', 'Low', 'Used up'] as const
+
+/** The group of a share left, by the same steps as its ink. One that reset since it was read has started over. */
+const groupOf = (left = 100): (typeof LIMIT_GROUPS)[number] => (shareTone(left) === 'ok' ? 'Ready' : left > 0 ? 'Low' : 'Used up')
+
+/** Every line by what can be used now: the groups that have any, most left first in each, what is not known last. */
+export function limitGroups(cards: readonly UsageCard[], now: number): Array<{ title: (typeof LIMIT_GROUPS)[number]; lines: LimitLine[] }> {
+  const who = ({ card, model }: LimitLine) => [card.title, card.name, card.apart, model].join('\n')
+  const lines = cards.flatMap((card) => linesOf(card, now)).map((line) => ({ line, left: leastLeft(line) }))
+  lines.sort((a, b) => (b.left ?? -1) - (a.left ?? -1) || who(a.line).localeCompare(who(b.line)))
+  return LIMIT_GROUPS.map((title) => ({ title, lines: lines.filter(({ left }) => groupOf(left) === title).map(({ line }) => line) }))
+    .filter((group) => group.lines.length)
 }

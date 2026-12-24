@@ -129,7 +129,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function onChanged(event?: Changed) {
       if (!live) return
       if (event?.reason === 'read') return silentRefresh(true)
-      if (event?.reason === 'discovery') return silentRefresh(false)
+      // Quiet, or each new message would close what the person has open.
+      if (event?.reason === 'discovery' || event?.reason === 'message') return silentRefresh(false)
       if (event?.reason === 'connected') return owed ? silentRefresh(false) : undefined
       refresh()
     }
