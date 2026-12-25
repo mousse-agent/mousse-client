@@ -153,8 +153,8 @@ const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
  * Where the message sent for this turn is: the first new message of the person's with the words
- * sent (`exact`), or failing that their first new message. Null until it shows. Only what follows the
- * messages there before sending counts: older history that loads above them is never it.
+ * sent (`exact`), or failing that their first new message or notice, a guess. Null until it shows. Only
+ * what follows the messages there before sending counts: older history that loads above them is never it.
  */
 export function findSentMessage(messages: readonly VoiceMessage[], seen: ReadonlySet<string>, said: string): { at: number; exact: boolean } | null {
   const wanted = normalize(said)
@@ -168,8 +168,9 @@ export function findSentMessage(messages: readonly VoiceMessage[], seen: Readonl
   }
   for (let index = from; index < messages.length; index++) {
     const message = messages[index]
-    if (!message.mine || seen.has(message.id)) continue
-    if (normalize(message.text) === wanted) return { at: index, exact: true }
+    if (!(message.mine || message.notice) || seen.has(message.id)) continue
+    if (message.mine && normalize(message.text) === wanted) return { at: index, exact: true }
+    // A guess stops where it always did (repliesAfter): a notice shown first is guessed, as one of the person's was.
     fallback ??= index
   }
   return fallback === null ? null : { at: fallback, exact: false }
