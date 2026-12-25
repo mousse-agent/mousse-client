@@ -19,7 +19,7 @@ import type { SessionLink } from '../net/session'
 import type { LiveSubject } from '../net/live'
 import { FollowedLists, parseLists } from './lists'
 import { LiveViews } from './liveViews'
-import { FollowedThread, type ItemsListener } from './followedThread'
+import { FollowedThread, REJOIN_PAGE_MESSAGES, type ItemsListener } from './followedThread'
 import { queuedMessage } from './threadProjection'
 import type { ThreadCacheScope } from './threadCache'
 import type { BotChatCacheScope } from './botChatCache'
@@ -258,6 +258,19 @@ const PAGED_REPLY_MAX_BYTES = 32 * 1024 * 1024
 /** Standard base64, as `reply.page` sends it. */
 function fromBase64(text: string): Uint8Array {
   return fromB64url(text.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''))
+}
+
+/** The page of a thread's messages before the cursor `before`. */
+async function readOlder(leaf: Pick<SessionLink, 'rpc'>, threadId: string, before: string, limit?: number): Promise<unknown> {
+  try {
+    const params = { threadId, before, ...(limit ? { limit } : {}) }
+    return await wholeReply(leaf, 'thread.messages', await leaf.rpc('thread.messages', params))
+  } catch (error) {
+    // A computer that predates paged reads refuses the method: say where the messages are.
+    if (error instanceof NetError && (error.code === 'forbidden' || error.code === 'unknown_method' || error.code === 'not_found'))
+      throw new Error('This computer cannot send older messages to the phone yet. Update Mousse on it, or read them there.')
+    throw error
+  }
 }
 
 /**
@@ -503,7 +516,13 @@ export class RealComputerSession implements ComputerSession {
   }
 
   openThread(threadId: string, onItems: ItemsListener): () => void {
-    const { model, release } = this.views.follow(threadSubject(threadId), () => new FollowedThread(threadId, this.cache))
+    // A followed thread outlives this session: it reads over whichever link there is then.
+    const { views, cache } = this
+    const older = async (before: string) => {
+      if (!views.current) throw new NetError('peer_offline')
+      return readOlder(views.current, threadId, before, REJOIN_PAGE_MESSAGES)
+    }
+    const { model, release } = views.follow(threadSubject(threadId), () => new FollowedThread(threadId, cache, older))
     const stop = model.add((items, state) => {
       if (state?.accessError) this.notifyThreadAccessEnd(threadId)
       onItems(items, state)
@@ -536,17 +555,7 @@ export class RealComputerSession implements ComputerSession {
   }
 
   async loadEarlier(threadId: string, options?: { limit?: number }): Promise<void> {
-    await this.followed(threadId)?.loadEarlier(async (before) => {
-      try {
-        const params = { threadId, before, ...(options?.limit ? { limit: options.limit } : {}) }
-        return await wholeReply(this.leaf, 'thread.messages', await this.leaf.rpc('thread.messages', params))
-      } catch (error) {
-        // A computer that predates paged reads refuses the method: say where the messages are.
-        if (error instanceof NetError && (error.code === 'forbidden' || error.code === 'unknown_method' || error.code === 'not_found'))
-          throw new Error('This computer cannot send older messages to the phone yet. Update Mousse on it, or read them there.')
-        throw error
-      }
-    })
+    await this.followed(threadId)?.loadEarlier((before) => readOlder(this.leaf, threadId, before, options?.limit))
   }
 
   async send(threadId: string, text: string, options: SendOptions = {}): Promise<void> {

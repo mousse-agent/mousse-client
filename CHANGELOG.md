@@ -216,6 +216,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A card for a key no longer says the agent is waiting once it went on. You can still enter the key.
 - A key you type stays out of screenshots and recordings until its box is gone. Before, it could show for a moment.
 - The question of a review you started shows as your own message, not as one from an agent.
+- A turn that ends while you read its earlier steps stays open. It folds once you go to the latest message.
+- The chat no longer jumps to the end when your computer connects or after a long time away. You stay where you read.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

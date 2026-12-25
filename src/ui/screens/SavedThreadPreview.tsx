@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import type { ChatItem, MousseConnection, ThreadDisplayState } from '../../connection/types'
 import { markThreadOpen } from '../../perf/threadOpen'
 import { useFollowEnd } from '../hooks/useFollowEnd'
+import { useKeptPlace, type ReadingPlace } from '../lib/readingPlace'
 import { Timeline } from '../timeline/Timeline'
 import { Spinner } from '../components/primitives'
 
@@ -26,12 +27,14 @@ export function useSavedThread(connection: MousseConnection, nodeId: string, thr
 
 /**
  * A thread's saved copy, read-only, while its computer connects; the live thread replaces it in place. It opens on the
- * end and stays there while the turns near it are drawn at their real heights, until the reader moves.
+ * end and stays there while the turns near it are drawn at their real heights, until the reader moves. The live thread
+ * then goes on where they are (`place`).
  */
-export function SavedThreadPreview({ threadId, items, computerName, connecting = true }: { threadId: string; items: ChatItem[]; computerName: string; connecting?: boolean }) {
+export function SavedThreadPreview({ threadId, items, computerName, connecting = true, place }: { threadId: string; items: ChatItem[]; computerName: string; connecting?: boolean; place?: MutableRefObject<ReadingPlace | undefined> }) {
   const scroller = useRef<HTMLDivElement>(null)
   const transcript = useRef<HTMLDivElement>(null)
-  const { land, toEnd } = useFollowEnd(scroller, transcript)
+  const { following, land, toEnd } = useFollowEnd(scroller, transcript)
+  useKeptPlace(place, scroller, threadId, following)
   // Another thread's copy (a wide screen keeps this view) opens on its end too, wherever the last one was read.
   useLayoutEffect(() => {
     markThreadOpen(threadId, 'saved', 'saved')
