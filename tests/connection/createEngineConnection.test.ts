@@ -127,6 +127,37 @@ describe('opening a computer again on the connection it is on', () => {
   })
 })
 
+describe('a thread’s status after the connection moved twice', () => {
+  // The native side ends the old connection's streams and lists the computer again at once: either may come first.
+  it.each([
+    { gone: 'drops', first: 'streams' },
+    { gone: 'drops', first: 'list' },
+    { gone: 'gives way to a better one', first: 'list' },
+  ])('follows the computer when a path the app proved $gone and the $first comes first', async ({ gone, first }) => {
+    const engine = fakeEngine([peer(STUDIO)])
+    const { store } = await open()
+    const status = () => store.view().lists?.status.t1?.state
+    const list = async (more: Parameters<typeof peer>[1]) => {
+      engine.list([peer(STUDIO, more)])
+      await vi.advanceTimersByTimeAsync(1_000)
+    }
+    await vi.advanceTimersByTimeAsync(1_000)
+    await list({ candidate: '2' })
+    await list({ generation: '2' })
+    engine.status('2', 't1', 'processing')
+    expect(status()).toBe('processing')
+
+    if (first === 'streams') engine.endStreams('2')
+    if (gone === 'drops') await list({ state: 'connecting', generation: null })
+    else await list({ generation: '2', candidate: '3' })
+    await list({ generation: '3' })
+    engine.endStreams('2')
+    expect(shown(store)).toBe('open')
+    engine.status('3', 't1', 'completed')
+    expect(status()).toBe('completed')
+  })
+})
+
 describe('the name computers get for this phone', () => {
   const bytePath = { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 }
   const named = (deviceName?: string) => ({
