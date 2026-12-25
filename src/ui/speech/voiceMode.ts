@@ -426,11 +426,7 @@ export class VoiceModeController {
       if (id !== this.session) return
       // The computer loads its models while the phone gets ready, so the first turn does not wait for them. After the
       // options, which say whether the computer can warm a model without cutting off a recording on another one.
-      try {
-        this.deps.speech.warm?.()
-      } catch {
-        // Best effort only.
-      }
+      this.warm()
       if (!dictation.selection) {
         const controller = new AbortController()
         this.preparation = controller
@@ -471,6 +467,18 @@ export class VoiceModeController {
     this.activeAt = this.now()
     this.ticker = steadyInterval(() => this.tick(), this.deps.tickMs ?? VOICE_TICK_MS)
     this.listen()
+  }
+
+  /**
+   * Asks the computer to keep its dictation and read aloud models loaded. A warm restarts the computer's unload timer,
+   * so one when voice chat opens and one when each reply is over keep them ready until five minutes after the last.
+   */
+  private warm(): void {
+    try {
+      this.deps.speech.warm?.()
+    } catch {
+      // Best effort only.
+    }
   }
 
   /** Takes over how the person asked voice chat to speak and listen, also in the turn going on. */
@@ -627,6 +635,7 @@ export class VoiceModeController {
   /** The reply's voice ended by itself (all read, or it failed): listen, unless speech over it is being heard. */
   private replyVoiceEnded(turn: ReplyTurn): void {
     if (this.turn !== turn) return
+    this.warm()
     if (this.held !== turn) return this.listenAfterCue(turn)
     this.held = null
     this.stopReplyVoice()
@@ -973,6 +982,7 @@ export class VoiceModeController {
       if (turn.player) turn.player.end()
       else {
         if (!turn.resumed) this.showNotice('The reply had nothing to read aloud.')
+        this.warm()
         this.listenAfterCue(turn)
       }
       return
