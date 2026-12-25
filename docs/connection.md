@@ -60,7 +60,8 @@ nothing that writes is sent to it.
 - A level lasts as long as a session. Another level ends the computer's access here (`EngineMousseConnection.sameAccess`):
   its lists, threads, bot chats, waiting messages and files go, from the phone's storage too, and a new session opens.
   A session below Full has no part that writes (`bots`, `terminals`, `panels`, …).
-- A reader's views have fewer fields: `ReaderLists` and `ReaderThreadState`. Attachments, applets too, are read with
+- A reader's views have fewer fields: `ReaderLists` and `ReaderThreadState`. A message comes once it is finished, never
+  while it is written; until then the thread only says `working`. Attachments, applets too, are read with
   `thread.handedFile` by the attachment's id.
 
 ## The shared layer
