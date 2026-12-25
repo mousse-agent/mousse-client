@@ -43,6 +43,8 @@ async function details(request: Request, summary: GroupSummary, { groupId, chann
   return { group, channel }
 }
 
+const RANK = { member: 0, admin: 1, owner: 2 }
+
 const typing = (element: Element | null) => element instanceof HTMLTextAreaElement
   || (element instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'submit'].includes(element.type))
 
@@ -53,7 +55,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   retryCreate?: Readonly<Input<'groups.channels.create'>>
   create(input: Input<'groups.channels.create'>): Promise<Reply<'groups.channels.create'>>
   show(target?: Target): void
-  reload(target?: Target, message?: string): void
+  /** `quiet`: what is on screen stays while the list is read again. */
+  reload(target?: Target, message?: string, quiet?: boolean): void
 }) {
   const { request } = directory.session
   const hosted = directory.session.creation?.port.kind === 'hosted'
@@ -66,6 +69,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const [retry, setRetry] = useState<() => void>()
   const pending = useRef(false)
   const caughtUp = useRef<string>()
+  // An edit that ends after the list was read again behind it answers to the list now shown.
+  const latest = useRef(directory)
+  latest.current = directory
   const live = useRef(false)
   const errorBox = useRef<HTMLDivElement>(null)
   const groupId = target.groupId
@@ -100,6 +106,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     else setError('Could not complete that change. Check your connection and try again.')
   }
 
+  // What is shown was read before the list now shown: no edits until it is read again, and no more than the list
+  // allows meanwhile (a role taken away applies at once).
+  const behind = !!data && (data.group.revision !== summary.revision || data.group.myMemberId !== summary.myMemberId
+    || data.group.role !== summary.role)
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
   const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, summary.discovered, channelIds])
   useEffect(() => {
@@ -133,9 +143,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       if (!active || !current()) return
       // The Group changed again while what is on screen was read again behind it: keep that and read the list once
       // more, which reads this again. Once for each list, so two answers that disagree cannot go on for ever.
-      if (reason?.code === 'stale_revision' && data && caughtUp.current !== facts) {
+      if (reason?.code === 'stale_revision' && data) {
+        if (caughtUp.current === facts) return
         caughtUp.current = facts
-        return directory.refresh()
+        return directory.reread ? directory.reread() : directory.refresh()
       }
       if (reason?.code === 'stale_revision' || reason?.code === 'access_denied') failure(reason)
       else setError('Could not load these details.')
@@ -162,18 +173,19 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   stop.current = unwatch
   useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
 
+  const shown = () => live.current && latest.current.current()
   const write: Write = action => {
-    if (!live.current || !directory.canWrite() || pending.current || !data) return
+    if (!live.current || !latest.current.canWrite() || pending.current || !data || behind) return
     const edit = retryCreate ?? { groupId, opId: operationId(), expectedRevision: data.group.revision }
     async function submit() {
-      if (!live.current || !directory.canWrite() || pending.current) return
+      if (!live.current || !latest.current.canWrite() || pending.current) return
       pending.current = true
       setBusy(true)
       setError('')
       setRetry(undefined)
       try {
         const result = await action(edit)
-        if (target.create || !current()) return
+        if (target.create || !shown()) return
         const saved = 'channelId' in result ? result.channelId : undefined
         if ((channelId && saved && saved !== channelId)
           || ('revision' in result && (typeof result.revision !== 'string' || !/^\d+$/.test(result.revision)))) {
@@ -181,10 +193,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         }
         // Saved: back from the editor, and the list is read again behind what is on screen.
         setEditing(false)
-        reload({ groupId, channelId: saved ?? channelId })
+        reload({ groupId, channelId: saved ?? channelId }, undefined, true)
       } catch (reason) {
         // A replacement sheet delegates the retry state to the tree.
-        if (retryCreate || !current()) return
+        if (retryCreate || !shown()) return
         if ((reason as { code?: string } | null)?.code === 'timeout') {
           setError('No confirmation yet. Check this change again before making another.')
           setRetry(() => submit)
@@ -203,7 +215,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     : editing ? 'Manage Group' : 'Group info'
 
   // An edit on its way holds the other edits, never the channel's messages and what the person is writing.
-  const locked = busy || !!retry || (!writable && (editing || target.create))
+  const locked = busy || !!retry || behind || (!writable && (editing || target.create))
   const lock = (children: ReactNode) => <fieldset className="mg-lock" disabled={locked}>{children}</fieldset>
 
   function contents({ group, channel }: Details) {
@@ -242,7 +254,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           )}
         </div>)}
         {channel && directory.session.chat && (
-          <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
+          <ChannelChat group={RANK[summary.role] < RANK[group.role] ? { ...group, role: summary.role } : group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
         )}
         {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
