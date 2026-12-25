@@ -866,7 +866,7 @@ export class ComputerStore {
         clearTimeout(timer)
         keep?.()
       }
-    }))
+    }, () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined)))
   }
 
   private botsView?: ComputerBots

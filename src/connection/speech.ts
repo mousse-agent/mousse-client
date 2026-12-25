@@ -59,6 +59,11 @@ export interface SpeechOptions {
   voice?: string
   /** Read aloud only: the speed the computer reads at unless a request names one. */
   speed?: number
+  /**
+   * Dictation only: the computer can warm its model without stopping a recording that runs on another model now.
+   * Older computers do not say, and their dictation is never warmed: there a warm could cut off someone's recording.
+   */
+  warmKeepsListening?: boolean
   providers: SpeechProviderModel[]
   local: SpeechLocalModel[]
 }
@@ -112,9 +117,11 @@ export interface ComputerSpeech {
   speak(markdown: string, options: SpeakOptions): Promise<void>
   /**
    * Asks the computer to load its dictation and read aloud models now, so the first turn of voice chat does not wait
-   * for them. Best effort, never awaited: any failure, or a computer too old to know it, is ignored.
+   * for them. Dictation only when its latest `options` said `warmKeepsListening`, and not at all with `dictation`
+   * false; a read aloud warm never stops a reading. Best effort, never awaited: any failure, or a computer too old to
+   * know it, is ignored.
    */
-  warm?(): void
+  warm?(dictation?: boolean): void
   /** How its calls reach the computer, for `ComputerStore.speech`; absent without a link (the fake one). */
   readonly rpc?: SpeechRpc
 }
@@ -277,15 +284,36 @@ const linkBroke = (error: unknown): boolean =>
   isLinkDown(error) || (error instanceof NetError && (isUnreachable(error) || error.code === 'cancelled'))
 
 export class LeafComputerSpeech implements ComputerSpeech {
-  constructor(readonly rpc: SpeechRpc) {}
+  /**
+   * Whether the latest dictation options said a warm leaves a recording on another model alone, and on which link to
+   * the computer. False while they are asked for again and after they fail; an answer to an older request changes
+   * nothing. Only for that link: after a reconnect the computer may run another version of Mousse.
+   */
+  private dictationWarmable = false
+  private dictationLink: unknown
+  private dictationAsked = 0
+
+  /** `link` names the link to the computer open now (undefined when none), for an object kept across reconnects. */
+  constructor(readonly rpc: SpeechRpc, private readonly link?: () => unknown) {}
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
+    const asked = kind === 'dictation' ? ++this.dictationAsked : 0
+    if (kind === 'dictation') this.dictationWarmable = false
+    const linkBefore = this.link?.()
     const value = answer(await this.rpc('speech.options', { kind }).catch(unsupported), 'speech.options')
+    const warmKeepsListening = kind === 'dictation' && value.warmKeepsListening === true
+    if (asked && asked === this.dictationAsked) {
+      // An answer that came over a link that opened while it was asked is not known to be this link's: not trusted.
+      const linkAfter = this.link?.()
+      this.dictationWarmable = warmKeepsListening && linkAfter === linkBefore
+      this.dictationLink = linkAfter
+    }
     return {
       kind,
       selection: selection(value.selection),
       ...(typeof value.voice === 'string' ? { voice: value.voice } : {}),
       ...(typeof value.speed === 'number' ? { speed: value.speed } : {}),
+      ...(warmKeepsListening ? { warmKeepsListening } : {}),
       providers: Array.isArray(value.providers)
         ? value.providers.flatMap((row): SpeechProviderModel[] =>
             isObject(row) && typeof row.providerId === 'string' && typeof row.modelId === 'string'
@@ -342,9 +370,15 @@ export class LeafComputerSpeech implements ComputerSpeech {
     }, { mimeType }, onWords)
   }
 
-  warm(): void {
-    // `{ ok: false }` and an older computer's `forbidden` mean the same here: nothing to warm.
-    for (const kind of ['dictation', 'readAloud'] as const) void this.rpc('speech.warm', { kind }).catch(() => undefined)
+  warm(dictation = true): void {
+    // The computer counts a warm as a change, which it refuses without a key; a fresh one each time so it loads again
+    // instead of replaying the first answer. `{ ok: false }` and an older computer's `forbidden` mean the same here:
+    // nothing to warm.
+    // The link is checked right before the calls, which go out on the link open now.
+    const sameLink = this.link?.() === this.dictationLink
+    const kinds: SpeechKind[] = dictation && this.dictationWarmable && sameLink ? ['dictation', 'readAloud'] : ['readAloud']
+    for (const kind of kinds)
+      void this.rpc('speech.warm', { kind }, { idem: crypto.randomUUID() }).catch(() => undefined)
   }
 
   async speak(markdown: string, options: SpeakOptions): Promise<void> {
