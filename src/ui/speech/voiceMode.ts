@@ -7,7 +7,7 @@ import { fencedBlocks, type FencedBlock } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
-import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind } from '../../connection/speech'
+import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind, type SentWords } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { bargeInOutcome, withoutEcho } from './bargeIn'
@@ -27,7 +27,7 @@ export interface VoiceState {
   muted: boolean
   /** True once the person started speaking in this listening turn. */
   heard: boolean
-  /** Text transcribed so far, while transcribing. */
+  /** The words of this turn so far, from the first one on. */
   partial: string
   /** What the person said last, as sent. */
   said: string
@@ -84,8 +84,8 @@ export interface VoicePlayer {
 
 export interface VoiceModeDeps {
   speech: ComputerSpeech
-  /** Opens the microphone; `onError` hears of a recorder that fails later. */
-  openMic(onError: (error: unknown) => void): Promise<VoiceMic>
+  /** Opens the microphone; `onError` hears of a recorder that fails later, `onWords` gets the words of the turn so far. */
+  openMic(onError: (error: unknown) => void, onWords: (words: SentWords) => void): Promise<VoiceMic>
   createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }): VoicePlayer
   now?(): number
   /** How often the microphone is checked. */
@@ -427,7 +427,13 @@ export class VoiceModeController {
       return
     }
     try {
-      const mic = await this.deps.openMic((error) => { if (id === this.session) this.fail(microphoneError(error)) })
+      const mic = await this.deps.openMic(
+        (error) => { if (id === this.session) this.fail(microphoneError(error)) },
+        ({ settled, open }) => {
+          const { phase, heard } = this.state
+          if (id === this.session && ((phase === 'listening' && heard) || phase === 'transcribing')) this.set({ partial: settled + open })
+        },
+      )
       if (id !== this.session) {
         mic.close()
         return
@@ -640,16 +646,12 @@ export class VoiceModeController {
     const controller = new AbortController()
     this.transcription = controller
     const mine = () => id === this.session && this.transcription === controller && !controller.signal.aborted
-    this.set({ phase: 'transcribing', partial: '' })
+    this.set({ phase: 'transcribing' })
     try {
       const utterance = await mic.finish()
-      if (!mine()) return
-      let text = utterance
-        ? (await utterance.upload.transcribe(utterance.mimeType, {
-            signal: controller.signal,
-            onPartial: (value) => { if (mine()) this.set({ partial: value }) },
-          })).trim()
-        : ''
+      if (!mine()) return utterance?.cancel()
+      controller.signal.addEventListener('abort', () => utterance?.cancel(), { once: true })
+      let text = utterance ? (await utterance.finish()).trim() : ''
       if (!mine()) return
       this.transcription = null
       if (verifying) {

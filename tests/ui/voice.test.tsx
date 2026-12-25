@@ -8,6 +8,7 @@ import { FAKE_TRANSCRIPT, FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { SpeechError } from '../../src/connection/speech'
 import { LinkDownError } from '../../src/connection/types'
+import { NetError } from '../../src/net/errors'
 import { CANNOT_DICTATE_MESSAGE, NO_COMPUTER_MESSAGE, NO_SPEECH_MESSAGE, useDictation } from '../../src/ui/speech/useDictation'
 import { loadDraft, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { resetBackgroundVoice, type BackgroundAction, type BackgroundSpeech } from '../../src/ui/speech/backgroundVoice'
@@ -304,16 +305,12 @@ describe('dictation on the phone', () => {
 
   it('dictates a reply with the keyboard up: the quote stays, the recorder stays as words come, and it goes as a reply', async () => {
     const session = await open()
-    let partial!: (text: string) => void
+    let words!: (settled: string, open?: string) => void
     let finish!: (text: string) => void
-    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({
-      add: () => undefined,
-      bytes: 0,
-      transcribe: (_type, options = {}) => new Promise<string>((resolve) => {
-        partial = (text) => options.onPartial?.(text)
-        finish = resolve
-      }),
-    }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation((_type, onWords) => {
+      words = (settled, open = '') => onWords({ settled, open })
+      return { add: () => undefined, bytes: 0, finish: () => new Promise<string>((resolve) => { finish = resolve }), cancel: () => undefined }
+    })
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
     // Reply on a message: the quote goes above the box, which takes the focus, and the keyboard comes up.
@@ -330,9 +327,9 @@ describe('dictation on the phone', () => {
     const recorder = await screen.findByRole('group', { name: 'Recording' })
     expect(quotes).toHaveTextContent('The relay retries now.')
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
-    await waitFor(() => expect(partial).toBeDefined())
+    await waitFor(() => expect(finish).toBeDefined())
     // Words on their way: the recorder's row and Done stay, and the microphone stays aside until dictation ends.
-    act(() => partial('Thanks, that'))
+    act(() => words('Thanks, that'))
     expect(within(screen.getByTestId('dictation-text')).getByText('Thanks, that')).toBeInTheDocument()
     expect(recorder).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Done, insert the text' })).toBeInTheDocument()
@@ -441,7 +438,7 @@ describe('dictation on the phone', () => {
   it('says in a toast, not in the composer, when no speech was heard', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
-    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe: async () => '  ' }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, finish: async () => '  ', cancel: () => undefined }))
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     await screen.findByRole('group', { name: 'Recording' })
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
@@ -454,16 +451,12 @@ describe('dictation on the phone', () => {
   it('keeps the text in view while dictating and shows the words on their way where they will land', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
-    let partial!: (text: string) => void
+    let words!: (settled: string, open?: string) => void
     let finish!: (text: string) => void
-    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({
-      add: () => undefined,
-      bytes: 0,
-      transcribe: (_type, options = {}) => new Promise<string>((resolve) => {
-        partial = (text) => options.onPartial?.(text)
-        finish = resolve
-      }),
-    }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation((_type, onWords) => {
+      words = (settled, open = '') => onWords({ settled, open })
+      return { add: () => undefined, bytes: 0, finish: () => new Promise<string>((resolve) => { finish = resolve }), cancel: () => undefined }
+    })
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
     await retryInto(box, 'Fix the login bug', [8, 13])
     const recorder = await screen.findByRole('group', { name: 'Recording' })
@@ -478,15 +471,22 @@ describe('dictation on the phone', () => {
     expect(within(field).getByRole('button', { name: 'Cancel recording' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
 
+    // The words show where they go while the person speaks, the ones that may still change dimmed.
+    act(() => words('the', ' sigh'))
+    expect(screen.getByTestId('dictation-text')).toHaveTextContent(/^Fix the the sigh bug$/)
+    expect(within(screen.getByTestId('dictation-text')).getByText('sigh')).toHaveClass('m-dictation-text__open')
+    // Screen readers hear the words that stay; the copy over the box is hidden from them.
+    expect(within(field).getAllByRole('status').map((status) => status.textContent)).toContain('the')
+    act(() => words(''))
+
     // Done: Transcribing in the recorder's place at once, a shimmer where the words go, and Done can't be tapped again.
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
     expect(await within(field).findByText('Transcribing…')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Done, insert the text' })).toBeDisabled()
     expect(screen.getByTestId('dictation-text').querySelector('.m-dictation-text__pending')).not.toBeNull()
-    await waitFor(() => expect(partial).toBeDefined())
-    act(() => partial('the sign'))
+    await waitFor(() => expect(finish).toBeDefined())
+    act(() => words('the sign'))
     expect(within(screen.getByTestId('dictation-text')).getByText('the sign')).toHaveClass('m-dictation-text__heard')
-    // Screen readers hear the words as they come; the copy over the box is hidden from them.
     expect(within(field).getAllByRole('status').map((status) => status.textContent)).toContain('the sign')
 
     act(() => finish('the sign-in'))
@@ -543,17 +543,13 @@ describe('dictation on the phone', () => {
   it('keeps a newer dictation waiting when one stopped earlier settles late', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
-    // Each transcription ignores the abort, as one still queued on the computer does, and settles when the test says.
+    // Each transcription ignores the cancel, as one still queued on the computer does, and settles when the test says.
     const settles: ((text: string) => void)[] = []
     const partials: ((text: string) => void)[] = []
-    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({
-      add: () => undefined,
-      bytes: 0,
-      transcribe: (_type, options = {}) => new Promise<string>((resolve) => {
-        settles.push(resolve)
-        partials.push((text) => options.onPartial?.(text))
-      }),
-    }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation((_type, onWords) => {
+      partials.push((text) => onWords({ settled: text, open: '' }))
+      return { add: () => undefined, bytes: 0, finish: () => new Promise<string>((resolve) => { settles.push(resolve) }), cancel: () => undefined }
+    })
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
@@ -581,10 +577,8 @@ describe('dictation on the phone', () => {
   it('stops waiting for the text from the recorder, with the draft unchanged', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
-    const transcribe = vi.fn((_type: string, options: { signal?: AbortSignal } = {}) => new Promise<string>((_resolve, reject) => {
-      options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
-    }))
-    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe }))
+    const cancel = vi.fn()
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, finish: () => new Promise<string>((_resolve, reject) => { cancel.mockImplementation(() => reject(new DOMException('Aborted', 'AbortError'))) }), cancel }))
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
     await retryInto(box, 'Draft')
     await screen.findByRole('group', { name: 'Recording' })
@@ -632,7 +626,7 @@ describe('dictation on the phone', () => {
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     let finish!: (text: string) => void
     const transcribe = vi.fn(() => new Promise<string>((resolve) => { finish = resolve }))
-    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, finish: transcribe, cancel: () => undefined }))
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     await screen.findByRole('group', { name: 'Recording' })
@@ -662,7 +656,7 @@ describe('dictation on the phone', () => {
     session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
     let finish!: (text: string) => void
     const transcribe = vi.fn(() => new Promise<string>((resolve) => { finish = resolve }))
-    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, transcribe }))
+    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => ({ add: () => undefined, bytes: 0, finish: transcribe, cancel: () => undefined }))
     const box = screen.getByLabelText('Message') as HTMLTextAreaElement
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     await screen.findByRole('group', { name: 'Recording' })
@@ -754,8 +748,8 @@ describe('dictation only ever uses a computer', () => {
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
     const original = session.speech.startRecording.bind(session.speech)
     vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
-      const upload = original()
-      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+      const upload = original('audio/webm', () => undefined)
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, finish: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') }, cancel: () => undefined }
     })
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
@@ -774,8 +768,8 @@ describe('dictation only ever uses a computer', () => {
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
     const original = session.speech.startRecording.bind(session.speech)
     vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
-      const upload = original()
-      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { asks += 1; throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+      const upload = original('audio/webm', () => undefined)
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, finish: async () => { asks += 1; throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') }, cancel: () => undefined }
     })
     let asks = 0
     let save!: () => void
@@ -803,10 +797,12 @@ describe('dictation only ever uses a computer', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
     const original = session.speech.startRecording.bind(session.speech)
+    let finish = async (): Promise<string> => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') }
     vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
-      const upload = original()
-      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+      const upload = original('audio/webm', () => undefined)
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, finish: () => finish(), cancel }
     })
+    const cancel = vi.fn()
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
@@ -820,14 +816,7 @@ describe('dictation only ever uses a computer', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('The recording is kept.')
     // Sending it again, then Cancel: the recording goes, and nothing is offered to send.
-    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(() => {
-      const upload = original()
-      return {
-        add: upload.add.bind(upload),
-        get bytes() { return upload.bytes },
-        transcribe: (_type, options = {}) => new Promise<string>((_resolve, reject) => options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))),
-      }
-    })
+    finish = () => new Promise<string>((_resolve, reject) => { cancel.mockImplementation(() => reject(new DOMException('Aborted', 'AbortError'))) })
     fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Stop transcribing' }))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop transcribing' })).not.toBeInTheDocument())
@@ -840,10 +829,10 @@ describe('dictation only ever uses a computer', () => {
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
     const original = session.speech.startRecording.bind(session.speech)
     const noModel = () => {
-      const upload = original()
-      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, transcribe: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') } }
+      const upload = original('audio/webm', () => undefined)
+      return { add: upload.add.bind(upload), get bytes() { return upload.bytes }, finish: async () => { throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.') }, cancel: () => undefined }
     }
-    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(noModel).mockImplementationOnce(noModel)
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce(noModel)
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Done, insert the text' }))
@@ -862,17 +851,14 @@ describe('dictation only ever uses a computer', () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
     const original = session.speech.startRecording.bind(session.speech)
-    const uploads: number[] = []
-    vi.spyOn(session.speech, 'startRecording').mockImplementation(() => {
-      const upload = original()
-      const first = uploads.length === 0
-      uploads.push(0)
-      const index = uploads.length - 1
-      return {
-        add: (bytes) => { uploads[index] += bytes.length; upload.add(bytes) },
-        get bytes() { return upload.bytes },
-        transcribe: first ? async () => { throw new SpeechError('unavailable', 'Speech is unavailable on this computer.') } : upload.transcribe.bind(upload),
+    let tries = 0
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      const finish = async () => {
+        if (tries++) return upload.finish()
+        throw new SpeechError('unavailable', 'Speech is unavailable on this computer.')
       }
+      return { add: upload.add, get bytes() { return upload.bytes }, finish, cancel: upload.cancel }
     })
     fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
     expect(await screen.findByRole('group', { name: 'Recording' })).toBeInTheDocument()
@@ -887,9 +873,36 @@ describe('dictation only ever uses a computer', () => {
     fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Send the recording again' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
     // The same audio went again; Retry did not open the microphone.
-    expect(uploads).toEqual([2500, 2500])
+    expect(session.speech.recordings).toEqual([2500])
     expect(getUserMedia).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['puts its text in the place of the words heard before', '', `Fix ${FAKE_TRANSCRIPT} now`],
+    ['adds its text when the message was changed meanwhile', ' please', `Fix the logging now please ${FAKE_TRANSCRIPT}`],
+  ])('keeps the words heard of a recording that failed, and Retry %s', async (_name, typed, result) => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const original = session.speech.startRecording.bind(session.speech)
+    let tries = 0
+    let hear!: () => void
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      hear = () => onWords({ settled: 'the', open: ' logging' })
+      return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish: () => (tries++ ? upload.finish() : Promise.reject(new NetError('peer_offline'))) }
+    })
+    const box = screen.getByLabelText('Message') as HTMLTextAreaElement
+    await retryInto(box, 'Fix now', [4, 4])
+    const done = await screen.findByRole('button', { name: 'Done, insert the text' })
+    act(() => hear())
+    fireEvent.click(done)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('The recording is kept.')
+    expect(box).toHaveValue('Fix the logging now')
+    if (typed) fireEvent.change(box, { target: { value: `${box.value}${typed}` } })
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(result))
   })
 })
 
@@ -1132,8 +1145,8 @@ describe('voice chat on the phone', () => {
     const words = 'And who brings the boxes?'
     const { startRecording } = FakeComputerSpeech.prototype
     vi.spyOn(session.speech, 'startRecording').mockImplementation(() => {
-      const upload = startRecording.call(session.speech)
-      return Object.assign(upload, { transcribe: async () => words })
+      const upload = startRecording.call(session.speech, 'audio/webm', () => undefined)
+      return Object.assign(upload, { finish: async () => words })
     })
     await speak()
     await waitFor(() => expect(session.noteHeard).toHaveBeenCalledOnce(), { timeout: 4000 })
@@ -1182,7 +1195,7 @@ describe('voice chat on the phone', () => {
     await screen.findByText('Voice chat: Listening')
     const speak = async (words: string) => {
       const { startRecording } = FakeComputerSpeech.prototype
-      vi.spyOn(session.speech, 'startRecording').mockImplementation(() => Object.assign(startRecording.call(session.speech), { transcribe: async () => words }))
+      vi.spyOn(session.speech, 'startRecording').mockImplementation(() => Object.assign(startRecording.call(session.speech, 'audio/webm', () => undefined), { finish: async () => words }))
       micLevel = 0.5
       await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
       micLevel = 0

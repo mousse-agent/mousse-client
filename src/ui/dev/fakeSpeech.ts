@@ -10,7 +10,8 @@ import {
   type SpeechLocalModel,
   type SpeechOptions,
   type SpeechProviderModel,
-  type SpeechRecordingUpload,
+  type SentWords,
+  type SpeechRecording,
   type SpeechSelection,
 } from '../../connection/speech'
 
@@ -119,22 +120,22 @@ export class FakeComputerSpeech implements ComputerSpeech {
     return (this.states[modelId] = { status: 'downloaded' })
   }
 
-  startRecording(): SpeechRecordingUpload {
+  startRecording(_mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
     let bytes = 0
-    const recordings = this.recordings
-    const selections = this.selections
-    const delay = this.delayMs
+    let stop = new AbortController()
     return {
       add: (chunk) => { bytes += chunk.length },
       get bytes() { return bytes },
-      async transcribe(_mimeType, options = {}) {
-        await wait(delay, options.signal)
-        if (!selections.dictation) throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.')
-        options.onPartial?.('Dictated')
-        await wait(delay, options.signal)
-        recordings.push(bytes)
+      finish: async () => {
+        const { signal } = (stop = new AbortController())
+        await wait(this.delayMs, signal)
+        if (!this.selections.dictation) throw new SpeechError('no_model', 'No dictation model is chosen on this computer yet.')
+        onWords({ settled: 'Dictated', open: '' })
+        await wait(this.delayMs, signal)
+        this.recordings.push(bytes)
         return FAKE_TRANSCRIPT
       },
+      cancel: () => stop.abort(),
     }
   }
 
