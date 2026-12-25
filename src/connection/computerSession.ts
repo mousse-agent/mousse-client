@@ -1118,10 +1118,13 @@ export class RealComputerSession implements ComputerSession {
   /**
    * Asks the computer to get the thread's agent ready for voice chat: nothing runs, no model is asked. Only a computer
    * that lists the call is asked (an older one, or one whose `net.info` cannot be read, is not); the computer's answer
-   * says nothing the phone acts on, and its refusals come back as they are.
+   * says nothing the phone acts on, and its refusals come back as they are. With `current` false by the time `net.info`
+   * is in (voice chat ended, or was refused meanwhile), nothing is sent.
    */
-  async prepare(threadId: string): Promise<void> {
+  async prepare(threadId: string, current?: () => boolean): Promise<void> {
     if (!(await this.offersPrepare().catch(() => false))) return
+    // Checked right before the call, with nothing awaited in between.
+    if (current && !current()) return
     await this.leaf.rpc(THREAD_PREPARE, { threadId })
   }
 

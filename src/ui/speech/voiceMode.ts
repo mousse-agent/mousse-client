@@ -70,9 +70,10 @@ export interface VoiceConversation {
   noteHeard?(parts: readonly HeardPart[]): Promise<void>
   /**
    * Gets the agent ready on its computer for the next words, without running anything (`warm`). Best effort: whatever
-   * it answers is never shown, and a `forbidden` stops voice chat asking again until it is opened again.
+   * it answers is never shown, and a `forbidden` stops voice chat asking again until it is opened again. `current` says
+   * whether it is still wanted: false by the time it would be sent (voice chat ended, or was refused meanwhile), it is not.
    */
-  prepare?(): Promise<void>
+  prepare?(current: () => boolean): Promise<void>
   /** Hears what the agent asks of this voice chat (`VoiceModeController.takeAsk`). */
   onVoiceAsk?(listener: (ask: VoiceAsk) => void): () => void
   /** Tells the agent how voice chat is set on this phone now, as the answer to such an ask. */
@@ -498,7 +499,8 @@ export class VoiceModeController {
   private prepareAgent(): void {
     const { conversation, session } = this
     if (!conversation?.prepare || this.prepareRefused) return
-    void (async () => conversation.prepare!())().catch((cause: unknown) => {
+    const current = () => session === this.session && !this.prepareRefused
+    void (async () => conversation.prepare!(current))().catch((cause: unknown) => {
       if (session === this.session && (cause as { code?: unknown } | null)?.code === 'forbidden') this.prepareRefused = true
     })
   }

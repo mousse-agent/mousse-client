@@ -899,6 +899,90 @@ describe('voice chat', () => {
       expect(ctx.voice.get().phase).toBe('listening')
       ctx.voice.exit()
     })
+
+    /**
+     * A link whose computer lists both prepare calls. `held` keeps its net.info answer until `giveInfo`; `refuse` answers a
+     * prepare `forbidden` once `answer` is called (it waits until then).
+     */
+    function computerLink({ held = false, refuse = false } = {}) {
+      const calls: string[] = []
+      let giveInfo!: () => void
+      const infoGiven = held ? new Promise<void>((resolve) => { giveInfo = resolve }) : Promise.resolve()
+      const answers: Array<() => void> = []
+      const connection = new FakeConnection((stream, { header }) => {
+        if (header.t !== 'call') return
+        const method = String(header.method)
+        calls.push(method)
+        const routed = method.startsWith('routed.')
+        if (method === 'net.info') {
+          void infoGiven.then(() => stream.send({ t: 'result', result: { remote: ['thread.prepare'], routed: {}, bots: { 'bots.chat.prepare': 1 } } }))
+          return
+        }
+        answers.push(() => stream.send(refuse
+          ? (routed ? { t: 'result', result: { ok: false, error: { code: 'forbidden', message: 'No.' } } } : { t: 'error', error: { code: 'forbidden' } })
+          : { t: 'result', result: routed ? { ok: true, result: { ok: true } } : { ok: true } }))
+      })
+      const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)) })
+      return {
+        session,
+        prepares: () => calls.filter((method) => /prepare/.test(method)),
+        asked: () => calls.includes('net.info'),
+        giveInfo: () => giveInfo(),
+        answer: () => answers.shift()?.(),
+      }
+    }
+
+    const PREPARES = [['a thread', false], ['a bot chat', true]] as const
+    const prepareOn = (link: ReturnType<typeof computerLink>, bot: boolean): VoiceConversation['prepare'] =>
+      (current) => (bot ? link.session.bots!.prepare!('b1', current) : link.session.prepare('t1', current))
+
+    it.each(PREPARES)('sends nothing for %s once voice chat ended while net.info was on its way', async (_, bot) => {
+      const ctx = setup()
+      const link = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(link, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(link.asked()).toBe(true))
+      ctx.voice.exit()
+      link.giveInfo()
+      await pause(20)
+      expect(link.prepares()).toEqual([])
+      link.session.close()
+    })
+
+    it.each(PREPARES)('sends a prepare for %s whose net.info comes late while voice chat is still open', async (_, bot) => {
+      const ctx = setup()
+      const link = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(link, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(link.asked()).toBe(true))
+      await pause(10)
+      link.giveInfo()
+      await waitFor(() => expect(link.prepares()).toEqual([bot ? 'bots.chat.prepare' : 'routed.thread.prepare']))
+      ctx.voice.exit()
+      link.session.close()
+    })
+
+    it.each(PREPARES)('sends nothing for %s that waits on net.info when a refusal lands meanwhile', async (_, bot) => {
+      const ctx = setup()
+      // The first link takes the prepare and refuses it late; the link after a reconnect is still reading net.info.
+      const first = computerLink({ refuse: true })
+      ctx.change({ prepare: prepareOn(first, bot) })
+      await ctx.voice.start()
+      await waitFor(() => expect(first.prepares()).toHaveLength(1))
+      const second = computerLink({ held: true })
+      ctx.change({ prepare: prepareOn(second, bot) })
+      ctx.voice.linkBack()
+      await waitFor(() => expect(second.asked()).toBe(true))
+      first.answer()
+      await pause(20)
+      second.giveInfo()
+      await pause(20)
+      expect(second.prepares()).toEqual([])
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+      first.session.close()
+      second.session.close()
+    })
   })
 
   it('reads a long reply in pieces the computer can read, with a code block always whole', async () => {

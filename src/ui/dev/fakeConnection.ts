@@ -701,7 +701,8 @@ export class FakeSession implements ComputerSession {
     this.heardNotes.push({ threadId, parts })
   }
 
-  async prepare(threadId: string): Promise<void> {
+  async prepare(threadId: string, current?: () => boolean): Promise<void> {
+    if (current && !current()) return
     this.prepared.push(threadId)
   }
 

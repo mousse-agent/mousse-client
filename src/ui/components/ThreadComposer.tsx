@@ -392,7 +392,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     stop: () => void thread.stop(),
     noteHeard: (parts) => (connected ? session.noteHeard?.(threadId, parts) : Promise.reject(new LinkDownError())) ?? Promise.resolve(),
     // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
-    prepare: () => (connected ? session.prepare?.(threadId) : undefined) ?? Promise.resolve(),
+    prepare: (current) => (connected ? session.prepare?.(threadId, current) : undefined) ?? Promise.resolve(),
     onVoiceAsk,
     voiceAnswer: (askId, values) => session.voiceAnswer?.(threadId, askId, values) ?? Promise.resolve(),
   }, scope)

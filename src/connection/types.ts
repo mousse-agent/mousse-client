@@ -841,9 +841,10 @@ export interface ComputerSession {
   noteHeard?(threadId: string, parts: readonly HeardPart[]): Promise<void>
   /**
    * Asks the computer to get the thread's agent ready for voice chat, without running anything. Does nothing on a
-   * computer from before the call; its refusals are for the caller to ignore.
+   * computer from before the call; its refusals are for the caller to ignore. `current` false by the time it would be
+   * sent sends nothing.
    */
-  prepare?(threadId: string): Promise<void>
+  prepare?(threadId: string, current?: () => boolean): Promise<void>
   /** Hears what the thread's agent asks of the voice chat here, while something follows the thread. */
   onVoiceAsk?(threadId: string, listener: (ask: VoiceAsk) => void): () => void
   /** Answers such an ask with how voice chat is set on this phone now. */

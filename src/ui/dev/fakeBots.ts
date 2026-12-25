@@ -382,7 +382,8 @@ export class FakeBots implements ComputerBots {
     this.heardNotes.push({ botId, parts })
   }
 
-  async prepare(botId: string): Promise<void> {
+  async prepare(botId: string, current?: () => boolean): Promise<void> {
+    if (current && !current()) return
     this.prepared.push(botId)
   }
 
