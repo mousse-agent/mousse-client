@@ -182,9 +182,26 @@ export function agentMessageWords(content: string, origin: unknown): string {
   return head <= end ? content.slice(head, end) : content
 }
 
-/** Who another thread's agent's message is from, and its words alone; undefined for a person's. */
-export function sentByAgent(content: string, origin: unknown): { origin: ChatAgentOrigin; words: string } | undefined {
+/** Mousse's guidance before a review's question: no quote follows the phrase, so it is never part of the parent's title. */
+const REVIEW_GUIDANCE = /^You are a subagent(?: of ".*")?, started by the user with a copy of that thread's conversation\.[^"\n]*\n\n$/
+
+/**
+ * Whether a person wrote these words: the question of a review they started from the app. Its origin is the thread it was
+ * forked from, not a sender. A later task an agent gives the same review has no such guidance and stays that agent's.
+ * The same rule as the desktop's (mousse/src/shared/agentMessageWords.ts `isPersonsReviewQuestion`).
+ */
+function isPersonsReviewQuestion(content: string, origin: Record<string, unknown>): boolean {
+  const head = isObject(origin.body) ? origin.body.head : undefined
+  return origin.kind === 'agent' && typeof head === 'number' && REVIEW_GUIDANCE.test(content.slice(0, head))
+}
+
+/**
+ * Who another thread's agent's message is from, and its words alone; undefined for a person's. The question of a review
+ * a person started has its words and no sender.
+ */
+export function sentByAgent(content: string, origin: unknown): { origin?: ChatAgentOrigin; words: string } | undefined {
   if (!isObject(origin)) return parseAgentMessage(content)
+  if (isPersonsReviewQuestion(content, origin)) return { words: agentMessageWords(content, origin) }
   const agent = agentOriginOf(origin)
   return agent && { origin: agent, words: agentMessageWords(content, origin) }
 }

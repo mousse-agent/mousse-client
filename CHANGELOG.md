@@ -211,6 +211,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Declining a key a bot or agent asked for now reaches it at once. Before, leaving the chat too soon undid it.
 - A card for a key no longer says the agent is waiting once it went on. You can still enter the key.
 - A key you type stays out of screenshots and recordings until its box is gone. Before, it could show for a moment.
+- The question of a review you started shows as your own message, not as one from an agent.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

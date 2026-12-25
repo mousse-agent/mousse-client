@@ -19,6 +19,8 @@ function show(items: QueuedMessage[]) {
   return { queue, rows }
 }
 
+afterEach(cleanup)
+
 describe('the actions of a queued message', () => {
   it('moves only messages the computer moves, past one another', () => {
     const { rows, queue } = show([message('a', 'First'), message('s', '', { images: [{ name: 'shot.png', mimeType: 'image/png' }], intent: 'steer', state: 'claimed' }), message('b', 'Second')])
@@ -51,6 +53,19 @@ describe('the actions of a queued message', () => {
     expect(menu.getByText('Send again')).toBeInTheDocument()
     expect(menu.queryByText('Edit')).toBeNull()
     expect(menu.queryByText('Move down')).toBeNull()
+  })
+})
+
+describe('the question of a review a person started', () => {
+  it('waits as their own message, with only their words, and has no Edit, which would cut it from its review', () => {
+    const { rows } = show([message('r', 'You are a subagent, started by the user.\n\nCheck the cache key', { agentWords: 'Check the cache key' })])
+    expect(rows).toHaveLength(1)
+    expect(screen.queryByText(/You are a subagent/)).toBeNull()
+    expect(rows[0].queryByLabelText('Edit queued message')).toBeNull()
+    fireEvent.contextMenu(rows[0].getByText('Check the cache key'))
+    const menu = within(screen.getByRole('menu', { name: 'Queued message' }))
+    expect(menu.getByText('Check the cache key')).toBeInTheDocument()
+    expect(menu.queryByText('Edit')).toBeNull()
   })
 })
 

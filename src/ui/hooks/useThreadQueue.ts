@@ -130,9 +130,9 @@ function withSentPictures(listed: QueuedMessage[], sends: readonly QueuedSend[])
   })
 }
 
-/** Whether the queue lets this item's text change: a pending message a person wrote. */
+/** Whether the queue lets this item's text change: a pending message a person wrote, with nothing of Mousse's around it. */
 export function canEditQueued(item: QueuedMessage): boolean {
-  return !isOptimisticQueueItem(item) && !item.agent && item.state === 'pending' && item.intent !== 'steer'
+  return !isOptimisticQueueItem(item) && !item.agent && item.agentWords === undefined && item.state === 'pending' && item.intent !== 'steer'
 }
 
 /** Open edits by thread, so a visit to another thread and back keeps the editor and its draft. */
