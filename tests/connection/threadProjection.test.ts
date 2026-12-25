@@ -92,10 +92,40 @@ describe('ThreadProjection', () => {
     expect(projection.prependEarlier('m5', { messages: all.slice(0, 5) })).toBe(false)
     expect(projection.prependEarlier('m2', { messages: all.slice(0, 2) })).toBe(true)
     expect(projection.items().map((item) => item.id)).toEqual(all.map((entry) => entry.id))
-    // A state that does not continue what the phone shows replaces it.
-    projection.replace({ messages: [message('x1', 'user', 'Other', 9_000)], earlier: { before: 'x1', count: 40 } })
-    expect(projection.items().map((item) => item.id)).toEqual(['local-earlier', 'x1'])
-    expect(projection.earlier).toBe(40)
+    // A whole thread that has none of what the phone shows replaces it.
+    projection.replace({ messages: [message('x1', 'user', 'Other', 9_000)] })
+    expect(projection.items().map((item) => item.id)).toEqual(['x1'])
+  })
+
+  it('keeps what it shows in front of a new state that starts after it, until the pages between join the two', () => {
+    const all = Array.from({ length: 10 }, (_, n) => message(`m${n}`, 'assistant', `reply ${n}`, 1_000 + n))
+    const ids = (projection: ThreadProjection) => projection.items().map((item) => item.id).filter((id) => id !== 'local-earlier')
+    const open = () => {
+      const projection = new ThreadProjection('t1')
+      projection.replace({ messages: all.slice(1, 4), earlier: { before: 'm1', count: 1 } })
+      projection.replace({ messages: all.slice(8), earlier: { before: 'm8', count: 8 } })
+      expect(ids(projection)).toEqual(['m1', 'm2', 'm3', 'm8', 'm9'])
+      expect(projection.broken).toBe(true)
+      return projection
+    }
+    const joined = open()
+    expect(joined.prependEarlier('m8', { messages: all.slice(6, 8), earlier: { before: 'm6', count: 6 } })).toBe(true)
+    expect(ids(joined)).toEqual(['m1', 'm2', 'm3', 'm6', 'm7', 'm8', 'm9'])
+    // Only what the computer gave without a gap is saved.
+    expect(joined.saved()).toMatchObject({ earlierBefore: 'm8' })
+    // This page reaches what was held: one thread again, and older messages are read from where they were.
+    expect(joined.prependEarlier('m6', { messages: all.slice(2, 6), earlier: { before: 'm2', count: 2 } })).toBe(true)
+    expect(ids(joined)).toEqual(all.slice(1).map((entry) => entry.id))
+    expect(joined.broken).toBe(false)
+    expect([joined.earlierBefore, joined.earlier]).toEqual(['m1', 1])
+    // The first page has none of what was held: those messages are gone from the thread.
+    const gone = open()
+    expect(gone.prependEarlier('m8', { messages: [message('n1', 'user', 'Edited', 500)] })).toBe(true)
+    expect(ids(gone)).toEqual(['n1', 'm8', 'm9'])
+    // Nothing brings the two together: what was held goes.
+    const dropped = open()
+    dropped.dropApart()
+    expect(ids(dropped)).toEqual(['m8', 'm9'])
   })
 
   it('saves the newest page and what came since, and never what the thread does now', () => {

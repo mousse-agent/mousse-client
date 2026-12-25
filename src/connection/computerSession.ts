@@ -21,7 +21,7 @@ import type { LiveSubject } from '../net/live'
 import { validateAppletSubmission } from './applets'
 import { FollowedLists, parseLists } from './lists'
 import { LiveViews } from './liveViews'
-import { FollowedThread, type ItemsListener } from './followedThread'
+import { FollowedThread, REJOIN_PAGE_MESSAGES, type ItemsListener } from './followedThread'
 import { queuedMessage } from './threadProjection'
 import type { ThreadCacheScope } from './threadCache'
 import type { BotChatCacheScope } from './botChatCache'
@@ -263,6 +263,25 @@ function fromBase64(text: string): Uint8Array {
   return fromB64url(text.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''))
 }
 
+/** The page of a thread's messages before the cursor `before`. */
+async function readOlder(leaf: Pick<SessionLink, 'rpc'>, threadId: string, before: string, limit?: number): Promise<unknown> {
+  try {
+    for (let from = before; ; ) {
+      const params = { threadId, before: from, ...(limit ? { limit } : {}) }
+      const page = await wholeReply(leaf, 'thread.messages', await leaf.rpc('thread.messages', params))
+      // A page that held nothing a reader gets is empty, with more before it.
+      const next = isObject(page) && Array.isArray(page.messages) && !page.messages.length && isObject(page.earlier) ? page.earlier.before : undefined
+      if (typeof next !== 'string' || !next || next === from) return page
+      from = next
+    }
+  } catch (error) {
+    // A computer that predates paged reads refuses the method: say where the messages are.
+    if (error instanceof NetError && (error.code === 'forbidden' || error.code === 'unknown_method' || error.code === 'not_found'))
+      throw new Error('This computer cannot send older messages to the phone yet. Update Mousse on it, or read them there.')
+    throw error
+  }
+}
+
 /**
  * A reply as the computer meant it. One too large for an RPC reply comes as `{ paged: { id, bytes, pages, sha256 } }`;
  * its parts are fetched with `reply.page` and checked against the length and the hash. A failure throws.
@@ -500,7 +519,13 @@ export class RealComputerSession implements ComputerSession {
   }
 
   openThread(threadId: string, onItems: ItemsListener): () => void {
-    const { model, release } = this.views.follow(threadSubject(threadId), () => new FollowedThread(threadId, this.cache))
+    // A followed thread outlives this session: it reads over whichever link there is then.
+    const { views, cache } = this
+    const older = async (before: string) => {
+      if (!views.current) throw new NetError('peer_offline')
+      return readOlder(views.current, threadId, before, REJOIN_PAGE_MESSAGES)
+    }
+    const { model, release } = views.follow(threadSubject(threadId), () => new FollowedThread(threadId, cache, older))
     const stop = model.add((items, state) => {
       if (state?.accessError) this.notifyThreadAccessEnd(threadId)
       onItems(items, state)
@@ -533,23 +558,7 @@ export class RealComputerSession implements ComputerSession {
   }
 
   async loadEarlier(threadId: string, options?: { limit?: number }): Promise<void> {
-    await this.followed(threadId)?.loadEarlier(async (before) => {
-      try {
-        for (let from = before; ; ) {
-          const params = { threadId, before: from, ...(options?.limit ? { limit: options.limit } : {}) }
-          const page = await wholeReply(this.leaf, 'thread.messages', await this.leaf.rpc('thread.messages', params))
-          // A page that held nothing a reader gets is empty, with more before it.
-          const next = isObject(page) && Array.isArray(page.messages) && !page.messages.length && isObject(page.earlier) ? page.earlier.before : undefined
-          if (typeof next !== 'string' || !next || next === from) return page
-          from = next
-        }
-      } catch (error) {
-        // A computer that predates paged reads refuses the method: say where the messages are.
-        if (error instanceof NetError && (error.code === 'forbidden' || error.code === 'unknown_method' || error.code === 'not_found'))
-          throw new Error('This computer cannot send older messages to the phone yet. Update Mousse on it, or read them there.')
-        throw error
-      }
-    })
+    await this.followed(threadId)?.loadEarlier((before) => readOlder(this.leaf, threadId, before, options?.limit))
   }
 
   async send(threadId: string, text: string, options: SendOptions = {}): Promise<void> {

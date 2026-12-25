@@ -31,6 +31,7 @@ import { loadLastBotComputer } from '../bots/newBotFlow'
 import type { NewBotComputer } from '../bots/NewBotSheet'
 import { isOffline, threadComputers } from '../lib/newThread'
 import { ThreadView } from './ThreadView'
+import type { ReadingPlace } from '../lib/readingPlace'
 import { ThreadPanelPage, type PanelOffers } from './ThreadPanels'
 import { ThreadOptionsHost } from '../sidebar/ThreadOptionsHost'
 import { useThreadBatch } from '../sidebar/ThreadBatch'
@@ -557,6 +558,8 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   if (session) liveThread.current = { store, threadId, session, grant: computer.grant }
   else if (!computer.unreachable) liveThread.current = undefined
   const held = liveThread.current
+  // The saved copy, the live thread and one that opens anew are one chat to the reader: each goes on where they were.
+  const place = useRef<ReadingPlace>()
   const threadSession = session ?? (held?.store === store && held.threadId === threadId && held.grant === computer.grant ? held.session : undefined)
   const connecting = link === 'idle' || link === 'connecting'
   const saved = useSavedThread(connection, nodeId, threadId, !threadSession && (connecting || !!computer.unreachable))
@@ -697,11 +700,11 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     // The thread view draws the title bar itself, with the model button beside the terminal.
     body = (
       <MarkdownWebLinkOpener.Provider value={openWebLink}>
-        <ThreadView key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} offline={connectionProblem(name, computer) !== undefined} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: <>{botBanner}{connectionNotice}</>, ...(runStatus ? { status: runStatus } : {}) }} />
+        <ThreadView place={place} key={`${nodeId}\n${threadId}\n${computer.grant ?? 0}`} session={threadSession} connected={!!session} offline={connectionProblem(name, computer) !== undefined} store={store} threadId={threadId} computerName={name} onOpenThread={openThread} answers={store.answers} secrets={store.secrets} onOpenBrowser={() => { openBrowserFullscreen(threadId); showPanel('browser') }} header={{ leading: back, title, subtitle, trailing: actions, below: <>{botBanner}{connectionNotice}</>, ...(runStatus ? { status: runStatus } : {}) }} />
       </MarkdownWebLinkOpener.Provider>
     )
   } else if (saved?.length) {
-    body = <SavedThreadPreview threadId={threadId} items={saved} computerName={name} connecting={connecting} />
+    body = <SavedThreadPreview place={place} threadId={threadId} items={saved} computerName={name} connecting={connecting} />
   } else {
     body = (
       <div className="m-scroll"><div className="m-content">
