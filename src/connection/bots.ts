@@ -1040,7 +1040,7 @@ export interface ComputerBots {
    * Runs on: picks the model (and reasoning level) of some of the bot's rows (`bots.model.setSlots`, Full control), as
    * the desktop's About → Runs on does. Every row given gets a pick on one of the computer's entries.
    */
-  setModelSlots?(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot>
+  setModelSlots?(botId: string, slots: Partial<BotModelRows>): Promise<ListBot>
   /**
    * The usage of the provider the bot talks on, as its chat's live view gives it; the view is let go of again.
    * Undefined when the computer tells none.
@@ -1076,9 +1076,8 @@ export interface BotModelRow {
   detail?: string
 }
 
-/** A bot's model rows: Talk for every chat turn, and one per work level (desktop `BotModelSlots`). */
-export type BotModelSlotKey = 'talk' | 'light' | 'medium' | 'hard'
-export const BOT_MODEL_SLOT_KEYS: readonly BotModelSlotKey[] = ['talk', 'light', 'medium', 'hard']
+/** A bot's model rows: Talk for every chat turn, and Work for everything it works on (desktop `BotModelSlots`). */
+export type BotModelSlotKey = 'talk' | 'work'
 
 /** One row's pick: a model on one of the computer's provider entries, at one of its reasoning levels (absent: its default). */
 export interface BotModelPick {
@@ -1104,7 +1103,7 @@ export interface BotModelEntry {
   models: BotModelOption[]
 }
 
-/** What Runs on offers: the entries and the rows' picks now (null: a row not picked yet). Absent on an older computer. */
+/** What Runs on offers: the entries and the rows' picks now (null: Talk not picked yet, Work on Talk's model). Absent on an older computer. */
 export interface BotModelChoices {
   entries: BotModelEntry[]
   slots: Record<BotModelSlotKey, BotModelPick | null>
@@ -1115,8 +1114,11 @@ export type BotModelsRead =
   | { rows: BotModelRow[]; images?: { today: number; perDay: number }; choices?: BotModelChoices }
   | { needsFull: true }
 
-/** Every row of a new bot, each with a pick. */
-export type BotModelRows = Record<BotModelSlotKey, BotModelPick>
+/** The rows as they are saved: a pick for Talk, and one for Work or null, which runs on Talk's model. */
+export interface BotModelRows {
+  talk: BotModelPick
+  work: BotModelPick | null
+}
 
 /**
  * Whether this phone can make a bot on a computer: `ready`, `needsFull` (this phone is at Use there), `off` (bots are
@@ -1194,10 +1196,10 @@ export function parseNewBotChoices(value: unknown, createVersion: number): NewBo
   }
   const lastRows = isObject(value.last) ? value.last : {}
   const last: Partial<BotModelRows> = {}
-  for (const key of BOT_MODEL_SLOT_KEYS) {
-    const pick = offered(pickOf(lastRows[key]))
-    if (pick) last[key] = pick
-  }
+  const lastTalk = offered(pickOf(lastRows.talk))
+  const lastWork = offered(pickOf(lastRows.work))
+  if (lastTalk) last.talk = lastTalk
+  if (lastWork) last.work = lastWork
   const devices: NewBotDevice[] = []
   if (createVersion >= 3 && value.reachOnCreate === true && Array.isArray(value.devices)) {
     for (const device of value.devices.filter(isObject)) {
@@ -1213,15 +1215,14 @@ export function parseNewBotChoices(value: unknown, createVersion: number): NewBo
   return { entries, last, devices, sandbox: createVersion >= 4 && value.sandboxOnCreate === true }
 }
 
-type ModelLevel = BotModelSlotKey
-const MODEL_LEVELS: ReadonlyArray<readonly [ModelLevel, string]> = [['talk', 'Talk'], ['light', 'Light work'], ['medium', 'Medium work'], ['hard', 'Hard work']]
-/** The row an unpicked row runs on: the first picked one in this order (desktop `pickSourceOf`, modelSlots.ts). */
-const BORROW_ORDER: readonly ModelLevel[] = ['medium', 'talk', 'light', 'hard']
+const MODEL_LEVELS: ReadonlyArray<readonly [BotModelSlotKey, string]> = [['talk', 'Talk'], ['work', 'Work']]
+/** Work's row with no pick: it runs on Talk's model. */
+export const SAME_AS_TALK = 'Same as Talk'
 
 /**
  * The rows of a `bots.model.get` answer (desktop BotChatService.modelGet). A row is a pick on an entry or null. A null
- * row runs on the model `named` gives it (a bot from before picks), else on the first picked row in `BORROW_ORDER`, else
- * Mousse chooses. Each model shows by the picker's own name for it.
+ * row runs on the model `named` gives it (a bot from before picks); else Work runs on Talk's, and for Talk Mousse
+ * chooses. Each model shows by the picker's own name for it.
  */
 export function parseModels(value: unknown): BotModelsRead | undefined {
   if (!isObject(value)) return undefined
@@ -1229,7 +1230,7 @@ export function parseModels(value: unknown): BotModelsRead | undefined {
   const modelsOf = (provider: Record<string, unknown>) => (Array.isArray(provider.models) ? provider.models.filter(isObject) : [])
   const slots = isObject(value.slots) ? value.slots : undefined
   const named = isObject(value.named) ? value.named : {}
-  const picked = (key: ModelLevel) => {
+  const picked = (key: BotModelSlotKey) => {
     const pick = slots?.[key]
     return isObject(pick) && str(pick.model) ? pick : undefined
   }
@@ -1253,9 +1254,8 @@ export function parseModels(value: unknown): BotModelsRead | undefined {
       rows.push({ level, model: named[key] as string, detail: 'Chosen before picks' })
       continue
     }
-    const source = BORROW_ORDER.find((row) => row !== key && picked(row))
-    const sourceLevel = MODEL_LEVELS.find(([row]) => row === source)?.[1]
-    rows.push(source && sourceLevel ? { level, model: shown(picked(source)!).model, detail: `Same as ${sourceLevel}` } : { level, detail: 'Mousse chooses' })
+    const talk = picked('talk')
+    rows.push(key === 'work' ? { level, ...(talk ? { model: shown(talk).model } : {}), detail: SAME_AS_TALK } : { level, detail: 'Mousse chooses' })
   }
   // An older computer names the Talk model alone.
   if (!slots && str(value.model)) rows.push({ level: 'Talk', model: value.model as string })
@@ -1276,6 +1276,12 @@ function pickParams(pick: BotModelPick): BotModelPick {
   return { model: pick.model, ...(pick.instanceId ? { instanceId: pick.instanceId } : {}), ...(pick.effort ? { effort: pick.effort } : {}) }
 }
 
+/** Rows as the computer takes them: only the keys it takes from a client, and null for Work on Talk's model. */
+const rowParams = (rows: Partial<BotModelRows>): Partial<BotModelRows> => ({
+  ...(rows.talk ? { talk: pickParams(rows.talk) } : {}),
+  ...(rows.work !== undefined ? { work: rows.work && pickParams(rows.work) } : {}),
+})
+
 function pickOf(value: unknown): BotModelPick | null {
   if (!isObject(value) || !str(value.model)) return null
   return { model: value.model as string, ...(str(value.instanceId) ? { instanceId: value.instanceId as string } : {}), ...(str(value.effort) ? { effort: value.effort as string } : {}) }
@@ -1285,7 +1291,7 @@ function pickOf(value: unknown): BotModelPick | null {
 function modelChoicesOf(providers: ReadonlyArray<Record<string, unknown>>, slots: Record<string, unknown>): BotModelChoices | undefined {
   const entries = modelEntriesOf(providers)
   if (!entries.length) return undefined
-  return { entries, slots: { talk: pickOf(slots.talk), light: pickOf(slots.light), medium: pickOf(slots.medium), hard: pickOf(slots.hard) } }
+  return { entries, slots: { talk: pickOf(slots.talk), work: pickOf(slots.work) } }
 }
 
 /** The entries a bot can be put on: each with an entry id and at least one model. */
@@ -2996,7 +3002,7 @@ export class SessionBots implements ComputerBots {
     // older one refuses a key it does not know.
     const version = input.slots || input.access || input.sandbox ? await this.botVersion('bots.create') : 0
     const params: Record<string, unknown> = { look: input.look, description, ...(input.name?.trim() ? { name: input.name.trim() } : {}), clientRequestId: crypto.randomUUID() }
-    if (input.slots && version >= 3) params.slots = Object.fromEntries(BOT_MODEL_SLOT_KEYS.map((key) => [key, pickParams(input.slots![key])]))
+    if (input.slots && version >= 3) params.slots = rowParams(input.slots)
     if (input.access && version >= 3) params.access = input.access
     if (input.sandbox && version >= 4) params.sandbox = input.sandbox
     return this.summary('bots.create', params)
@@ -3273,10 +3279,8 @@ export class SessionBots implements ComputerBots {
     return value
   }
 
-  setModelSlots(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot> {
-    // Only the keys a computer takes from a client: the entry, the model and its reasoning level.
-    const rows = Object.fromEntries(Object.entries(slots).map(([key, pick]) => [key, pickParams(pick!)]))
-    return this.summary('bots.model.setSlots', { botId, slots: rows })
+  setModelSlots(botId: string, slots: Partial<BotModelRows>): Promise<ListBot> {
+    return this.summary('bots.model.setSlots', { botId, slots: rowParams(slots) })
   }
 
   async models(botId: string): Promise<BotModelsRead> {

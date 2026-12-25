@@ -8,6 +8,10 @@
 // - `secrets.requests.decline` `{ threadId, requestId }` → `{ ok: true }`;
 // - `secrets.requests.useSaved` `{ threadId, requestId }` → `{ ok: true, name }`.
 //
+// A bot's go by its own calls, `bots.secrets.requests.*` with `{ botId, window: 'person' }` in place of `{ threadId }`,
+// whichever of its turns asked. Here a bot stands where a thread id does as its `botSecretPlace`; only the calls
+// themselves tell the two apart.
+//
 // A refusal comes back as `{ ok: false, code, error }` (`not_found`: the request no longer waits; `invalid`: the value
 // can't be kept), in words that never repeat the value. A computer that does not offer the calls shows where to answer
 // instead: on the computer.
@@ -19,7 +23,7 @@
 // same key only when the computer can't say.
 import { answerDelay } from './answerSender'
 import type { ThreadNotes } from './backgroundWork'
-import { DEFAULT_SECFORM_EXPIRY, parseSecretShare } from './botSecrets'
+import { BOT_PERSON_KEY, DEFAULT_SECFORM_EXPIRY, parseSecretShare } from './botSecrets'
 import { VIEW_LIVE } from './liveViews'
 // The key is also the call's id, so it must be a wire rpc id (`rpc_…`): a computer refuses any other as bad_request.
 import { newId } from '../net/canonical'
@@ -53,6 +57,15 @@ export const MIN_SECRET_VALUE_LENGTH = 4
 /** The largest value the computer keeps (the desktop's `MAX_KEY_VALUE_BYTES`). */
 export const MAX_SECRET_VALUE_BYTES = 16 * 1024
 
+const BOT_PLACE = 'bot:'
+
+/** Where a bot's secret requests are asked for and answered, in place of a thread id. */
+export const botSecretPlace = (botId: string): string => `${BOT_PLACE}${botId}`
+
+/** The thread or the bot a place names, as the calls take it. */
+export const secretPlaceOf = (place: string): { threadId: string } | { botId: string } =>
+  place.startsWith(BOT_PLACE) ? { botId: place.slice(BOT_PLACE.length) } : { threadId: place }
+
 /** The calls, as the computer names them. */
 export const SECRET_REQUEST_METHODS = {
   list: 'secrets.requests.list',
@@ -60,6 +73,16 @@ export const SECRET_REQUEST_METHODS = {
   decline: 'secrets.requests.decline',
   useSaved: 'secrets.requests.useSaved',
 } as const
+
+/** The call for a place: a thread's, or the bot's own. */
+const placeMethod = (place: string, call: keyof typeof SECRET_REQUEST_METHODS): string =>
+  'botId' in secretPlaceOf(place) ? `bots.${SECRET_REQUEST_METHODS[call]}` : SECRET_REQUEST_METHODS[call]
+
+/** What a call names of a place. A bot's says it comes from a person, as its other secret calls do. */
+const placeParams = (place: string): Record<string, unknown> => {
+  const named = secretPlaceOf(place)
+  return 'botId' in named ? { ...named, [BOT_PERSON_KEY]: 'person' } : named
+}
 
 /** Shares a key pasted into a thread's composer with that thread: `{ threadId, fields, values, expiry }` → `{ share }`. */
 export const SHARE_SECRET_METHOD = 'secrets.share'
@@ -197,7 +220,8 @@ export function parseSecretRequest(value: unknown, threadId: string): SecretRequ
   const requestId = text(value.requestId)
   const name = text(value.name)
   if (!requestId || !name) return undefined
-  if (value.threadId !== undefined && value.threadId !== threadId) return undefined
+  // A bot's requests name the thread of its chat on the computer; asked for by the bot, all of them are its own.
+  if (value.threadId !== undefined && value.threadId !== threadId && 'threadId' in secretPlaceOf(threadId)) return undefined
   const binding = isObject(value.binding) && text(value.binding.host)
     ? {
         host: text(value.binding.host)!,
@@ -324,8 +348,8 @@ export interface SecretTry {
 
 /** The calls a session offers for a thread's secret requests. */
 export interface SecretRequestsApi {
-  /** Whether the computer offers phones these calls, read once per session from its `net.info`. */
-  support(): Promise<SecretRequestSupport | undefined>
+  /** Whether the computer offers phones these calls for a thread or a bot, read once per session from its `net.info`. */
+  support(threadId: string): Promise<SecretRequestSupport | undefined>
   /** The thread's open requests. Throws when they can't be read. */
   list(threadId: string): Promise<SecretRequestView[]>
   /**
@@ -343,12 +367,12 @@ export interface SecretRequestsApi {
 /** The notice on a thread's live view when its secret requests open or end. */
 export const SECRET_REQUESTS_CHANGED = 'secrets.requests.changed'
 
-const methodOf = (choice: SecretChoice): string =>
-  choice.kind === 'share' ? SHARE_SECRET_METHOD : choice.kind === 'value' ? SECRET_REQUEST_METHODS.answer : choice.kind === 'use_saved' ? SECRET_REQUEST_METHODS.useSaved : SECRET_REQUEST_METHODS.decline
+const methodOf = ({ threadId, choice }: SecretAnswer): string =>
+  choice.kind === 'share' ? SHARE_SECRET_METHOD : placeMethod(threadId, choice.kind === 'value' ? 'answer' : choice.kind === 'use_saved' ? 'useSaved' : 'decline')
 
-/** `secrets.requests.*` over a computer session. */
+/** `secrets.requests.*`, and a bot's `bots.secrets.requests.*`, over a computer session. */
 export class SessionSecretRequests implements SecretRequestsApi {
-  private supported?: Promise<SecretRequestSupport | undefined>
+  private supported?: Promise<{ thread: SecretRequestSupport; bot: SecretRequestSupport } | undefined>
 
   constructor(
     private readonly rpc: Rpc,
@@ -360,7 +384,13 @@ export class SessionSecretRequests implements SecretRequestsApi {
     return this.notes?.(threadId, (note) => { if (note.type === SECRET_REQUESTS_CHANGED || note.type === VIEW_LIVE) listener() }) ?? (() => undefined)
   }
 
-  support(): Promise<SecretRequestSupport | undefined> {
+  async support(threadId: string): Promise<SecretRequestSupport | undefined> {
+    const found = await this.readSupport()
+    return 'botId' in secretPlaceOf(threadId) ? found?.bot : found?.thread
+  }
+
+  private readSupport(): NonNullable<typeof this.supported> {
+    const none = { thread: { offered: false, useSaved: false }, bot: { offered: false, useSaved: false } }
     // `net.info` lists the calls whether or not this phone may work on threads there, which sharing a secret needs. A
     // computer that does not say lets the phone try, and says why if not.
     const mine = this.supported ? undefined : this.rpc('bridge.access.mine', {}).catch(() => undefined)
@@ -369,16 +399,19 @@ export class SessionSecretRequests implements SecretRequestsApi {
         if (!isObject(info) || !Array.isArray(info.remote)) {
           // A reply without its method list says nothing either way: read it again next time.
           if (!isObject(info)) this.supported = undefined
-          return isObject(info) ? { offered: false, useSaved: false } : undefined
+          return isObject(info) ? none : undefined
         }
         const access = await mine
         const methods = new Set(info.remote.filter((entry): entry is string => typeof entry === 'string'))
         const offered = methods.has(SECRET_REQUEST_METHODS.list) && methods.has(SECRET_REQUEST_METHODS.answer) && methods.has(SECRET_REQUEST_METHODS.decline)
-        return { offered, useSaved: offered && methods.has(SECRET_REQUEST_METHODS.useSaved), share: isObject(info.routed) && SHARE_SECRET_METHOD in info.routed && !(isObject(access) && access.work === false) }
+        // The bot calls come together, and are listed with the computer's other bot calls.
+        const bots = isObject(info.bots) && `bots.${SECRET_REQUEST_METHODS.list}` in info.bots
+        const bot = { offered: bots, useSaved: bots }
+        return { bot, thread: { offered, useSaved: offered && methods.has(SECRET_REQUEST_METHODS.useSaved), share: isObject(info.routed) && SHARE_SECRET_METHOD in info.routed && !(isObject(access) && access.work === false) } }
       },
       (error: unknown) => {
         // A computer from before net.info refuses it: an older one, without these calls. Anything else is asked again.
-        if ((error as { code?: unknown } | undefined)?.code === 'forbidden') return { offered: false, useSaved: false }
+        if ((error as { code?: unknown } | undefined)?.code === 'forbidden') return none
         this.supported = undefined
         return undefined
       },
@@ -392,11 +425,11 @@ export class SessionSecretRequests implements SecretRequestsApi {
   }
 
   async list(threadId: string): Promise<SecretRequestView[]> {
-    return secretRequestsOf(await this.rpc(SECRET_REQUEST_METHODS.list, { threadId }), threadId)
+    return secretRequestsOf(await this.rpc(placeMethod(threadId, 'list'), placeParams(threadId)), threadId)
   }
 
   async send(answer: SecretAnswer, attempt: SecretTry): Promise<SecretReply> {
-    const method = methodOf(answer.choice)
+    const method = methodOf(answer)
     const replyOf = answer.choice.kind === 'share' ? shareReplyOf : secretReplyOf
     if (attempt.sentBefore && this.rpcResult) {
       // The first try may have been taken: its result, by its key, without the value. A computer that can't say
@@ -411,7 +444,7 @@ export class SessionSecretRequests implements SecretRequestsApi {
     // A pasted key belongs to the thread, not to a request: its call names no request.
     const params: Record<string, unknown> = answer.choice.kind === 'share'
       ? { threadId: answer.threadId, fields: [{ name: answer.choice.name }], values: [answer.choice.value], expiry: DEFAULT_SECFORM_EXPIRY }
-      : { threadId: answer.threadId, requestId: answer.requestId }
+      : { ...placeParams(answer.threadId), requestId: answer.requestId }
     if (answer.choice.kind === 'value') {
       params.value = answer.choice.value
       params.keep = answer.choice.keep

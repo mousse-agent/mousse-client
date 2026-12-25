@@ -2,7 +2,7 @@
 // (projects.list, threads.*, orchestrator.*) and the live views of its lists and threads (`liveViews.ts`).
 import { SessionBots, type ComputerBots } from './bots'
 import { SessionThreadActions, type ThreadActions } from './threadActions'
-import { SessionSecretRequests } from './secretRequests'
+import { secretPlaceOf, SessionSecretRequests } from './secretRequests'
 import { browseFolders, type FolderList } from './folders'
 import { routedCall, SessionTerminals, type ThreadTerminals } from './terminals'
 import { SessionFiles, type ThreadFiles } from './workspaceFiles'
@@ -378,7 +378,10 @@ export class RealComputerSession implements ComputerSession {
     this.secretRequests = new SessionSecretRequests(
       (method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions),
       this.leaf.rpcResult ? (id, method) => this.leaf.rpcResult!(id, method) : undefined,
-      notes,
+      (threadId, listener) => {
+        const place = secretPlaceOf(threadId)
+        return this.views.hear('botId' in place ? { kind: 'bot', botId: place.botId } : threadSubject(place.threadId), listener)
+      },
     )
     this.threadMenu = new SessionThreadActions((method, params, rpcOptions) => this.leaf.rpc(method, params, rpcOptions))
     this.terminals = new SessionTerminals(this.leaf, this.views)
