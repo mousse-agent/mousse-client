@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
+import { forgetChannel } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
@@ -86,6 +87,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   function failure(reason: unknown) {
     const code = (reason as { code?: string } | null)?.code
     if (code === 'access_denied') {
+      // Nothing typed in a channel that was refused stays for when access comes back.
+      if (channelId) forgetChannel(groupId, channelId)
       // Do not carry the denied ID or an old general ID into the next authorized list.
       const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
       reload(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')

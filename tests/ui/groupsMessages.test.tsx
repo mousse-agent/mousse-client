@@ -522,3 +522,13 @@ it('reads the list again once by itself when the channel keeps disagreeing with 
   expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
   expect(screen.getByText('This channel changed.')).toBeInTheDocument()
 })
+
+it('forgets the draft of a channel whose info is refused', async () => {
+  const { openGeneral, next } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'gone with access' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  next['groups.channels.info'] = [() => Promise.reject({ code: 'access_denied' })]
+  fireEvent.click(screen.getAllByLabelText('Channel info for #general')[0])
+  expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
+  expect(await openGeneral()).toHaveValue('')
+})
