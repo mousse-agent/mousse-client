@@ -37,6 +37,7 @@ async function secureSet(key: string, value: string): Promise<void> {
 const COMPUTER_KEY = 'mousse.computer.key.v1'
 const COMPUTER_ID_RECORD = 'mousse.computer.id.v1'
 const COMPUTER_PINS = 'mousse.computer.pins.v1'
+const UNTOLD_COMPUTERS = 'mousse.computers.untold.v1'
 
 export const computerKeyStorage = {
   readKey: (): Promise<string | null> => secureGet(COMPUTER_KEY),
@@ -57,6 +58,17 @@ export const computerPinStorage = {
   },
   async write(text: string): Promise<void> {
     await Preferences.set({ key: COMPUTER_PINS, value: text })
+  },
+}
+
+/** The computers still to be told that this phone forgot them (`src/connection/untoldComputers.ts`). */
+export const untoldComputerStorage = {
+  async read(): Promise<string | null> {
+    const { value } = await Preferences.get({ key: UNTOLD_COMPUTERS })
+    return value ?? null
+  },
+  async write(text: string): Promise<void> {
+    await Preferences.set({ key: UNTOLD_COMPUTERS, value: text })
   },
 }
 

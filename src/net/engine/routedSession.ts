@@ -318,7 +318,7 @@ export class RoutedSessionLink implements SessionLink {
     }
   }
 
-  sayForgotten(): Promise<void> {
+  sayForgotten(): Promise<boolean> {
     return this.client.sayForgotten()
   }
 

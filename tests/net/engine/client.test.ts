@@ -42,22 +42,22 @@ describe('EngineClient', () => {
     let answer = () => {}
     const heard = make((stream, message) => { if (message.header.t === 'access.state') answer = () => stream.send({ t: 'access.heard' }) })
     let done = false
-    const saying = heard.client.sayForgotten().then(() => { done = true })
+    const saying = heard.client.sayForgotten().finally(() => { done = true })
     await flush()
     // Not over before the computer heard it.
     expect([done, heard.connection.opened[0]!.server.ended]).toEqual([false, false])
     answer()
-    await saying
+    expect(await saying).toBe(true)
     expect(heard.connection.opened.map((open) => open.label)).toEqual(['mousse.hello'])
     expect(heard.connection.opened[0]!.server.received.map((message) => message.header)).toEqual([{ t: 'access.state', granted: false, uses: false }])
     // The computer ends the pairing once this phone read its answer.
     expect(heard.connection.opened[0]!.server.ended).toBe(true)
 
     const silent = make(() => {})
-    await silent.client.sayForgotten(5)
+    expect(await silent.client.sayForgotten(5)).toBe(false)
     expect(silent.connection.opened[0]!.server.ended).toBe(true)
     silent.connection.drop('unresponsive')
-    await silent.client.sayForgotten()
+    expect(await silent.client.sayForgotten()).toBe(false)
     expect(silent.connection.opened).toHaveLength(1)
   })
 
