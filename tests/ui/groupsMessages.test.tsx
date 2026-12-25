@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Changed, GroupInfo, GroupsSource, Request } from '../../src/ui/groups/contract'
@@ -448,3 +448,30 @@ it('drops counts that a newer list in view overtook', async () => {
   await counts.answer(old)
   expect(screen.getByLabelText('4 unread')).toBeVisible()
 })
+
+it('opens a channel as a chat of its own, with its info a separate page that returns to the chat and its draft', async () => {
+  const { openGeneral } = await mount()
+  const box = await openGeneral()
+  expect(screen.getByRole('dialog', { name: /#general/ })).toBeInTheDocument()
+  // No info in the chat: no switches, no rosters.
+  expect(screen.queryByRole('switch', { name: 'Mute notifications' })).toBeNull()
+  fireEvent.change(box, { target: { value: 'half a thought' } })
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Channel info for #general' }))
+  await screen.findByRole('dialog', { name: 'Channel info' })
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(screen.queryByText('one')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await screen.findByText('one')
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('half a thought')
+})
+
+it('opens Channel info from the list without the chat, and leaves the list on close', async () => {
+  await mount()
+  fireEvent.click(screen.getAllByLabelText('Channel info for #general')[0])
+  await screen.findByRole('switch', { name: 'Mute notifications' })
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await act(async () => {})
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+

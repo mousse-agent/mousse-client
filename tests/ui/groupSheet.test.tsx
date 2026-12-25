@@ -81,15 +81,12 @@ it('lets an ordinary member mute a read-only channel without a revision', async 
   await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeEnabled())
 })
 
-it('shows channel messages only when the profile reports chat', async () => {
+it('keeps the chat out of Channel info, also when the profile reports chat', async () => {
   const group = atlas()
-  const { request } = open(group, design(group), true)
-  request.mockResolvedValueOnce({ groupId: 'atlas', channelId: 'd', head: '0', messages: [] })
-  expect(await screen.findByText('No messages yet.')).toBeInTheDocument()
-  cleanup()
-  open(atlas(), design(atlas()))
+  open(group, design(group), true)
   expect(await screen.findByText('Mute notifications')).toBeInTheDocument()
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(screen.queryByRole('list', { name: 'Messages' })).toBeNull()
 })
 
 it('shows join requests on Group info only when the profile can manage', async () => {

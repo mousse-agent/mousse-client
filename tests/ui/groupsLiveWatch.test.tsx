@@ -122,13 +122,10 @@ it('asks for the channel on screen first, and says which ones an older server le
   await tell({ reason: 'coverage', notLive: ['c1', 'g'] })
   expect(screen.queryByText(here)).toBeNull()
   await tell({ reason: 'message' })
-  fireEvent.click(screen.getByLabelText('Close'))
-  fireEvent.click(screen.getByLabelText('Group info for Atlas'))
-  const some = 'New messages in 2 of the channels do not show by themselves. This Group’s server needs an update.'
-  expect(await screen.findByText(some)).toBeVisible()
   // The server is updated.
   await tell({ reason: 'coverage', notLive: [] })
-  expect(screen.queryByText(some)).toBeNull()
+  expect(screen.queryByText(here)).toBeNull()
+  fireEvent.click(screen.getByLabelText('Close'))
   // Only the counts of the Group were read.
   expect(list).toHaveBeenCalledTimes(reads)
   expect(text).not.toBeInTheDocument()

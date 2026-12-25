@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { ChannelChat } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
@@ -17,7 +16,7 @@ export type Target = { groupId: string; channelId?: string; create?: boolean; fa
 
 type Details = { group: GroupInfo; channel?: ChannelInfo }
 
-async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target): Promise<Details> {
+export async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target): Promise<Details> {
   const [group, channel] = await Promise.all([
     request('groups.info', { groupId }),
     channelId ? request('groups.channels.info', { groupId, channelId }) : undefined,
@@ -133,24 +132,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     // New unread counts change nothing here.
   }, [directory.current, facts, target])
 
-  // One live watch of all its channels for as long as the Group is open here. The engine keeps it up and goes on
-  // where it was, so a list that was read again changes it only when the channels did.
-  const { watch, unwatch } = directory.session
-  // Only once the sheet is loaded: each message reads the list again, and that starts the loading over.
-  const watchable = !target.create && !summary.discovered && !!data
-  useEffect(() => {
-    // The one on screen first: an older server watches only the first few.
-    const ids = channelIds.split(',').sort((a, b) => Number(b === channelId) - Number(a === channelId))
-    if (watchable && channelIds) void watch?.(groupId, ids).catch(() => {})
-  }, [directory.sessionVersion, groupId, channelId, watchable, channelIds])
-  const notLive = directory.notLive?.get(groupId) ?? []
-  const late = !watchable ? undefined : !channelId
-    ? notLive.length > 0 && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
-    : notLive.includes(channelId) && 'New messages do not show by themselves here. This Group’s server needs an update.'
-  const stop = useRef(unwatch)
-  stop.current = unwatch
-  useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
-
   const write: Write = action => {
     if (!live.current || !directory.canWrite() || pending.current || !data) return
     const edit = retryCreate ?? { groupId, opId: operationId(), expectedRevision: data.group.revision }
@@ -224,9 +205,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             </>
           )}
         </div>
-        {channel && directory.session.chat && (
-          <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
-        )}
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
@@ -257,7 +235,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
         {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
-        {late && <Notice tone="info">{late}</Notice>}
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
