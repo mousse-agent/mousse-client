@@ -276,3 +276,42 @@ it('a channel taken away by the live watch does not come back from what was save
   await waitFor(() => expect(names(second.result.current)).toEqual(['g1']))
   expect(second.result.current?.groups[0].channels.map(c => c.channelId)).toEqual(['general'])
 })
+
+async function savedWithSide(me: string) {
+  const live = phone(me, async () => ({ groups: [group('g1', ['general', 'side'])] }))
+  const hook = renderHook(() => useGroups(true))
+  await waitFor(() => expect(hook.result.current?.status).toBe('ready'))
+  return { ...hook, live }
+}
+async function reopenedChannels(me: string) {
+  phone(me, never)
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(names(result.current)).toEqual(['g1']))
+  return result.current!.groups[0].channels.map(c => c.channelId)
+}
+
+it('a channel taken away while the first sign-in check is under way does not come back after reopening', async () => {
+  const me = `p${profile}`
+  ;(await savedWithSide(me)).unmount()
+  const checking = phone(me, never, never)
+  const second = renderHook(() => useGroups(true))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  checking.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
+  second.unmount()
+  expect(await reopenedChannels(me)).toEqual(['general'])
+})
+
+it('a channel taken away while the app is in the background leaves what is saved at once', async () => {
+  const me = `p${profile}`
+  const first = await savedWithSide(me)
+  const visibility = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')!
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  try {
+    first.live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
+  } finally {
+    delete (document as unknown as Record<string, unknown>).visibilityState
+    void visibility
+  }
+  first.unmount()
+  expect(await reopenedChannels(me)).toEqual(['general'])
+})

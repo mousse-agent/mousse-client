@@ -194,16 +194,17 @@ export function openGroupsScope(account: string, profileId: string, cache = shar
   return cache.scope(account, profileId)
 }
 
-// Groups refused before any scope of their source opened (a refusal while the first sign-in check is under way), by
-// source: the next scope of that source forgets them before anything of it shows, also from another screen.
-const deferred = new Map<string, Set<string>>()
-export function deferRefusal(account: string, groupId: string) {
-  deferred.set(account, new Set([...deferred.get(account) ?? [], groupId]))
+// What lost access takes away (a refused Group, a channel taken away) before any scope of its source opened, as during
+// the first sign-in check, by source: the next scope of that source forgets it before anything shows, also on another
+// screen or after the one that heard it closed.
+const deferred = new Map<string, Array<(scope: GroupsCacheScope) => void>>()
+export function forgetWhenOpen(account: string, forget: (scope: GroupsCacheScope) => void) {
+  deferred.set(account, [...deferred.get(account) ?? [], forget])
 }
-export function takeDeferredRefusals(account: string): string[] {
-  const groupIds = [...deferred.get(account) ?? []]
+export function takeDeferred(account: string): Array<(scope: GroupsCacheScope) => void> {
+  const all = deferred.get(account) ?? []
   deferred.delete(account)
-  return groupIds
+  return all
 }
 
 /** Forgets every saved Group of a source: on sign-out. */
