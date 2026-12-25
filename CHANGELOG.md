@@ -7,7 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Voice chat says a soft "Hmm" when a reply takes over 3 seconds, and never talks over or cuts off the answer.
-- Voice chat gets the computer's speech ready as soon as you open it, so the first answer comes sooner.
+- Voice chat starts getting your computer's speech models ready when you open it.
 - Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
