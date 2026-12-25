@@ -286,3 +286,19 @@ it('tries an unconfirmed edit again with the same operation after the list was r
   expect(writes).toHaveLength(2)
   expect(writes[1]).toEqual(writes[0])
 })
+
+it('takes away the Try again of an admin edit once the role is taken away', async () => {
+  const { group, writes, failWrites, revised } = mount()
+  failWrites('timeout')
+  await openChannel('general')
+  fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
+  expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  failWrites()
+  group.role = 'member'
+  group.members[0].role = 'member'
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull())
+  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
+  expect(writes).toHaveLength(1)
+})
