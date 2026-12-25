@@ -1,6 +1,6 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { bindGroupsScope, cachedGroups, chatKey, GROUPS_LIST_KEY, groupsScopeOf, savedChat } from '../../src/connection/groupsCache'
+import { bindGroupsScope, cachedGroups, chatKey, detailsKey, GROUPS_LIST_KEY, groupsScopeOf, savedChat, type CachedGroups } from '../../src/connection/groupsCache'
 import { ChannelChat } from '../../src/ui/groups/ChannelChat'
 import type { Changed, GroupInfo, GroupSummary, GroupsSource, Message, Session } from '../../src/ui/groups/contract'
 import { nativeGroups } from '../../src/ui/groups/native'
@@ -22,6 +22,10 @@ const group = (groupId: string, channels = ['general']): GroupSummary => ({
 })
 const message = (n: number): Message => ({ messageId: `id${n}`, sequence: String(n), memberId: 'me', text: `m${n}` })
 const never = () => new Promise<never>(() => {})
+const savedDetails = (groupId: string, channelId: string): CachedGroups => {
+  const info = { ...group(groupId), retentionDays: 30, members: [], bots: [] } as GroupInfo
+  return { kind: 'details', group: info, channel: { ...info.channels[0]!, channelId, groupId, revision: '1', memberIds: [], botIds: [], canManage: false, adminsOnly: false, muted: false }, savedAt: 1 }
+}
 
 /** The phone's own Groups source, signed in as `profileId`, whose list answers with `list()`. */
 function phone(profileId: string, list: () => Promise<{ groups: GroupSummary[] }>, session: () => Promise<Session | undefined> = async () => ({
@@ -89,6 +93,8 @@ it('drops a Group whose access was refused, and its messages, from what shows ne
   await waitFor(() => expect(first.result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(first.result.current!.session.request)!
   scope.write(chatKey('g1', 'general'), savedChat([message(1)], 1))
+  scope.write(detailsKey('g1', 'general'), savedDetails('g1', 'general'))
+  scope.write(detailsKey('g2', 'general'), savedDetails('g2', 'general'))
   first.unmount()
   const again = phone(me, never)
   const second = renderHook(() => useGroups(true))
@@ -99,6 +105,8 @@ it('drops a Group whose access was refused, and its messages, from what shows ne
   const third = renderHook(() => useGroups(true))
   await waitFor(() => expect(names(third.result.current)).toEqual(['g2']))
   expect(scope.peek(chatKey('g1', 'general'))).toBeUndefined()
+  expect(scope.peek(detailsKey('g1', 'general'))).toBeUndefined()
+  expect(scope.peek(detailsKey('g2', 'general'))).toBeDefined()
 })
 
 it('drops the saved messages of a channel gone from the whole list', async () => {
@@ -110,10 +118,14 @@ it('drops the saved messages of a channel gone from the whole list', async () =>
   const scope = groupsScopeOf(result.current!.session.request)!
   scope.write(chatKey('g1', 'side'), savedChat([message(1)], 1))
   scope.write(chatKey('g1', 'general'), savedChat([message(2)], 1))
+  scope.write(detailsKey('g1', 'side'), savedDetails('g1', 'side'))
+  scope.write(detailsKey('g1', 'general'), savedDetails('g1', 'general'))
   groups = [group('g1', ['general'])]
   await act(async () => { result.current!.refresh() })
   await waitFor(() => expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined())
+  expect(scope.peek(detailsKey('g1', 'side'))).toBeUndefined()
   expect(scope.peek(chatKey('g1', 'general'))).toBeDefined()
+  expect(scope.peek(detailsKey('g1', 'general'))).toBeDefined()
 })
 
 it('a channel shows its saved messages at once, then the answer in their place without repeats', async () => {

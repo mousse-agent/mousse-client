@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bindGroupsScope, cachedGroups, forgetGroups, GROUPS_LIST_KEY, isChatOf, keptChats, openGroupsScope, savedList, type GroupsCacheScope } from '../../connection/groupsCache'
+import { bindGroupsScope, cachedGroups, forgetGroups, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
@@ -254,7 +254,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     function unsave(scope: GroupsCacheScope, groupId: string) {
-      void scope.retain(key => !isChatOf(groupId, key))
+      void scope.retain(key => !isOfGroup(groupId, key))
       const saved = cachedGroups(scope.peek(GROUPS_LIST_KEY))
       // Before a saved list is read back after a restart, it goes whole: it may hold the Group.
       if (saved) scope.write(GROUPS_LIST_KEY, savedList(saved.filter(group => group.groupId !== groupId), Date.now()))
@@ -445,7 +445,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           const set = channelSet(groups)
           if (set !== retained) {
             retained = set
-            void saved.retain(keptChats(groups, isRefusal))
+            void saved.retain(keptEntries(groups, isRefusal))
           }
         }
         // `reread`: what is on screen stays while the list is read again behind it, or an edit would close the open channel.
