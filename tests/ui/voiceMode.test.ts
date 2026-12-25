@@ -682,6 +682,56 @@ describe('voice chat', () => {
       expect(ctx.speech.warmed).toBe(1)
     })
 
+    it('reads the dictation options again when the link comes back, then warms; nothing while voice chat is off', async () => {
+      const ctx = setup()
+      ctx.voice.linkBack()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(0)
+      await ctx.voice.start()
+      const asked: string[] = []
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = async (kind) => { asked.push(`options:${kind}`); return options(kind) }
+      const warm = ctx.speech.warm.bind(ctx.speech)
+      ctx.speech.warm = () => { asked.push('warm'); warm() }
+      ctx.voice.linkBack()
+      await waitFor(() => expect(asked).toEqual(['options:dictation', 'warm']))
+      expect(ctx.voice.get().phase).toBe('listening')
+      ctx.voice.exit()
+    })
+
+    it('warms nothing for a link-back whose options come after voice chat ended, after another link-back, or fail', async () => {
+      const ctx = setup()
+      await ctx.voice.start()
+      const answers: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = (kind) => new Promise((resolve, reject) => {
+        answers.push({ resolve: () => resolve(options(kind)), reject })
+      })
+      // Two link-backs: the first one's late answer warms nothing, the latest one's does.
+      ctx.voice.linkBack()
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(2))
+      answers[0]!.resolve()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(1)
+      answers[1]!.resolve()
+      await waitFor(() => expect(ctx.speech.warmed).toBe(2))
+      // A read that fails warms nothing, and voice chat goes on.
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(3))
+      answers[2]!.reject(new Error('link down'))
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(2)
+      expect(ctx.voice.get().phase).toBe('listening')
+      // Voice chat ends before the answer: nothing.
+      ctx.voice.linkBack()
+      await waitFor(() => expect(answers).toHaveLength(4))
+      ctx.voice.exit()
+      answers[3]!.resolve()
+      await pause(10)
+      expect(ctx.speech.warmed).toBe(2)
+    })
+
     it('goes on listening when the computer cannot be asked to warm them mid-chat', async () => {
       const ctx = setup()
       await ctx.voice.start()

@@ -481,6 +481,27 @@ export class VoiceModeController {
     }
   }
 
+  /** Counts link-backs, so only the latest one's options lead to a warm. */
+  private linkBacks = 0
+
+  /**
+   * The link to the computer came back while voice chat is open. The computer may have let its models go, and may run
+   * another version of Mousse now, so what the old link said about warming dictation counts no more: the dictation
+   * options are read again first, then the models are warmed. An answer that comes after voice chat ended, or after the
+   * link came back once more, warms nothing; a failed read warms nothing.
+   */
+  linkBack = (): void => {
+    if (!this.mic) return
+    const session = this.session
+    const asked = ++this.linkBacks
+    void (async () => this.deps.speech.options('dictation'))().then(
+      () => {
+        if (session === this.session && asked === this.linkBacks && this.mic) this.warm()
+      },
+      () => undefined,
+    )
+  }
+
   /** Takes over how the person asked voice chat to speak and listen, also in the turn going on. */
   private followValues(): void {
     const { speed, endOfTurnMs, processingCues = true } = voiceValues()
