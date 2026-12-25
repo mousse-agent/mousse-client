@@ -337,3 +337,19 @@ it('keeps a refusal over an older read that answers after it, and over a read fr
   expect(loseChannelAfter('atlas', 'x', before)).toBe(false)
   expect(kept('atlas', 'x')).toBeUndefined()
 })
+
+it('shows no history from a reopened chat’s read when the earlier send is refused while it is on its way', async () => {
+  let refuseSend!: (reason: unknown) => void
+  let answerRead!: (page: unknown) => void
+  const first = vi.fn((method: string) => method === 'groups.send' ? new Promise((_, reject) => { refuseSend = reject }) : Promise.resolve(page([])))
+  open(first)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'sent then refused' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  cleanup()
+  open(vi.fn(() => new Promise(resolve => { answerRead = resolve })))
+  await act(async () => refuseSend({ code: 'access_denied' }))
+  await act(async () => answerRead(page([{ messageId: 'p', sequence: '1', memberId: 'jo', text: 'Private history' }])))
+  expect(screen.queryByText('Private history')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('sent then refused')
+})
