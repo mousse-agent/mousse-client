@@ -353,3 +353,18 @@ it('shows no history from a reopened chat’s read when the earlier send is refu
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
   expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('sent then refused')
 })
+
+it('takes history away from a reopened chat already showing it when the earlier send is refused', async () => {
+  let refuseSend!: (reason: unknown) => void
+  const first = vi.fn((method: string) => method === 'groups.send' ? new Promise((_, reject) => { refuseSend = reject }) : Promise.resolve(page([])))
+  open(first)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'sent then refused' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  cleanup()
+  open(vi.fn().mockResolvedValue(page([{ messageId: 'p', sequence: '1', memberId: 'jo', text: 'Private history' }])))
+  expect(await screen.findByText('Private history')).toBeInTheDocument()
+  await act(async () => refuseSend({ code: 'access_denied' }))
+  expect(screen.queryByText('Private history')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('sent then refused')
+})
