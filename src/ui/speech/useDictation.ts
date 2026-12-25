@@ -65,6 +65,8 @@ type Pending = { type: 'record' } | { type: 'transcribe'; recording: SpeechRecor
 interface Capture {
   recorder: MediaRecorder
   stream: MediaStream
+  /** Keeps the screen on: a phone that locks itself hides the app, which throws the recording away. */
+  awake?: Promise<WakeLockSentinel | undefined>
   meter?: { loudness(): number; stop(): void }
   recording: SpeechRecording
   /** Chunks are read in order before they go to the recording. */
@@ -226,6 +228,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       const current: Capture = {
         recorder,
         stream,
+        awake: navigator.wakeLock?.request('screen').catch(() => undefined),
         ...(meter ? { meter } : {}),
         recording,
         chain: Promise.resolve(),
@@ -296,6 +299,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   function release(current: Capture) {
     current.meter?.stop()
+    void current.awake?.then((lock) => lock?.release())
     current.stream.getTracks().forEach((track) => track.stop())
   }
 

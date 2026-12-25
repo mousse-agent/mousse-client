@@ -847,6 +847,22 @@ describe('dictation only ever uses a computer', () => {
     expect(within(alert).getByRole('button', { name: 'Send the recording again' })).toBeInTheDocument()
   })
 
+  it('keeps the screen on while it records', async () => {
+    const session = await open()
+    session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
+    const release = vi.fn(async () => undefined)
+    const request = vi.fn(async () => ({ release }))
+    Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request } })
+    onTestFinished(() => { Reflect.deleteProperty(navigator, 'wakeLock') })
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    const done = await screen.findByRole('button', { name: 'Done, insert the text' })
+    expect(request).toHaveBeenCalledWith('screen')
+    expect(release).not.toHaveBeenCalled()
+    fireEvent.click(done)
+    await waitFor(() => expect(release).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(FAKE_TRANSCRIPT))
+  })
+
   it('keeps a recording the computer failed to turn into text, and Retry sends it again', async () => {
     const session = await open()
     session.speech.selections.dictation = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' }
