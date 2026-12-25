@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bindGroupsScope, cachedGroups, forgetGroups, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, type GroupsCacheScope } from '../../connection/groupsCache'
+import { bindGroupsScope, cachedGroups, chatKey, detailsKey, forgetGroups, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
@@ -369,6 +369,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (gone.length) {
           // Nothing typed in a channel taken away stays for when it comes back.
           for (const channelId of gone) forgetChannel(event.groupId, channelId)
+          // Nor anything saved of it on this phone.
+          if (cache) for (const channelId of gone) {
+            cache.remove(chatKey(event.groupId, channelId))
+            cache.remove(detailsKey(event.groupId, channelId))
+          }
           const before = removed.get(event.groupId)
           const revision = event.revision && /^\d+$/.test(event.revision) ? event.revision : undefined
           removed.set(event.groupId, { ids: new Set([...before?.ids ?? [], ...gone]), revision: revision ?? before?.revision, at: started })

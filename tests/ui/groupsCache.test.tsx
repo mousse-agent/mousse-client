@@ -228,3 +228,16 @@ it('a Group synced from another device is saved once this phone is admitted, and
   await waitFor(() => expect(third.result.current?.status).toBe('loading'))
   expect(names(third.result.current)).toEqual([])
 })
+
+it('a channel taken away by the live watch takes its saved messages and details along', async () => {
+  const me = `p${profile}`
+  const live = phone(me, async () => ({ groups: [group('g1', ['general', 'side'])] }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const scope = groupsScopeOf(result.current!.session.request)!
+  scope.write(chatKey('g1', 'side'), savedChat([message(1)], 1))
+  scope.write(detailsKey('g1', 'side'), { kind: 'details', group: { ...group('g1'), retentionDays: 30, members: [], bots: [] }, savedAt: 1 } as CachedGroups)
+  live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
+  expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined()
+  expect(scope.peek(detailsKey('g1', 'side'))).toBeUndefined()
+})
