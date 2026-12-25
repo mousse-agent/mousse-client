@@ -1898,10 +1898,11 @@ export function BotChat({
   }, [bot.id, bots])
 
   // Voice chat reads the bot's text replies to its message aloud without their chat-only text, not its notices, reports
-  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud.
+  // or errors. What it sends is marked spoken, so the bot answers in a way that reads well aloud. A posted reply is whole:
+  // the bot never writes on in it. What it is still writing could be replaced, and is never here.
   const voiceMessages = useMemo<VoiceMessage[]>(() => [...messages, ...pending].flatMap((message): VoiceMessage[] => {
     if (message.author === 'owner') return [{ id: message.id, text: message.text, mine: true }]
-    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text }] : []
+    return message.kind === 'text' && !message.systemLine ? [{ id: message.id, text: message.voiceText ?? message.text, final: true }] : []
   }), [messages, pending])
   const noteHeard = useCallback((parts: readonly HeardPart[]) => bots.noteHeard?.(bot.id, parts) ?? Promise.resolve(), [bot.id, bots])
   const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => bots.onVoiceAsk?.(bot.id, listener) ?? (() => undefined), [bot.id, bots])
