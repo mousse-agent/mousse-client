@@ -1,3 +1,4 @@
+import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Changed, GroupsSource, Request } from '../../src/ui/groups/contract'
@@ -5,7 +6,7 @@ import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlas } from './atlas'
 
-afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); forgetUnconfirmedSends() })
 
 const retry = 'Try loading Groups again'
 const beacon = { groupId: 'beacon', name: 'Beacon', unreachable: 'no_capacity', channels: [] }
@@ -285,4 +286,14 @@ it('shows each answer while messages keep coming faster than they are read', asy
     await act(async () => ends.shift()!({ groupId: 'atlas', channelId: 'g', messages: [{ messageId: text, memberId: 'jo', text, sequence: '1' }] }))
     expect(screen.getByText(text)).toBeVisible()
   }
+})
+
+it('does not treat a Group out of reach for now as a refusal: the draft comes back in the message box', async () => {
+  const { discovered } = mount({ lists: [works, async () => ({ groups: [{ ...beacon, groupId: 'atlas', name: 'Atlas' }] }), works] })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'waiting for the server' } })
+  await discovered()
+  expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
+  await discovered()
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('waiting for the server')
 })

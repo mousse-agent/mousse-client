@@ -1,3 +1,4 @@
+import { forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 import type { Changed, GroupsSource, Input, Method, Request } from '../../src/ui/groups/contract'
@@ -5,7 +6,7 @@ import { GroupsTree } from '../../src/ui/groups/GroupsTree'
 import { useGroups } from '../../src/ui/groups/useGroups'
 import { atlasPreview } from './atlasPreview'
 
-afterEach(() => { cleanup(); localStorage.clear() })
+afterEach(() => { cleanup(); localStorage.clear(); forgetUnconfirmedSends() })
 
 // A Group edit, made here or elsewhere, is applied behind what the person is doing: the open channel, its draft and
 // focus stay as they were.
@@ -375,4 +376,18 @@ it('keeps the draft of a channel the live watch takes away, and posting comes ba
   fireEvent.click((await screen.findAllByLabelText('Open #Design'))[0])
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('half a thought')
   expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
+})
+
+it('takes history and posting away at once when the live watch removes the channel, before any read answers', async () => {
+  const { group, channels, revised, holdLists, holdDetails } = mount()
+  await openChannel('Design')
+  holdLists(new Promise(() => {}))
+  holdDetails(new Promise(() => {}))
+  channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!.memberIds = ['jo']
+  group.channels = group.channels.filter(c => c.channelId !== 'd')
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised(['d'])
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  expect(screen.queryByRole('list', { name: 'Messages' })).toBeNull()
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('half a thought')
 })
