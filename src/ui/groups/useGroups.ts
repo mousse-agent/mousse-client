@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { forgetUnconfirmedSends } from './ChannelChat'
+import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
@@ -149,6 +149,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     // Access to a Group was refused. What was read of it is taken away at once: the list that says more may fail.
     function refuse(groupId: string) {
       refused.set(groupId, started)
+      forgetChannel(groupId)
       setDirectory(shown => shown && { ...shown, groups: withoutRefused(shown.groups, 0) })
     }
 

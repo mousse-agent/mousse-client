@@ -96,19 +96,20 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 }
 
 /* A channel's chat: the timeline fills the sheet and the composer stays at its foot, above the keyboard. */
-.m-sheet__panel:has(.mg-chat) .m-sheet__body { flex: 1; min-height: 0; padding-bottom: 0; }
-.mg-chat { flex: 1 0 auto; display: flex; flex-direction: column; gap: 12px; min-height: 100%; }
+/* The timeline scrolls on its own, so the composer never covers the newest message. */
+.m-sheet__panel:has(.mg-chat) .m-sheet__body { flex: 1; min-height: 0; padding-bottom: 0; overflow: hidden; }
+.mg-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.mg-chat > * { flex-shrink: 0; }
 .mg-chat__title { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
 .mg-chat__title :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mg-chat__title small { color: var(--text-secondary); font-size: 13px; font-weight: 400; }
-.mg-chat__timeline { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; gap: 12px; }
+.mg-chat > .mg-chat__timeline { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
+.mg-chat__timeline > :first-child { margin-top: auto; }
 .mg-messages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
 .mg-messages strong { font-size: 15px; }
 .mg-sheet .mg-messages p { margin: 2px 0 0; color: var(--text-primary); font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mg-messages__empty { color: var(--text-secondary); text-align: center; padding: 24px 0; }
 .mg-chat__composer {
-  position: sticky;
-  bottom: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;

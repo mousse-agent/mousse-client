@@ -18,6 +18,13 @@ export function forgetUnconfirmedSends() {
   unconfirmed.clear()
   drafts.clear()
 }
+/** Forget what was typed or unconfirmed in a channel, or in every channel of a Group, once access to it is refused. */
+export function forgetChannel(groupId: string, channelId?: string) {
+  const slot = groupId + '/' + (channelId ?? '')
+  for (const map of [drafts, unconfirmed]) {
+    for (const key of [...map.keys()]) if (channelId ? key === slot : key.startsWith(slot)) map.delete(key)
+  }
+}
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
@@ -46,7 +53,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
   // The newest message stays in sight, as in any chat.
-  const end = useRef<HTMLLIElement>(null)
+  const timeline = useRef<HTMLDivElement>(null)
 
   // A read counts unless a later one was shown before it ended. Waiting for the newest would show nothing for as long
   // as messages keep coming.
@@ -65,11 +72,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       // The return to the app opens everything anew.
       if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
       if (refused(codeOf(reason))) {
-        // Nothing read or typed before it stays or comes back.
+        // Nothing read or typed before it stays or comes back, also from a send still on its way.
         shown.current = read
         setMessages(undefined)
-        drafts.delete(slot)
-        unconfirmed.delete(slot)
+        forgetChannel(groupId, channelId)
         setTextState('')
         setPendingState(undefined)
       }
@@ -106,7 +112,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     setPending({ input, busy: true })
     try {
       const receipt = await request('groups.send', input)
-      if (!live.current) return
+      // Forgotten meanwhile (access refused, sign-out, discarded): its end changes nothing.
+      if (!live.current || unconfirmed.get(slot) !== input) return
       if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
         || typeof receipt.messageId !== 'string' || !receipt.messageId
         || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
@@ -114,7 +121,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       setText('')
       void load()
     } catch {
-      if (live.current) setPending({ input, busy: false })
+      if (live.current && unconfirmed.get(slot) === input) setPending({ input, busy: false })
     }
   }
 
@@ -122,17 +129,20 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const draft = pending?.input.text ?? text
   const newest = messages?.at(-1)?.messageId
-  useEffect(() => { end.current?.scrollIntoView?.({ block: 'end' }) }, [newest])
+  useEffect(() => {
+    const box = timeline.current
+    if (box) box.scrollTop = box.scrollHeight
+  }, [newest])
   return (
     <>
-      <div className="mg-chat__timeline">
+      <div className="mg-chat__timeline" ref={timeline}>
         {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
         {messages && (
           <ol className="mg-messages" aria-label="Messages">
             {messages.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
             {messages.map(m => (
-              <li key={m.messageId} ref={m.messageId === newest ? end : undefined}><strong>{names.get(m.memberId) ?? 'Someone'}</strong><p>{m.text}</p></li>
+              <li key={m.messageId}><strong>{names.get(m.memberId) ?? 'Someone'}</strong><p>{m.text}</p></li>
             ))}
           </ol>
         )}

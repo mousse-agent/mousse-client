@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Request } from '../../src/ui/groups/contract'
@@ -146,4 +146,39 @@ it('drops the draft and an unconfirmed send when the channel is refused, so neit
   request.mockResolvedValue(page([]))
   open(request)
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
+})
+
+it('keeps a send that ends after the channel was refused from bringing its text back', async () => {
+  let heard!: () => void
+  let fail!: (reason: unknown) => void
+  const request = vi.fn((method: string) => method === 'groups.send'
+    ? new Promise((_, reject) => { fail = reject })
+    : request.mock.calls.filter(([m]) => m === 'groups.open').length > 1 ? Promise.reject({ code: 'access_denied' }) : Promise.resolve(page([])))
+  const group = atlas()
+  render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
+    hear={(_g, _c, on) => { heard = on; return () => {} }} />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'private' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  heard()
+  expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
+  await act(async () => fail({ code: 'timeout' }))
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+  expect(screen.queryByText('Not sent yet.')).toBeNull()
+})
+
+it('scrolls its own timeline to the newest message, so the composer below never covers it', async () => {
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 900 })
+  try {
+    open(vi.fn().mockResolvedValue(page([{ messageId: 'm1', sequence: '1', memberId: 'jo', text: 'Latest' }])))
+    const list = await screen.findByRole('list', { name: 'Messages' })
+    const box = list.parentElement!
+    expect(box).toHaveClass('mg-chat__timeline')
+    expect(box.scrollTop).toBe(900)
+    // The composer is outside what scrolls.
+    expect(box.contains(screen.getByRole('textbox', { name: 'Message' }))).toBe(false)
+  } finally {
+    if (height) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', height)
+    else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+  }
 })
