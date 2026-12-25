@@ -120,6 +120,47 @@ describe('computer speech client', () => {
     expect(await warmed()).toEqual(['readAloud'])
   })
 
+  it('goes by the answer to the latest dictation options only, and warms no dictation after they fail or when told not to', async () => {
+    const answers: Array<(value: unknown) => void> = []
+    let fail = false
+    const { rpc, calls } = fakeRpc((call) => {
+      if (call.method !== 'speech.options') return { ok: true }
+      if (fail) throw new NetError('peer_offline')
+      return new Promise((resolve) => answers.push(resolve))
+    })
+    const speech = new LeafComputerSpeech(rpc)
+    const warmed = async (dictation?: boolean) => {
+      const before = calls.length
+      speech.warm(dictation)
+      await new Promise((resolve) => setImmediate(resolve))
+      return calls.slice(before).filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)
+    }
+    // An older request that answers last, saying it is safe, does not overrule the newer one that did not.
+    const older = speech.options('dictation')
+    const newer = speech.options('dictation')
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    answers[1]!(optionsAnswer())
+    await newer
+    answers[0]!(optionsAnswer(true))
+    await older
+    expect(await warmed()).toEqual(['readAloud'])
+
+    // Said safe, then asked again: nothing is warmed while the answer is out, nor once the request fails.
+    const safe = speech.options('dictation')
+    await vi.waitFor(() => expect(answers).toHaveLength(3))
+    answers[2]!(optionsAnswer(true))
+    await safe
+    expect(await warmed()).toEqual(['dictation', 'readAloud'])
+    expect(await warmed(false)).toEqual(['readAloud'])
+    const pending = speech.options('dictation')
+    expect(await warmed()).toEqual(['readAloud'])
+    answers[3]!(optionsAnswer(true))
+    await pending
+    fail = true
+    await expect(speech.options('dictation')).rejects.toThrow()
+    expect(await warmed()).toEqual(['readAloud'])
+  })
+
   it('turns refusals into errors with their code, and an older computer into an update hint', async () => {
     const refusing = new LeafComputerSpeech(fakeRpc(() => ({ ok: false, code: 'no_host', error: 'Mousse is not open on this computer.' })).rpc)
     await expect(refusing.options('dictation')).rejects.toMatchObject({ name: 'SpeechError', code: 'no_host', message: 'Mousse is not open on this computer.' })

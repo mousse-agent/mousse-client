@@ -117,10 +117,11 @@ export interface ComputerSpeech {
   speak(markdown: string, options: SpeakOptions): Promise<void>
   /**
    * Asks the computer to load its dictation and read aloud models now, so the first turn of voice chat does not wait
-   * for them. Dictation only when its latest `options` said `warmKeepsListening`; a read aloud warm never stops a
-   * reading. Best effort, never awaited: any failure, or a computer too old to know it, is ignored.
+   * for them. Dictation only when its latest `options` said `warmKeepsListening`, and not at all with `dictation`
+   * false; a read aloud warm never stops a reading. Best effort, never awaited: any failure, or a computer too old to
+   * know it, is ignored.
    */
-  warm?(): void
+  warm?(dictation?: boolean): void
   /** How its calls reach the computer, for `ComputerStore.speech`; absent without a link (the fake one). */
   readonly rpc?: SpeechRpc
 }
@@ -283,15 +284,21 @@ const linkBroke = (error: unknown): boolean =>
   isLinkDown(error) || (error instanceof NetError && (isUnreachable(error) || error.code === 'cancelled'))
 
 export class LeafComputerSpeech implements ComputerSpeech {
-  /** Whether the latest dictation options said a warm leaves a recording on another model alone. */
+  /**
+   * Whether the latest dictation options said a warm leaves a recording on another model alone. False while they are
+   * asked for again and after they fail; an answer to an older request changes nothing.
+   */
   private dictationWarmable = false
+  private dictationAsked = 0
 
   constructor(readonly rpc: SpeechRpc) {}
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
+    const asked = kind === 'dictation' ? ++this.dictationAsked : 0
+    if (kind === 'dictation') this.dictationWarmable = false
     const value = answer(await this.rpc('speech.options', { kind }).catch(unsupported), 'speech.options')
     const warmKeepsListening = kind === 'dictation' && value.warmKeepsListening === true
-    if (kind === 'dictation') this.dictationWarmable = warmKeepsListening
+    if (asked && asked === this.dictationAsked) this.dictationWarmable = warmKeepsListening
     return {
       kind,
       selection: selection(value.selection),
@@ -354,11 +361,11 @@ export class LeafComputerSpeech implements ComputerSpeech {
     }, { mimeType }, onWords)
   }
 
-  warm(): void {
+  warm(dictation = true): void {
     // The computer counts a warm as a change, which it refuses without a key; a fresh one each time so it loads again
     // instead of replaying the first answer. `{ ok: false }` and an older computer's `forbidden` mean the same here:
     // nothing to warm.
-    const kinds: SpeechKind[] = this.dictationWarmable ? ['dictation', 'readAloud'] : ['readAloud']
+    const kinds: SpeechKind[] = dictation && this.dictationWarmable ? ['dictation', 'readAloud'] : ['readAloud']
     for (const kind of kinds)
       void this.rpc('speech.warm', { kind }, { idem: crypto.randomUUID() }).catch(() => undefined)
   }
