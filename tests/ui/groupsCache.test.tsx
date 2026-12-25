@@ -409,3 +409,38 @@ it('a channel taken away by the live watch tells open screens, also of a Group o
   stop()
   expect(heard).toEqual(['g1/side'])
 })
+
+it('a quiet read refused as a whole takes the Groups on screen away, not only what was saved', async () => {
+  const me = `p${profile}`
+  let refusedNow = false
+  const live = phone(me, () => refusedNow ? Promise.reject({ code: 'access_denied' }) : Promise.resolve({ groups: [group('g1')] }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  refusedNow = true
+  live.change({ groupId: 'g1', reason: 'discovery' } as Changed)
+  await waitFor(() => expect(result.current?.status).toBe('failed'))
+  expect(names(result.current)).toEqual([])
+  expect(result.current?.canWrite()).toBe(false)
+})
+
+it('a Group out of reach then refused on a page loses its saved messages, even when a later page fails', async () => {
+  const me = `p${profile}`
+  let step = 0
+  const pages = (input: { cursor?: string }) => {
+    if (step === 0) return Promise.resolve({ groups: [group('g1'), { ...group('g2'), unreachable: 'timeout' }] })
+    return input.cursor ? Promise.reject({ code: 'offline' })
+      : Promise.resolve({ groups: [group('g1'), { ...group('g2'), unreachable: 'access_denied' }], next: 'page-2' })
+  }
+  const live = phone(me, never, async () => ({
+    profileId: me, sessionId: `s-${me}`, writable: true,
+    request: ((method: string, input: { cursor?: string }) => method === 'groups.list' ? pages(input) : never()) as Session['request'],
+  }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const scope = groupsScopeOf(result.current!.session.request)!
+  scope.write(chatKey('g2', 'general'), savedChat([message(1)], 1))
+  step = 1
+  live.change({ groupId: 'g1', reason: 'discovery' } as Changed)
+  await waitFor(() => expect(scope.peek(chatKey('g2', 'general'))).toBeUndefined())
+  await waitFor(() => expect(result.current?.groups.find(g => g.groupId === 'g2')?.unreachable).toBe('access_denied'))
+})

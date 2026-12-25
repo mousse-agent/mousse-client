@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bindGroupsScope, cachedGroups, type CachedGroups, chatKey, detailsKey, forgetSavedChannel, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
+import { bindGroupsScope, cachedGroups, forgetSavedChannel, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
@@ -166,6 +166,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let session: Session | undefined
     /** The saved Groups of the session's sign-in. */
     let cache: GroupsCacheScope | undefined
+    /** Groups a list page refused, already taken away for this sign-in check. */
+    const refusedOnPage = new Set<string>()
     /** The scope of the sign-in being checked again: the same person's saved Groups until it says otherwise. */
     let checking: GroupsCacheScope | undefined
     /** The Groups and channels of the last whole list whose saved chats were checked. */
@@ -462,12 +464,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         }, () => {})
       }
       try {
-        const groups = withoutRefused(await list(sourceSession, wanted, groupId => evict(scope => {
-          // Told on its page, so a later page that fails cannot bring it back from what was saved.
-          const has = (entry?: CachedGroups) => cachedGroups(entry)?.some(group => group.groupId === groupId)
-          if (has(scope.peek(GROUPS_LIST_KEY))) unsave(scope, groupId)
-          else void scope.read(GROUPS_LIST_KEY).then(entry => { if (has(entry)) unsave(scope, groupId) }, () => {})
-        })), version)
+        // A Group refused on its page is refused at once (on screen, its draft, what was saved), so a later page that
+        // fails cannot keep or bring it back. Once for each sign-in check: a list read again says the same.
+        const groups = withoutRefused(await list(sourceSession, wanted, groupId => {
+          if (!live || session !== sourceSession || refusedOnPage.has(groupId)) return
+          refusedOnPage.add(groupId)
+          refuse(groupId)
+        }), version)
         if (!wanted()) return
         generation = version
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
@@ -494,8 +497,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         void nameDiscovered()
         return ready
       } catch (error) {
-        // Refused as a whole: nothing saved for this sign-in shows again, unless saved from a later answer.
-        if (saved && under !== undefined && isRefusal(codeOf(error))) void saved.refused(under)
+        // Refused as a whole: nothing saved for this sign-in shows again, unless saved from a later answer, and what is on
+        // screen goes too, also after a quiet read: it may not stay usable.
+        const refusedList = isRefusal(codeOf(error))
+        if (saved && under !== undefined && refusedList) void saved.refused(under)
+        if (refusedList && live && session === sourceSession && version >= generation) generation = version
         if (current()) return void setDirectory(failed(directory, error))
         // No timer tries it again: the next event, connection or return to the app does.
         if (silent && live && version === started) owed = true
@@ -533,6 +539,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       cache = undefined
       removed.clear()
       unnamed.clear()
+      refusedOnPage.clear()
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: kept, notLive, canWrite: () => false })
       } else {
