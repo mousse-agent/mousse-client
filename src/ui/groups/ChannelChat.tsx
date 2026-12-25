@@ -123,8 +123,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean
 }) {
   const { groupId } = group, { channelId } = channel
-  // The messages saved on this phone show at once; the read below replaces them.
-  const [messages, setMessages] = useState<Message[] | undefined>(() => cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
+  // The messages saved on this phone show at once; the read below replaces them. Not for a channel refused since: only
+  // a newer read that allows it shows its history again.
+  const [messages, setMessages] = useState<Message[] | undefined>(() =>
+    lost.has(slotOf(groupId, channelId)) ? undefined : cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
   const [loadFailed, setLoadFailed] = useState(false)
   // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
   const slot = slotOf(groupId, channelId)
@@ -225,7 +227,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     if (!cache || cache.peek(key)) return
     void cache.read(key).then(entry => {
       const saved = cachedMessages(entry)
-      if (saved && live.current && shown.current === 0) setMessages(held => held ?? saved)
+      if (saved && live.current && shown.current === 0 && !lost.has(slot)) setMessages(held => held ?? saved)
     }, () => {})
   }, [request, groupId, channelId])
 

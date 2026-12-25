@@ -713,3 +713,21 @@ it('a member posting in an open chat loses Send when posting turns admins only, 
   await waitFor(() => expect(screen.getByLabelText('Message')).toBeTruthy())
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
 })
+
+it('a chat opened again before the channel is allowed again shows no saved history', async () => {
+  const { request, scope, answer } = computer()
+  screenFor(request).unmount()
+  // A later read saved the channel, so its copy outlives the older refusal below.
+  seed(scope)
+  const under = scope.begin()
+  scope.write(details, { kind: 'details', group: info, channel, savedAt: 2 }, undefined, under)
+  scope.write(chat, savedChat([message(1), message(2)], 2), undefined, under)
+  const second = screenFor(request)
+  expect(screen.getByText('m1')).toBeTruthy()
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  expect(scope.peek(details)).toBeDefined()
+  second.unmount()
+  // Opened again before any newer read answers: the saved copy is still there, but none of its history shows.
+  screenFor(request)
+  expect(screen.queryByText('m1')).toBeNull()
+})
