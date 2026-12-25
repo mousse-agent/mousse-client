@@ -9,7 +9,7 @@ import { NOT_CONNECTED } from '../../src/connection/liveApi'
 import { manualNetworkSignals } from '../../src/connection/networkSignals'
 import type { ComputerSession, ListsHandlers, SessionEndReason, SessionState } from '../../src/connection/types'
 import { isLinkDown, unreachable } from '../../src/connection/types'
-import type { BotChatMessage, ComputerBots } from '../../src/connection/bots'
+import { SessionBots, type BotChatMessage, type ComputerBots } from '../../src/connection/bots'
 import { NetError } from '../../src/net/errors'
 
 class Session {
@@ -333,6 +333,32 @@ describe('what screens hold across a reconnect', () => {
     expect(sessions[0]!.bots.chat).not.toHaveBeenCalled()
     expect(sessions[1]!.bots.chat).toHaveBeenCalledWith('bot-1')
     expect(store.bots()).toBe(bots)
+    store.dispose()
+  })
+
+  it('keeps the same bots object, whose prepare reads the new session\'s net.info after a reconnect', async () => {
+    // Each session's computer says for itself whether it takes bots.chat.prepare: the first does, the next does not.
+    const offers = [true, false]
+    const calls: Array<{ session: number; method: string }> = []
+    let opened = 0
+    const { store, sessions } = setup(() => true, (session) => {
+      const index = opened++
+      const real = new SessionBots(async (method) => {
+        calls.push({ session: index, method })
+        return method === 'net.info' ? { bots: offers[index] ? { 'bots.chat.prepare': 1 } : {} } : { ok: true }
+      })
+      Object.assign(session.bots, { prepare: real.prepare.bind(real) })
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    const bots = store.bots()!
+    await bots.prepare!('bot-1')
+    expect(calls).toEqual([{ session: 0, method: 'net.info' }, { session: 0, method: 'bots.chat.prepare' }])
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    expect(store.bots()).toBe(bots)
+    await bots.prepare!('bot-1')
+    expect(calls.slice(2)).toEqual([{ session: 1, method: 'net.info' }])
     store.dispose()
   })
 
