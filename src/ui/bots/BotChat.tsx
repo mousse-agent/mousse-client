@@ -1907,7 +1907,9 @@ export function BotChat({
   const noteHeard = useCallback((parts: readonly HeardPart[]) => bots.noteHeard?.(bot.id, parts) ?? Promise.resolve(), [bot.id, bots])
   const onVoiceAsk = useCallback((listener: (ask: VoiceAsk) => void) => bots.onVoiceAsk?.(bot.id, listener) ?? (() => undefined), [bot.id, bots])
   const voiceAnswer = useCallback((askId: string, values: VoiceValues) => bots.voiceAnswer?.(bot.id, askId, values) ?? Promise.resolve(), [bot.id, bots])
-  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
+  // Without the link nothing is asked: voice chat asks again when the link comes back (useVoiceLinkBack).
+  const prepare = useCallback(() => (live ? bots.prepare?.(bot.id) : undefined) ?? Promise.resolve(), [bot.id, bots, live])
+  const voice = useVoiceChat(speech, { working, messages: voiceMessages, send: (text) => send(text, { spoken: true }), stop, noteHeard, prepare, onVoiceAsk, voiceAnswer }, `bot:${bot.id}`)
   useVoiceLinkBack(voice, live)
 
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.

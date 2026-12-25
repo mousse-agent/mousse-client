@@ -1125,6 +1125,41 @@ describe('voice chat on the phone', () => {
   }, 20_000)
 
   it.each([
+    ['a thread', thread('t-voice-chat'), (session: FakeSession) => session.prepared, 't-voice-chat'],
+    ['a bot chat', [{ name: 'home' as const }, { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }], (session: FakeSession) => session.bots.prepared, 'bot-inbox'],
+  ])('gets the agent of %s ready when voice chat opens, and not again until a reply is over', async (_, routes, preparedOf, id) => {
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      queueMicrotask(() => this.dispatchEvent(new Event('ended')))
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    micLevel = 0
+    const { connection } = renderApp({ signedIn: true, routes })
+    await screen.findByLabelText('Message', undefined, { timeout: 8000 })
+    await waitFor(() => expect((connection as FakeMousseConnection).lastSession).toBeTruthy())
+    const session = (connection as FakeMousseConnection).lastSession as FakeSession
+    session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+    session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+    expect(preparedOf(session)).toEqual([])
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+    expect(await screen.findByText('Voice chat: Listening')).toBeInTheDocument()
+    expect(preparedOf(session)).toEqual([id])
+    micLevel = 0.5
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+    micLevel = 0
+    // Sent, and the reply on its way: nothing more yet.
+    await waitFor(() => expect(session.speech.spoken.length).toBeGreaterThan(0), { timeout: 8000 })
+    expect(preparedOf(session)).toEqual([id])
+    // Read to its end: voice chat listens again, with the agent got ready for the next words.
+    await waitFor(() => expect(preparedOf(session)).toEqual([id, id]), { timeout: 8000 })
+    expect(screen.getByText('Voice chat: Listening')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+    await screen.findByLabelText('Message')
+    expect(preparedOf(session)).toEqual([id, id])
+  }, 20_000)
+
+  it.each([
     ['a thread', thread('t-voice-chat'), (session: FakeSession) => session.heardNotes],
     ['a bot chat', [{ name: 'home' as const }, { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }], (session: FakeSession) => session.bots.heardNotes],
   ])('tells the computer what was not heard of a reply stopped in %s, and shows nothing of it', async (_, routes, notesOf) => {

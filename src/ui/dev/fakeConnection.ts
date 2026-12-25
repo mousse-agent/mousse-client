@@ -386,6 +386,8 @@ export class FakeSession implements ComputerSession {
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
   /** What voice chat told was not heard of a thread's replies, for tests. */
   readonly heardNotes: Array<{ threadId: string; parts: readonly HeardPart[] }> = []
+  /** Threads voice chat asked to get ready, in order. */
+  readonly prepared: string[] = []
   private readonly voiceAskHearers = new Set<{ threadId: string; listener: (ask: VoiceAsk) => void }>()
   /** What this phone answered the agents' voice tools, for tests. */
   readonly voiceAnswers: Array<{ threadId: string; askId: string; values: VoiceValues }> = []
@@ -697,6 +699,10 @@ export class FakeSession implements ComputerSession {
 
   async noteHeard(threadId: string, parts: readonly HeardPart[]): Promise<void> {
     this.heardNotes.push({ threadId, parts })
+  }
+
+  async prepare(threadId: string): Promise<void> {
+    this.prepared.push(threadId)
   }
 
   onVoiceAsk(threadId: string, listener: (ask: VoiceAsk) => void): () => void {
