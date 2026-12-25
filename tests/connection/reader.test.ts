@@ -28,7 +28,9 @@ describe('a computer this phone may only read', () => {
   })
 
   it('lists the threads it is given, follows their changes, and takes the whole state after a project is unticked', async () => {
-    const { remote, session } = reader()
+    const remote = fakeComputer(READ)
+    const shared: string[][] = []
+    const session = new RealComputerSession({ nodeId: 'desk', leaf: remote.link, onShared: (threadIds) => shared.push([...threadIds].sort()) })
     let lists!: ComputerLists
     session.watchLists({ lists: (value) => { lists = value } })
     const view = await remote.view('lists')
@@ -50,6 +52,9 @@ describe('a computer this phone may only read', () => {
     again.full(step('a project is unticked', 'lists')[1], 'run-2')
     await until(() => lists.threads.length === 1)
     expect(names()).toEqual(['A later one'])
+    // What was read of the others goes.
+    expect(shared[0]).toHaveLength(2)
+    expect(shared.at(-1)).toEqual(lists.threads.map((thread) => thread.id))
   })
 
   it('shows a thread: its words, pictures, files and applet, and that it works', async () => {

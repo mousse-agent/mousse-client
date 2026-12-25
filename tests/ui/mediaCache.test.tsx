@@ -8,7 +8,7 @@ import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import { ThreadPicturesContext, type ThreadPictureSource } from '../../src/ui/timeline/replyImageSources'
 import { keepSentAttachments, resetSentAttachments, sentFileMediaKey } from '../../src/ui/lib/sentAttachments'
-import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
+import { fetchReplyFile, resetReplyFiles } from '../../src/ui/lib/replyFiles'
 import { MEDIA_CACHE_LIMIT, cachedMedia, clearMediaCache, hasCachedMedia, keepMedia, mediaCacheBytes, resetMediaCacheMemory } from '../../src/ui/lib/mediaCache'
 import { BotFilesComputer, BotImageFiles, BotOtherFiles } from '../../src/ui/bots/BotImages'
 import { botFileMediaKey, forgetSentBotFiles, keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
@@ -208,6 +208,29 @@ describe('a computer whose access ended', () => {
     await waitFor(async () => expect(await Promise.all(keys('desk').map(hasCachedMedia))).toEqual([false, false]))
     expect(await Promise.all(keys('desk2').map(hasCachedMedia))).toEqual([true, true])
     expect([mediaThumb(botMediaKey('desk', 'b', 'a.mp4', 1)), mediaThumb(botMediaKey('desk2', 'b', 'a.mp4', 1))]).toEqual([undefined, { durationMs: 1 }])
+  })
+})
+
+describe('a computer that stops sharing a project', () => {
+  it('takes the files of its threads with it, also one still coming, and nothing else', async () => {
+    const { connection } = renderApp({ signedIn: true })
+    cleanup()
+    let shared!: (nodeId: string, threadIds: ReadonlySet<string>) => void
+    connection.onSharedThreads = (listener) => { shared = listener; return () => undefined }
+    render(<ConnectionProvider connection={connection}>{null}</ConnectionProvider>)
+    const media = ['desk.t1', 'desk.t2', 'desk2.t2'].map((scope) => sentFileMediaKey(scope, '/a.png'))
+    for (const key of media) await keepMedia(key, 'a.png', new Blob(['x']), 'image/png')
+    let finish!: () => void
+    const coming = fetchReplyFile('desk\nt2\nfile\nm\n1', { name: 'a.zip', size: 1 }, async (sink) => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      await sink({ offset: 0, size: 1, data: 'eA==', bytes: 1, mimeType: 'application/zip' })
+      return { size: 1, mimeType: 'application/zip' }
+    })
+    await waitFor(() => expect(finish).toBeDefined())
+    shared('desk', new Set(['t1']))
+    finish()
+    expect(await coming).toEqual({ step: 'failed', reason: 'cancelled' })
+    await waitFor(async () => expect(await Promise.all(media.map(hasCachedMedia))).toEqual([true, false, true]))
   })
 })
 

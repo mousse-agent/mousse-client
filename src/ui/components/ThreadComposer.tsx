@@ -188,8 +188,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   const send = async (text: string, extras: SendExtras & Pick<SendOptions, 'spoken'>): Promise<SendResult> => {
     const { steer, fileDetails, ...sent } = extras
     const attached = Boolean(sent.images?.length || sent.files?.length)
-    // A saved attachment draft can finish preparing after its grant has ended. Discard that submission.
-    if (attached && signal?.aborted) return true
+    // Access ended while the attachments were made ready: nothing goes, and the message stays a draft.
+    if (attached && signal?.aborted) return false
     movedOn()
     // A send counts at once: one left queued or waiting to retry still goes to this thread.
     noteSent()
@@ -216,7 +216,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       uncertain = !refused && isUncertainSend(cause)
       return !!refused || uncertain
     }
-    const result = (done: boolean): SendResult => (refused ? { refused } : uncertain ? { uncertain: true } : done)
+    // One cut off as access ended may have arrived.
+    const result = (done: boolean): SendResult => (refused ? { refused } : uncertain || (!done && signal?.aborted) ? { uncertain: true } : done)
     // Like the desktop, a message written while a turn runs, or while messages already wait, goes to the
     // thread's queue (and shows there at once), so it never runs ahead of them. One written in Steer mode with
     // attachments is queued with them, then moved into the reply that was running when Steer was pressed.
@@ -230,7 +231,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             const current = queueView.current
             if (current.scope === scope && current.session !== session) current.queue.refresh()
           } catch (cause) {
-            if (isLinkDown(cause) || isUnreachable(cause)) return
+            if ((isLinkDown(cause) || isUnreachable(cause)) && store.outbox.items().some((item) => item.key === key)) return
             store.outbox.forget(THREAD_SEND, key)
             throw cause
           }
@@ -253,7 +254,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             else if (!replyGone(cause)) showToast({ key: `steer:${threadId}`, message: STEER_QUEUED_INSTEAD })
           })
       }, { handled, key, images: sent.images })
-      return attached && signal?.aborted ? true : result(queued)
+      return result(queued)
     }
     if (!attached) {
       const first = !!firstAccess
@@ -325,7 +326,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         unkeep()
         release()
       }
-      if (signal?.aborted) return true
+      if (signal?.aborted) return done
       if (!done && attemptOptions.permissionMode) readSettings()
       if (done) {
         updateOutgoing(scope, id, { state: 'sent', percent: 100 })
@@ -349,8 +350,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       return true
     }
     // Kept in the thread when not sent: the composer lets it go either way, unless the composer must show why.
-    const kept = await go(false)
-    return refused ? { refused } : uncertain ? { uncertain: true } : kept
+    return result(await go(false))
   }
 
   // A quick action's "Send here" (ActionsPanel.tsx): the words go as pressing Send with them typed here would, through
@@ -514,8 +514,7 @@ async function enqueueQuietly(session: ComputerSession, link: QuietLink, threadI
         throw cause
       }),
     })
-    if (signal?.aborted) return { itemId: undefined, through }
-    if (!sent) throw failure
+    if (!sent) throw failure ?? new LinkDownError()
     return { itemId, through }
   } finally {
     unkeep()

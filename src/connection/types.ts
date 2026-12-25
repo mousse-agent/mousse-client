@@ -950,6 +950,8 @@ export interface MousseConnection {
   onComputerPaired?(listener: (nodeId: string) => void): () => void
   /** Access ended or a computer can be reached again under a new grant. */
   onComputerAccessChange?(listener: (nodeId: string, state: 'ended' | 'available') => void): () => void
+  /** The threads a computer that shares only some of its projects lets this phone read, as they change. */
+  onSharedThreads?(listener: (nodeId: string, threadIds: ReadonlySet<string>) => void): () => void
   openComputer(nodeId: string): Promise<ComputerSession>
   /** What a computer's owner gave this phone when it last said, without a session. */
   accessTo?(nodeId: string): Access | undefined

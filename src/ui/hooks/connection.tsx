@@ -5,9 +5,10 @@ import { routeSpeech } from '../../connection/routedSpeech'
 import type { ComputerSpeech } from '../../connection/speech'
 import type { Computer, ComputerSession, MousseConnection } from '../../connection/types'
 import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
-import { dropMedia, mediaOf } from '../lib/mediaCache'
+import { dropMedia, mediaNotIn, mediaOf } from '../lib/mediaCache'
 import { dropMediaThumbs } from '../lib/mediaThumbs'
 import { dropReplyFiles } from '../lib/replyFiles'
+import { dropAppletSources } from '../timeline/AppletCard'
 import { errorMessage } from './useAsync'
 
 export interface ComputersView {
@@ -64,6 +65,12 @@ export interface ConnectionProviderProps {
   children: ReactNode
 }
 
+/** Whether a key (`picturesPrefix`) names something read from a thread of the computer, beside those `shared`. */
+const threadIn = (nodeId: string, shared?: ReadonlySet<string>) => (key: string): boolean => {
+  const [node, thread] = key.split('\n', 2)
+  return node === nodeId && !shared?.has(thread!)
+}
+
 export function ConnectionProvider({ connection, listsCache, children }: ConnectionProviderProps) {
   const sessions = useRef(new Map<string, Promise<ComputerSession>>())
   const stores = useRef(new Map<string, ComputerStore>())
@@ -82,7 +89,9 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
     if (state === 'ended') {
       void dropMedia(mediaOf(nodeId))
       dropMediaThumbs(mediaOf(nodeId))
-      dropReplyFiles()
+      dropAppletSources(threadIn(nodeId))
+      // Every file but those of another computer's threads.
+      dropReplyFiles((key) => threadIn(nodeId)(key) || !stores.current.has(key.split('\n', 1)[0]!))
     }
     const store = stores.current.get(nodeId)
     if (state === 'available') store?.paired()
@@ -92,6 +101,14 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
       sessions.current.delete(nodeId)
       void pending?.then((session) => session.close(), () => undefined)
     }
+  }), [connection])
+  // A project the owner no longer shares takes what was read from its threads with it.
+  useEffect(() => connection.onSharedThreads?.((nodeId, shared) => {
+    const media = mediaNotIn(nodeId, shared)
+    void dropMedia(media)
+    dropMediaThumbs(media)
+    dropAppletSources(threadIn(nodeId, shared))
+    dropReplyFiles(threadIn(nodeId, shared))
   }), [connection])
   // A new pairing with a computer that removed this phone is a new grant: its store connects again, without a restart.
   useEffect(() => connection.onComputerPaired?.((nodeId) => {
