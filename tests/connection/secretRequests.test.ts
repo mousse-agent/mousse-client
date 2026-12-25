@@ -108,28 +108,30 @@ describe('the answer key', () => {
   })
 })
 
-describe('secrets.keepPasted', () => {
-  it('reads whether the computer offers it, and sends the thread, value and keep under one key without a request id', async () => {
-    const calls: Array<{ method: string; params: Record<string, unknown>; options?: unknown }> = []
-    const rpc = vi.fn(async (method: string, params: Record<string, unknown>, options?: unknown) => {
-      calls.push({ method, params, options })
-      if (method === 'net.info') return { remote: ['secrets.keepPasted'] }
-      return { ok: true, name: 'OPENAI_API_KEY' }
+describe('sharing a pasted key with a thread', () => {
+  const REMOTE = ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.decline', 'secrets.keepPasted']
+  it.each([
+    ['offers it to a phone that works on threads', { 'secrets.share': 1 }, { work: true }, true],
+    ['tries where the computer does not say what the phone may do', { 'secrets.share': 1 }, undefined, true],
+    ['not to a phone that only views threads', { 'secrets.share': 1 }, { work: false }, false],
+    ['not from a computer without the call', {}, { work: true }, false],
+  ])('%s', async (_, routed, access, share) => {
+    const api = new SessionSecretRequests(async (method) => {
+      if (method === 'net.info') return { remote: REMOTE, routed }
+      if (access) return access
+      throw new NetError('forbidden')
     })
-    const api = new SessionSecretRequests(rpc as never)
-    expect(await api.support()).toEqual({ offered: false, useSaved: false, keepPasted: true })
-    const reply = await api.send({ threadId: 't1', requestId: 'pasted:x', choice: { kind: 'pasted', value: 'sk-test-value', keep: 'day' } }, { key: 'rpc_k1', sentBefore: false })
-    expect(reply).toEqual({ ok: true, name: 'OPENAI_API_KEY' })
-    expect(calls[1]).toMatchObject({ method: 'secrets.keepPasted', params: { threadId: 't1', value: 'sk-test-value', keep: 'day' }, options: { id: 'rpc_k1', idem: 'rpc_k1', replay: false } })
-    expect(calls[1]!.params).not.toHaveProperty('requestId')
+    expect(await api.support()).toMatchObject({ offered: true, share })
   })
-})
 
-it('sends a bot pasted key with its bot id and no thread', async () => {
-  const rpc = vi.fn(async () => ({ ok: true, name: 'RESEND_API_KEY' }))
-  const api = new SessionSecretRequests(rpc as never)
-  await api.send({ threadId: '', requestId: 'pasted:y', choice: { kind: 'pasted', value: 're_x', keep: 'day', botId: 'bot-1' } }, { key: 'rpc_k2', sentBefore: false })
-  expect(rpc).toHaveBeenCalledWith('secrets.keepPasted', { botId: 'bot-1', value: 're_x', keep: 'day' }, expect.anything())
+  it('asks again once what the phone may do there changed', async () => {
+    let work = false
+    const api = new SessionSecretRequests(async (method) => (method === 'net.info' ? { remote: REMOTE, routed: { 'secrets.share': 1 } } : { work }))
+    expect(await api.support()).toMatchObject({ share: false })
+    work = true
+    api.invalidateAccess()
+    expect(await api.support()).toMatchObject({ share: true })
+  })
 })
 
 describe('keepDurationText', () => {

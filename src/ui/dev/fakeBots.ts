@@ -884,6 +884,10 @@ export class FakeBots implements ComputerBots {
   // `/secform`: as the computer keeps them, the names only. A value is dropped here as soon as the call ends.
   private readonly shares = new Map<string, SecretShareView[]>()
 
+  async offersSecretShare(): Promise<boolean> {
+    return true
+  }
+
   async shareSecrets(botId: string, share: BotSecretShare): Promise<SecretShareView> {
     const entry = this.find(botId)
     const shareId = `share-${++this.seq}`

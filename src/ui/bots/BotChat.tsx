@@ -30,8 +30,8 @@ import {
 } from '../../connection/bots'
 import type { BotChatShown } from '../../connection/followedBot'
 import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
-import { withoutSecret, type SecretAnswerSender } from '../../connection/secretRequests'
-import { botKeyChat, keepPastedKey, type KeySaveResult } from '../lib/keyHint'
+import { withoutSecret } from '../../connection/secretRequests'
+import { botKeyChat, type KeySaveResult } from '../lib/keyHint'
 import { pastedSecretValue } from '../lib/secretShapes'
 import type { ComposerCommand } from '../../connection/types'
 import type { HeardPart } from '../../connection/heardReply'
@@ -945,8 +945,6 @@ export interface BotChatProps {
   computerName?: string
   /** The bot's computer, by node id: the chat's files are kept on this phone by it, to open again without reading them. */
   nodeId?: string
-  /** Keys pasted in the composer kept by the computer (`secrets.keepPasted` with `botId`), where it offers it. */
-  pastedKeys?: { secrets: SecretAnswerSender; offered(): Promise<boolean | undefined> }
 }
 
 const NO_WORK: BotWorkItem[] = []
@@ -988,7 +986,6 @@ export function BotChat({
   speech,
   computerName,
   nodeId,
-  pastedKeys,
 }: BotChatProps) {
 
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
@@ -1715,30 +1712,21 @@ export function BotChat({
   }, [bot.id, bots, answerOf, shared])
 
   // Looks like a key: Save as secret shares it with this bot (`bots.secrets.share`, as `/secform` does), kept a day.
-  // Where the computer offers `secrets.keepPasted` for bots, the key goes there as pasted (as at a window); otherwise
-  // it is shared with the bot through `bots.secrets.share`, as `/secform` does.
-  // Each route counts only once the computer says so (`net.info`); a probe that failed says nothing and is asked again
-  // when the link comes back and on Save. Send stays available throughout.
-  const [keyRoutes, setKeyRoutes] = useState<{ keep?: boolean; share?: boolean }>({})
+  // It is offered only once the computer says it takes one (`net.info`); a probe that failed says nothing and is asked
+  // again when the link comes back and on Save. Send stays available throughout.
+  const [takesKeys, setTakesKeys] = useState<boolean>()
   const pendingKeyShares = useRef(new Map<string, string>())
-  const probeKeyRoutes = useCallback(async () => {
-    const [keep, share] = await Promise.all([
-      pastedKeys ? pastedKeys.offered().catch(() => undefined) : Promise.resolve(false),
-      bots.offersSecretShare ? bots.offersSecretShare().catch(() => undefined) : Promise.resolve(false),
-    ])
+  const probeTakesKeys = useCallback(async () => {
+    const takes = bots.offersSecretShare ? await bots.offersSecretShare().catch(() => undefined) : false
     // An unknown answer keeps what was known before.
-    setKeyRoutes((known) => ({ keep: keep ?? known.keep, share: share ?? known.share }))
-    return { keep, share }
-  }, [pastedKeys, bots])
+    if (takes !== undefined) setTakesKeys(takes)
+    return takes
+  }, [bots])
   useEffect(() => {
-    if (live) void probeKeyRoutes().catch(() => undefined)
-  }, [probeKeyRoutes, live])
+    if (live) void probeTakesKeys()
+  }, [probeTakesKeys, live])
   const saveKey = useCallback(async (pasted: string, name: string): Promise<KeySaveResult> => {
-    const routes = await probeKeyRoutes()
-    const keep = routes.keep ?? keyRoutes.keep
-    const share = routes.share ?? keyRoutes.share
-    if (pastedKeys && keep) return keepPastedKey(pastedKeys.secrets, { botId: bot.id }, pasted)
-    if (!share) return { ok: false, message: 'This computer can’t save keys for this bot yet. Nothing was saved.' }
+    if (!((await probeTakesKeys()) ?? takesKeys)) return { ok: false, message: 'This computer can’t save keys for this bot yet. Nothing was saved.' }
     const value = pastedSecretValue(pasted)
     // A share whose answer was lost keeps its request id: Save again asks for that one, never makes a second.
     const requestId = pendingKeyShares.current.get(pasted) ?? newSecretShareRequestId()
@@ -1762,8 +1750,8 @@ export function BotChat({
       const plain = withoutValues(failure, [value, pasted])
       return { ok: false, message: withoutSecret(plain instanceof Error ? plain.message : undefined, value) }
     }
-  }, [bot.id, bots, answerOf, secretShares, pastedKeys, keyRoutes, probeKeyRoutes])
-  const offersSave = !!(keyRoutes.keep && pastedKeys) || (!!keyRoutes.share && !!bots.shareSecrets)
+  }, [bot.id, bots, answerOf, secretShares, takesKeys, probeTakesKeys])
+  const offersSave = !!takesKeys && !!bots.shareSecrets
   const keyHint = useMemo<ComposerKeyHint>(() => ({
     chat: botKeyChat(nodeId ?? '', bot.id),
     ...(offersSave ? { save: saveKey } : {}),
