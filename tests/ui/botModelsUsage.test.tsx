@@ -4,7 +4,6 @@ import { BotUsageRefusedError, parseModels, parseTalkUsage, SessionBots, type Bo
 import { LiveViews } from '../../src/connection/liveViews'
 import { NetError } from '../../src/net/errors'
 import { BotPage, type BotPageTab } from '../../src/ui/bots/BotPage'
-import { runsOnRows } from '../../src/ui/bots/BotRunsOn'
 import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { fakeComputer } from '../connection/helpers'
 
@@ -26,37 +25,34 @@ describe('bots.model.get', () => {
     const read = parseModels({
       model: 'claude-opus',
       providers,
-      slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, light: { instanceId: 'cc', model: 'claude-haiku' }, medium: null, hard: null },
+      slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, work: { instanceId: 'cc', model: 'claude-haiku' } },
       images: { today: 2.4, perDay: 20, perTurn: 4 },
     })
     expect(read).toEqual({
       rows: [
         { level: 'Talk', model: 'Opus 5.5', detail: 'Claude · high' },
-        { level: 'Light work', model: 'Haiku 5.5', detail: 'Claude' },
-        // Unpicked rows borrow the first picked row in Medium, Talk, Light, Hard order (desktop pickSourceOf).
-        { level: 'Medium work', model: 'Opus 5.5', detail: 'Same as Talk' },
-        { level: 'Hard work', model: 'Opus 5.5', detail: 'Same as Talk' },
+        { level: 'Work', model: 'Haiku 5.5', detail: 'Claude' },
       ],
       images: { today: 2, perDay: 20 },
       // What Runs on offers to pick from on the phone, and the rows' picks.
       choices: {
         entries: [{ instanceId: 'cc', providerId: 'claude', label: 'Claude', models: [{ id: 'claude-opus', label: 'Opus 5.5', efforts: [] }, { id: 'claude-haiku', label: 'Haiku 5.5', efforts: [] }] }],
-        slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, light: { instanceId: 'cc', model: 'claude-haiku' }, medium: null, hard: null },
+        slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, work: { instanceId: 'cc', model: 'claude-haiku' } },
       },
     })
+    // Work without a pick runs on Talk's model.
+    expect(parseModels({ providers, slots: { talk: { instanceId: 'cc', model: 'claude-opus' }, work: null } })).toMatchObject({ rows: [{ level: 'Talk' }, { level: 'Work', model: 'Opus 5.5', detail: 'Same as Talk' }] })
   })
 
   it('reads an unconfigured bot by its models by name, and says Mousse chooses where nothing is picked', () => {
-    expect(parseModels({ model: 'opus', slots: { talk: null, light: null, medium: null, hard: null }, named: { talk: 'opus' }, providers })).toMatchObject({
+    expect(parseModels({ model: 'opus', slots: { talk: null, work: null }, named: { talk: 'opus' }, providers })).toMatchObject({
       rows: [
         { level: 'Talk', model: 'opus', detail: 'Chosen before picks' },
-        { level: 'Light work', detail: 'Mousse chooses' },
-        { level: 'Medium work', detail: 'Mousse chooses' },
-        { level: 'Hard work', detail: 'Mousse chooses' },
+        { level: 'Work', detail: 'Same as Talk' },
       ],
     })
     // Without an entry to pick on (an entry id and a model), the phone offers no picker.
-    expect(parseModels({ slots: { talk: null, light: null, medium: null, hard: null }, providers: [{ id: 'x', label: 'X', models: [{ id: 'm' }] }] })).not.toHaveProperty('choices')
+    expect(parseModels({ slots: { talk: null, work: null }, providers: [{ id: 'x', label: 'X', models: [{ id: 'm' }] }] })).not.toHaveProperty('choices')
   })
 
   it('reads an older computer’s single model and refuses what is not an answer', () => {
@@ -75,12 +71,15 @@ describe('bots.model.get', () => {
 
   it('saves picks with bots.model.setSlots, sending only the entry, the model and its level', async () => {
     const rpc = vi.fn(async (_method: string, _params?: unknown, _options?: unknown) => ({ bot: { id: 'b', name: 'Pip', createdAt: '2026-11-01T00:00:00.000Z', look: {}, state: 'idle', stateText: '' } }))
-    const saved = await new SessionBots(rpc).setModelSlots('b', { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high', credential: 'api_key' } as never, light: { instanceId: 'cc', model: 'claude-haiku' } })
+    const saved = await new SessionBots(rpc).setModelSlots('b', { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high', credential: 'api_key' } as never, work: { instanceId: 'cc', model: 'claude-haiku' } })
     expect(saved.id).toBe('b')
     expect(rpc).toHaveBeenCalledWith('bots.model.setSlots', {
       botId: 'b',
-      slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, light: { instanceId: 'cc', model: 'claude-haiku' } },
+      slots: { talk: { instanceId: 'cc', model: 'claude-opus', effort: 'high' }, work: { instanceId: 'cc', model: 'claude-haiku' } },
     }, expect.objectContaining({ idem: expect.any(String) }))
+    // Work back on Talk's model.
+    await new SessionBots(rpc).setModelSlots('b', { work: null })
+    expect(rpc).toHaveBeenLastCalledWith('bots.model.setSlots', { botId: 'b', slots: { work: null } }, expect.anything())
     // A phone below Full access is told what to change on the computer.
     await expect(new SessionBots(async () => { throw refusal('bots_full_needed') }).setModelSlots('b', { talk: { instanceId: 'cc', model: 'm' } }))
       .rejects.toThrow('Give this phone Full control on the computer to change this.')
@@ -165,10 +164,8 @@ describe('Bot page → Models and usage', () => {
   it('shows each row’s model and effort, today’s pictures and the provider’s limits', async () => {
     page(new FakeBots(() => undefined), 'bot-release')
     expect(await screen.findByRole('button', { name: 'Talk, Opus 5.5 · High' })).toBeInTheDocument()
-    // The work levels differ, so each shows apart; an unpicked one says the row it runs on.
-    expect(screen.getByRole('button', { name: 'Light work, Haiku 5.5' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Medium work, Same as Talk' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Hard work, Opus 5.5 · Max' })).toBeInTheDocument()
+    // Work has no pick of its own: it runs on Talk's model.
+    expect(screen.getByRole('button', { name: 'Work, Same as Talk' })).toBeInTheDocument()
     expect(screen.getByText('3 of 20')).toBeInTheDocument()
     expect(within(await screen.findByTestId('bot-about-limits')).getByRole('meter', { name: 'Weekly' })).toHaveAttribute('aria-valuenow', '41')
   })
@@ -183,22 +180,21 @@ describe('Bot page → Models and usage', () => {
     await waitFor(() => expect(setModelSlots).toHaveBeenCalledWith('bot-release', { talk: { instanceId: 'claude-cli', model: 'claude-haiku-5-5' } }))
     expect(await screen.findByRole('button', { name: 'Talk, Haiku 5.5' })).toBeInTheDocument()
     // One with levels asks for the level next, the model's default marked.
-    fireEvent.click(screen.getByRole('button', { name: 'Light work, Haiku 5.5' }))
-    fireEvent.click(within(screen.getByRole('menu', { name: 'Light work model' })).getByRole('menuitemradio', { name: /Opus 5\.5/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Work, Same as Talk' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Work model' })).getByRole('menuitemradio', { name: /Opus 5\.5/ }))
     const levels = screen.getByRole('menu', { name: 'Effort' })
     // The levels take the models' place in the same sheet, fading in as the desktop picker's list does.
-    expect(screen.queryByRole('menu', { name: 'Light work model' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menu', { name: 'Work model' })).not.toBeInTheDocument()
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
     expect(levels).toHaveClass('is-switched')
     expect(within(levels).getByRole('menuitemradio', { name: /High/ })).toHaveAttribute('aria-checked', 'true')
     fireEvent.click(within(levels).getByRole('menuitemradio', { name: /Low/ }))
-    await waitFor(() => expect(setModelSlots).toHaveBeenLastCalledWith('bot-release', { light: { instanceId: 'claude-cli', model: 'claude-opus-5-5', effort: 'low' } }))
-  })
-
-  it('shows Work as one row while the work levels share a pick, and saves all three together', () => {
-    const pick = { instanceId: 'cc', model: 'm' }
-    expect(runsOnRows({ talk: pick, light: pick, medium: { ...pick }, hard: pick }).map((row) => [row.label, row.slots])).toEqual([['Talk', ['talk']], ['Work', ['light', 'medium', 'hard']]])
-    expect(runsOnRows({ talk: pick, light: null, medium: pick, hard: pick }).map((row) => row.label)).toEqual(['Talk', 'Light work', 'Medium work', 'Hard work'])
+    await waitFor(() => expect(setModelSlots).toHaveBeenLastCalledWith('bot-release', { work: { instanceId: 'claude-cli', model: 'claude-opus-5-5', effort: 'low' } }))
+    // And back on Talk's model.
+    fireEvent.click(await screen.findByRole('button', { name: 'Work, Opus 5.5 · Low' }))
+    fireEvent.click(within(screen.getByRole('menu', { name: 'Work model' })).getByRole('menuitemradio', { name: 'Same as Talk' }))
+    await waitFor(() => expect(setModelSlots).toHaveBeenLastCalledWith('bot-release', { work: null }))
+    expect(await screen.findByRole('button', { name: 'Work, Same as Talk' })).toBeInTheDocument()
   })
 
   it('puts a refused pick back and says why', async () => {

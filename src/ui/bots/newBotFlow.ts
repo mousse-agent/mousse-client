@@ -32,17 +32,15 @@ export function newBotSteps(choices: NewBotChoices | null | undefined): NewBotSt
 }
 
 /**
- * The rows a new bot starts with on a computer: the owner's newest bot's picks there that are still offered, and for a
- * row without one, Work's pick (else Talk's), else the computer's first model at its default level.
+ * The rows a new bot starts with on a computer: the owner's newest bot's picks there that are still offered, else the
+ * computer's first model at its default level for Talk, and Work on Talk's model.
  */
 export function defaultNewBotRows(choices: NewBotChoices): BotModelRows | undefined {
   const entry = choices.entries[0]
   const model = entry?.models[0]
   if (!entry || !model) return undefined
   const first: BotModelPick = { instanceId: entry.instanceId, model: model.id, ...(model.defaultEffort ? { effort: model.defaultEffort } : {}) }
-  const { last } = choices
-  const work = last.medium ?? last.talk ?? last.light ?? last.hard ?? first
-  return { talk: last.talk ?? work, light: last.light ?? work, medium: work, hard: last.hard ?? work }
+  return { talk: choices.last.talk ?? first, work: choices.last.work ?? null }
 }
 
 /** What the phone knows about a computer as a place for a new bot. `checking`: asked now; `unknown`: it didn't answer. */
