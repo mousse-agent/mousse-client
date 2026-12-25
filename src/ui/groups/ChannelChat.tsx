@@ -153,9 +153,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (!live.current || read < shown.current) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       shown.current = read
+      // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
+      // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
+      if (!channelAnswered(groupId, channelId, order) && lost.has(slot)) {
+        setMessages(undefined)
+        setRefusedNow(true)
+        return
+      }
       setMessages(page.messages)
-      // Allowed again: posting is back, with what was written.
-      channelAnswered(groupId, channelId, order)
       setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
