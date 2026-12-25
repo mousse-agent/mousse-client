@@ -1,0 +1,188 @@
+// Last-known Groups, so the Groups screen and a channel open at once after the app restarts and then
+// catch up with the computer. Kept like saved threads and bot chats (threadCache.ts): per account and
+// computer, in the webview's IndexedDB, bounded by count and size, with the same race guards (`mark`,
+// `begin`, `refused`, `outdated`) and the same clears on sign-out and lost access. Only what the
+// computer answered is saved; every change still goes to the computer, which decides whether this
+// phone may. Each save replaces the entry, so a group, channel or message gone there is gone here too.
+import { Capacitor } from '@capacitor/core'
+import type { GroupSummary, Message } from '../ui/groups/contract'
+import { groupsCacheKeyStorage } from '../storage'
+import { indexedDbThreadCacheBackend, ThreadCache, type CacheEntryKind, type ThreadCacheBackend, type ThreadCacheScope } from './threadCache'
+
+/** Bump when the saved shape changes: entries of another format are dropped, never read. */
+export const GROUPS_CACHE_FORMAT = 1
+/** The groups list plus this many channel chats per account and computer, least recently used dropped first. */
+export const GROUPS_CACHE_MAX_ENTRIES = 48
+export const GROUPS_CACHE_MAX_BYTES = 4 * 1024 * 1024
+/** An entry larger than this stays in memory only. */
+export const GROUPS_CACHE_MAX_ENTRY_BYTES = 512 * 1024
+/** The newest messages of a channel that are saved; older ones load from the computer, as before. */
+export const GROUPS_CACHE_MESSAGES = 100
+export const GROUPS_CACHE_DB = 'mousse-groups-cache'
+
+/** The entry that holds the groups list. */
+export const GROUPS_LIST_KEY = 'list'
+/** The entry that holds one channel's newest messages. */
+export const chatKey = (groupId: string, channelId: string) => JSON.stringify(['chat', groupId, channelId])
+
+/** The groups list or one channel's newest messages, as the phone last saw them. */
+export type CachedGroups =
+  | { kind: 'list'; groups: GroupSummary[]; savedAt: number }
+  | { kind: 'chat'; messages: Message[]; savedAt: number }
+
+export type GroupsCacheScope = ThreadCacheScope<CachedGroups>
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const isMessage = (value: unknown): value is Message =>
+  isObject(value) && typeof value.messageId === 'string' && typeof value.sequence === 'string'
+  && typeof value.memberId === 'string' && typeof value.text === 'string'
+
+// Every field the Groups screen reads without a guard; anything else drops the whole entry.
+const isGroup = (value: unknown): value is GroupSummary =>
+  isObject(value) && typeof value.groupId === 'string' && typeof value.name === 'string' && typeof value.revision === 'string'
+  && Array.isArray(value.channels) && value.channels.every(channel => isObject(channel)
+    && typeof channel.channelId === 'string' && typeof channel.name === 'string' && typeof channel.unread === 'number')
+
+const GROUPS_KIND: CacheEntryKind<CachedGroups> = {
+  format: GROUPS_CACHE_FORMAT,
+  parse(value) {
+    if (typeof value.savedAt !== 'number') return undefined
+    if (value.kind === 'list' && Array.isArray(value.groups) && value.groups.every(isGroup))
+      return { kind: 'list', groups: value.groups, savedAt: value.savedAt }
+    if (value.kind === 'chat' && Array.isArray(value.messages) && value.messages.every(isMessage))
+      return { kind: 'chat', messages: value.messages, savedAt: value.savedAt }
+    return undefined
+  },
+}
+
+export function groupsCache(backend: ThreadCacheBackend | undefined = indexedDbThreadCacheBackend(undefined, GROUPS_CACHE_DB)): ThreadCache<CachedGroups> {
+  return new ThreadCache<CachedGroups>(backend, {
+    kind: GROUPS_KIND,
+    maxThreads: GROUPS_CACHE_MAX_ENTRIES,
+    maxBytes: GROUPS_CACHE_MAX_BYTES,
+    maxThreadBytes: GROUPS_CACHE_MAX_ENTRY_BYTES,
+  })
+}
+
+/** The entry to save for a channel's newest page: its newest messages, each once, oldest first. */
+export function savedChat(messages: readonly Message[], savedAt: number): CachedGroups {
+  const byId = new Map<string, Message>()
+  for (const message of messages) byId.set(message.messageId, message)
+  return { kind: 'chat', messages: [...byId.values()].slice(-GROUPS_CACHE_MESSAGES), savedAt }
+}
+
+/**
+ * The entry to save for the groups list. A Group this phone could not read, or only knows from another device
+ * (whose name is not known yet), is not saved: the live list brings it.
+ */
+export function savedList(groups: readonly GroupSummary[], savedAt: number): CachedGroups {
+  return { kind: 'list', groups: groups.filter(group => !group.unreachable && !group.discovered), savedAt }
+}
+
+/** The saved groups, or undefined when the entry is not a list. */
+export const cachedGroups = (entry: CachedGroups | undefined) => (entry?.kind === 'list' ? entry.groups : undefined)
+/** The saved messages, or undefined when the entry is not a chat. */
+export const cachedMessages = (entry: CachedGroups | undefined) => (entry?.kind === 'chat' ? entry.messages : undefined)
+
+/** Whether a saved key belongs to this Group's channels. */
+export const isChatOf = (groupId: string, key: string) => key.startsWith(JSON.stringify(['chat', groupId]).slice(0, -1) + ',')
+
+// In slices: one call with every byte of a large entry as an argument goes past the engine's limit.
+function toBase64(bytes: Uint8Array) {
+  let text = ''
+  for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000))
+  return btoa(text)
+}
+const fromBase64 = (text: string) => Uint8Array.from(atob(text), char => char.charCodeAt(0))
+
+/**
+ * Keeps what is saved encrypted (AES-GCM, a fresh IV per save) with a key from `key()`. The index rows (account,
+ * Group and channel IDs, sizes, times) stay readable so bounds and clears work without the key. A save without the
+ * key fails, and the cache keeps it in memory only; a read that cannot be decrypted is a missing entry.
+ */
+export function encryptedBackend(inner: ThreadCacheBackend, key: () => Promise<CryptoKey>): ThreadCacheBackend {
+  return {
+    rows: () => inner.rows(),
+    touch: row => inner.touch(row),
+    delete: keys => inner.delete(keys),
+    async put(row, data) {
+      const iv = crypto.getRandomValues(new Uint8Array(12))
+      const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await key(), new TextEncoder().encode(data)))
+      const out = new Uint8Array(iv.length + sealed.length)
+      out.set(iv)
+      out.set(sealed, iv.length)
+      await inner.put(row, toBase64(out))
+    },
+    async get(rowKey) {
+      const saved = await inner.get(rowKey)
+      if (saved === undefined) return undefined
+      try {
+        const bytes = fromBase64(saved)
+        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, await key(), bytes.slice(12))
+        return new TextDecoder().decode(plain)
+      } catch {
+        return undefined
+      }
+    },
+  }
+}
+
+/** The key kept in secure storage, made once. A failure is tried again on the next use. */
+export function secureCacheKey(storage: { get(): Promise<string | null>; set(value: string): Promise<void> } = groupsCacheKeyStorage): () => Promise<CryptoKey> {
+  let loading: Promise<CryptoKey> | undefined
+  return () => {
+    loading ??= (async () => {
+      let raw = await storage.get()
+      if (!raw) {
+        raw = toBase64(crypto.getRandomValues(new Uint8Array(32)))
+        await storage.set(raw)
+      }
+      return crypto.subtle.importKey('raw', fromBase64(raw), 'AES-GCM', false, ['encrypt', 'decrypt'])
+    })()
+    loading.catch(() => { loading = undefined })
+    return loading
+  }
+}
+
+let shared: ThreadCache<CachedGroups> | undefined
+/** The phone's saved Groups: encrypted on disk in the app, in memory only where secure storage is not native. */
+function sharedGroupsCache(): ThreadCache<CachedGroups> {
+  const disk = Capacitor.isNativePlatform() && globalThis.crypto?.subtle ? indexedDbThreadCacheBackend(undefined, GROUPS_CACHE_DB) : undefined
+  return shared ??= new ThreadCache<CachedGroups>(disk && encryptedBackend(disk, secureCacheKey()), {
+    kind: GROUPS_KIND,
+    maxThreads: GROUPS_CACHE_MAX_ENTRIES,
+    maxBytes: GROUPS_CACHE_MAX_BYTES,
+    maxThreadBytes: GROUPS_CACHE_MAX_ENTRY_BYTES,
+  })
+}
+
+/**
+ * The saved Groups of one sign-in (`account` names the Groups source, `profileId` the person). Opening it forgets
+ * what any other sign-in of that source saved, so a phone that signs in as someone else never shows the last one's.
+ */
+export function openGroupsScope(account: string, profileId: string, cache = sharedGroupsCache()): GroupsCacheScope {
+  void cache.retainComputers(account, new Set([profileId])).catch(() => undefined)
+  return cache.scope(account, profileId)
+}
+
+/** Forgets every saved Group of a source: on sign-out. */
+export function forgetGroups(account: string, cache = sharedGroupsCache()): Promise<void> {
+  // At once for every scope of the source, also one that has saved nothing yet but has a read under way.
+  return cache.clearAccount(account).catch(() => undefined)
+}
+
+// The saved Groups behind a session's request function, so the channel chat reads and saves the messages of the
+// sign-in that asks, and of no other (a source not saved on this phone has none).
+const scopes = new WeakMap<object, GroupsCacheScope>()
+export function bindGroupsScope(request: object, scope: GroupsCacheScope) { scopes.set(request, scope) }
+export function groupsScopeOf(request: object) { return scopes.get(request) }
+
+/** The saved chats to keep after a whole list: those of its channels, and all of a Group it could not reach for now. */
+export function keptChats(groups: readonly GroupSummary[], refusal: (code: string) => boolean): (key: string) => boolean {
+  const keep = new Set<string>([GROUPS_LIST_KEY])
+  const unknown = groups.filter(group => group.unreachable && !refusal(group.unreachable)).map(group => group.groupId)
+  for (const group of groups) if (!group.unreachable) for (const channel of group.channels) keep.add(chatKey(group.groupId, channel.channelId))
+  return key => keep.has(key) || unknown.some(groupId => isChatOf(groupId, key))
+}

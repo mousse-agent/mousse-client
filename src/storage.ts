@@ -123,3 +123,9 @@ export const reportAttemptStorage = {
     return keys.filter((key) => key.startsWith(REPORT_ATTEMPTS)).map((key) => key.slice(REPORT_ATTEMPTS.length))
   },
 }
+
+/** The key that encrypts saved Groups on this phone (groupsCache.ts): in secure storage, never next to what it encrypts. */
+export const groupsCacheKeyStorage = {
+  get: () => secureGet('groupsCacheKey'),
+  set: (value: string) => secureSet('groupsCacheKey', value),
+}
