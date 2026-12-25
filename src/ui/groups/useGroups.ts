@@ -474,6 +474,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!wanted()) return
         generation = version
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
+        // Readable again: a later refusal of it counts anew.
+        for (const group of groups) if (!group.unreachable) refusedOnPage.delete(group.groupId)
         for (const [groupId, gone] of removed) if (gone.at < version) removed.delete(groupId)
         if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
           saved.write(GROUPS_LIST_KEY, savedList(groups, Date.now()), since, under)
