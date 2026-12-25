@@ -297,6 +297,31 @@ describe('voicing cues ahead', () => {
     expect(second.cues.cached).toBe(0)
   })
 
+  it('throws away a phrase voiced before the voice was changed where the phone cannot see it', async () => {
+    const { cues, calls, prepared, answer } = setup()
+    await prepared()
+    cues.forget()
+    expect(cues.cached).toBe(0)
+    cues.prepare()
+    expect(calls.at(-1)?.text).toBe(HUM)
+    cues.forget()
+    await answer()
+    // Asked again, in the voice used now.
+    expect(cues.cached).toBe(0)
+    expect(calls.at(-1)?.text).toBe(HUM)
+  })
+
+  it('keeps a phrase whose clip tells of a new speed, and asks for it only once', async () => {
+    const { cues, calls, prepared, answer } = setup()
+    await prepared()
+    cues.noteRate(1.25)
+    expect(cues.cached).toBe(0)
+    cues.prepare()
+    await answer(1.5)
+    expect(cues.cached).toBe(1)
+    expect(calls.map((call) => call.text).slice(4)).toEqual([HUM, CUE_PHRASES.thinking[0]])
+  })
+
   it('throws away a phrase voiced for a voice no longer used', async () => {
     const { cues, calls, answer } = setup()
     cues.prepare()

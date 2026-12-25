@@ -83,6 +83,8 @@ export class VoiceCues {
   private timer: ReturnType<typeof setTimeout> | null = null
   private playing: Playing | null = null
   private preparing: AbortController | null = null
+  /** Bumped each time kept phrases are let go: a phrase voiced before that is not kept. */
+  private generation = 0
 
   constructor(private readonly deps: VoiceCuesDeps) {
     this.timing = deps.timing ?? CUE_TIMING
@@ -102,13 +104,19 @@ export class VoiceCues {
 
   /** The voice the computer reads with, and the speed asked of it: phrases kept for another are let go. */
   setVoice(key: string): void {
-    if (key !== this.voice) this.cache.clear()
+    if (key !== this.voice) this.forget()
     this.voice = key
+  }
+
+  /** Lets every kept phrase go, and any being voiced: the voice changed in a way the phone cannot see in the key. */
+  forget(): void {
+    this.cache.clear()
+    this.generation++
   }
 
   /** A clip came at this speed: phrases kept at another speed are let go. */
   noteRate(rate: number): void {
-    if (this.rate !== null && rate !== this.rate) this.cache.clear()
+    if (this.rate !== null && rate !== this.rate) this.forget()
     this.rate = rate
   }
 
@@ -265,14 +273,17 @@ export class VoiceCues {
     for (;;) {
       const phrase = [HUM, ...CONTEXTS.map((context) => this.next(context))].find((wanted) => !this.cache.has(wanted))
       if (phrase === undefined || signal.aborted) return
-      const voice = this.voice
+      let generation = this.generation
       const clips: SpeechClip[] = []
       try {
         await this.deps.speak(phrase, {
           signal,
           onClip: (clip) => {
             if (signal.aborted) return
+            const before = this.generation
             this.noteRate(clip.rate)
+            // Its own first clip told of a new speed: the phrases let go were the old ones, and this one is new.
+            if (!clips.length && before === generation) generation = this.generation
             clips.push(clip)
           },
         })
@@ -282,7 +293,7 @@ export class VoiceCues {
       }
       if (signal.aborted) return
       if (!clips.length) return
-      if (this.voice === voice) this.cache.set(phrase, clips)
+      if (this.generation === generation) this.cache.set(phrase, clips)
     }
   }
 }

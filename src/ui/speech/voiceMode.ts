@@ -416,6 +416,8 @@ export class VoiceModeController {
     if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
+    // The voice, speed or model may have changed on the computer since: every voice chat voices its cues afresh.
+    this.cues?.forget()
     // The computer loads its models while the phone gets ready, so the first turn does not wait for them.
     try {
       this.deps.speech.warm?.()
@@ -529,6 +531,8 @@ export class VoiceModeController {
       void this.start()
       return
     }
+    // Cues voiced by the voice used until now would not match the one chosen.
+    if (kind === 'readAloud') this.cues?.forget()
     if (kind === 'readAloud' && this.turn) {
       this.pump()
       return
@@ -619,9 +623,20 @@ export class VoiceModeController {
   /** The reply's voice ended by itself (all read, or it failed): listen, unless speech over it is being heard. */
   private replyVoiceEnded(turn: ReplyTurn): void {
     if (this.turn !== turn) return
-    if (this.held !== turn) return this.listen()
+    if (this.held !== turn) return this.listenAfterCue(turn)
     this.held = null
     this.stopReplyVoice()
+  }
+
+  /**
+   * `turn` is over with nothing more to say: listen once a cue that has begun has ended, so it is not cut mid-word and its
+   * sound is not heard as the person's. Nobody asked to stop, so nothing is cut short.
+   */
+  private listenAfterCue(turn: ReplyTurn): void {
+    const { cues } = this
+    if (!cues) return this.listen()
+    cues.replyComing()
+    cues.whenQuiet(() => { if (this.turn === turn) this.listen() })
   }
 
   /** Nothing went on for a long time: voice chat lets the microphone go and says why. */
@@ -845,7 +860,7 @@ export class VoiceModeController {
         return
       }
       this.showNotice('No reply came back.')
-      this.listen()
+      this.listenAfterCue(turn)
     }, this.deps.replyTimeoutMs ?? 20_000)
   }
 
@@ -951,7 +966,7 @@ export class VoiceModeController {
       if (turn.player) turn.player.end()
       else {
         if (!turn.resumed) this.showNotice('The reply had nothing to read aloud.')
-        this.listen()
+        this.listenAfterCue(turn)
       }
       return
     }
