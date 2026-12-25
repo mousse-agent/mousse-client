@@ -7,7 +7,7 @@ import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
 import { GroupSettings, type Write } from './GroupSettings'
-import { Portrait, Roster, roster, Switch, totals } from './Roster'
+import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, whyFailed } from './problems'
@@ -253,16 +253,17 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     return (
       <>
         {lock(<div className="mg-hero">
-          <Portrait name={group.name} group>{limited ? <Lock /> : '#'}</Portrait>
+          <span className="mg-symbol" aria-hidden="true">{limited ? <Lock /> : '#'}</span>
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
-          {!hosted && !channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
-          {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
-          {channel?.isGeneral && (
-            <>
-              <p>Everyone in this Group</p>
-              <Button onClick={() => show({ groupId })}>Group info</Button>
-            </>
+          {channel?.isGeneral && <p>Everyone in this Group</p>}
+          <div className="mg-actions">
+            {!hosted && !channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
+            {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
+            {channel?.isGeneral && <Button onClick={() => show({ groupId })}>Group info</Button>}
+          </div>
+          {!channel && !editing && directory.session.manage && (
+            <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
           )}
         </div>)}
         {lock(<>
@@ -284,9 +285,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             <Roster title="Bots" entries={bots} />
             {limited && <p>Only these people and bots have access.</p>}
           </>
-        )}
-        {!channel && !editing && directory.session.manage && (
-          <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
         )}
         </>)}
       </>

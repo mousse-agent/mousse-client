@@ -202,6 +202,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a bot asks for a key or a password, its chat shows the card to type it in. Before, it only said "Working…".
 - You can change a bot's Work model from the phone again, and make a new bot with the models you pick.
 - Going back from a bot's chat no longer ends in "Something went wrong in Mousse".
+- Group info and Channel info look like they do on the computer, with the main actions together at the top.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

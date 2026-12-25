@@ -56,7 +56,7 @@ export function Roster({ title, entries, selection, actions }: {
   const matches = entries.filter(entry => entry.name.toLowerCase().includes(query.trim().toLowerCase()))
   return (
     <section aria-label={title}>
-      <h3>{title} <small>{selection && `${selection.ids.length} of `}{entries.length}</small></h3>
+      <h3>{`${title} · ${selection ? `${selection.ids.length} of ` : ''}${entries.length}`}</h3>
       {selection && entries.length > 0 && (
         <SearchField placeholder={`Search ${title.toLowerCase()}`} value={query} onChange={setQuery} />
       )}
