@@ -364,6 +364,26 @@ describe('voice chat', () => {
       ctx.voice.exit()
     })
 
+    // Older rows can load above the ones voice chat knew (a longer history); none of them is the message just said.
+    it('never takes older history that loads above the thread for the message just said', async () => {
+      const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
+      await ctx.voice.start()
+      ctx.change({ working: true })
+      await speakTurn(ctx)
+      const older = threadVoiceMessages([
+        item('prev-q', 'user', 'Previous job'), item('n0', 'user', 'Background task finished.', BACKGROUND), item('prev', 'assistant', 'Old result.\n\nMore history.'),
+      ])
+      // Also when the older message has the very words just said.
+      const same = { id: 'prev-same', text: FAKE_TRANSCRIPT, mine: true }
+      ctx.change({ messages: [same, { id: 'prev-a', text: 'Older answer.\n\nOlder still.' }, ...older, ...ctx.conversation.messages] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      // The sent message shows after all: its reply is read.
+      ctx.change({ working: false, messages: [...ctx.conversation.messages, { id: 'u1', text: FAKE_TRANSCRIPT, mine: true }, { id: 'a1', text: 'Here is your answer.' }] })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is your answer.']))
+      ctx.voice.exit()
+    })
+
     it('reads on past the notice when Mute is tapped while the reply plays, and records nothing while muted', async () => {
       const ctx = setup({ lasting: true })
       await ctx.voice.start()
