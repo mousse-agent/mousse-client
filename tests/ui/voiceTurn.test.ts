@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { pendingQuestionsOf } from '../../src/connection/timelineItems'
-import { replyWaits, sendVoiceTurn } from '../../src/ui/speech/voiceTurn'
+import { replyWaits, sendVoiceTurn, threadVoiceMessages } from '../../src/ui/speech/voiceTurn'
+import type { ChatItem } from '../../src/connection/types'
 
 function target(steering: boolean) {
   return { steering, steer: vi.fn(async () => true), send: vi.fn(async () => true) }
@@ -35,5 +36,31 @@ describe('whether a reply waits for the person', () => {
     expect(replyWaits({ phase: 'thinking', questions: [] })).toBe(false)
     expect(replyWaits({ phase: 'tool_running', questions: asked({ wait: false }) })).toBe(false)
     expect(replyWaits({ phase: 'tool_running', questions: [...asked({ wait: false }), ...asked({})] })).toBe(true)
+  })
+})
+
+describe('what voice chat follows of a thread', () => {
+  const item = (id: string, role: ChatItem['role'], text: string, extra: Partial<ChatItem> = {}): ChatItem => ({ id, role, text, createdAt: 0, ...extra })
+
+  it('keeps the person\'s messages and the replies, marks notices from Mousse as no one\'s, and leaves out thinking, tools and turn ends', () => {
+    const items = [
+      item('u1', 'user', 'Check the build'),
+      item('t1', 'assistant', 'thinking about it', { kind: 'thinking' }),
+      item('a1', 'assistant', 'Started a check.'),
+      item('n1', 'user', 'Background task finished.', { notice: { background: [{ taskId: 'b1' }] } }),
+      item('n2', 'user', '<mousse_notice kind="subagent_result">Done.</mousse_notice>'),
+      item('tool', 'assistant', '', { kind: 'tool' }),
+      item('a2', 'assistant', 'It passed.\n\n```chat-only\nlog\n```', { voiceText: 'It passed.' }),
+      item('end', 'assistant', '', { turnEnd: { cause: 'user' } }),
+      item('s1', 'user', 'Also the tests', { steered: true }),
+    ]
+    expect(threadVoiceMessages(items)).toEqual([
+      { id: 'u1', text: 'Check the build', mine: true },
+      { id: 'a1', text: 'Started a check.' },
+      { id: 'n1', text: '', notice: true },
+      { id: 'n2', text: '', notice: true },
+      { id: 'a2', text: 'It passed.' },
+      { id: 's1', text: 'Also the tests', mine: true },
+    ])
   })
 })

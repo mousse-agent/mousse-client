@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
 - A message you swipe while its text changes goes back to its place. Before, it could stay pushed to the left.

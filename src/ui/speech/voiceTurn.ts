@@ -1,5 +1,7 @@
 // How the thread composer takes what voice chat heard: as typed text would go, marked spoken.
-import type { SendOptions, SteerOptions, ThreadDisplayState } from '../../connection/types'
+import type { ChatItem, SendOptions, SteerOptions, ThreadDisplayState } from '../../connection/types'
+import { isNoticeText } from '../timeline/mousseContent'
+import type { VoiceMessage } from './voiceMode'
 
 export interface VoiceTurnTarget {
   /** A reply runs and the composer is in steer mode: the turn joins that reply, as typed text would. */
@@ -20,4 +22,17 @@ export function replyWaits({ phase, questions }: Pick<ThreadDisplayState, 'phase
  */
 export function sendVoiceTurn(text: string, target: VoiceTurnTarget): Promise<boolean> {
   return target.steering ? target.steer(text, { spoken: true }) : target.send(text, { spoken: true })
+}
+
+/**
+ * What voice chat follows of a thread: the person's messages, and the assistant's messages without their chat-only text,
+ * not thinking or tool rows. A notice from Mousse (a subagent's result, a background command's end) is not the person's:
+ * as in the timeline (groupTurns), it joins the reply it arrived in, and what the agent writes after it is read on. It
+ * stays in the list, never read, so it still marks where the thread was when words were sent.
+ */
+export function threadVoiceMessages(items: readonly ChatItem[]): VoiceMessage[] {
+  return items.flatMap((item): VoiceMessage[] => {
+    if (item.role === 'user') return [item.notice || isNoticeText(item.text) ? { id: item.id, text: '', notice: true } : { id: item.id, text: item.text, mine: true }]
+    return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.voiceText ?? item.text }] : []
+  })
 }
