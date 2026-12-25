@@ -124,6 +124,11 @@ describe('voice learning client', () => {
     expect(error.code).toBe('forbidden')
   })
 
+  it('says a change refused because this phone is no longer the owner’s is not this phone’s to see, not read-only', async () => {
+    const error = await refusal(setVoiceLearning(fakeRpc(() => { throw new NetError('forbidden', undefined, { reason: 'owner_only' }) }).rpc, 7, { enabled: true }))
+    expect(error.code).toBe('notOwner')
+  })
+
   it('turns any other refusal into a failure with its words', async () => {
     const error = await refusal(setVoiceLearning(fakeRpc(() => ({ ok: false, code: 'unavailable', error: 'No window is open.' })).rpc, 7, { enabled: true }))
     expect(error).toMatchObject({ code: 'failed', message: 'No window is open.' })
