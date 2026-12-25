@@ -153,20 +153,12 @@ const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
  * Where the message sent for this turn is: the first new message of the person's with the words
- * sent (`exact`), or failing that their first new message or notice, a guess. Null until it shows. Only
- * what follows the messages there before sending counts: older history that loads above them is never it.
+ * sent (`exact`), or failing that their first new message or notice, a guess. Null until it shows.
  */
 export function findSentMessage(messages: readonly VoiceMessage[], seen: ReadonlySet<string>, said: string): { at: number; exact: boolean } | null {
   const wanted = normalize(said)
   let fallback: number | null = null
-  let from = 0
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (seen.has(messages[index].id)) {
-      from = index + 1
-      break
-    }
-  }
-  for (let index = from; index < messages.length; index++) {
+  for (let index = 0; index < messages.length; index++) {
     const message = messages[index]
     if (!(message.mine || message.notice) || seen.has(message.id)) continue
     if (message.mine && normalize(message.text) === wanted) return { at: index, exact: true }
