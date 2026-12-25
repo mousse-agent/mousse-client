@@ -782,6 +782,27 @@ describe('composer controls', () => {
     expect((await session().getThread('t-voices')).permissionMode).toBe('accept_edits')
   })
 
+  it('offers a fork onto a model that lacks the thread\'s access, in the nearest stricter mode', async () => {
+    const { session } = await open()
+    openModelSheet()
+    const models = await screen.findByRole('menu', { name: 'Models' })
+    const gemini = within(models).getByRole('menuitemradio', { name: /^Gemini .*Antigravity/ })
+    await waitFor(() => expect(gemini).toBeEnabled())
+    fireEvent.click(gemini)
+    const fork = vi.spyOn(session(), 'forkThread').mockRejectedValueOnce(new NetError('no_forkable_run', 'Nothing here to fork yet.'))
+    const button = await screen.findByRole('button', { name: 'Fork in Ask before acting' })
+    const notice = button.closest('[role=alert]')!
+    expect(notice.querySelector('.m-notice__text')!.textContent).toBe('Antigravity has no Auto-accept edits.')
+    fireEvent.click(button)
+    await waitFor(() => expect(notice).toHaveTextContent('Nothing here to fork yet.'))
+    fireEvent.click(screen.getByRole('button', { name: 'Fork in Ask before acting' }))
+    expect(await screen.findByRole('button', { name: /^Thread settings: Gemini .*Ask before acting$/ })).toBeInTheDocument()
+    expect(fork.mock.calls[1]).toEqual(fork.mock.calls[0])
+    // The thread itself keeps its model and its access.
+    expect(await session().getThread('t-voices')).toMatchObject({ permissionMode: 'accept_edits' })
+    expect((await session().getThread('t-voices')).model?.instanceId).not.toBe(fork.mock.calls[1]![1].model!.instanceId)
+  })
+
   it('picks a fork\'s access until its first message, which carries it, and forks after that', async () => {
     const { session } = await open()
     const openAccess = async () => {

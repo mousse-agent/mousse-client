@@ -36,7 +36,7 @@ Each behaviour takes one path.
    - The model shows at once as pending.
    - Then the phone calls `threads.setModel { threadId, model: { instanceId, model, effort? } }` with a fresh idempotency key.
    - **Saved:** the value becomes confirmed and is stored.
-   - **Refused**, as for a model without the thread's access mode: the pending value is dropped and the computer's words show.
+   - **Refused**, as for a model without the thread's access mode: the pending value is dropped and the computer's words show. For that model, a button beside them forks the thread onto it (`thread.fork` with `model`) in the nearest stricter mode it has.
    - **Not confirmed** (`outcome_uncertain`, or the computer is out of reach): the pending value is dropped and the thread is read again. If the thread doesn't hold the pick, "The computer couldn't confirm this. Try again." shows.
    - A newer pick replaces an older one: each save is numbered, and only the newest one's answer counts.
    - A read that started before a save, or while one was on its way, never overwrites the model. Each read notes the save number and the saves in flight when it starts. An answer from an older read than the one shown is dropped.

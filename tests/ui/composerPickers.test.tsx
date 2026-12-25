@@ -132,7 +132,8 @@ describe('threadSettingsSaves', () => {
     await waitFor(() => expect(result.current.ready).toBe(true))
     expect(result.current.access).toBe('accept_edits')
     act(() => result.current.selectModel({ instanceId: 'antigravity', model: 'gemini-3-pro' }))
-    await waitFor(() => expect(result.current.error).toBe('Antigravity has no Auto-accept edits. It has Ask before acting and Full access.'))
+    await waitFor(() => expect(result.current.error).toBe('Antigravity has no Auto-accept edits.'))
+    expect(result.current.forkOnto).toMatchObject({ permissionMode: 'ask', model: { instanceId: 'antigravity' } })
     expect(result.current.choice?.instanceId).toBe('pi:anthropic')
   })
 

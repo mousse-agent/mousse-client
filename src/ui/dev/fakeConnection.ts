@@ -667,10 +667,10 @@ export class FakeSession implements ComputerSession {
     throw new NetError('permission_mode_unenforceable', `${agent.label} has no ${PERMISSION_META[mode].label}. It has ${has}.`)
   }
 
-  async forkThread(threadId: string, { permissionMode }: { permissionMode: PermissionMode; clientRequestId: string }): Promise<string> {
+  async forkThread(threadId: string, { permissionMode, model: onto }: { permissionMode: PermissionMode; model?: ModelChoice; clientRequestId: string }): Promise<string> {
     await sleep(this.opts.latencyMs)
     const source = this.threads.find((entry) => entry.id === threadId)!
-    const model = this.models.get(threadId)
+    const model = onto ?? this.models.get(threadId)
     this.requireMode(model, permissionMode)
     const id = `t-fork-${this.nextId++}`
     this.threads.unshift({ ...source, id, updatedAt: Date.now() })

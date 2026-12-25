@@ -775,8 +775,8 @@ export interface ComputerSession {
   /** Every archived thread. The live lists leave out those archived more than 30 days ago. */
   archivedThreads(): Promise<ListThread[]>
   createThread(input: NewThread): Promise<ThreadSummary>
-  /** Copies the thread into a new one that runs in `permissionMode`, and answers its id. `clientRequestId` as in {@link NewThread}. */
-  forkThread(threadId: string, options: { permissionMode: PermissionMode; clientRequestId: string }): Promise<string>
+  /** Copies the thread into a new one that runs in `permissionMode`, on `model` when given, and answers its id. `clientRequestId` as in {@link NewThread}. */
+  forkThread(threadId: string, options: { permissionMode: PermissionMode; model?: ModelChoice; clientRequestId: string }): Promise<string>
   /**
    * A Git project's local branches and the one its folder is on (`git.branches`), as the desktop's new-thread branch
    * picker lists them: remote and Mousse's own `mousse/` branches left out. Null when the project has no Git, or

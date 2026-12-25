@@ -15,8 +15,9 @@ import { addOutgoing, removeOutgoing, setThreadRows, setThreadSender, settleOutg
 import { isVideoName } from './AttachmentTile'
 import type { ThreadState } from '../hooks/useThread'
 import type { ThreadQueue } from '../hooks/useThreadQueue'
-import type { ThreadSettings } from '../hooks/useThreadSettings'
+import type { ForkOnto, ThreadSettings } from '../hooks/useThreadSettings'
 import { useComputerStores, useSpeech } from '../hooks/connection'
+import { errorMessage } from '../hooks/useAsync'
 import { plainErrorMessage } from '../lib/plainError'
 import { retrySteer } from '../lib/steerRetry'
 import { showToast } from '../toast/toastStore'
@@ -26,11 +27,43 @@ import { offerComposerSend } from '../lib/composerSend'
 import { shareKeyWithThread, threadKeyChat } from '../lib/keyHint'
 import type { SecretAnswerSender } from '../../connection/secretRequests'
 import { Composer, type ComposerKeyHint, type ComposerControls, type SendExtras, type SendResult } from './Composer'
+import { PERMISSION_META } from './ComposerSheets'
 import { Notice } from './primitives'
+import type { ForkInMode } from './ThreadTitleBar'
 import { ApprovalBar, ApprovalDock } from '../timeline/ApprovalDock'
 import { isApprovalRequest } from '../timeline/approvalPrompt'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import { replyWaits, sendVoiceTurn, threadVoiceMessages } from '../speech/voiceTurn'
+
+/** A model without the thread's access: why it was refused, and one tap to a fork that runs on it. */
+function ForkOntoNotice({ reason, onto, onFork }: { reason?: string; onto: ForkOnto; onFork: ForkInMode }) {
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string>()
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => { shown.current = false }
+  }, [])
+  const fork = async () => {
+    setBusy(true)
+    setFailed(undefined)
+    try {
+      const openFork = await onFork(onto.permissionMode, onto.clientRequestId, onto.model)
+      // Left meanwhile: the fork is in the list.
+      if (shown.current) openFork()
+    } catch (cause) {
+      setFailed(errorMessage(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Notice>
+      <span className="m-notice__text">{failed ?? reason}</span>
+      <button type="button" className="m-notice__action" disabled={busy} onClick={() => void fork()}>Fork in {PERMISSION_META[onto.permissionMode].label}</button>
+    </Notice>
+  )
+}
 
 /**
  * The thread's composer with the computer's controls: skills, slash commands, pictures, videos, files and the queue. The thread's model,
@@ -38,7 +71,7 @@ import { replyWaits, sendVoiceTurn, threadVoiceMessages } from '../speech/voiceT
  * computer without these controls (an older Mousse) still gets a working text composer. The queued messages themselves
  * show at the end of the conversation (QueuedMessages).
  */
-export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean }) {
+export function ThreadComposer({ session, connected, store, threadId, thread, queue, settings, onFork, computerName, addition, onDraftLength, onSend, secrets, sharesKeys = false }: { session: ComputerSession; connected: boolean; store?: ComputerStore; threadId: string; thread: ThreadState; queue: ThreadQueue; settings: ThreadSettings; onFork: ForkInMode; computerName?: string; addition?: { text: string; key: number }; onDraftLength?(length: number): void; onSend?(): void; secrets?: SecretAnswerSender; sharesKeys?: boolean }) {
   const router = useRouter()
   const { options, projectId } = settings
   const [error, setError] = useState<string>()
@@ -400,7 +433,9 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
 
   return (
     <div ref={place} className="m-thread__box">
-      {(error ?? settings.error) && <Notice>{error ?? settings.error}</Notice>}
+      {error || !settings.forkOnto
+        ? (error ?? settings.error) && <Notice>{error ?? settings.error}</Notice>
+        : <ForkOntoNotice key={settings.forkOnto.clientRequestId} reason={settings.error} onto={settings.forkOnto} onFork={onFork} />}
       {approval && (folded.bar
         ? <ApprovalBar pending={approval} count={approvals.length} onOpen={() => setFolded({ id: approval.requestId, bar: false })} />
         : <ApprovalDock key={approval.requestId} pending={approval} count={approvals.length} onAnswer={thread.answer} onDismiss={thread.dismiss}

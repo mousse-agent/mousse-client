@@ -1,7 +1,7 @@
 // A thread's model choice (connection/types.ts ModelChoice) as the phone shows and changes it (DESIGN.md). Every
 // surface reads a choice through `describeChoice`, and every pick makes the next choice with `pickVariant`, `pickEffort`
 // or `pickSpeed`. A choice's model is always a listed id; its reasoning level is `effort`, never part of the id.
-import type { LlmModelOption, LlmProviderOption, ModelChoice } from '../../connection/types'
+import { PERMISSION_MODES, type LlmModelOption, type LlmProviderOption, type ModelChoice, type PermissionMode } from '../../connection/types'
 import { accountOf } from './providerListings'
 import { extractFamilyLabel, familyOf, fastToggle, parseModelVariant, resolveModelVariant, shortModelName, type ModelFamily } from './modelVariants'
 
@@ -10,6 +10,10 @@ export function levelsOf(model: LlmModelOption | undefined): string[] {
   if (!model?.efforts.length) return []
   return [...(model.thinkingOff === false ? [] : ['off']), ...model.efforts]
 }
+
+/** The nearest mode stricter than `wanted` among `modes`, those a model has. */
+export const nearestStricter = (wanted: PermissionMode, modes: readonly PermissionMode[]): PermissionMode | undefined =>
+  PERMISSION_MODES.slice(0, PERMISSION_MODES.indexOf(wanted)).filter((mode) => modes.includes(mode)).at(-1)
 
 /** What every surface shows of a choice. */
 export interface ChoiceView {

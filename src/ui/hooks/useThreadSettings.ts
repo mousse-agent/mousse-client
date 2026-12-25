@@ -3,7 +3,8 @@ import { isLinkDown, type ComposerOptions, type ComputerSession, type ModelChoic
 import { failedOnItsWay } from '../../connection/outbox'
 import { errorMessage } from './useAsync'
 import { loadFavorites, loadThreadSettings, saveFavorites, saveThreadSettings } from '../lib/composerPrefs'
-import { sameChoice } from '../lib/modelChoice'
+import { nearestStricter, sameChoice } from '../lib/modelChoice'
+import { accountOf } from '../lib/providerListings'
 
 /**
  * The catalog in each thread's scope (the computer checks a pick in the thread's project), kept per session so a thread
@@ -46,7 +47,12 @@ export interface ThreadSettings {
   refresh(): void
   /** Why the last change failed. */
   error?: string
+  /** The model just refused lacks the thread's access: the way there is a fork onto it, in the nearest stricter mode it has. */
+  forkOnto?: ForkOnto
 }
+
+/** `clientRequestId` stays the same for every try, so a second tap after a lost answer opens the same fork. */
+export interface ForkOnto { model: ModelChoice; permissionMode: PermissionMode; clientRequestId: string }
 
 interface Values {
   model?: ModelChoice
@@ -80,6 +86,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
   const [accessPick, setAccessPick] = useState<PermissionMode>()
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string>()
+  const [forkOnto, setForkOnto] = useState<ForkOnto>()
   const [favorites, setFavorites] = useState(() => loadFavorites(session.nodeId))
   const confirmedRef = useRef(confirmed)
   const readyRef = useRef(false)
@@ -150,6 +157,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
     setAccessPick(undefined)
     setProjectId(undefined)
     setError(undefined)
+    setForkOnto(undefined)
     setFavorites(loadFavorites(session.nodeId))
     void load(false)
     // A read made while the computer was out of reach runs again once it is back.
@@ -174,6 +182,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
     flight.count += 1
     setPending(choice)
     setError(undefined)
+    setForkOnto(undefined)
     const newest = () => scope.current === at && saves.current === n
     session.setThreadModel(threadId, choice).then(() => {
       flight.count -= 1
@@ -185,14 +194,19 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
       if (!newest()) return
       setPending(undefined)
       if (!unconfirmed(cause)) {
-        setError(errorMessage(cause))
+        const { access } = confirmedRef.current
+        const lacksMode = (cause as { code?: unknown } | undefined)?.code === 'permission_mode_unenforceable'
+        const permissionMode = lacksMode && access ? nearestStricter(access, accountOf(options?.providers ?? [], choice.instanceId)?.modes ?? []) : undefined
+        if (permissionMode) setForkOnto({ model: choice, permissionMode, clientRequestId: crypto.randomUUID() })
+        // With the fork offered, the first sentence is enough: the button says the rest.
+        setError(permissionMode ? errorMessage(cause).split(/(?<=\.) /)[0] : errorMessage(cause))
         return
       }
       void load(true).then((thread) => {
         if (newest() && !sameChoice(thread?.model, choice)) setError(NOT_CONFIRMED)
       })
     })
-  }, [session, threadId, commit, load])
+  }, [session, threadId, commit, load, options])
 
   const started = useCallback((access: PermissionMode) => {
     const { model } = confirmedRef.current
@@ -224,5 +238,6 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
     selectModel,
     refresh,
     ...(error ? { error } : {}),
+    ...(forkOnto ? { forkOnto } : {}),
   }
 }

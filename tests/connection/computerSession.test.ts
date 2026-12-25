@@ -83,6 +83,9 @@ describe('computer session', () => {
     const forkCall = await remote.answer('thread.fork', { threadId: 't5', transferId: 'x', replayed: false })
     expect([forkCall.params, forkCall.idem]).toEqual([{ sourceThreadId: 't4', permissionMode: 'ask', clientRequestId: 'fork-1' }, 'fork-1'])
     expect(await forked).toBe('t5')
+    const onto = session.forkThread('t4', { permissionMode: 'ask', model: { instanceId: 'agy', model: 'gemini' }, clientRequestId: 'fork-2' })
+    expect((await remote.answer('thread.fork', { threadId: 't6' })).params).toEqual({ sourceThreadId: 't4', permissionMode: 'ask', model: { instanceId: 'agy', model: 'gemini' }, clientRequestId: 'fork-2' })
+    await onto
     // Until the fork's own first message its mode is a choice, and that message carries it.
     const read = session.getThread('t5')
     await remote.answer('threads.get', { thread: { id: 't5', permissionMode: 'ask', firstSendPending: true } })

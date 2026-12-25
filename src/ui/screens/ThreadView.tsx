@@ -140,10 +140,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
   const settings = useThreadSettings(session, threadId)
-  const fork: ForkInMode = async (permissionMode, clientRequestId) => {
-    const id = await session.forkThread(threadId, { permissionMode, clientRequestId })
+  const fork: ForkInMode = async (permissionMode, clientRequestId, onto) => {
+    const id = await session.forkThread(threadId, { permissionMode, ...(onto ? { model: onto } : {}), clientRequestId })
+    const model = onto ?? settings.choice
     // Known before the computer is asked, so a message sent at once carries the mode too.
-    saveThreadSettings(`${session.nodeId}.${id}`, { ...(settings.choice ? { model: settings.choice } : {}), permissionMode, firstSendPending: true })
+    saveThreadSettings(`${session.nodeId}.${id}`, { ...(model ? { model } : {}), permissionMode, firstSendPending: true })
     return () => onOpenThread?.(id)
   }
   const shownModel = settings.choice ? `${settings.choice.instanceId}\u0000${settings.choice.model}` : undefined
@@ -575,7 +576,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
         <BackgroundRail jobs={jobs} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
-        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} />}
+        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} />}
       </div>}
     </div>
     </OfflineComputerContext.Provider>

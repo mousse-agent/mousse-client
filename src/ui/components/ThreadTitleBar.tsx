@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ContextUsage, PermissionMode, RunState } from '../../connection/types'
+import type { ContextUsage, ModelChoice, PermissionMode, RunState } from '../../connection/types'
 import { errorMessage } from '../hooks/useAsync'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
 import { describeChoice, type ChoiceView } from '../lib/modelChoice'
@@ -121,8 +121,8 @@ function ForkSheet({ open, onClose, modes, disabled, onFork }: { open: boolean; 
   )
 }
 
-/** Makes the fork, and answers how to open it. */
-export type ForkInMode = (mode: PermissionMode, clientRequestId: string) => Promise<() => void>
+/** Makes the fork, on `model` when given, and answers how to open it. */
+export type ForkInMode = (mode: PermissionMode, clientRequestId: string, model?: ModelChoice) => Promise<() => void>
 
 /**
  * A thread's title bar, as the phone app's (ThreadScreen.kt's DetailBar): Back, the title with where the thread is under

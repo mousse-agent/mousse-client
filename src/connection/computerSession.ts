@@ -155,6 +155,9 @@ function queueOf(value: unknown, method: string): QueuedMessage[] {
   return value.items.map(queuedMessage).filter((item): item is QueuedMessage => !!item)
 }
 
+/** A choice as the computer stores it, with its level apart from the model id. */
+const wireModel = ({ instanceId, model, effort }: ModelChoice) => ({ instanceId, model, ...(effort ? { effort } : {}) })
+
 /** Composer writes answer `{ ok: false, error }` for expected refusals; turn them into errors. */
 /** What the computer said when it took a sent message: the run it started, or the message it queued instead. */
 function receiptOf(value: unknown): SendReceipt {
@@ -768,14 +771,12 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
-  /** `threads.setModel`: the choice as the computer stores it, with its level apart from the model id. */
   async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
-    const model = { instanceId: choice.instanceId, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) }
-    refusal(await this.leaf.rpc('threads.setModel', { threadId, model }, { idem: crypto.randomUUID() }))
+    refusal(await this.leaf.rpc('threads.setModel', { threadId, model: wireModel(choice) }, { idem: crypto.randomUUID() }))
   }
 
-  async forkThread(threadId: string, { permissionMode, clientRequestId }: { permissionMode: PermissionMode; clientRequestId: string }): Promise<string> {
-    const value = await this.leaf.rpc('thread.fork', { sourceThreadId: threadId, permissionMode, clientRequestId }, { idem: clientRequestId })
+  async forkThread(threadId: string, { permissionMode, model, clientRequestId }: { permissionMode: PermissionMode; model?: ModelChoice; clientRequestId: string }): Promise<string> {
+    const value = await this.leaf.rpc('thread.fork', { sourceThreadId: threadId, permissionMode, ...(model ? { model: wireModel(model) } : {}), clientRequestId }, { idem: clientRequestId })
     return isObject(value) && typeof value.threadId === 'string' && value.threadId ? value.threadId : badAnswer('thread.fork')
   }
 

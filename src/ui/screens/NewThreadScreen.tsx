@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { PERMISSION_MODES, type Computer, type ComposerOptions, type ComputerSession, type ListProject, type ModelChoice, type PermissionMode, type ProjectBranches, type ThreadSummary } from '../../connection/types'
+import { type Computer, type ComposerOptions, type ComputerSession, type ListProject, type ModelChoice, type PermissionMode, type ProjectBranches, type ThreadSummary } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
 import { isLimited, mayWrite, refusalText } from '../../net/accessByPerson'
 import { errorMessage } from '../hooks/useAsync'
-import { describeChoice, listedChoice } from '../lib/modelChoice'
+import { describeChoice, listedChoice, nearestStricter } from '../lib/modelChoice'
 import { accountOf } from '../lib/providerListings'
 import { useRouter } from '../state/router'
 import { Composer, type ComposerControls, type SendExtras } from '../components/Composer'
@@ -526,7 +526,7 @@ function useNewThreadSettings(session: ComputerSession | undefined, projectId: s
   // Another project's default is never used: until this one's is read, the row says Default and the computer decides.
   const wanted = accessPick ?? (found?.projectId === projectId ? options?.permission?.defaultMode : undefined)
   const missing = !!account && !!wanted && !modes.includes(wanted)
-  const stricter = missing && !accessPick ? PERMISSION_MODES.slice(0, PERMISSION_MODES.indexOf(wanted)).filter((mode) => modes.includes(mode)).at(-1) : undefined
+  const stricter = missing && !accessPick ? nearestStricter(wanted, modes) : undefined
   const access = stricter ?? wanted
   const controls: ComposerControls | undefined = session && options ? {
     skills: options.skills,
