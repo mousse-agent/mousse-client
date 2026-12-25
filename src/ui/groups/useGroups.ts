@@ -367,6 +367,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'revision' || event?.reason === 'reset') {
         const gone = event.channelsRemoved ?? []
         if (gone.length) {
+          // Nothing typed in a channel taken away stays for when it comes back.
+          for (const channelId of gone) forgetChannel(event.groupId, channelId)
           const before = removed.get(event.groupId)
           const revision = event.revision && /^\d+$/.test(event.revision) ? event.revision : undefined
           removed.set(event.groupId, { ids: new Set([...before?.ids ?? [], ...gone]), revision: revision ?? before?.revision, at: started })

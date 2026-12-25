@@ -326,3 +326,24 @@ it('lets a member make the edits still theirs after a retried admin edit and a r
   await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toHaveAttribute('aria-checked', 'true'))
   expect(writes).toHaveLength(3)
 })
+
+it('forgets the draft of a channel the live watch takes away, so it is not there when access comes back', async () => {
+  const { group, channels, revised } = mount()
+  await openChannel('Design')
+  const design = channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!
+  const row = group.channels.find(c => c.channelId === 'd')!
+  const members = design.memberIds
+  design.memberIds = ['jo']
+  group.channels = group.channels.filter(c => c.channelId !== 'd')
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised(['d'])
+  expect(await screen.findByRole('dialog', { name: /#general/ })).toBeInTheDocument()
+  // Access comes back.
+  design.memberIds = members
+  group.channels.push(row)
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click((await screen.findAllByLabelText('Open #Design'))[0])
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
+})
