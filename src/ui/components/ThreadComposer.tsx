@@ -315,7 +315,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   useEffect(() => offerComposerSend(session.nodeId, threadId, (text) => latestSendTyped.current(text)), [session.nodeId, threadId])
 
   // Voice chat speaks the replies to its message (threadVoiceMessages).
-  const voiceMessages = useMemo(() => threadVoiceMessages(thread.items), [thread.items])
+  const voiceMessages = useMemo(() => threadVoiceMessages(thread.items, !thread.display.live), [thread.items, thread.display.live])
   // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
   const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
     // A steer needs the link; without it the words go through the outbox, which keeps them until it is back.
