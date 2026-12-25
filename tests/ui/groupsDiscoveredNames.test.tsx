@@ -57,11 +57,11 @@ function mount({ infos, profiles = ['p'], sameSession = false }: { infos: Answer
     const directory = useGroups(true, source)
     return directory ? <GroupsTree directory={directory} /> : null
   }
-  const { unmount } = render(<Chats />)
+  let { unmount } = render(<Chats />)
   return {
     info, list,
     /** Groups closed and opened again, as when the person goes to another tab and back. */
-    reopen() { unmount(); render(<Chats />) },
+    reopen() { unmount(); ({ unmount } = render(<Chats />)) },
     settle: () => act(async () => { await vi.advanceTimersByTimeAsync(0) }),
     discovered: () => act(async () => changed({ groupId: '', reason: 'discovery' })),
     reset: () => act(async () => reset()),
@@ -157,4 +157,42 @@ it('does not ask again for a refused Group when the person comes back to the app
   await settle()
   expect(info).toHaveBeenCalledTimes(1)
   expect(row('Unnamed Group')).toBeVisible()
+})
+
+it('asks once for a Group whose answer is still on its way when Groups is opened again', async () => {
+  let answer!: () => void
+  const { info, list, settle, reopen } = mount({
+    sameSession: true,
+    infos: [() => new Promise((_, reject) => { answer = () => reject({ code: 'access_denied' }) }), ok],
+  })
+  await settle()
+  expect(info).toHaveBeenCalledTimes(1)
+  reopen()
+  await settle()
+  expect(info).toHaveBeenCalledTimes(1)
+  await act(async () => answer())
+  await settle()
+  const reads = list.mock.calls.length
+  reopen()
+  await settle()
+  await settle()
+  expect(info).toHaveBeenCalledTimes(1)
+  expect(list.mock.calls.length).toBeGreaterThan(reads)
+  expect(row('Unnamed Group')).toBeVisible()
+})
+
+it('shows the name in Groups opened again when the answer that came was for the one before', async () => {
+  let answer!: () => void
+  const { info, settle, reopen } = mount({
+    sameSession: true,
+    infos: [() => new Promise(resolve => { answer = () => resolve(beacon()) })],
+  })
+  await settle()
+  reopen()
+  await settle()
+  await act(async () => answer())
+  await settle()
+  await settle()
+  expect(info).toHaveBeenCalledTimes(1)
+  expect(row('Beacon')).toBeVisible()
 })
