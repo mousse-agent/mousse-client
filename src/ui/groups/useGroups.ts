@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bindGroupsScope, cachedGroups, forgetGroups, GROUPS_LIST_KEY, isChatOf, keptChats, openGroupsScope, savedList, type GroupsCacheScope } from '../../connection/groupsCache'
+import { bindGroupsScope, cachedGroups, chatKey, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isChatOf, keptChats, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
@@ -159,12 +159,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let session: Session | undefined
     /** The saved Groups of the session's sign-in. */
     let cache: GroupsCacheScope | undefined
-    /** Groups refused while no scope was open, to forget from the next one. */
-    const unsaved = new Set<string>()
+    /** The scope of the sign-in being checked again: the same person's saved Groups until it says otherwise. */
+    let checking: GroupsCacheScope | undefined
     /** The Groups and channels of the last whole list whose saved chats were checked. */
     let retained: string | undefined
     function forget() {
       cache = undefined
+      checking = undefined
       if (cacheAccount) void forgetGroups(cacheAccount)
     }
     let opened = !optIn
@@ -245,10 +246,25 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function refuse(groupId: string) {
       refused.set(groupId, started)
       setDirectory(shown => shown && { ...shown, groups: withoutRefused(shown.groups, 0) })
-      // Nothing of it is saved any more, nor shown at the next start. While the sign-in is checked again there is no
-      // scope yet: the one that opens next forgets it first.
-      if (cache) unsave(cache, groupId)
-      else unsaved.add(groupId)
+      // Nothing of it is saved any more, nor shown at the next start: at once, also while the sign-in is checked again
+      // and if Groups closes before that ends. With no scope open yet, the next one for this source forgets it first.
+      evict(scope => unsave(scope, groupId))
+    }
+
+    /** Takes what lost access took away out of what is saved: at once, or from the next scope of this source. */
+    function evict(forget: (scope: GroupsCacheScope) => void) {
+      const scope = cache ?? checking
+      if (scope) forget(scope)
+      else if (cacheAccount) forgetWhenOpen(cacheAccount, forget)
+    }
+
+    // Channels taken away from a Group: their saved messages go, and the saved list no longer has them.
+    function unsaveChannels(scope: GroupsCacheScope, groupId: string, gone: readonly string[]) {
+      for (const channelId of gone) scope.remove(chatKey(groupId, channelId))
+      const saved = cachedGroups(scope.peek(GROUPS_LIST_KEY))
+      if (saved) scope.write(GROUPS_LIST_KEY, savedList(saved.map(group => group.groupId !== groupId ? group
+        : { ...group, channels: group.channels.filter(channel => channel.isGeneral || !gone.includes(channel.channelId)) }), Date.now()))
+      else scope.remove(GROUPS_LIST_KEY)
     }
 
     function unsave(scope: GroupsCacheScope, groupId: string) {
@@ -335,6 +351,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'ended' && isRefusal(event.error ?? '')) refuse(event.groupId)
       // Nothing is read while the person is elsewhere, or a message counts as read that nobody saw. The return to the
       // app reads everything anew.
+      // Lost access leaves what is saved also while the person is elsewhere; only reading waits for their return.
+      if ((event?.reason === 'revision' || event?.reason === 'reset') && event.channelsRemoved?.length) {
+        const { groupId, channelsRemoved: gone } = event
+        evict(scope => unsaveChannels(scope, groupId, gone))
+      }
       if (event?.reason && event.reason !== 'coverage' && document.visibilityState !== 'visible') return
       if (event?.reason === 'message' || event?.reason === 'read') {
         if (event.reason === 'read') ++readGeneration
@@ -485,6 +506,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       refused.clear()
       // The saved Groups stay on screen while the sign-in is checked again; another sign-in clears them below.
       const kept = withoutRefused(cachedGroups(cache?.peek(GROUPS_LIST_KEY)) ?? [], 0)
+      checking = cache ?? checking
       cache = undefined
       removed.clear()
       unnamed.clear()
@@ -505,9 +527,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         previous.current = session ? { provider, session } : undefined
         if (session && cacheAccount) {
           cache = openGroupsScope(cacheAccount, session.profileId)
+          checking = undefined
           retained = undefined
-          for (const groupId of unsaved) unsave(cache, groupId)
-          unsaved.clear()
+          for (const forget of takeDeferred(cacheAccount)) forget(cache)
         }
         else if (!session) forget()
         if (optIn) offer()
