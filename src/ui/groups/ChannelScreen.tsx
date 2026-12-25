@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
-import { Sheet } from '../components/Sheet'
+import { ChannelPage } from './ChannelPage'
 import { beginChannelRead, ChannelChat, channelAnswered, forgetChannel, forgetChannelAfter } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
@@ -136,14 +136,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
 
   const name = data?.channel?.name ?? listed?.name ?? ''
-  const title = (
-    <span className="mg-chat__title">
-      <strong>#{name}</strong>
-      <small>{summary.name}</small>
-    </span>
-  )
   return (
-    <Sheet open title={title} onClose={() => show()}
+    <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
       actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
       <div className="mg-sheet mg-chat">
         {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
@@ -161,6 +155,6 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
             recount={directory.recount} writable={directory.status === 'ready' && !data.cached} />
         )}
       </div>
-    </Sheet>
+    </ChannelPage>
   )
 }

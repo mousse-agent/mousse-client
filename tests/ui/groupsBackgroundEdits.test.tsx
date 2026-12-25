@@ -343,7 +343,7 @@ it('forgets the draft of a channel the live watch takes away, so it is not there
   group.channels.push(row)
   group.revision = String(BigInt(group.revision) + 1n)
   await revised()
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   fireEvent.click((await screen.findAllByLabelText('Open #Design'))[0])
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
 })

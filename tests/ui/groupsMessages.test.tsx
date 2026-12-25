@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Changed, GroupInfo, GroupsSource, Request } from '../../src/ui/groups/contract'
@@ -290,7 +290,7 @@ it('reads the counts when a watch begins, for what came between the list and it'
   state.groups[0].channels[1].unread = 2
   await tell({ reason: 'coverage', notLive: [] })
   expect(since()).toEqual(['info atlas'])
-  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Back'))
   expect(screen.getByLabelText('2 unread')).toBeVisible()
 })
 
@@ -312,7 +312,7 @@ it('reads only the counts of the Group for a message elsewhere, and leaves the o
   expect(since().sort()).toEqual(['info atlas', 'info beacon'])
   expect(screen.getByRole('textbox')).toBe(text)
   expect(text).toHaveValue('half a thought')
-  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Back'))
   expect(screen.getByLabelText('6 unread')).toBeVisible()
   expect(screen.getByLabelText('5 unread')).toBeVisible()
 })
@@ -336,7 +336,7 @@ it('counts a message of the open channel that could not be read', async () => {
   state.groups[0].channels[0].unread = 1
   await message()
   expect(screen.getByText('Could not load messages.')).toBeVisible()
-  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Back'))
   expect(screen.getByLabelText('1 unread')).toBeVisible()
 })
 
@@ -367,7 +367,7 @@ it('counts a message whose read fails after the sheet was closed', async () => {
   const read = held()
   next['groups.open'] = [read.asked]
   await message()
-  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Back'))
   state.groups[0].channels[0].unread = 1
   await read.refuse('offline')
   expect(screen.getByLabelText('1 unread')).toBeVisible()
@@ -403,7 +403,7 @@ it('reads an owed list and the counts also while messages never stop', async () 
   await reads[1].answer(page())
   expect(since()).toContain('info atlas')
   await message()
-  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Back'))
   expect(screen.getByLabelText('7 unread')).toBeVisible()
 })
 
@@ -474,12 +474,16 @@ it('opens a channel as a chat of its own, with its info a separate page that ret
   expect(screen.queryByRole('switch', { name: 'Mute notifications' })).toBeNull()
   fireEvent.change(box, { target: { value: 'half a thought' } })
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Channel info for #general' }))
-  await screen.findByRole('dialog', { name: 'Channel info' })
-  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
-  expect(screen.queryByText('one')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
-  await screen.findByText('one')
-  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('half a thought')
+  const info = await screen.findByRole('dialog', { name: 'Channel info' })
+  // The info holds no chat; the chat waits under it as it was.
+  expect(within(info).queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(within(info).queryByText('one')).toBeNull()
+  fireEvent.click(within(info).getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Channel info' })).toBeNull())
+  // Back at once, not read again: the same box, with what was typed.
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+  expect(box).toHaveValue('half a thought')
+  expect(screen.getByText('one')).toBeInTheDocument()
 })
 
 it('opens Channel info from the list without the chat, and leaves the list on close', async () => {
@@ -512,7 +516,7 @@ it('leaves the chat for the list when the channel is refused', async () => {
 it('forgets a draft when the person signs in again or out', async () => {
   const { openGeneral, switched } = await mount()
   fireEvent.change(await openGeneral(), { target: { value: 'not for the next person' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   await switched()
   await screen.findByRole('region', { name: 'Atlas' }, { timeout: 4000 })
   expect(await openGeneral()).toHaveValue('')
@@ -521,7 +525,7 @@ it('forgets a draft when the person signs in again or out', async () => {
 it('forgets the draft of a channel whose chat is refused on opening', async () => {
   const { openGeneral, next } = await mount()
   fireEvent.change(await openGeneral(), { target: { value: 'gone with access' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   next['groups.channels.info'] = [() => Promise.reject({ code: 'access_denied' })]
   fireEvent.click(screen.getAllByLabelText('Open #general')[0])
   expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
@@ -543,7 +547,7 @@ it('reads the list again once by itself when the channel keeps disagreeing with 
 it('forgets the draft of a channel whose info is refused', async () => {
   const { openGeneral, next } = await mount()
   fireEvent.change(await openGeneral(), { target: { value: 'gone with access' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   next['groups.channels.info'] = [() => Promise.reject({ code: 'access_denied' })]
   fireEvent.click(screen.getAllByLabelText('Channel info for #general')[0])
   expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
@@ -589,4 +593,18 @@ it('takes posting away when the chat’s own read is refused, also when details 
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
   expect(screen.getByText('You can’t post here right now.')).toBeInTheDocument()
+})
+
+it('opens a channel as a full-screen page, not a sheet, and Back leaves it', async () => {
+  const { openGeneral } = await mount()
+  const box = await openGeneral()
+  const page = screen.getByRole('dialog', { name: '#general' })
+  expect(page).toHaveClass('mg-page')
+  expect(page.closest('.m-sheet, .m-sheet__panel')).toBeNull()
+  expect(document.querySelector('.m-sheet__grabber')).toBeNull()
+  expect(page).toContainElement(box)
+  expect(within(page).getByText('Atlas')).toBeInTheDocument()
+  fireEvent.click(within(page).getByRole('button', { name: 'Back' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '#general' })).toBeNull())
+  expect(screen.getAllByLabelText('Open #general')[0]).toBeInTheDocument()
 })
