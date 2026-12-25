@@ -523,8 +523,15 @@ struct Discovery {
     /// The account's Groups (hex Space IDs) in the last whole list Plus gave,
     /// kept in `LISTED_FILE` under this sign-in's folder so it outlives a
     /// relaunch, and goes with the folder at sign-out. None until one came.
-    listed: Mutex<Option<std::collections::HashSet<String>>>,
+    listed: Mutex<Listed>,
     file: Option<std::path::PathBuf>,
+}
+
+#[derive(Default)]
+struct Listed {
+    ids: Option<std::collections::HashSet<String>>,
+    /// The file holds `ids`. A write that failed is tried again with the next read.
+    stored: bool,
 }
 
 /// Where a sign-in keeps the Groups Plus last listed whole for it.
@@ -540,31 +547,48 @@ impl Discovery {
             .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
             .map(|ids| ids.into_iter().collect());
         Discovery {
-            listed: Mutex::new(listed),
+            listed: Mutex::new(Listed {
+                stored: listed.is_some(),
+                ids: listed,
+            }),
             file: Some(file),
             ..Default::default()
         }
     }
 
-    /// Plus listed these Groups, whole, as the account's.
-    fn remember(&self, ids: std::collections::HashSet<String>) {
+    /// Plus listed these Groups as the account's: all of them (`whole`), or
+    /// only some, which adds them and takes none away. True when what is left
+    /// out of a list changed, which the app is then told of.
+    fn remember(&self, ids: std::collections::HashSet<String>, whole: bool) -> bool {
         let mut listed = self.listed.lock().unwrap();
-        if listed.as_ref() == Some(&ids) {
-            return;
+        let next = match (&listed.ids, whole) {
+            (_, true) => ids,
+            // Nothing is left out before a whole list came, so a part adds nothing to keep.
+            (None, false) => return false,
+            (Some(before), false) => before.union(&ids).cloned().collect(),
+        };
+        let changed = listed.ids.as_ref() != Some(&next);
+        if !changed && listed.stored {
+            return false;
         }
-        if let Some(file) = &self.file {
-            let mut sorted: Vec<&String> = ids.iter().collect();
-            sorted.sort();
-            let temp = file.with_extension("tmp");
-            let written = serde_json::to_vec(&sorted)
-                .ok()
-                .is_some_and(|bytes| std::fs::write(&temp, bytes).is_ok())
-                && std::fs::rename(&temp, file).is_ok();
-            if !written {
-                let _ = std::fs::remove_file(&temp);
+        listed.stored = match &self.file {
+            Some(file) => {
+                let mut sorted: Vec<&String> = next.iter().collect();
+                sorted.sort();
+                let temp = file.with_extension("tmp");
+                let written = serde_json::to_vec(&sorted)
+                    .ok()
+                    .is_some_and(|bytes| std::fs::write(&temp, bytes).is_ok())
+                    && std::fs::rename(&temp, file).is_ok();
+                if !written {
+                    let _ = std::fs::remove_file(&temp);
+                }
+                written
             }
-        }
-        *listed = Some(ids);
+            None => true,
+        };
+        listed.ids = Some(next);
+        changed
     }
 
     /// Leave out of a `groups.list` page each Group of the account this
@@ -574,7 +598,7 @@ impl Discovery {
     /// list yet (offline, a read that failed or stopped early) nothing goes.
     fn drop_gone(&self, page: &mut serde_json::Value) {
         let listed = self.listed.lock().unwrap();
-        let Some(listed) = listed.as_ref() else {
+        let Some(listed) = listed.ids.as_ref() else {
             return;
         };
         if let Some(groups) = page.get_mut("groups").and_then(|g| g.as_array_mut()) {
@@ -605,7 +629,7 @@ impl Discovery {
             return;
         };
         let payload = discovery_sync_payload(&spaces, complete);
-        let listed = (complete && says).then(|| {
+        let listed = says.then(|| {
             spaces
                 .iter()
                 .filter(|s| s.state == "active")
@@ -622,8 +646,9 @@ impl Discovery {
             if !still_current() || saved.0 > read {
                 return;
             }
-            if let Some(listed) = listed {
-                self.remember(listed);
+            // Also when the core itself saved nothing new: it keeps the Groups opened here.
+            if listed.is_some_and(|listed| self.remember(listed, complete)) {
+                self.untold.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             if saved.1.as_ref() == Some(&payload) {
                 saved.0 = read;

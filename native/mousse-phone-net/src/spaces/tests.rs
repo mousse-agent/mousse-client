@@ -1112,7 +1112,7 @@ fn read_with(
 
 fn listed_ids(discovery: &Discovery) -> Option<Vec<String>> {
     let listed = discovery.listed.lock().unwrap();
-    listed.as_ref().map(|ids| {
+    listed.ids.as_ref().map(|ids| {
         let mut ids: Vec<String> = ids.iter().cloned().collect();
         ids.sort();
         ids
@@ -1222,4 +1222,55 @@ fn a_group_joined_again_or_made_anew_shows_again() {
     );
     assert_eq!(shown(&discovery, vec![discovered(DELETED), discovered(anew)]).len(), 2);
     assert_eq!(listed_ids(&Discovery::at(&root.0)).unwrap().len(), 3);
+}
+
+#[test]
+fn the_first_whole_list_that_drops_a_group_tells_the_open_list() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    // Started offline: nothing is left out, and nothing told.
+    let discovery = Discovery::at(&root.0);
+    // Back online, the account left its only Group: Plus lists none. The core keeps the row of a Group
+    // opened here and saves nothing new, but the list must still be told.
+    read_with(&discovery, &profile, vec![Some(plus_page(&[], None, true))]);
+    assert_eq!(listed_ids(&discovery), Some(vec![]));
+    assert!(discovery.take_untold());
+    assert!(shown(&discovery, vec![discovered(DELETED)]).is_empty());
+    // The same answer again tells nothing more.
+    read_with(&discovery, &profile, vec![Some(plus_page(&[], None, true))]);
+    assert!(!discovery.take_untold());
+}
+
+#[test]
+fn a_partial_list_adds_the_groups_it_has_and_takes_none_away() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let discovery = Discovery::at(&root.0);
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    let _ = discovery.take_untold();
+    // A Group joined since shows up in a read that stops early: it is the account's, so it shows.
+    let joined = [0x44; 16];
+    let looping = plus_page(&[(joined, "active")], Some(joined), true);
+    read_with(&discovery, &profile, vec![Some(looping.clone()), Some(looping)]);
+    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(joined)]).len(), 2);
+    assert!(discovery.take_untold());
+    // Only a whole list takes one away.
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(joined)]), vec![discovered(KEPT)]);
+}
+
+#[test]
+fn a_list_that_could_not_be_kept_on_disk_is_kept_with_the_next_read() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let discovery = Discovery::at(&root.0);
+    // Something in the way of the file: the list holds in memory but not on disk.
+    std::fs::create_dir(root.0.join(LISTED_FILE)).unwrap();
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(), 1);
+    assert_eq!(listed_ids(&Discovery::at(&root.0)), None);
+    // Storage is back: the same answer is written this time, so an offline relaunch has it.
+    std::fs::remove_dir(root.0.join(LISTED_FILE)).unwrap();
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    assert_eq!(listed_ids(&Discovery::at(&root.0)), Some(vec![hex(&KEPT)]));
 }
