@@ -65,12 +65,8 @@ export function secretStatusLine(request: SecretRequestView, status: SecretAnswe
 const settled = (status: SecretAnswerStatus | undefined): boolean =>
   !!status?.outcome && (status.outcome.ok || status.outcome.reason === 'closed' || status.outcome.reason === 'answer_on_computer')
 
-/** How long a Decline waits before it goes, so Undo can take it back while the agent still waits. */
-export const DECLINE_UNDO_MS = 5_000
-
 /** The one quiet line a settled request leaves in the chat. */
-function collapsedLine(request: SecretRequestView, status: SecretAnswerStatus | undefined, gone: boolean, declining: boolean, computerName?: string): { text: string; mark: 'check' | 'x' | 'none' } | undefined {
-  if (declining) return { text: `${request.label} · declined`, mark: 'x' }
+function collapsedLine(request: SecretRequestView, status: SecretAnswerStatus | undefined, gone: boolean, computerName?: string): { text: string; mark: 'check' | 'x' | 'none' } | undefined {
   const outcome = status?.outcome
   if (outcome?.ok) {
     if (outcome.kind === 'decline') return { text: `${request.label} · declined`, mark: 'x' }
@@ -86,11 +82,8 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
   const [value, setValue] = useState('')
   const [shown, setShown] = useState(false)
   const [problem, setProblem] = useState<string>()
-  // A Decline waiting its few seconds before it goes: Undo cancels it, and nothing was sent.
-  const [declining, setDeclining] = useState(false)
-  const declineTimer = useRef<ReturnType<typeof setTimeout>>()
   const sending = !!status?.sending
-  const collapsed = collapsedLine(request, status, gone, declining, computerName)
+  const collapsed = collapsedLine(request, status, gone, computerName)
   const canReveal = revealAllowed()
   const computer = computerName?.trim() || 'the computer'
   const clear = (): void => {
@@ -104,19 +97,6 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
     setOpen(false)
     clear()
   }, [done])
-  // Leaving the thread (or the card going off screen) while a Decline waits sends nothing: the request stays open.
-  useEffect(() => () => {
-    clearTimeout(declineTimer.current)
-    declineTimer.current = undefined
-  }, [])
-  // The request went away while a Decline waited (answered elsewhere): nothing to send.
-  useEffect(() => {
-    if (gone && declining) {
-      clearTimeout(declineTimer.current)
-      declineTimer.current = undefined
-      setDeclining(false)
-    }
-  }, [gone, declining])
 
   const close = (): void => {
     setOpen(false)
@@ -138,18 +118,7 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
 
   const decline = (): void => {
     close()
-    setDeclining(true)
-    declineTimer.current = setTimeout(() => {
-      declineTimer.current = undefined
-      setDeclining(false)
-      onAnswer({ kind: 'decline' })
-    }, DECLINE_UNDO_MS)
-  }
-
-  const undo = (): void => {
-    clearTimeout(declineTimer.current)
-    declineTimer.current = undefined
-    setDeclining(false)
+    onAnswer({ kind: 'decline' })
   }
 
   const said = secretStatusLine(request, status, computerName)
@@ -162,7 +131,6 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
         {collapsed.mark === 'check' && <Check size={13} className="m-secret-row__check" aria-hidden />}
         {collapsed.mark === 'x' && <X size={13} aria-hidden />}
         <span className="m-secret-row__done-text">{collapsed.text}</span>
-        {declining && <button type="button" className="m-secret-row__undo" onClick={undo}>Undo</button>}
       </p>
     )
   }
