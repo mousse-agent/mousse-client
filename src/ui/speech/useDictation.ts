@@ -262,7 +262,10 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         setTranscribing(true)
         // Thrown away (hidden app, another thread, Stop transcribing) while the last audio was still queued: no text.
         void current.chain.then(
-          () => { if (mounted.current && attempt.current === mine) void transcribe(recording) },
+          () => {
+            if (mounted.current && attempt.current === mine) void transcribe(recording)
+            else recording.cancel()
+          },
           () => {
             if (!mounted.current || attempt.current !== mine) return
             setTranscribing(false)
