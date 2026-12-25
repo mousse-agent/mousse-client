@@ -10,18 +10,23 @@ import { GroupSettings, type Write } from './GroupSettings'
 import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
-import { codeOf, whyFailed } from './problems'
+import { codeOf, isRefusal, whyFailed } from './problems'
+import { chatKey, detailsKey, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
 
 export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
 
 type Details = { group: GroupInfo; channel?: ChannelInfo }
 
-export async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target): Promise<Details> {
-  const [group, channel] = await Promise.all([
+export async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target,
+  refused?: (reason: unknown) => void): Promise<Details> {
+  const reads = [
     request('groups.info', { groupId }),
-    channelId ? request('groups.channels.info', { groupId, channelId }) : undefined,
-  ])
+    channelId ? request('groups.channels.info', { groupId, channelId }) : Promise.resolve(undefined),
+  ] as const
+  // Told of every refusal, also one that comes after another failure (offline) has already ended this read.
+  if (refused) for (const read of reads) read.catch(reason => { if (isRefusal(codeOf(reason))) refused(reason) })
+  const [group, channel] = await Promise.all(reads)
   const me = group.members.find(m => m.memberId === summary.myMemberId)
   const members = new Set(group.members.map(m => m.memberId))
   const bots = new Set(group.bots.map(b => b.botId))
@@ -104,8 +109,13 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   function failure(reason: unknown) {
     const code = (reason as { code?: string } | null)?.code
     if (code === 'access_denied') {
-      // Nothing typed in a channel that was refused stays for when access comes back.
+      // Nothing typed in a channel that was refused stays for when access comes back, nor anything saved of it.
       if (channelId) forgetChannel(groupId, channelId)
+      const saved = groupsScopeOf(directory.session.request)
+      if (saved && channelId) {
+        saved.remove(chatKey(groupId, channelId))
+        saved.remove(detailsKey(groupId, channelId))
+      } else if (saved) void saved.retain(key => !isOfGroup(groupId, key))
       // Do not carry the denied ID or an old general ID into the next authorized list.
       const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
       reloadNow.current(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')

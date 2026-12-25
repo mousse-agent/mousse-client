@@ -180,3 +180,50 @@ it('a refused read of the messages also takes away the saved details', async () 
   await waitFor(() => expect(scope.peek(chat)).toBeUndefined())
   expect(scope.peek(details)).toBeUndefined()
 })
+
+it.each(['not_found', 'unknown_operation'])('takes away saved details and history for a refusal that says %s', async code => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  screenFor(request)
+  await act(async () => answer('groups.info')!.reject({ code }))
+  await waitFor(() => expect(screen.queryByText('m1')).toBeNull())
+  expect(scope.peek(details)).toBeUndefined()
+  expect(scope.peek(chat)).toBeUndefined()
+})
+
+it('takes away what was saved when the refusal comes after the channel was closed', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  const { unmount } = screenFor(request)
+  unmount()
+  await act(async () => answer('groups.info')!.reject({ code: 'access_denied' }))
+  await waitFor(() => expect(scope.peek(details)).toBeUndefined())
+  expect(scope.peek(chat)).toBeUndefined()
+})
+
+it('a refusal of the channel wins over an offline failure of the Group that came first', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  screenFor(request)
+  await act(async () => answer('groups.info')!.reject({ code: 'offline' }))
+  await act(async () => answer('groups.channels.info')!.reject({ code: 'access_denied' }))
+  await waitFor(() => expect(screen.queryByText('m1')).toBeNull())
+  expect(scope.peek(details)).toBeUndefined()
+  expect(scope.peek(chat)).toBeUndefined()
+})
+
+it('the info page of a refused channel takes away what was saved of it', async () => {
+  const { GroupSheet } = await import('../../src/ui/groups/GroupSheet')
+  const { request, scope, answer } = computer()
+  seed(scope)
+  const directory: Directory = {
+    session: { profileId: 'me', sessionId: 's', writable: true, request },
+    sessionVersion: 1, version: 1, groups: [summary], status: 'ready',
+    current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
+  }
+  render(<GroupSheet directory={directory} summary={summary} target={{ groupId: 'g1', channelId: 'general' }} show={() => {}} reload={vi.fn()} create={vi.fn()} />)
+  await waitFor(() => expect(answer('groups.info')).toBeDefined())
+  await act(async () => answer('groups.info')!.reject({ code: 'access_denied' }))
+  await waitFor(() => expect(scope.peek(details)).toBeUndefined())
+  expect(scope.peek(chat)).toBeUndefined()
+})

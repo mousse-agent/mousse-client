@@ -5,7 +5,7 @@ import { Sheet } from '../components/Sheet'
 import { ChannelChat, forgetChannel } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
-import { whyFailed } from './problems'
+import { isRefusal, whyFailed } from './problems'
 import type { Directory } from './useGroups'
 import { cachedDetails, chatKey, detailsKey, groupsScopeOf } from '../../connection/groupsCache'
 
@@ -59,15 +59,24 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     }
     const cache = summary.discovered ? undefined : groupsScopeOf(request), key = detailsKey(groupId, channelId)
     const since = cache?.mark(key), under = cache?.begin()
-    void details(request, summary, target).then(result => {
+    // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
+    // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
+    const refused = () => {
+      if (cache && under !== undefined) {
+        void cache.refused(under, key)
+        void cache.refused(under, chatKey(groupId, channelId))
+      }
+      if (active && current()) setData(held => held?.cached ? undefined : held)
+    }
+    void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
       staleReads.current = 0
       settled.current = true
       setData(result)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, { kind: 'details', ...result, savedAt: Date.now() }, since, under)
     }, reason => {
-      if (!active || !current()) return
       const code = (reason as { code?: string } | null)?.code
+      if (!active || !current()) return
       // A settings change elsewhere: the chat stays while the list is read again behind it, once.
       if (code === 'stale_revision' && staleReads.current++ < 1) {
         if (loaded) return reload({ groupId, channelId }, undefined, true)
@@ -77,14 +86,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       }
       // What was read before may no longer hold, posting rights included. Saved details stay, read-only, while the
       // computer cannot be reached: that is when they are needed most.
-      setData(held => held?.cached && code !== 'access_denied' && code !== 'stale_revision' ? held : undefined)
+      setData(held => held?.cached && !isRefusal(code ?? '') && code !== 'stale_revision' ? held : undefined)
       if (code === 'access_denied') {
         forgetChannel(groupId, channelId)
-        // Nothing saved of the channel shows again, neither its details nor its messages.
         settled.current = true
         setData(undefined)
-        groupsScopeOf(request)?.remove(key)
-        groupsScopeOf(request)?.remove(chatKey(groupId, channelId))
         // Do not carry the denied ID or an old general ID into the next authorized list.
         reload(listed && !listed.isGeneral ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
       } else if (code === 'stale_revision') {
