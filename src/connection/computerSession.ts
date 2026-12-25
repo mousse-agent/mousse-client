@@ -393,6 +393,7 @@ export class RealComputerSession implements ComputerSession {
     this.background = new SessionBackground(this.leaf, notes)
     const stopAccess = this.leaf.onAccessChange?.((mine) => {
       this.panels.invalidateAccess()
+      this.secretRequests.invalidateAccess()
       const saved = this.bots.saved
       if (isObject(mine) && mine.bots === 'off' && saved) void saved.refused(saved.begin())
       // While it is blocked every view would be refused again.

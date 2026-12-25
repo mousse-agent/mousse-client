@@ -783,7 +783,6 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
   const bot = lists?.bots?.find((entry) => entry.id === botId)
   // The computer's bots, the same object across reconnects: the chat stays on screen while the link comes back.
   const botsApi = store.bots()
-  const pastedKeys = useMemo(() => ({ secrets: store.secrets, offered: () => store.keepsPastedKeys() }), [store])
   const linkUp = botHeaderLink(link, listsState) === 'open'
   // Back on the link, the bot's state is the saved one until live lists arrive: said only if that takes a while.
   const staleLong = useHeldFor(Boolean(botsApi) && link === 'open' && !linkUp, RECONNECTING_HINT_MS)
@@ -880,7 +879,6 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             computerName={name}
             nodeId={nodeId}
             onOpenBrowser={() => openPage('browser')}
-            pastedKeys={pastedKeys}
             findSignal={findSignal}
             prefill={prefill}
             onOpenMemory={openMemory}
