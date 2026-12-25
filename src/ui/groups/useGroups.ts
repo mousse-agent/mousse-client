@@ -24,6 +24,8 @@ export type Directory = {
   /** Read the unread counts of a Group, after such a read. Never after one that a new list started: that could go on forever. */
   recount?(groupId: string): void
   refresh(): void
+  /** Read the list again behind what is on screen, which stays. For a list that is ready. */
+  reread?(): void
   revalidate(): Promise<Directory | undefined>
 }
 
@@ -114,6 +116,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let notLive: ReadonlyMap<string, readonly string[]> = new Map()
     /** By Group: the last list that had begun when access was refused. That one, and those before it, may still have it. */
     const refused = new Map<string, number>()
+    /** By Group: channels its live watch said are gone, the revision that took them, and the last list that had begun
+     * then. That list, and those before it, may still have them. */
+    const removed = new Map<string, { ids: Set<string>; revision?: string; at: number }>()
     let sessionVersion = 0
     /** Counts each time what is on screen is about to be replaced, before React does it. */
     let screen = 0
@@ -152,8 +157,20 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     function withoutRefused(groups: GroupSummary[], version: number): GroupSummary[] {
-      return groups.map(group => (refused.get(group.groupId) ?? -1) < version || group.discovered ? group
+      return groups.map(group => (refused.get(group.groupId) ?? -1) < version || group.discovered ? withoutRemoved(group, version)
         : { ...group, unreachable: 'access_denied', channels: [], revision: '0', myMemberId: '', role: 'member' as const })
+    }
+
+    function withoutRemoved(group: GroupSummary, version: number): GroupSummary {
+      const gone = removed.get(group.groupId)
+      if (!gone || gone.at < version || group.unreachable) return group
+      const newer = gone.revision && /^\d+$/.test(group.revision) && BigInt(gone.revision) > BigInt(group.revision)
+      return {
+        ...group,
+        // What is opened instead is read at the revision that took them away.
+        revision: newer ? gone.revision! : group.revision,
+        channels: group.channels.filter(channel => channel.isGeneral || !gone.ids.has(channel.channelId)),
+      }
     }
 
     // One quiet read at a time. Whatever comes during it is one more after it, or a busy channel would start them
@@ -239,6 +256,21 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         silentRefresh(event.groupId)
         return
       }
+      // The live watch of a Group says what changed (a bot or person added, a setting saved elsewhere, old messages
+      // gone): it is read behind what is on screen, so the open channel and what is being written stay. A channel
+      // this device may no longer read goes at once; losing the Group itself ends the watch (`ended`).
+      if (event?.reason === 'revision' || event?.reason === 'reset') {
+        const gone = event.channelsRemoved ?? []
+        if (gone.length) {
+          const before = removed.get(event.groupId)
+          const revision = event.revision && /^\d+$/.test(event.revision) ? event.revision : undefined
+          removed.set(event.groupId, { ids: new Set([...before?.ids ?? [], ...gone]), revision: revision ?? before?.revision, at: started })
+          // Also out of a list that began before this and ends after it.
+          setDirectory(shown => shown && { ...shown, groups: shown.groups.map(group => withoutRemoved(group, 0)) })
+        }
+        return silentRefresh()
+      }
+      // A change that says nothing of what it was may have taken access away: what was read goes at once.
       refresh()
     }
 
@@ -286,7 +318,12 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!wanted()) return
         generation = version
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
-        const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready' }
+        for (const [groupId, gone] of removed) if (gone.at < version) removed.delete(groupId)
+        // `reread`: what is on screen stays while the list is read again behind it, or an edit would close the open channel.
+        const ready: Directory = {
+          ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready',
+          reread: () => { if (current()) silentRefresh() },
+        }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = false
         listed = ready
@@ -317,6 +354,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // The next watch says it again.
       notLive = new Map()
       refused.clear()
+      removed.clear()
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: [], notLive, canWrite: () => false })
       } else {
