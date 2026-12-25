@@ -33,7 +33,7 @@ const CHOICES_ANSWER = {
   providers: PROVIDERS,
   computer: 'this_computer',
   computers: [{ id: 'this_computer', name: 'Studio' }],
-  last: { talk: { instanceId: 'cc', model: 'opus', effort: 'low' }, light: null, medium: { instanceId: 'cc', model: 'haiku' }, hard: { instanceId: 'gone', model: 'old' } },
+  last: { talk: { instanceId: 'cc', model: 'opus', effort: 'low' }, work: { instanceId: 'cc', model: 'haiku' } },
   reachOnCreate: true,
   sandboxOnCreate: true,
   devices: [{ node: 'phone', name: 'Pixel', kind: 'phone', caller: true }, { node: 'laptop', name: 'Laptop', kind: 'computer' }, { node: 'tablet', name: 'Tablet', kind: 'phone', botsOff: true }],
@@ -69,8 +69,7 @@ describe('New bot on a computer (SessionBots)', () => {
         { instanceId: 'cc', providerId: 'claude', label: 'Claude', models: [{ id: 'opus', label: 'Opus 5.5', efforts: ['low', 'high'], defaultEffort: 'high' }, { id: 'haiku', label: 'Haiku 5.5', efforts: [] }] },
         { instanceId: 'cx', providerId: 'openai', label: 'Codex', models: [{ id: 'gpt', label: 'GPT 6', efforts: [] }] },
       ],
-      // A pick on an entry no longer there is dropped.
-      last: { talk: { instanceId: 'cc', model: 'opus', effort: 'low' }, medium: { instanceId: 'cc', model: 'haiku' } },
+      last: { talk: { instanceId: 'cc', model: 'opus', effort: 'low' }, work: { instanceId: 'cc', model: 'haiku' } },
       // This phone (the caller) always reaches the bot, so it has no switch.
       devices: [{ node: 'laptop', name: 'Laptop', kind: 'computer' }, { node: 'tablet', name: 'Tablet', kind: 'phone', botsOff: true }],
       sandbox: true,
@@ -87,20 +86,22 @@ describe('New bot on a computer (SessionBots)', () => {
   })
 
   it('starts from a last pick as offered now: on one entry, at a level it still has', () => {
-    const last = { talk: { instanceId: 'cc', model: 'opus', effort: 'max' }, medium: { model: 'gpt' }, light: null, hard: null }
+    const last = { talk: { instanceId: 'cc', model: 'opus', effort: 'max' }, work: { model: 'gpt' } }
     expect(parseNewBotChoices({ ...CHOICES_ANSWER, last }, 4)?.last).toEqual({
       // Max is no longer offered: its default level instead.
       talk: { instanceId: 'cc', model: 'opus', effort: 'high' },
       // A pick naming no entry is put on the one that has its model.
-      medium: { instanceId: 'cx', model: 'gpt' },
+      work: { instanceId: 'cx', model: 'gpt' },
     })
+    // A pick on an entry no longer there is dropped.
+    expect(parseNewBotChoices({ ...CHOICES_ANSWER, last: { ...last, work: { instanceId: 'gone', model: 'old' } } }, 4)?.last).not.toHaveProperty('work')
   })
 
   const input: NewBotInput = {
     look: { colour: 'teal', accessory: 'none' },
     description: ' Watch the builds ',
     name: 'Nova',
-    slots: { talk: { instanceId: 'cc', model: 'opus', effort: 'high' }, light: { instanceId: 'cc', model: 'haiku' }, medium: { instanceId: 'cc', model: 'haiku' }, hard: { instanceId: 'cc', model: 'haiku' } },
+    slots: { talk: { instanceId: 'cc', model: 'opus', effort: 'high' }, work: { instanceId: 'cc', model: 'haiku' } },
     access: { mode: 'chosen', nodes: ['laptop'] },
     sandbox: { sandbox: 'on', network: { kind: 'blocked' } },
   }
@@ -138,15 +139,13 @@ describe('New bot steps', () => {
     expect(newBotSteps({ ...choices, entries: [], sandbox: false, devices: [] })).toEqual(['look', 'about', 'computer', 'review'])
   })
 
-  it('starts from the last bot’s picks, then Work’s, then the first model at its default level', () => {
+  it('starts from the last bot’s picks, else the first model at its default level with Work on it too', () => {
     expect(defaultNewBotRows(choices)).toEqual({
       talk: { instanceId: 'cc', model: 'opus', effort: 'low' },
-      light: { instanceId: 'cc', model: 'haiku' },
-      medium: { instanceId: 'cc', model: 'haiku' },
-      hard: { instanceId: 'cc', model: 'haiku' },
+      work: { instanceId: 'cc', model: 'haiku' },
     })
     const first = { instanceId: 'cc', model: 'opus', effort: 'high' }
-    expect(defaultNewBotRows({ ...choices, last: {} })).toEqual({ talk: first, light: first, medium: first, hard: first })
+    expect(defaultNewBotRows({ ...choices, last: {} })).toEqual({ talk: first, work: null })
     expect(defaultNewBotRows({ ...choices, entries: [] })).toBeUndefined()
   })
 
@@ -270,7 +269,7 @@ describe('NewBotSheet', () => {
     expect(studio.create).toHaveBeenCalledWith(expect.objectContaining({
       description: 'Watch the builds.',
       name: 'Nova',
-      slots: { talk: opus, light: opus, medium: opus, hard: opus },
+      slots: { talk: opus, work: opus },
       access: { mode: 'chosen', nodes: ['laptop'] },
       sandbox: { sandbox: 'on', network: { kind: 'blocked' } },
     }))
