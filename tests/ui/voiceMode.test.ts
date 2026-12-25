@@ -545,6 +545,19 @@ describe('voice chat', () => {
       ctx.voice.exit()
     })
 
+    // Queued words show only once the turn before them is over: until then a notice is taken for them, as a guess.
+    it('is not read when which message is the one just said is only guessed, as it can be the answer to an earlier one', async () => {
+      const ctx = await start({ ...SLOW, admit: false, replyTimeoutMs: 60_000 })
+      ctx.change({ working: true, messages: [...ctx.conversation.messages, { id: 'n1', text: '', notice: true }] })
+      ctx.write('r0', 'The answer to the turn before.', true)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.change({ messages: [...ctx.conversation.messages, { id: 'mine', text: FAKE_TRANSCRIPT, mine: true }] })
+      ctx.write('r1', words, true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words]))
+      ctx.voice.exit()
+    })
+
     it('says nothing more when it was rewritten after its first words were read', async () => {
       const ctx = await start()
       ctx.write('r1', 'Yes. It')

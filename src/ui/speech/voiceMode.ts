@@ -879,10 +879,11 @@ export class VoiceModeController {
     if (conversation.working) turn.sawWorking = true
     // Once the conversation is idle, what the replies say so far is whole: read it all now. A part that follows later
     // is read when it comes; the turn ends only once the conversation stays idle (settleTurn). So is a message written to
-    // its end, unless it closed in the middle of a sentence: the next message may go on with it.
+    // its end, unless it closed in the middle of a sentence: the next message may go on with it. Not after a guess at
+    // which message was sent: it can be the answer to an earlier one.
     const replies = repliesAfter(conversation.messages, anchor.at, anchor.exact)
     const last = replies.at(-1)
-    this.collect(replies, !conversation.working || (last?.final === true && wholeLine(last.text)))
+    this.collect(replies, !conversation.working || (anchor.exact && last?.final === true && wholeLine(last.text)))
     const text = replies.map((reply) => reply.text).join('\n')
     if (text !== turn.text) {
       turn.text = text
