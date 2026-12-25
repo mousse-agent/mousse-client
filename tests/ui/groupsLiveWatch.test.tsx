@@ -73,7 +73,7 @@ it('watches every channel of the open Group once, however often it is read again
   expect(watch.mock.calls.slice(1)).toEqual([['atlas', [...ids, 'new']], ['atlas', ids]])
   expect(unwatch).not.toHaveBeenCalled()
 
-  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Back'))
   expect(unwatch.mock.calls).toEqual([['atlas']])
 })
 
@@ -122,10 +122,12 @@ it('asks for the channel on screen first, and says which ones an older server le
   await tell({ reason: 'coverage', notLive: ['c1', 'g'] })
   expect(screen.queryByText(here)).toBeNull()
   await tell({ reason: 'message' })
-  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Back'))
+  // Group info says so for the Group, without a chat or a watch of its own.
   fireEvent.click(screen.getByLabelText('Group info for Atlas'))
   const some = 'New messages in 2 of the channels do not show by themselves. This Group’s server needs an update.'
   expect(await screen.findByText(some)).toBeVisible()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
   // The server is updated.
   await tell({ reason: 'coverage', notLive: [] })
   expect(screen.queryByText(some)).toBeNull()
@@ -149,7 +151,7 @@ it('counts what came in a channel before it was live, once it is', async () => {
   has({ ...two, channels: [two.channels[0], { ...channel('plans'), unread: 4 }] })
   await tell({ reason: 'coverage', notLive: [] })
   expect(list).toHaveBeenCalledTimes(reads)
-  fireEvent.click(screen.getByLabelText('Close'))
+  fireEvent.click(screen.getByLabelText('Back'))
   expect(screen.getByLabelText('4 unread')).toBeVisible()
 })
 

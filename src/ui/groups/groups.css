@@ -124,7 +124,52 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   background: var(--floating-surface);
 }
 
-.mg-messages { list-style: none; margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
-.mg-messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.mg-stack textarea { min-height: 72px; resize: vertical; font: inherit; }
+/* A channel's chat: the timeline fills the sheet and the composer stays at its foot, above the keyboard. */
+/* A channel's chat is a screen of its own (ChannelPage.tsx), over the app and under any sheet: the whole visible area,
+   down to the keyboard when it is up. The timeline scrolls on its own, so the composer never covers the newest message. */
+.mg-page {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 40;
+  height: var(--vv-height, 100dvh);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+  background: var(--app-window-bg);
+  background-image: var(--gradient-glow);
+}
+.mg-page__body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 16px 0; }
+.mg-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.mg-chat > * { flex-shrink: 0; }
+.mg-chat > .mg-chat__timeline { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
+.mg-chat__timeline > :first-child { margin-top: auto; }
+.mg-messages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.mg-messages strong { font-size: 15px; }
+.mg-sheet .mg-messages p { margin: 2px 0 0; color: var(--text-primary); font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mg-messages__empty { color: var(--text-secondary); text-align: center; padding: 24px 0; }
+.mg-chat__composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 0 -16px;
+  padding: 8px 16px calc(8px + var(--safe-bottom, 0px));
+  border-top: 1px solid var(--ui-line);
+  background: var(--floating-surface);
+}
+html[data-keyboard='open'] .mg-chat__composer { padding-bottom: 8px; }
+.mg-chat__composer textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 10px 14px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 22px;
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font: inherit;
+  resize: none;
+  field-sizing: content;
+}
+.mg-chat__composer > .m-notice { flex-basis: 100%; }
 .mg-code { font-family: var(--font-mono, monospace); font-size: 1.25rem; letter-spacing: 0.08em; }
