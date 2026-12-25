@@ -90,6 +90,11 @@ html[data-wide] .mg-sheet > .mg-stack { max-width: 560px; width: 100%; margin-in
 .mg-card { border-radius: var(--ui-card-radius); background: var(--ui-hover); }
 .mg-card > p { padding: 12px; }
 .mg-card.mg-server { padding: 16px; }
+/* Join requests and Your devices: the heading and rows sit inside the card's padding, as on the desktop. */
+.mg-card.mg-stack { padding: 12px; gap: 8px; }
+.mg-card.mg-stack > p { padding: 0; }
+.mg-card.mg-stack > .mg-row { padding-inline: 0; }
+.mg-row .mg-code { font-size: 14px; letter-spacing: 0.02em; }
 .mg-server > p { padding: 0; }
 .mg-server > :is(strong, code) { min-width: 0; overflow-wrap: anywhere; }
 .mg-destination { flex-wrap: wrap; padding-block: 12px; }
