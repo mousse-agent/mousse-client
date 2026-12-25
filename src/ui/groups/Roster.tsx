@@ -33,9 +33,11 @@ export function roster(group: GroupInfo) {
       id: m.memberId, name: m.name, detail: m.role, self: m.memberId === group.myMemberId,
     })),
     bots: group.bots.map(b => {
-      const status = b.inactive || b.active === false ? 'Inactive' : b.online ? 'Online' : 'Offline'
+      // Only what is known. Groups servers send online: false for every bot until they see the bots' runners, so
+      // false says nothing: a bot that answers its mentions is not Offline.
+      const status = b.inactive || b.active === false ? 'Inactive' : b.online ? 'Online' : undefined
       return {
-        id: b.botId, name: b.name, detail: `${status} · ${owners.get(b.ownerMemberId)}`, self: false,
+        id: b.botId, name: b.name, detail: [status, owners.get(b.ownerMemberId)].filter(Boolean).join(' · '), self: false,
       }
     }),
   }
