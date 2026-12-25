@@ -197,6 +197,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     async function submit() {
       if (!live.current || !latest.current.canWrite() || pending.current || behindNow.current) return
       if (retryAs.current !== undefined && retryAs.current !== whoNow.current) return
+      // Used up: only a new timeout makes it a retry again.
+      retryAs.current = undefined
       pending.current = true
       setBusy(true)
       setError('')
@@ -226,6 +228,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         if (live.current) setBusy(false)
       }
     }
+    // A new edit is no retry, whoever an older one was made as.
+    retryAs.current = undefined
     void submit()
   }
 
