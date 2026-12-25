@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { BrowserControl, HOLD_BEAT_MS, IDLE_GIVE_BACK_MS, type ControlState, type HoldRequest } from '../../src/connection/browserControl'
+import { BrowserControl, HOLD_BEAT_MS, IDLE_GIVE_BACK_MS, RELEASE_AGAIN_MS, type ControlState, type HoldRequest } from '../../src/connection/browserControl'
 import { BrowserInputSender, GIVE_UP_AFTER_MS, NOT_CONFIRMED_TEXT, NOT_SENT_TEXT, MAX_UNANSWERED, MERGE_MS, UNREACHABLE_AFTER_MS, type BrowserAck, type BrowserSent } from '../../src/connection/browserInput'
 
 const click = (x = 1) => ({ kind: 'click', x, y: 2 })
@@ -53,6 +53,35 @@ describe('taking control of the browser', () => {
     expect(last()).toMatchObject({ phase: 'view', ended: 'released' })
     await vi.advanceTimersByTimeAsync(HOLD_BEAT_MS * 3)
     expect(holds.filter((h) => h.op === 'renew')).toHaveLength(2)
+  })
+
+  it('gives it back again while no answer comes, until the computer answers or a take needs it', async () => {
+    const lost: HoldRequest[] = []
+    let losses = 2
+    const control = new BrowserControl({
+      transport: {
+        hold: async (request) => {
+          if (request.op !== 'release') return { hold: { id: 'h1', lastSeq: 0 } }
+          lost.push(request)
+          if (losses-- > 0) throw new NetError('deadline_exceeded')
+          return {}
+        },
+        send: async () => ({ acks: [], lastSeq: 0 }),
+      },
+      listener: () => undefined,
+    })
+    await control.take()
+    control.release()
+    await vi.advanceTimersByTimeAsync(RELEASE_AGAIN_MS * 5)
+    expect(lost).toHaveLength(3)
+    // Taken again before the next try: the computer may hand out the same hold, so it is not given back under the person.
+    losses = 1
+    await control.take()
+    control.release()
+    await flush()
+    await control.take()
+    await vi.advanceTimersByTimeAsync(RELEASE_AGAIN_MS * 3)
+    expect(lost).toHaveLength(4)
   })
 
   it('says someone else holds it and never forces on its own; Take over forces', async () => {

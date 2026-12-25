@@ -7,6 +7,7 @@ import {
   SpeechError,
   type ComputerSpeech,
   type LocalModelState,
+  type SpeakOptions,
   type SpeechChoice,
   type SpeechClip,
   type SpeechKind,
@@ -185,7 +186,7 @@ export class RoutedSpeech implements ComputerSpeech {
     return (await this.run((target) => target.download(kind, modelId, options), options?.signal)).value
   }
 
-  async speak(markdown: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void> {
+  async speak(markdown: string, options: SpeakOptions): Promise<void> {
     let played = false
     const onClip = (clip: SpeechClip) => {
       played = true

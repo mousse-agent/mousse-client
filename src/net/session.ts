@@ -43,8 +43,8 @@ export interface SessionLink {
   close(error?: Error): void
   /** Told what the computer lets this phone do each time that changes, and once at first; `undefined` when it could not be read. */
   onAccessChange?(listener: (mine: unknown) => void): () => void
-  /** Tells the computer that this phone forgot it (an engine link). Never throws. */
-  sayForgotten?(): Promise<void>
+  /** Tells the computer that this phone forgot it (an engine link), and whether it heard. Never throws. */
+  sayForgotten?(): Promise<boolean>
   /**
    * Sends a call's large values ahead of it (an engine link: `routed.send.open`, then the bytes on the bulk lane) and
    * answers the ids the call names them by (`stagedValues`). Absent on a link that stages images with `attachments.stage`.

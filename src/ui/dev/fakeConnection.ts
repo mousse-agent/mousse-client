@@ -3,6 +3,7 @@
 // never touches the network. Replace it with the real connection in main.tsx.
 import { replyWords } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
+import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { CHAT_ONLY_REPLY, chatOnlyDemoOn, replyDemoOn, replyDemoThreadItems } from './replyDemo'
 import type { AccountComputersApi } from '../../connection/accountComputers'
 import { registerQuote } from '../lib/composerQuotes'
@@ -368,6 +369,13 @@ export class FakeSession implements ComputerSession {
   readonly sent: Array<{ kind: 'send' | 'queue' | 'steer'; threadId: string; text: string; options?: SendOptions | SteerOptions }> = []
   /** What voice chat told was not heard of a thread's replies, for tests. */
   readonly heardNotes: Array<{ threadId: string; parts: readonly HeardPart[] }> = []
+  private readonly voiceAskHearers = new Set<{ threadId: string; listener: (ask: VoiceAsk) => void }>()
+  /** What this phone answered the agents' voice tools, for tests. */
+  readonly voiceAnswers: Array<{ threadId: string; askId: string; values: VoiceValues }> = []
+  /** The thread's agent asks something of voice chat, for tests. */
+  askVoice(threadId: string, ask: VoiceAsk): void {
+    for (const hearer of [...this.voiceAskHearers]) if (hearer.threadId === threadId) hearer.listener(ask)
+  }
   /** What each new thread was created with, for tests. */
   readonly created: Array<{ projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string }> = []
   /**
@@ -636,6 +644,16 @@ export class FakeSession implements ComputerSession {
 
   async noteHeard(threadId: string, parts: readonly HeardPart[]): Promise<void> {
     this.heardNotes.push({ threadId, parts })
+  }
+
+  onVoiceAsk(threadId: string, listener: (ask: VoiceAsk) => void): () => void {
+    const hearer = { threadId, listener }
+    this.voiceAskHearers.add(hearer)
+    return () => this.voiceAskHearers.delete(hearer)
+  }
+
+  async voiceAnswer(threadId: string, askId: string, values: VoiceValues): Promise<void> {
+    this.voiceAnswers.push({ threadId, askId, values })
   }
 
   async steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued> {

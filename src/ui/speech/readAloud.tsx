@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react'
 import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
+import { voiceValues } from '../lib/voicePrefs'
 import { Loader2, Pause, Play, Stop, VolumeHigh } from '../components/icons'
 import { SpeechModelSheet } from './SpeechModelSheet'
 import type { ClipPlayed } from './heardReply'
@@ -469,6 +470,7 @@ class ReadAloudStore {
           try {
             await read.speech.speak(part, {
               signal,
+              speed: voiceValues().speed,
               onClip: (clip) => {
                 if (!mine() || ++clips <= received) return
                 received = clips

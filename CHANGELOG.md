@@ -11,11 +11,16 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group you make or join on another device shows on the phone by itself, within a few seconds.
 - Groups with more than 256 people or bots open on the phone.
 - When a Group's server needs an update to show all new messages by itself, the phone says so.
+- In voice chat, ask for a faster voice, a longer pause or no fillers, or to end it, and the phone does so and keeps it.
+- When an agent needs you on a page, to sign in or solve a captcha, the browser screen says why. Tap it to take control.
+- When you hand a page back and the connection drops just then, the agent now goes on by itself. Before, it could wait.
+- A computer that stops sharing its browser with this phone no longer leaves the last page on the bot's Panels tab.
 - Archive a thread and its row slides away while the ones below move up. If your computer says no, it slides back.
 - When a thread can't be archived because something is left in it, the phone says what, and you can hide it instead.
 - Swipe back while you pick threads and the picking ends. It no longer closes the app. A search ends the same way.
 - Undo on a short message at the bottom now works wherever you tap it. Taps on its right side used to do nothing.
 - Usage limits show what you can use now: each account on one line, its 5-hour and weekly limits side by side.
+- Forget a computer that is off, and it takes this phone off its list once both are on again. Before, it kept the phone.
 - One Group that can't be reached no longer hides your other Groups. It stays in the list, and opening it says why.
 - When Groups can’t load, the phone says why. Trying again really starts over, and signed out it offers to sign in.
 - Groups have their own tab now, next to Bots. Its round button makes a Group or joins one.

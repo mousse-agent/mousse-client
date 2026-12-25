@@ -6,7 +6,7 @@ import type {
   PairingUpdateEvent,
 } from '../../src/net/engine/contract'
 import type { SessionLink } from '../../src/net/session'
-import { EngineMousseConnection } from '../../src/connection/engineConnection'
+import { EngineMousseConnection, TELL_AGAIN_MS } from '../../src/connection/engineConnection'
 import { BOOT_CACHE_KEY, BOOT_CACHE_MAX_BYTES, encodeBootCache, readBootCache, writeBootCache, type BootStorage } from '../../src/connection/bootCache'
 import type { MousseConnection } from '../../src/connection/types'
 import { fakeEngine, peer } from './fakeEngine'
@@ -106,49 +106,129 @@ describe('EngineMousseConnection', () => {
     expect(shortcuts.forgotten).toEqual([['id-studio', true]])
   })
 
-  it('tells a connected computer that it is forgotten before the engine lets go of it, and forgets one it cannot tell', async () => {
-    const { plugin, calls } = fakePlugin([studio])
-    fakeEngine([peer('id-studio')])
+  /** What the phone keeps of the computers still to be told, also over a start of the app. */
+  function untoldStore() {
+    const store = { text: null as string | null, read: async () => store.text, write: async (text: string) => { store.text = text } }
+    return store
+  }
+
+  /** The app started on `plugin`: `told` counts what it said to a computer, which hears it when `hears` says so. */
+  async function forgetting(plugin: MousseNetPluginInterface, untoldStorage = untoldStore(), hears = () => true) {
+    const told: string[] = []
     const conn = new EngineMousseConnection({
-      plugin, bootStorage: memoryStorage(),
-      openSessionLink: async () => ({ ...fakeLink(), sayForgotten: async () => { await Promise.resolve(); calls.push(['told', undefined]) } }),
+      plugin, bootStorage: memoryStorage(), untoldStorage,
+      openSessionLink: async (connection) => ({ ...fakeLink(), sayForgotten: async () => { told.push(connection.peer); return hears() } }),
     })
     await conn.start()
+    return { conn, told, untoldStorage }
+  }
+  const away = peer('id-studio', { state: 'offline', generation: null })
+
+  it('tells a connected computer that it is forgotten before the engine lets go of it, with a session open or not', async () => {
+    for (const opened of [true, false]) {
+      const { plugin } = fakePlugin([studio])
+      fakeEngine([peer('id-studio')])
+      const { conn, told } = await forgetting(plugin)
+      if (opened) await conn.openComputer('id-studio')
+      plugin.forgetComputer.mockImplementation(async () => void told.push('let go'))
+      await conn.forgetComputer('id-studio')
+      expect(await conn.listComputers()).toEqual([])
+      await vi.waitFor(() => expect(told).toEqual(['id-studio', 'let go']))
+    }
+  })
+
+  it('tells a computer that was off once it is back, also after the app was closed, and shows it nowhere until then', async () => {
+    const { plugin } = fakePlugin([{ ...studio, kind: 'offline' }])
+    fakeEngine([away])
+    const first = await forgetting(plugin)
+    await vi.waitFor(() => expect(first.conn.peerSnapshot()?.size).toBe(1))
+    await first.conn.forgetComputer('id-studio')
+    const nowhere = async (conn: EngineMousseConnection) => {
+      expect(await conn.listComputers()).toEqual([])
+      expect(conn.hasPairedComputers()).toBe(false)
+      expect([...conn.peerSnapshot()!.keys()]).toEqual([])
+      await expect(conn.openComputer('id-studio')).rejects.toThrow()
+    }
+    await nowhere(first.conn)
+    expect(plugin.forgetComputer).not.toHaveBeenCalled()
+
+    const engine = fakeEngine([away])
+    const { conn, told, untoldStorage } = await forgetting(plugin, first.untoldStorage)
+    await vi.waitFor(() => expect(conn.peerSnapshot()).toBeDefined())
+    await nowhere(conn)
+    engine.list([peer('id-studio')])
+    await vi.waitFor(() => expect(plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' }))
+    expect(told).toEqual(['id-studio'])
+    await nowhere(conn)
+    await vi.waitFor(() => expect(untoldStorage.text).toBe('[]'))
+  })
+
+  it('tells it again when it did not say that it heard', async () => {
+    const { plugin } = fakePlugin([studio])
+    fakeEngine([peer('id-studio')])
+    let hears = false
+    const { conn, told } = await forgetting(plugin, untoldStore(), () => hears)
     await conn.openComputer('id-studio')
-    await conn.forgetComputer('id-studio')
-    const told = () => calls.map(([name]) => name).filter((name) => name === 'told' || name === 'forget')
-    expect(told()).toEqual(['told', 'forget'])
-
-    // Connected, but no screen has opened a session to it yet.
-    calls.length = 0
-    const unopened = new EngineMousseConnection({
-      plugin, bootStorage: memoryStorage(),
-      openSessionLink: async () => ({ ...fakeLink(), sayForgotten: async () => void calls.push(['told', undefined]) }),
-    })
-    await unopened.start()
-    await unopened.forgetComputer('id-studio')
-    expect(told()).toEqual(['told', 'forget'])
-
-    // One that never opens doesn't keep the phone waiting.
-    calls.length = 0
-    const stuck = new EngineMousseConnection({ plugin, openSessionLink: () => new Promise(() => {}), bootStorage: memoryStorage() })
-    await stuck.start()
     vi.useFakeTimers()
     try {
-      const forgetting = stuck.forgetComputer('id-studio')
-      await vi.advanceTimersByTimeAsync(2_000)
-      await forgetting
+      await conn.forgetComputer('id-studio')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(told).toHaveLength(1)
+      expect(plugin.forgetComputer).not.toHaveBeenCalled()
+      hears = true
+      await vi.advanceTimersByTimeAsync(TELL_AGAIN_MS)
     } finally {
       vi.useRealTimers()
     }
-    expect(told()).toEqual(['forget'])
+    expect(told).toHaveLength(2)
+    expect(plugin.forgetComputer).toHaveBeenCalledTimes(1)
+  })
 
-    const away = fakePlugin([{ ...studio, kind: 'offline' }])
-    fakeEngine([peer('id-studio', { state: 'offline', generation: null })])
-    const other = new EngineMousseConnection({ plugin: away.plugin, openSessionLink: async () => fakeLink(), bootStorage: memoryStorage() })
-    await other.start()
-    await other.forgetComputer('id-studio')
-    expect(away.plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' })
+  it('keeps a computer paired again before it heard that it was forgotten, and never tells it', async () => {
+    const { plugin, emitPairing } = fakePlugin([{ ...studio, kind: 'offline' }])
+    const engine = fakeEngine([away])
+    const { conn, told, untoldStorage } = await forgetting(plugin)
+    await vi.waitFor(() => expect(conn.peerSnapshot()?.size).toBe(1))
+    await conn.forgetComputer('id-studio')
+    const { attemptId } = await conn.startPairing('mousse://pair#x')
+    // The engine is connected over the new pairing before the app hears that it was made.
+    plugin.listComputers.mockResolvedValue({ revision: 2, computers: [studio] })
+    engine.list([peer('id-studio')])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    emitPairing({ attemptId, phase: 'paired', identity: 'id-studio', computerName: 'Studio' })
+    await vi.waitFor(async () => expect(await conn.listComputers()).toMatchObject([{ nodeId: 'id-studio', online: true }]))
+    await conn.openComputer('id-studio')
+    expect([...conn.peerSnapshot()!.keys()]).toEqual(['id-studio'])
+    expect(told).toEqual([])
+    expect(plugin.forgetComputer).not.toHaveBeenCalled()
+    expect(untoldStorage.text).toBe('[]')
+  })
+
+  it('still tells it when that pairing fails, and lets go at once of one that removed this phone itself', async () => {
+    const { plugin, emitPairing } = fakePlugin([{ ...studio, kind: 'offline' }])
+    const engine = fakeEngine([away])
+    const { conn, told } = await forgetting(plugin)
+    await conn.forgetComputer('id-studio')
+    const { attemptId } = await conn.startPairing('mousse://pair#x')
+    engine.list([peer('id-studio')])
+    emitPairing({ attemptId, phase: 'failed' })
+    await vi.waitFor(() => expect(plugin.forgetComputer).toHaveBeenCalledTimes(1))
+    expect(told).toEqual(['id-studio'])
+
+    fakeEngine([peer('id-studio', { state: 'offline', generation: null, reason: 'access_denied' })])
+    const other = await forgetting(plugin)
+    await other.conn.forgetComputer('id-studio')
+    await vi.waitFor(() => expect(plugin.forgetComputer).toHaveBeenCalledTimes(2))
+    expect(other.told).toEqual([])
+  })
+
+  it('lets go of it at once when the phone can’t keep that it is still to be told', async () => {
+    const { plugin } = fakePlugin([{ ...studio, kind: 'offline' }])
+    fakeEngine([away])
+    const { conn } = await forgetting(plugin, { ...untoldStore(), write: async () => { throw new Error('full') } })
+    await conn.forgetComputer('id-studio')
+    expect(plugin.forgetComputer).toHaveBeenCalledWith({ identity: 'id-studio' })
+    expect(await conn.listComputers()).toEqual([])
   })
 
   it('opens a fresh session after the same computer is paired again', async () => {

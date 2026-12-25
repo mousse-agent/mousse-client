@@ -291,6 +291,17 @@ describe('the bot | person switch', () => {
     expect(calls).toEqual(['take kept'])
   })
 
+  it('shows the reason a computer with shared pages gives for the page shown (`hostAsks`), never another page’s', () => {
+    const { calls, control } = controlOf()
+    const asking = { ...state, tabId: 't1', ask: { tabId: 't1', requestId: 'r1' }, hostAsks: [{ tabId: 't2', requestId: 'r2', reason: 'Pick a seat' }, { tabId: 't1', requestId: 'r1', reason: 'Solve the captcha' }] }
+    const view = render(<BrowserView state={asking} live control={{ state: VIEW, control }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'The agent needs a person: Solve the captcha. Take control' }))
+    expect(calls).toEqual(['take kept'])
+    expect(screen.queryByText('Pick a seat')).toBeNull()
+    view.rerender(<BrowserView state={{ ...asking, tabId: 't2' }} live control={{ state: VIEW, control }} />)
+    expect(document.querySelector('.m-browser__ask')).toBeNull()
+  })
+
   it('has no switch where the page can only be watched, and only Leave full screen in the dock then', () => {
     const view = render(<BrowserView state={state} live viewOnly="This computer lets this phone view the page only." onFullscreen={() => undefined} />)
     expect(screen.queryByRole('group', { name: 'Who uses the page' })).toBeNull()

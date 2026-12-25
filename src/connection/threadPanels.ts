@@ -200,6 +200,17 @@ export interface BrowserState {
 }
 
 /**
+ * Why the agent asks for a person on the page this view shows, if it does: an ask that names another page is that
+ * page's (its tab is marked).
+ */
+export function pageAsk(state: BrowserState): string | undefined {
+  const { ask, asks, hostAsks } = state
+  if (!ask) return asks
+  if (ask.tabId !== state.tabId) return undefined
+  return asks ?? (hostAsks?.find((entry) => entry.requestId === ask.requestId && entry.tabId === ask.tabId)?.reason || undefined)
+}
+
+/**
  * The tab operations this view offers: those the computer says it supports for the view, and only when it accepts the
  * tab row at all (`methodAvailable`). An older computer (no `tabOperations`) offers none.
  */
@@ -1390,13 +1401,14 @@ export class ThreadBrowserWatch implements BrowserWatch {
     const { connected: _connected, ...kept } = this.current
     this.current = kept
     const code = error instanceof NetError ? error.code : undefined
+    // Refused for good: the page and its picture are not this phone's to see any more, so none of it stays.
+    if (code && OUTDATED.has(code)) return this.set({ lost, live: false, unsupported: BROWSER_LIVE_OUTDATED })
+    // A thread this computer does not share with its devices (one it shows from another computer) has no view here.
+    if (code === 'stream_unknown') return this.set({ lost, live: false, unsupported: BROWSER_LIVE_ELSEWHERE })
+    if ((code && THREAD_VIEW_REFUSALS.has(code)) || panelRefusal(error))
+      return this.set({ lost, live: false, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
     // The picture stays, as what the page was: it is current again only once a next stream sends one.
     const stale = this.current.picture ? { stale: true } : {}
-    if (code && OUTDATED.has(code)) return this.set({ ...this.current, lost, live: false, ...stale, unsupported: BROWSER_LIVE_OUTDATED })
-    // A thread this computer does not share with its devices (one it shows from another computer) has no view here.
-    if (code === 'stream_unknown') return this.set({ ...this.current, lost, live: false, ...stale, unsupported: BROWSER_LIVE_ELSEWHERE })
-    if ((code && THREAD_VIEW_REFUSALS.has(code)) || panelRefusal(error))
-      return this.set({ ...this.current, lost, live: false, ...stale, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
     this.set({
       ...this.current,
       live: false,
