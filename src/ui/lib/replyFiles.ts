@@ -9,7 +9,7 @@ import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import { NetError } from '../../net/errors'
 import type { HandedFilePiece, HandedFileRef } from '../../connection/handedFiles'
-import { adoptMediaFile, cachedMedia, keepMedia, mediaCachePath, onMediaDropped } from './mediaCache'
+import { adoptMediaFile, cachedMedia, dropMedia, keepMedia, mediaCachePath, onMediaDropped } from './mediaCache'
 
 /** Why a file could not be fetched. */
 export type ReplyFileFailure = 'offline' | 'busy' | 'no_answer' | 'gone' | 'refused' | 'denied' | 'changed' | 'update' | 'too_large' | 'unreadable' | 'cancelled'
@@ -223,11 +223,11 @@ function letGoOfUrls(which: (key: string) => boolean): void {
   }
 }
 
-/** Lets go of the files `which` names, also one still being read: what they were read from isn't shared any more. */
-export function dropReplyFiles(which: (key: string) => boolean): void {
-  for (const [key, reading] of controllers) if (which(key)) reading.abort()
-  void letGoOf(which)
-  letGoOfUrls(which)
+/** Lets go of the files `gone` names, and with `reading` of those still being read: what they were read from isn't shared any more. */
+export function dropReplyFiles(gone: (key: string) => boolean, reading = true): void {
+  if (reading) for (const [key, controller] of controllers) if (gone(key)) controller.abort()
+  void letGoOf(gone)
+  letGoOfUrls(gone)
 }
 
 /** How many fetches have started: in a browser only the newest one's file is kept (`fetchReplyFile`). */
@@ -284,7 +284,6 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
       written += piece.bytes
       if (states.get(key)?.step === 'reading') set(key, { step: 'reading', received: written, size: piece.size })
     }, controller.signal)
-    if (controller.signal.aborted) throw new NetError('cancelled')
     const mimeType = openTypeOf(file.name, done.mimeType)
     let ready: ReplyFileLoad
     if (native) {
@@ -306,6 +305,12 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
       if (stored?.url) URL.revokeObjectURL(stored.url)
       if (stored && cache) mediaKeys.set(key, cache.key)
       ready = { step: 'ready', size: done.size, mimeType, url: URL.createObjectURL(blob) }
+    }
+    if (controller.signal.aborted) {
+      if (ready.url) URL.revokeObjectURL(ready.url)
+      cachedPaths.delete(key)
+      if (cache) void dropMedia([cache.key])
+      throw new NetError('cancelled')
     }
     set(key, ready)
     return ready

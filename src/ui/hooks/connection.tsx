@@ -6,6 +6,7 @@ import type { ComputerSpeech } from '../../connection/speech'
 import type { Computer, ComputerSession, MousseConnection } from '../../connection/types'
 import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { dropMedia, mediaNotIn, mediaOf } from '../lib/mediaCache'
+import { returnToComposer } from '../lib/composerPrefs'
 import { dropMediaThumbs } from '../lib/mediaThumbs'
 import { dropReplyFiles } from '../lib/replyFiles'
 import { dropAppletSources } from '../timeline/AppletCard'
@@ -65,9 +66,9 @@ export interface ConnectionProviderProps {
   children: ReactNode
 }
 
-/** Whether a key (`picturesPrefix`) names something read from a thread of the computer, beside those `shared`. */
+/** Whether a key (`picturesPrefix`, or a file's of the Files panel) names something read from a thread of the computer, beside those `shared`. */
 const threadIn = (nodeId: string, shared?: ReadonlySet<string>) => (key: string): boolean => {
-  const [node, thread] = key.split('\n', 2)
+  const [node, thread] = key.replace(/^files\n/, '').split('\n', 2)
   return node === nodeId && !shared?.has(thread!)
 }
 
@@ -90,8 +91,9 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
       void dropMedia(mediaOf(nodeId))
       dropMediaThumbs(mediaOf(nodeId))
       dropAppletSources(threadIn(nodeId))
-      // Every file but those of another computer's threads.
-      dropReplyFiles((key) => threadIn(nodeId)(key) || !stores.current.has(key.split('\n', 1)[0]!))
+      dropReplyFiles(threadIn(nodeId))
+      // A bot's files don't say whose they are; one still coming ends with its session.
+      dropReplyFiles((key) => /^(bot|panels)\n/.test(key), false)
     }
     const store = stores.current.get(nodeId)
     if (state === 'available') store?.paired()
@@ -149,7 +151,7 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
         let store = stores.current.get(nodeId)
         if (!store) {
           // Coming back to the app or to a network reconnects a dropped computer at once instead of waiting for a retry.
-          store = new ComputerStore({ nodeId, accountId: '', cache, network: deviceNetworkSignals, open: () => session(nodeId), access: () => connection.accessTo?.(nodeId), drop: () => dropSession(nodeId) })
+          store = new ComputerStore({ nodeId, accountId: '', cache, network: deviceNetworkSignals, open: () => session(nodeId), access: () => connection.accessTo?.(nodeId), drop: () => dropSession(nodeId), unsent: (threadId, text, maybeSent) => returnToComposer(`${nodeId}.${threadId}`, text, maybeSent) })
           stores.current.set(nodeId, store)
         }
         return store

@@ -108,7 +108,7 @@ export function addOutgoing(scope: string, message: OutgoingMessage, signal?: Ab
     const discard = () => {
       const now = outgoingMessages(scope).find((entry) => entry.id === message.id)
       removeOutgoing(scope, message.id)
-      if (now && now.state !== 'sent' && (now.first || now.failed)) returnToComposer(scope, now.text)
+      if (now && now.state !== 'sent' && (now.first || now.failed)) returnToComposer(scope, now.text, now.state === 'sending')
     }
     signal.addEventListener('abort', discard, { once: true })
     removeGrantListeners.set(message.id, () => signal.removeEventListener('abort', discard))

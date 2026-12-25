@@ -13,7 +13,7 @@ import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
 import { ThreadBrowserWatch } from './threadPanels'
 import { NetError } from '../net/errors'
 import { newId } from '../net/canonical'
-import { Outbox } from './outbox'
+import { Outbox, type OutboxItem } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
@@ -312,6 +312,11 @@ export interface ComputerStoreOptions {
   access?(): Access | undefined
   /** Closes and forgets the shared session, so the next open starts a new one. */
   drop(): void
+  /**
+   * Takes the words of a message that had failed in a thread this phone lost access to: no message box holds them.
+   * `maybeSent`: it was being sent again, and may have arrived.
+   */
+  unsent?(threadId: string, text: string, maybeSent: boolean): void
   reconnectDelaysMs?: number[]
   quietReconnectMs?: number
   stableOpenMs?: number
@@ -781,8 +786,13 @@ export class ComputerStore {
   withdrawThread(threadId: string): void {
     if (this.threadSendSignal(threadId).aborted) return
     this.threadSendGrants.get(threadId)?.abort()
-    this.outbox.clear(new LinkDownError('This phone lost access to the thread.'),
-      (item) => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+    this.clearOutbox('This phone lost access to the thread.', (item) => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+  }
+
+  private clearOutbox(why: string, matches?: (item: OutboxItem) => boolean): void {
+    const failed = this.outbox.items().filter((item) => item.kind === THREAD_SEND && item.state === 'failed' && (!matches || matches(item)))
+    this.outbox.clear(new LinkDownError(why), matches)
+    for (const { meta } of failed) this.options.unsent?.((meta as ThreadSendMeta).threadId, (meta as ThreadSendMeta).text, false)
   }
 
   private abortThreadSends(): void {
@@ -793,8 +803,13 @@ export class ComputerStore {
 
   retryThreadText(key: string, sent: () => void): void {
     const keep = this.subscribe(() => undefined)
+    const held = () => this.outbox.items().find((item) => item.kind === THREAD_SEND && item.key === key)
+    const meta = held()?.meta as ThreadSendMeta | undefined
     const sending = this.outbox.retry(THREAD_SEND, key)
-    if (sending) void sending.then(() => { keep(); sent() }, keep)
+    if (sending) void sending.then(() => { keep(); sent() }, () => {
+      keep()
+      if (meta && !held()) this.options.unsent?.(meta.threadId, meta.text, true)
+    })
     else keep()
   }
 
@@ -1074,7 +1089,7 @@ export class ComputerStore {
     this.unfollowLists()
     this.forgetLists()
     this.lastSession = undefined
-    this.outbox.clear(new LinkDownError('This computer removed this phone.'))
+    this.clearOutbox('This computer removed this phone.')
     this.answers.cancelAll()
     this.secrets.cancelAll()
     this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'loading', listsError: undefined, unreachable: undefined, grant: this.grant })

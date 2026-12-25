@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { resetSendingDrafts } from '../../src/ui/components/Composer'
 import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { addOutgoing, outgoingMessages, resetOutgoing, updateOutgoing } from '../../src/ui/lib/outgoingMessages'
-import { loadDraft } from '../../src/ui/lib/composerPrefs'
+import { loadDraft, loadDraftSending } from '../../src/ui/lib/composerPrefs'
 import { NetError } from '../../src/net/errors'
 import { readAloud } from '../../src/ui/speech/readAloud'
 import { installMatchMedia, renderApp } from './helpers'
@@ -94,7 +94,34 @@ it('takes a new thread’s first message back to that thread’s draft', async (
   await waitFor(() => expect(screen.queryByTestId('outgoing-message')).toBeNull())
   expect(outgoingMessages(`node-studio.${threadId}`)).toEqual([])
   expect(loadDraft(`node-studio.${threadId}`)).toBe('Fix the upload test')
+  // The computer may have taken it.
+  expect(loadDraftSending(`node-studio.${threadId}`)).toBe(true)
   expect(connection.sessions.get('node-studio')!.sent).toEqual([])
+})
+
+it('keeps the words of messages that had failed, beside a message with a file on its way', async () => {
+  const { allow } = open()
+  await write('Failed before')
+  const send = vi.spyOn(FakeSession.prototype, 'send').mockRejectedValue(new Error('The computer refused it.'))
+  await waitFor(() => expect(screen.getByTestId('composer-file-input')).toBeInTheDocument())
+  const pick = (name: string) => fireEvent.change(screen.getByTestId('composer-file-input'), { target: { files: [new File(['%PDF-1.4'], name, { type: 'application/pdf' })] } })
+  pick('first.pdf')
+  await screen.findByRole('group', { name: 'first.pdf' })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  await write('On its way')
+  pick('second.pdf')
+  await screen.findByRole('group', { name: 'second.pdf' })
+  send.mockRestore()
+  const second = unanswered()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await waitFor(() => expect(second).toHaveBeenCalledTimes(1))
+  await allow('read')
+  expect(await screen.findByText(READS)).toBeInTheDocument()
+  await waitFor(() => expect(loadDraft(DRAFT)).toBe('On its way\n\nFailed before'))
+  await allow('full')
+  expect(await screen.findByLabelText('Message')).toHaveValue('On its way\n\nFailed before')
+  expect(await screen.findByRole('group', { name: 'second.pdf' })).toBeInTheDocument()
 })
 
 it('takes back the words of a message that had failed, and leaves one the message box still holds to it', () => {
