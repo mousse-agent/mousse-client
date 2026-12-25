@@ -10,13 +10,13 @@ export const UNNAMED = 'Unnamed Group'
 /** By sign-in (profile and session): the Groups of the account opened by themselves for their names, or refused
  * (`done`), and those asked for now (`asking`: true once opened, false once refused). It outlives the screen, so a
  * return to the app or to Groups asks none of them again, nor one still on its way. The last few sign-ins only. */
-type Naming = { done: Set<string>; asking: Map<string, Promise<boolean>> }
+type Naming = { done: Map<string, boolean>; asking: Map<string, Promise<boolean>> }
 const namedBySignIn = new Map<string, Naming>()
 function namedFor({ profileId, sessionId }: Session) {
   const key = JSON.stringify([profileId, sessionId])
   let named = namedBySignIn.get(key)
   if (!named) {
-    namedBySignIn.set(key, named = { done: new Set(), asking: new Map() })
+    namedBySignIn.set(key, named = { done: new Map(), asking: new Map() })
     for (const old of [...namedBySignIn.keys()].slice(0, -4)) namedBySignIn.delete(old)
   }
   return named
@@ -133,6 +133,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     /** Groups of the account whose try to open them for their names failed, by the list that was in view then. Tried
      * again only with a newer list. Those opened or refused are in `namedFor`. */
     const unnamed = new Map<string, number>()
+    /** Groups opened for their names, maybe by a screen before this one, that a list still showed unopened: read once more. */
+    const rechecked = new Set<string>()
     let naming: Session | undefined
     /** By Group: the last list that had begun when access was refused. That one, and those before it, may still have it. */
     const refused = new Map<string, number>()
@@ -178,6 +180,10 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       try {
         while (live && opened && session === owner && document.visibilityState === 'visible') {
           const view = listed
+          // Opened, but this list began before that: the next one has the name. Once each, so it cannot go on.
+          const late = view?.current() ? view.groups.filter(g => g.discovered && named.done.get(g.groupId) && !rechecked.has(g.groupId)) : []
+          for (const group of late) rechecked.add(group.groupId)
+          if (late.length) silentRefresh()
           const group = view?.current() && view.groups.find(g => g.discovered && !named.done.has(g.groupId)
             && (unnamed.get(g.groupId) ?? -1) < view.version)
           if (!view || !group) return
@@ -191,13 +197,16 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
             asked = answer
             named.asking.set(groupId, answer)
             // Kept for the sign-in also when the screen that asked is gone.
-            void answer.then(() => { named.done.add(groupId) }, () => {})
+            void answer.then(opened => { named.done.set(groupId, opened) }, () => {})
               .finally(() => { if (named.asking.get(groupId) === answer) named.asking.delete(groupId) })
           }
           try {
             const opened = await asked
             if (!live || session !== owner) return
-            if (opened) silentRefresh()
+            if (opened) {
+              rechecked.add(groupId)
+              silentRefresh()
+            }
           } catch {
             if (!live || session !== owner) return
             unnamed.set(groupId, view.version)
