@@ -19,6 +19,7 @@ function mount() {
   let failList: string | undefined
   let fail: string | undefined
   let late = false
+  const writes: Input<Method>[] = []
   let reads = 0
   sample.session.chat = true
   sample.session.request = (async (method: Method, input: Input<Method>) => {
@@ -35,6 +36,7 @@ function mount() {
       if (snapshot) return structuredClone(snapshot)
     }
     if (method === 'groups.info' || method === 'groups.channels.info') await holdInfo
+    if ('opId' in input) writes.push(input)
     if ('opId' in input && late) {
       const reply = await answer(method, input)
       await hold
@@ -62,6 +64,7 @@ function mount() {
   return {
     ...sample,
     reads: () => reads,
+    writes,
     holdWrites(until: Promise<void>) { hold = until },
     /** Writes are saved at once, and their answers wait. */
     answerLate(until: Promise<void>) { late = true; hold = until },
@@ -70,7 +73,7 @@ function mount() {
     /** The next lists answer with what the Group is now, as one that began before a change would. */
     freezeLists() { staleList = { groups: structuredClone(sample.groups) } },
     failLists(code?: string) { failList = code },
-    failWrites(code: string) { fail = code },
+    failWrites(code?: string) { fail = code },
     /** A change saved elsewhere, as the Group's live watch tells it. */
     revised: (channelsRemoved?: string[]) => act(async () => changed({
       groupId: sample.group.groupId, reason: 'revision', revision: sample.group.revision, channelsRemoved,
@@ -252,4 +255,34 @@ it('goes back from the editor when a save ends after the list was read again', a
   await act(async () => release())
   expect(await screen.findByRole('button', { name: 'Manage access' })).toBeInTheDocument()
   expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
+})
+
+it('shows what an edit saved when the list was read again before it was saved', async () => {
+  const { group, holdWrites, revised } = mount()
+  let release!: () => void
+  holdWrites(new Promise(resolve => { release = resolve }))
+  const box = await openChannel('Design')
+  fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' }))
+  group.bots.push({ botId: 'scout', name: 'Scout', ownerMemberId: 'mina', online: true })
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  await act(async () => release())
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toHaveAttribute('aria-checked', 'true'))
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+})
+
+it('tries an unconfirmed edit again with the same operation after the list was read again', async () => {
+  const { group, writes, failWrites, revised } = mount()
+  failWrites('timeout')
+  await openChannel('Design')
+  fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' }))
+  const retry = await screen.findByRole('button', { name: 'Try again' })
+  group.bots.push({ botId: 'scout', name: 'Scout', ownerMemberId: 'mina', online: true })
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  failWrites()
+  fireEvent.click(retry)
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toHaveAttribute('aria-checked', 'true'))
+  expect(writes).toHaveLength(2)
+  expect(writes[1]).toEqual(writes[0])
 })
