@@ -269,7 +269,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       )}
     </>
   )
-  if (status === 'loading') return <>{adder}<p className="m-sb-empty" role="status">Loading Groups…</p>{children}</>
+  // Saved Groups show while the list is read.
+  if (status === 'loading' && !groups.length) return <>{adder}<p className="m-sb-empty" role="status">Loading Groups…</p>{children}</>
   if (status === 'failed') return (
     <>
       {adder}

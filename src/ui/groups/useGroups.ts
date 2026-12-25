@@ -1,6 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
+import { bindGroupsScope, cachedGroups, forgetGroups, GROUPS_LIST_KEY, isChatOf, keptChats, openGroupsScope, savedList, type GroupsCacheScope } from '../../connection/groupsCache'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
@@ -26,6 +27,9 @@ export type Directory = {
   refresh(): void
   revalidate(): Promise<Directory | undefined>
 }
+
+const channelSet = (groups: readonly GroupSummary[]) =>
+  groups.map(group => `${group.groupId}:${group.unreachable ?? ''}:${group.channels.map(channel => channel.channelId).sort().join(',')}`).sort().join('|')
 
 function readable(group: GroupSummary) {
   return !!group.myMemberId
@@ -87,12 +91,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
   const [directory, setDirectory] = useState<Directory>()
   const enabled = requested || (optIn && !!directory)
   const source = enabled ? supplied ?? nativeGroups(linked) : undefined
+  // Only the phone's own Groups are saved (groupsCache.ts), apart for each source.
+  // The source changes with `linked`, so the effect below reads this when it starts and needs no other trigger.
+  const accountOf = useRef<string>()
+  accountOf.current = source && !supplied ? (linked ? 'groups:hosted' : 'groups:private') : undefined
   const previous = useRef<{ provider: GroupsSource; session: Session }>()
   useEffect(() => {
     setDirectory(undefined)
     setEntry(undefined)
     if (!source) return
     const provider = source
+    const cacheAccount = accountOf.current
     let live = true
     let started = 0
     // The read that holds the view. A quiet one takes it only once it has a list.
@@ -119,6 +128,16 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let screen = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
+    /** The saved Groups of the session's sign-in. */
+    let cache: GroupsCacheScope | undefined
+    /** Groups refused while no scope was open, to forget from the next one. */
+    const unsaved = new Set<string>()
+    /** The Groups and channels of the last whole list whose saved chats were checked. */
+    let retained: string | undefined
+    function forget() {
+      cache = undefined
+      if (cacheAccount) void forgetGroups(cacheAccount)
+    }
     let opened = !optIn
     function offer() {
       const ownerVersion = sessionVersion
@@ -149,6 +168,18 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function refuse(groupId: string) {
       refused.set(groupId, started)
       setDirectory(shown => shown && { ...shown, groups: withoutRefused(shown.groups, 0) })
+      // Nothing of it is saved any more, nor shown at the next start. While the sign-in is checked again there is no
+      // scope yet: the one that opens next forgets it first.
+      if (cache) unsave(cache, groupId)
+      else unsaved.add(groupId)
+    }
+
+    function unsave(scope: GroupsCacheScope, groupId: string) {
+      void scope.retain(key => !isChatOf(groupId, key))
+      const saved = cachedGroups(scope.peek(GROUPS_LIST_KEY))
+      // Before a saved list is read back after a restart, it goes whole: it may hold the Group.
+      if (saved) scope.write(GROUPS_LIST_KEY, savedList(saved.filter(group => group.groupId !== groupId), Date.now()))
+      else scope.remove(GROUPS_LIST_KEY)
     }
 
     function withoutRefused(groups: GroupSummary[], version: number): GroupSummary[] {
@@ -250,13 +281,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const current = () => live && version === generation
       const wanted = () => live && version >= generation
       const sourceSession = session
+      // What was saved shows at once, while the list is read; nothing can be changed until it is.
+      const saved = cache
+      const since = saved?.mark(GROUPS_LIST_KEY)
+      const under = saved?.begin()
       if (!silent) ++screen
       const sourceScreen = screen
       const canWrite = () => current() && session?.writable === true
       // Bind even a captured request function to this list generation. Only a
       // completed list gets a writable session, never a loading or failed view.
       function scopedSession(ready: boolean): Session {
-        return {
+        const scoped: Session = {
           ...sourceSession,
           writable: ready && canWrite(),
           request(method, input) {
@@ -268,6 +303,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
             return sourceSession.request(method, input)
           },
         }
+        if (saved) bindGroupsScope(scoped.request, saved)
+        return scoped
       }
       const directory = {
         session: scopedSession(false), sessionVersion, version, readVersion, groups: [], current,
@@ -279,13 +316,30 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         revalidate: async () => current() && !!sourceSession.creation ? reload() : undefined,
       }
       if (!silent) {
-        setDirectory({ ...directory, status: 'loading' })
+        const seed = () => withoutRefused(cachedGroups(saved?.peek(GROUPS_LIST_KEY)) ?? [], version)
+        setDirectory({ ...directory, groups: seed(), status: 'loading' })
+        // After a restart the saved list is on disk, not yet in memory.
+        if (saved && !saved.peek(GROUPS_LIST_KEY)) void saved.read(GROUPS_LIST_KEY).then(() => {
+          if (!current() || cache !== saved) return
+          const groups = seed()
+          if (groups.length) setDirectory(shown => shown?.version === version && shown.status === 'loading' ? { ...shown, groups } : shown)
+        }, () => {})
       }
       try {
         const groups = withoutRefused(await list(sourceSession, wanted), version)
         if (!wanted()) return
         generation = version
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
+        if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
+          saved.write(GROUPS_LIST_KEY, savedList(groups, Date.now()), since, under)
+          // A Group or channel gone from the whole list takes its saved messages along. Checked when the set differs
+          // from the last whole list, Groups that could not be reached included.
+          const set = channelSet(groups)
+          if (set !== retained) {
+            retained = set
+            void saved.retain(keptChats(groups, isRefusal))
+          }
+        }
         const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready' }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = false
@@ -303,6 +357,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function failed(directory: Omit<Directory, 'status'>, error: unknown): Directory {
       const problem = codeOf(error)
       console.warn(`[groups] list failed: ${problem}`)
+      if (problem === 'signed_out' || problem === 'closed') forget()
       return { ...directory, status: 'failed', problem, refresh: () => { if (live) identify(true) } }
     }
 
@@ -317,8 +372,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // The next watch says it again.
       notLive = new Map()
       refused.clear()
+      // The saved Groups stay on screen while the sign-in is checked again; another sign-in clears them below.
+      const kept = withoutRefused(cachedGroups(cache?.peek(GROUPS_LIST_KEY)) ?? [], 0)
+      cache = undefined
       if (foreground && opened) {
-        setDirectory(old => old && { ...old, status: 'loading', groups: [], notLive, canWrite: () => false })
+        setDirectory(old => old && { ...old, status: 'loading', groups: kept, notLive, canWrite: () => false })
       } else {
         setDirectory(undefined)
         if (optIn) setEntry(undefined)
@@ -332,6 +390,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           ...next, creation: { ...next.creation, pending: next.creation.pending ?? (same ? prior.session.creation?.pending : undefined) },
         } : next
         previous.current = session ? { provider, session } : undefined
+        if (session && cacheAccount) {
+          cache = openGroupsScope(cacheAccount, session.profileId)
+          retained = undefined
+          for (const groupId of unsaved) unsave(cache, groupId)
+          unsaved.clear()
+        }
+        else if (!session) forget()
         if (optIn) offer()
         if (!session) setDirectory(undefined)
         else refresh()
@@ -340,6 +405,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         previous.current = undefined
         // No session opens without a sign-in: there are no Groups to show, unless the person just asked for them.
         const signedOut = codeOf(error) === 'closed'
+        if (signedOut) forget()
         if (!opened || (signedOut && !foreground)) {
           setEntry(undefined)
           return setDirectory(undefined)
