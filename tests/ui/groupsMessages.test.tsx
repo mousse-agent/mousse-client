@@ -526,8 +526,9 @@ it('keeps the draft of a channel whose chat is refused on opening, with the chat
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     next['groups.channels.info'] = [() => Promise.reject({ code })]
     fireEvent.click(screen.getAllByLabelText('Open #general')[0])
-    expect(await screen.findByText('You no longer have access to this channel.')).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('kept with access gone')
+    expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('kept with access gone')
+    expect(screen.queryByText('You no longer have access to this channel.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
     expect(screen.queryByText('one')).toBeNull()
     // Allowed again on the next opening: posting is back, with the text.
@@ -672,6 +673,9 @@ it('keeps what the person wrote when the Group is deleted elsewhere with its cha
   await tell({ reason: 'ended', error: 'access_denied' })
   expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('written before it went')
   expect(screen.getByText(/You can’t post here any more/)).toBeInTheDocument()
+  // One calm line: no second notice about the Group, and no Try again over it.
+  expect(screen.queryByText(/can’t be opened right now/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   expect(screen.queryByText('one')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
   expect(screen.queryByRole('region', { name: 'Atlas' })).toBeNull()
