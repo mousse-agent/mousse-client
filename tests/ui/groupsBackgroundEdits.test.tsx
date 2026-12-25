@@ -165,9 +165,23 @@ it('applies a role taken away elsewhere at once, without closing the channel', a
   await waitFor(() => expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled())
 })
 
-it('moves to general when access to the open channel is taken away elsewhere', async () => {
+it('keeps the chat and what was written there when access to the open channel is taken away elsewhere', async () => {
   const { group, channels, revised } = mount()
   await openChannel('Design')
+  channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!.memberIds = ['jo']
+  group.channels = group.channels.filter(c => c.channelId !== 'd')
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('half a thought')
+  expect(screen.queryByRole('list', { name: 'Messages' })).toBeNull()
+  const tree = screen.getAllByRole('region', { name: 'Atlas' })[0]
+  expect(within(tree).queryByLabelText('Open #Design')).toBeNull()
+})
+
+it('moves to general when access to the open channel is taken away elsewhere and nothing was written', async () => {
+  const { group, channels, revised } = mount()
+  fireEvent.click((await screen.findAllByLabelText('Open #Design'))[0])
+  await screen.findByRole('textbox', { name: 'Message' })
   channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!.memberIds = ['jo']
   group.channels = group.channels.filter(c => c.channelId !== 'd')
   group.revision = String(BigInt(group.revision) + 1n)

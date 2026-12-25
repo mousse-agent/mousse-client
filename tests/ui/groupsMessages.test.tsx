@@ -664,3 +664,26 @@ it('keeps the draft when the answers themselves show the person is no longer in 
   expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('still mine')
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
 })
+
+it('keeps what the person wrote when the Group is deleted elsewhere with its chat open, to copy or remove', async () => {
+  const { openGeneral, state, tell } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'written before it went' } })
+  state.groups = state.groups.slice(1)
+  await tell({ reason: 'ended', error: 'access_denied' })
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('written before it went')
+  expect(screen.getByText(/You can’t post here any more/)).toBeInTheDocument()
+  expect(screen.queryByText('one')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  expect(screen.queryByRole('region', { name: 'Atlas' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '#general' })).toBeNull())
+})
+
+it('keeps what the person wrote when a list read after reconnecting no longer has the Group', async () => {
+  const { openGeneral, state, tell } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'written offline' } })
+  state.groups = state.groups.slice(1)
+  await tell({ reason: 'changed' })
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('written offline')
+  expect(screen.queryByText('one')).toBeNull()
+})

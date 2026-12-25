@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { ChannelPage } from './ChannelPage'
-import { ChannelChat, KeptText, keptText, loseChannel } from './ChannelChat'
+import { ChannelChat, hasText, KeptText, keptText, loseChannel } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
@@ -45,6 +45,14 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const detailReads = useRef(0)
   const answeredRead = useRef(0)
   const live = useRef(false)
+  // Refused for sure: the channel is no longer listed, or its Group is refused or gone. What the person wrote stays.
+  const refusedHere = !listed || (!!summary.unreachable && !away)
+  const [, lost] = useState(0)
+  useLayoutEffect(() => {
+    if (!refusedHere || !hasText(groupId, channelId) || keptText(groupId, channelId)) return
+    loseChannel(groupId, channelId)
+    lost(n => n + 1)
+  }, [refusedHere, groupId, channelId])
   const current = () => live.current && directory.current()
   useLayoutEffect(() => {
     live.current = true

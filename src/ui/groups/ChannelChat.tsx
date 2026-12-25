@@ -39,6 +39,11 @@ export function keptText(groupId: string, channelId: string): { text: string; un
   const text = send?.text ?? drafts.get(slot)
   return text ? { text, uncertain: !!send } : undefined
 }
+/** Whether the person wrote something in a channel that is not sent yet: a draft, or a send that may not have gone. */
+export function hasText(groupId: string, channelId: string) {
+  const slot = slotOf(groupId, channelId)
+  return !!(drafts.get(slot) || unconfirmed.get(slot)?.text)
+}
 /** The person removed what they wrote in a channel they may no longer read. */
 export function removeKept(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
