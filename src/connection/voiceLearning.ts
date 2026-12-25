@@ -121,6 +121,8 @@ export async function setVoiceLearning(rpc: SpeechRpc, revision: number, change:
     value = await rpc(VOICE_LEARNING_SET, { revision, ...change }, { idem })
   } catch (error) {
     if (error instanceof NetError) {
+      // Access lost since the read (or another device's): the setting is not this phone's to see any more.
+      if (error.code === 'forbidden' && error.reason === 'owner_only') throw new VoiceLearningError('notOwner', 'Only the owner’s own devices can see Voice Learning on this computer.')
       const refused = refusal(error.code, error.unsaid ? '' : error.message, error.details)
       if (refused) throw refused
     }
