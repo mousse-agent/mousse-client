@@ -425,10 +425,26 @@ fn decode_spaces_list_page(
     Ok((rows, next, enrollment_enabled))
 }
 
+#[cfg(test)]
 async fn fetch_discovered_spaces<F, Fut>(
+    post: F,
+    still_current: impl FnMut() -> bool,
+) -> Option<(Vec<DiscoveredSpaceRow>, bool)>
+where
+    F: FnMut(Vec<u8>) -> Fut,
+    Fut: std::future::Future<Output = Option<(u16, Vec<u8>)>>,
+{
+    let (rows, complete, _listed) = fetch_discovery(post, still_current).await?;
+    Some((rows, complete))
+}
+
+/// The account's Groups as Plus lists them, whether the list is whole, and
+/// whether it says which Groups are the account's: Plus lists none while
+/// new-device enrollment is off, which says nothing of the Groups opened here.
+async fn fetch_discovery<F, Fut>(
     mut post: F,
     mut still_current: impl FnMut() -> bool,
-) -> Option<(Vec<DiscoveredSpaceRow>, bool)>
+) -> Option<(Vec<DiscoveredSpaceRow>, bool, bool)>
 where
     F: FnMut(Vec<u8>) -> Fut,
     Fut: std::future::Future<Output = Option<(u16, Vec<u8>)>>,
@@ -453,7 +469,7 @@ where
         let (page, next, enrollment_enabled) = decode_spaces_list_page(&reply).ok()?;
         if first_page {
             if !enrollment_enabled {
-                return Some((Vec::new(), true));
+                return Some((Vec::new(), true, false));
             }
             first_page = false;
         }
@@ -472,7 +488,7 @@ where
             }
         }
     }
-    Some((collected, complete))
+    Some((collected, complete, true))
 }
 
 fn discovery_sync_payload(spaces: &[DiscoveredSpaceRow], complete: bool) -> String {
@@ -504,9 +520,97 @@ struct Discovery {
     /// may be allowed now.
     word: tokio::sync::watch::Sender<()>,
     marks: Arc<follow::Marks>,
+    /// The account's Groups (hex Space IDs) in the last whole list Plus gave,
+    /// kept in `LISTED_FILE` under this sign-in's folder so it outlives a
+    /// relaunch, and goes with the folder at sign-out. None until one came.
+    listed: Mutex<Listed>,
+    file: Option<std::path::PathBuf>,
 }
 
+#[derive(Default)]
+struct Listed {
+    ids: Option<std::collections::HashSet<String>>,
+    /// The file holds `ids`. A write that failed is tried again with the next read.
+    stored: bool,
+}
+
+/// Where a sign-in keeps the Groups Plus last listed whole for it.
+const LISTED_FILE: &str = "discovery-listed.json";
+
 impl Discovery {
+    /// The discovery of the sign-in whose folder is `root`, with what Plus
+    /// last listed whole for it there.
+    fn at(root: &std::path::Path) -> Self {
+        let file = root.join(LISTED_FILE);
+        let listed = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+            .map(|ids| ids.into_iter().collect());
+        Discovery {
+            listed: Mutex::new(Listed {
+                stored: listed.is_some(),
+                ids: listed,
+            }),
+            file: Some(file),
+            ..Default::default()
+        }
+    }
+
+    /// Plus listed these Groups as the account's: all of them (`whole`), or
+    /// only some, which adds them and takes none away. True when what is left
+    /// out of a list changed, which the app is then told of.
+    fn remember(&self, ids: std::collections::HashSet<String>, whole: bool) -> bool {
+        let mut listed = self.listed.lock().unwrap();
+        let next = match (&listed.ids, whole) {
+            (_, true) => ids,
+            // Nothing is left out before a whole list came, so a part adds nothing to keep.
+            (None, false) => return false,
+            (Some(before), false) => before.union(&ids).cloned().collect(),
+        };
+        let changed = listed.ids.as_ref() != Some(&next);
+        if !changed && listed.stored {
+            return false;
+        }
+        listed.stored = match &self.file {
+            Some(file) => {
+                let mut sorted: Vec<&String> = next.iter().collect();
+                sorted.sort();
+                let temp = file.with_extension("tmp");
+                let written = serde_json::to_vec(&sorted)
+                    .ok()
+                    .is_some_and(|bytes| std::fs::write(&temp, bytes).is_ok())
+                    && std::fs::rename(&temp, file).is_ok();
+                if !written {
+                    let _ = std::fs::remove_file(&temp);
+                }
+                written
+            }
+            None => true,
+        };
+        listed.ids = Some(next);
+        changed
+    }
+
+    /// Leave out of a `groups.list` page each Group of the account this
+    /// phone has not opened that the last whole list from Plus no longer has:
+    /// it was deleted, or the account left it. Only those: a Group that cannot
+    /// be reached, or one whose name is still to come, stays. Without a whole
+    /// list yet (offline, a read that failed or stopped early) nothing goes.
+    fn drop_gone(&self, page: &mut serde_json::Value) {
+        let listed = self.listed.lock().unwrap();
+        let Some(listed) = listed.ids.as_ref() else {
+            return;
+        };
+        if let Some(groups) = page.get_mut("groups").and_then(|g| g.as_array_mut()) {
+            groups.retain(|group| {
+                group["discovered"] != true
+                    || group["spaceId"]
+                        .as_str()
+                        .is_none_or(|id| listed.contains(&id.to_ascii_lowercase()))
+            });
+        }
+    }
+
     /// Read the account's Groups and save them. `always` saves an unchanged
     /// answer too. A failed read changes nothing.
     async fn sync<F, Fut>(
@@ -521,10 +625,17 @@ impl Discovery {
     {
         let seen = self.marks.begin();
         let read = 1 + self.started.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let Some((spaces, complete)) = fetch_discovered_spaces(post, &still_current).await else {
+        let Some((spaces, complete, says)) = fetch_discovery(post, &still_current).await else {
             return;
         };
         let payload = discovery_sync_payload(&spaces, complete);
+        let listed = says.then(|| {
+            spaces
+                .iter()
+                .filter(|s| s.state == "active")
+                .map(|s| mousse_net_io::store::hex(&s.space_id))
+                .collect::<std::collections::HashSet<_>>()
+        });
         // One that stopped early still owes the rest.
         let seen = seen.filter(|_| complete);
         // Answers are saved one at a time, under the profile lock.
@@ -534,6 +645,10 @@ impl Discovery {
             // A read that started later knows better than this one.
             if !still_current() || saved.0 > read {
                 return;
+            }
+            // Also when the core itself saved nothing new: it keeps the Groups opened here.
+            if listed.is_some_and(|listed| self.remember(listed, complete)) {
+                self.untold.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             if saved.1.as_ref() == Some(&payload) {
                 saved.0 = read;
@@ -865,6 +980,7 @@ impl PhoneNetEngine {
                 .hosted_generation
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
                 + 1;
+            let discovery = Discovery::at(&root);
             let made = Arc::new(Hosted {
                 profile: Arc::new(tokio::sync::Mutex::new(profile)),
                 link,
@@ -874,7 +990,7 @@ impl PhoneNetEngine {
                 generation,
                 watches: Mutex::new(std::collections::HashMap::new()),
                 opened: Mutex::new(std::collections::HashMap::new()),
-                discovery: Discovery::default(),
+                discovery,
                 alive: tokio::sync::watch::Sender::new(()),
             });
             *self.hosted.lock().map_err(|_| failure("unavailable"))? = Some(made.clone());
@@ -927,7 +1043,11 @@ impl PhoneNetEngine {
             self.drop_if_session(&hosted);
             return Err(failure("closed"));
         }
-        Ok(result?.to_string())
+        let mut result = result?;
+        if method == "groups.list" {
+            hosted.discovery.drop_gone(&mut result);
+        }
+        Ok(result.to_string())
     }
 
     /// Watch these channels of a Group until `hosted_unwatch`, wherever the
