@@ -80,8 +80,9 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
   if (!kept) return <p className="mg-chat__composer">You can’t post here any more.</p>
   return (
     <div className="mg-chat__composer mg-kept">
-      <Notice>{kept.uncertain ? 'You can’t post here any more. This message may not have been sent.' : 'You can’t post here any more. What you wrote is still here.'}</Notice>
+      <Notice>You can’t post here any more.</Notice>
       <textarea aria-label="What you wrote" value={kept.text} readOnly rows={2} />
+      {kept.uncertain && <p>This message may not have been sent.</p>}
       <Button type="button" onClick={() => {
         void navigator.clipboard?.writeText(kept.text).then(() => setCopied(true), () => setCopied(false))
       }}>{copied ? 'Copied' : 'Copy'}</Button>
