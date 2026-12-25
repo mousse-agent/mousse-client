@@ -17,24 +17,34 @@ const drafts = new Map<string, string>()
 // Channels this person may no longer read. What they wrote there stays, for them to copy or remove; nothing else does.
 const lost = new Set<string>()
 const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
-// Reads of each channel in order, by any screen: a refusal of a read older than one that already answered changes nothing.
-const reads = new Map<string, { begun: number; answered: number }>()
-const orderOf = (slot: string) => reads.get(slot) ?? reads.set(slot, { begun: 0, answered: 0 }).get(slot)!
-/** A read of a channel begins; its number orders it against the others. */
-export function channelRead(groupId: string, channelId: string) {
-  return ++orderOf(slotOf(groupId, channelId)).begun
+// Reads of channels in order, by any screen, numbered across sign-ins so a late answer from before one never counts.
+// Each channel keeps the newest read that answered or was refused: an older one changes nothing.
+let readCount = 0
+// Reads begun before the last sign-out or change of person are of no one now.
+let readFloor = 0
+const answered = new Map<string, number>()
+/** A read of a channel begins; its number orders it against every other. */
+export function channelRead(_groupId: string, _channelId: string) {
+  return ++readCount
 }
-/** A read of a channel answered: posting is back unless a newer read already answered otherwise. */
+/** Whether a read is newer than any that answered or was refused for the channel, and of this sign-in. */
+function newest(slot: string, read: number) {
+  return read > readFloor && read >= (answered.get(slot) ?? 0)
+}
+/** A read of a channel answered: posting is back unless a newer read already answered or was refused. */
 export function channelAnswered(groupId: string, channelId: string, read: number) {
-  const order = orderOf(slotOf(groupId, channelId))
-  if (read < order.answered) return
-  order.answered = read
-  lost.delete(slotOf(groupId, channelId))
+  const slot = slotOf(groupId, channelId)
+  if (!newest(slot, read)) return false
+  answered.set(slot, read)
+  lost.delete(slot)
+  return true
 }
-/** A read of a channel was refused: the channel is lost, unless a newer read already answered. */
+/** A read of a channel was refused: the channel is lost, unless a newer read already answered or was refused. */
 export function loseChannelAfter(groupId: string, channelId: string, read: number) {
-  if (read < orderOf(slotOf(groupId, channelId)).answered) return false
-  lost.add(slotOf(groupId, channelId))
+  const slot = slotOf(groupId, channelId)
+  if (!newest(slot, read)) return false
+  answered.set(slot, read)
+  lost.add(slot)
   return true
 }
 /** Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. */
@@ -42,7 +52,8 @@ export function forgetUnconfirmedSends() {
   unconfirmed.clear()
   drafts.clear()
   lost.clear()
-  reads.clear()
+  answered.clear()
+  readFloor = readCount
 }
 /**
  * Access to a channel, or to every channel of a Group, was refused. What the person wrote there is not thrown away:
@@ -230,9 +241,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (unconfirmed.get(slot) !== input) return
       // Refused: the text stays, with a warning that it may not have been sent, and posting stops.
       const refusal = refused(codeOf(reason))
-      if (refusal) loseChannel(groupId, channelId)
+      if (refusal) {
+        // As a read refused now: what was saved of the channel goes, and no read on its way brings the history back.
+        loseChannelAfter(groupId, channelId, channelRead(groupId, channelId))
+        forgetSavedChannel(groupsScopeOf(request), groupId, channelId)
+      }
       if (!live.current) return
       if (refusal) {
+        shown.current = ++ownReads.current
         setMessages(undefined)
         setRefusedNow(true)
       }

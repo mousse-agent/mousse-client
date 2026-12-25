@@ -301,3 +301,39 @@ it('orders refusals across screens: one older than a read that answered keeps po
   expect(loseChannelAfter('atlas', 'z', channelRead('atlas', 'z'))).toBe(true)
   expect(kept('atlas', 'z')).toBeUndefined()
 })
+
+it('does not bring history back from a read that started before a refused send', async () => {
+  let heard!: () => void
+  let late!: (page: unknown) => void
+  let opens = 0
+  const request = vi.fn((method: string) => {
+    if (method === 'groups.send') return Promise.reject({ code: 'access_denied' })
+    opens++
+    return opens === 2 ? new Promise(resolve => { late = resolve }) : Promise.resolve(page([]))
+  })
+  const group = atlas()
+  render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
+    hear={(_g, _c, on) => { heard = on; return () => {} }} />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'refused' } })
+  heard()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await screen.findByText(/This message may not have been sent/)
+  await act(async () => late(page([{ messageId: 'p', sequence: '1', memberId: 'jo', text: 'Private history' }])))
+  expect(screen.queryByText('Private history')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+})
+
+it('keeps a refusal over an older read that answers after it, and over a read from before a sign-out', async () => {
+  const { channelRead, channelAnswered, loseChannelAfter, keptText: kept } = await import('../../src/ui/groups/ChannelChat')
+  const one = channelRead('atlas', 'y'), two = channelRead('atlas', 'y')
+  expect(loseChannelAfter('atlas', 'y', two)).toBe(true)
+  // The older read answers after the refusal: the channel stays lost.
+  expect(channelAnswered('atlas', 'y', one)).toBe(false)
+  const before = channelRead('atlas', 'x')
+  forgetUnconfirmedSends()
+  const after = channelRead('atlas', 'x')
+  expect(channelAnswered('atlas', 'x', after)).toBe(true)
+  // A refusal from the earlier sign-in, late, is of no one now.
+  expect(loseChannelAfter('atlas', 'x', before)).toBe(false)
+  expect(kept('atlas', 'x')).toBeUndefined()
+})
