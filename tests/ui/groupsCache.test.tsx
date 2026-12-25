@@ -1,6 +1,6 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { bindGroupsScope, cachedGroups, chatKey, GROUPS_LIST_KEY, groupsScopeOf, savedChat } from '../../src/connection/groupsCache'
+import { bindGroupsScope, cachedGroups, chatKey, detailsKey, GROUPS_LIST_KEY, groupsScopeOf, savedChat, type CachedGroups } from '../../src/connection/groupsCache'
 import { ChannelChat } from '../../src/ui/groups/ChannelChat'
 import type { Changed, GroupInfo, GroupSummary, GroupsSource, Message, Session } from '../../src/ui/groups/contract'
 import { nativeGroups } from '../../src/ui/groups/native'
@@ -22,6 +22,10 @@ const group = (groupId: string, channels = ['general']): GroupSummary => ({
 })
 const message = (n: number): Message => ({ messageId: `id${n}`, sequence: String(n), memberId: 'me', text: `m${n}` })
 const never = () => new Promise<never>(() => {})
+const savedDetails = (groupId: string, channelId: string): CachedGroups => {
+  const info = { ...group(groupId), retentionDays: 30, members: [], bots: [] } as GroupInfo
+  return { kind: 'details', group: info, channel: { ...info.channels[0]!, channelId, groupId, revision: '1', memberIds: [], botIds: [], canManage: false, adminsOnly: false, muted: false }, savedAt: 1 }
+}
 
 /** The phone's own Groups source, signed in as `profileId`, whose list answers with `list()`. */
 function phone(profileId: string, list: () => Promise<{ groups: GroupSummary[] }>, session: () => Promise<Session | undefined> = async () => ({
@@ -89,6 +93,8 @@ it('drops a Group whose access was refused, and its messages, from what shows ne
   await waitFor(() => expect(first.result.current?.status).toBe('ready'))
   const scope = groupsScopeOf(first.result.current!.session.request)!
   scope.write(chatKey('g1', 'general'), savedChat([message(1)], 1))
+  scope.write(detailsKey('g1', 'general'), savedDetails('g1', 'general'))
+  scope.write(detailsKey('g2', 'general'), savedDetails('g2', 'general'))
   first.unmount()
   const again = phone(me, never)
   const second = renderHook(() => useGroups(true))
@@ -99,6 +105,8 @@ it('drops a Group whose access was refused, and its messages, from what shows ne
   const third = renderHook(() => useGroups(true))
   await waitFor(() => expect(names(third.result.current)).toEqual(['g2']))
   expect(scope.peek(chatKey('g1', 'general'))).toBeUndefined()
+  expect(scope.peek(detailsKey('g1', 'general'))).toBeUndefined()
+  expect(scope.peek(detailsKey('g2', 'general'))).toBeDefined()
 })
 
 it('drops the saved messages of a channel gone from the whole list', async () => {
@@ -110,10 +118,14 @@ it('drops the saved messages of a channel gone from the whole list', async () =>
   const scope = groupsScopeOf(result.current!.session.request)!
   scope.write(chatKey('g1', 'side'), savedChat([message(1)], 1))
   scope.write(chatKey('g1', 'general'), savedChat([message(2)], 1))
+  scope.write(detailsKey('g1', 'side'), savedDetails('g1', 'side'))
+  scope.write(detailsKey('g1', 'general'), savedDetails('g1', 'general'))
   groups = [group('g1', ['general'])]
   await act(async () => { result.current!.refresh() })
   await waitFor(() => expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined())
+  expect(scope.peek(detailsKey('g1', 'side'))).toBeUndefined()
   expect(scope.peek(chatKey('g1', 'general'))).toBeDefined()
+  expect(scope.peek(detailsKey('g1', 'general'))).toBeDefined()
 })
 
 it('a channel shows its saved messages at once, then the answer in their place without repeats', async () => {
@@ -217,6 +229,19 @@ it('a Group synced from another device is saved once this phone is admitted, and
   expect(names(third.result.current)).toEqual([])
 })
 
+it('a channel taken away by the live watch takes its saved messages and details along', async () => {
+  const me = `p${profile}`
+  const live = phone(me, async () => ({ groups: [group('g1', ['general', 'side'])] }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const scope = groupsScopeOf(result.current!.session.request)!
+  scope.write(chatKey('g1', 'side'), savedChat([message(1)], 1))
+  scope.write(detailsKey('g1', 'side'), { kind: 'details', group: { ...group('g1'), retentionDays: 30, members: [], bots: [] }, savedAt: 1 } as CachedGroups)
+  live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
+  expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined()
+  expect(scope.peek(detailsKey('g1', 'side'))).toBeUndefined()
+})
+
 it('forgets a Group refused while the sign-in was checked again, also when Groups closes before the check ends', async () => {
   const me = `p${profile}`
   let ready = true
@@ -309,4 +334,137 @@ it('a list read before a channel was taken away in the background does not save 
   }
   unmount()
   expect(await reopenedChannels(me)).toEqual(['general'])
+})
+
+it('relaunched offline, the saved Groups stay on screen, read-only, with the failure', async () => {
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1')])).unmount()
+  phone(me, () => Promise.reject({ code: 'offline' }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('failed'))
+  expect(names(result.current)).toEqual(['g1'])
+  expect(result.current?.canWrite()).toBe(false)
+})
+
+it.each(['signed_out', 'access_denied'])('a list that fails with %s shows nothing saved', async code => {
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1')])).unmount()
+  phone(me, () => Promise.reject({ code }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('failed'))
+  expect(names(result.current)).toEqual([])
+})
+
+it('the tree shows the failure above the saved Groups, which still open', async () => {
+  const { GroupsTree } = await import('../../src/ui/groups/GroupsTree')
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1')])).unmount()
+  phone(me, () => Promise.reject({ code: 'offline' }))
+  function Tree() {
+    const directory = useGroups(true)
+    return directory ? <GroupsTree directory={directory} /> : null
+  }
+  render(<Tree />)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Try loading Groups again' })).toBeTruthy())
+  expect(screen.getAllByText('Group g1').length).toBeGreaterThan(0)
+})
+
+it('a list refused as a whole takes what was saved away, so a retry offline shows none of it', async () => {
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1')])).unmount()
+  phone(me, () => Promise.reject({ code: 'access_denied' }))
+  const refused = renderHook(() => useGroups(true))
+  await waitFor(() => expect(refused.result.current?.status).toBe('failed'))
+  refused.unmount()
+  phone(me, () => Promise.reject({ code: 'offline' }))
+  const offline = renderHook(() => useGroups(true))
+  await waitFor(() => expect(offline.result.current?.status).toBe('failed'))
+  expect(names(offline.result.current)).toEqual([])
+})
+
+it('a Group refused on one page of the list stays out of what was saved when a later page fails', async () => {
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1'), group('g2')])).unmount()
+  const pages = (input: { cursor?: string }) => input.cursor
+    ? Promise.reject({ code: 'offline' })
+    : Promise.resolve({ groups: [{ ...group('g1'), unreachable: 'access_denied' }], next: 'page-2' })
+  phone(me, never, async () => ({
+    profileId: me, sessionId: `s-${me}`, writable: true,
+    request: ((method: string, input: { cursor?: string }) => method === 'groups.list' ? pages(input) : never()) as Session['request'],
+  }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('failed'))
+  expect(names(result.current)).toEqual(['g2'])
+})
+
+it('a channel taken away by the live watch tells open screens, also of a Group out of reach', async () => {
+  const { onSavedChannelGone } = await import('../../src/connection/groupsCache')
+  const me = `p${profile}`
+  const live = phone(me, async () => ({ groups: [{ ...group('g1', ['general', 'side']) }] }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const heard: string[] = []
+  const stop = onSavedChannelGone((groupId, channelId) => heard.push(`${groupId}/${channelId}`))
+  live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
+  stop()
+  expect(heard).toEqual(['g1/side'])
+})
+
+it('a quiet read refused as a whole takes the Groups on screen away, not only what was saved', async () => {
+  const me = `p${profile}`
+  let refusedNow = false
+  const live = phone(me, () => refusedNow ? Promise.reject({ code: 'access_denied' }) : Promise.resolve({ groups: [group('g1')] }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  refusedNow = true
+  live.change({ groupId: 'g1', reason: 'discovery' } as Changed)
+  await waitFor(() => expect(result.current?.status).toBe('failed'))
+  expect(names(result.current)).toEqual([])
+  expect(result.current?.canWrite()).toBe(false)
+})
+
+it('a Group out of reach then refused on a page loses its saved messages, even when a later page fails', async () => {
+  const me = `p${profile}`
+  let step = 0
+  const pages = (input: { cursor?: string }) => {
+    if (step === 0) return Promise.resolve({ groups: [group('g1'), { ...group('g2'), unreachable: 'timeout' }] })
+    return input.cursor ? Promise.reject({ code: 'offline' })
+      : Promise.resolve({ groups: [group('g1'), { ...group('g2'), unreachable: 'access_denied' }], next: 'page-2' })
+  }
+  const live = phone(me, never, async () => ({
+    profileId: me, sessionId: `s-${me}`, writable: true,
+    request: ((method: string, input: { cursor?: string }) => method === 'groups.list' ? pages(input) : never()) as Session['request'],
+  }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const scope = groupsScopeOf(result.current!.session.request)!
+  scope.write(chatKey('g2', 'general'), savedChat([message(1)], 1))
+  step = 1
+  live.change({ groupId: 'g1', reason: 'discovery' } as Changed)
+  await waitFor(() => expect(scope.peek(chatKey('g2', 'general'))).toBeUndefined())
+  await waitFor(() => expect(result.current?.groups.find(g => g.groupId === 'g2')?.unreachable).toBe('access_denied'))
+})
+
+it('a Group refused on a page, readable again, then refused again loses what was saved again', async () => {
+  const me = `p${profile}`
+  let step = 0
+  const refusedPage = () => Promise.resolve({ groups: [group('g1'), { ...group('g2'), unreachable: 'access_denied' }], next: 'page-2' })
+  const pages = (input: { cursor?: string }) => {
+    if (step === 1 || step === 3) return input.cursor ? Promise.reject({ code: 'offline' }) : refusedPage()
+    return Promise.resolve({ groups: [group('g1'), group('g2')] })
+  }
+  const live = phone(me, never, async () => ({
+    profileId: me, sessionId: `s-${me}`, writable: true,
+    request: ((method: string, input: { cursor?: string }) => method === 'groups.list' ? pages(input) : never()) as Session['request'],
+  }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const scope = groupsScopeOf(result.current!.session.request)!
+  for (step = 1; step <= 3; step++) {
+    scope.write(chatKey('g2', 'general'), savedChat([message(step)], step))
+    live.change({ groupId: 'g1', reason: 'discovery' } as Changed)
+    if (step === 2) await waitFor(() => expect(result.current?.groups.find(g => g.groupId === 'g2')?.unreachable).toBeUndefined())
+    else await waitFor(() => expect(scope.peek(chatKey('g2', 'general'))).toBeUndefined())
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  }
 })

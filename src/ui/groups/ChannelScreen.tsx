@@ -2,11 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { ChannelPage } from './ChannelPage'
-import { ChannelChat, forgetChannel } from './ChannelChat'
+import { beginChannelRead, ChannelChat, channelAnswered, forgetChannel, forgetChannelAfter } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
-import { whyFailed } from './problems'
+import { isRefusal, whyFailed } from './problems'
 import type { Directory } from './useGroups'
+import { cachedDetails, detailsKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone } from '../../connection/groupsCache'
 
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
 export function ChannelScreen({ directory, summary, target, show, reload }: {
@@ -18,7 +19,23 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
 }) {
   const { request } = directory.session
   const { groupId, channelId } = target
-  const [loaded, setData] = useState<{ group: GroupInfo; channel?: ChannelInfo }>()
+  const listed = summary.channels.find(c => c.channelId === channelId)
+  // Out of reach for now (its server does not answer), not refused: what was shown or saved stays, read-only.
+  const away = !!summary.unreachable && !isRefusal(summary.unreachable)
+  // Saved details open the chat at once, read-only, while the computer is asked. Only for a Group this phone can read
+  // and a channel still listed; details for another member (a new sign-in) are not shown.
+  const fromCache = (entry: Parameters<typeof cachedDetails>[0]) => {
+    const saved = cachedDetails(entry)
+    if (!saved || summary.discovered || (summary.unreachable && !away)) return undefined
+    if (saved.group.groupId !== groupId || saved.channel?.channelId !== channelId) return undefined
+    // A Group out of reach lists neither its channels nor the person's place in it: the saved copy of this sign-in holds.
+    if (!away && (!listed || saved.group.myMemberId !== summary.myMemberId)) return undefined
+    return { ...saved, cached: true }
+  }
+  const [loaded, setData] = useState<{ group: GroupInfo; channel?: ChannelInfo; cached?: boolean } | undefined>(
+    () => fromCache(groupsScopeOf(request)?.peek(detailsKey(groupId, channelId))))
+  // Set once the computer answered or refused: saved details read back later no longer show.
+  const settled = useRef(false)
   const [failed, setError] = useState('')
   // Try again reads the channel anew also when the list it reads again has not changed.
   const [attempt, setAttempt] = useState(0)
@@ -32,9 +49,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   }, [])
   // Out of reach: nothing read before stays, as on the info page.
   const { unreachable } = summary
-  const data = unreachable ? undefined : loaded
+  const data = unreachable && !away ? undefined : loaded
   const error = unreachable ? `${summary.name} can’t be opened right now. ${whyFailed(unreachable)}` : failed
-  const listed = summary.channels.find(c => c.channelId === channelId)
 
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
   const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, channelIds])
@@ -42,16 +58,31 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     let active = true
     setError('')
     if (summary.unreachable) {
-      setData(undefined)
+      setData(held => away && held ? { ...held, cached: true } : undefined)
       return
     }
-    void details(request, summary, target).then(result => {
+    const cache = summary.discovered ? undefined : groupsScopeOf(request), key = detailsKey(groupId, channelId)
+    const since = cache?.mark(key), under = cache?.begin(), read = beginChannelRead()
+    // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
+    // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
+    const refused = () => {
+      forgetSavedChannel(cache, groupId, channelId, under)
+      // Nor what was being typed or sent there, unless a later read of the channel answered: what is typed now
+      // belongs to that one, whether or not its copy could be saved.
+      forgetChannelAfter(groupId, channelId, read)
+    }
+    void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
       staleReads.current = 0
+      settled.current = true
+      channelAnswered(groupId, channelId, read)
       setData(result)
+      if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, { kind: 'details', ...result, savedAt: Date.now() }, since, under)
     }, reason => {
-      if (!active || !current()) return
       const code = (reason as { code?: string } | null)?.code
+      // Also a refusal the answers themselves show (no longer a member), and also once this screen is closed.
+      if (isRefusal(code ?? '')) refused()
+      if (!active || !current()) return
       // A settings change elsewhere: the chat stays while the list is read again behind it, once.
       if (code === 'stale_revision' && staleReads.current++ < 1) {
         if (loaded) return reload({ groupId, channelId }, undefined, true)
@@ -59,10 +90,13 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         setError('This channel changed.')
         return reload({ groupId, channelId })
       }
-      // What was read before may no longer hold, posting rights included.
-      setData(undefined)
+      // What was read before may no longer hold, posting rights included: on a refusal or a change it goes. While the
+      // computer cannot be reached, what is shown stays, read-only like saved details, with what is being typed.
+      setData(held => held && !isRefusal(code ?? '') && code !== 'stale_revision' ? { ...held, cached: true } : undefined)
       if (code === 'access_denied') {
         forgetChannel(groupId, channelId)
+        settled.current = true
+        setData(undefined)
         // Do not carry the denied ID or an old general ID into the next authorized list.
         reload(listed && !listed.isGeneral ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
       } else if (code === 'stale_revision') {
@@ -73,6 +107,20 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     return () => { active = false }
     // New unread counts change nothing here.
   }, [directory.current, facts, groupId, channelId, attempt])
+  // Saved details on screen go as soon as anything says the channel is refused, also a screen opened before this one.
+  useEffect(() => onSavedChannelGone((gone, channel) => {
+    if (gone !== groupId || channel !== channelId || groupsScopeOf(request)?.peek(detailsKey(groupId, channelId))) return
+    setData(held => held?.cached ? undefined : held)
+  }), [request, groupId, channelId])
+  // After a restart the saved details are on disk, not yet in memory: they show unless the computer answered first.
+  useEffect(() => {
+    const cache = groupsScopeOf(request), key = detailsKey(groupId, channelId)
+    if (!cache || cache.peek(key)) return
+    void cache.read(key).then(entry => {
+      const saved = fromCache(entry)
+      if (saved && live.current && !settled.current) setData(held => held ?? saved)
+    }, () => {})
+  }, [request, groupId, channelId])
 
   // One live watch of all its channels for as long as the chat is open, the one on screen first: an older server
   // watches only the first few. The engine keeps it up and goes on where it was.
@@ -100,10 +148,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
           </div>
         )}
         {!data && !error && <p role="status">Loading…</p>}
+        {/* The same chat stays when live details replace saved ones: its messages are not read twice. */}
         {data?.channel && (
-          // Never more than the list says the person may do, while a newer read is on its way.
+          // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
           <ChannelChat group={RANK[summary.role] < RANK[data.group.role] ? { ...data.group, role: summary.role } : data.group} channel={data.channel} request={request} hear={directory.hear}
-            recount={directory.recount} writable={directory.status === 'ready'} />
+            recount={directory.recount} writable={directory.status === 'ready' && !data.cached} />
         )}
       </div>
     </ChannelPage>

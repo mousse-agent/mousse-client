@@ -5,7 +5,7 @@
 // computer answered is saved; every change still goes to the computer, which decides whether this
 // phone may. Each save replaces the entry, so a group, channel or message gone there is gone here too.
 import { Capacitor } from '@capacitor/core'
-import type { GroupSummary, Message } from '../ui/groups/contract'
+import type { ChannelInfo, GroupInfo, GroupSummary, Message } from '../ui/groups/contract'
 import { groupsCacheKeyStorage } from '../storage'
 import { indexedDbThreadCacheBackend, ThreadCache, type CacheEntryKind, type ThreadCacheBackend, type ThreadCacheScope } from './threadCache'
 
@@ -24,11 +24,14 @@ export const GROUPS_CACHE_DB = 'mousse-groups-cache'
 export const GROUPS_LIST_KEY = 'list'
 /** The entry that holds one channel's newest messages. */
 export const chatKey = (groupId: string, channelId: string) => JSON.stringify(['chat', groupId, channelId])
+/** The entry that holds one channel's Group and channel details, so its chat opens while they load. */
+export const detailsKey = (groupId: string, channelId: string) => JSON.stringify(['details', groupId, channelId])
 
-/** The groups list or one channel's newest messages, as the phone last saw them. */
+/** The groups list, one channel's newest messages, or its details, as the phone last saw them. */
 export type CachedGroups =
   | { kind: 'list'; groups: GroupSummary[]; savedAt: number }
   | { kind: 'chat'; messages: Message[]; savedAt: number }
+  | { kind: 'details'; group: GroupInfo; channel?: ChannelInfo; savedAt: number }
 
 export type GroupsCacheScope = ThreadCacheScope<CachedGroups>
 
@@ -45,6 +48,21 @@ const isGroup = (value: unknown): value is GroupSummary =>
   && Array.isArray(value.channels) && value.channels.every(channel => isObject(channel)
     && typeof channel.channelId === 'string' && typeof channel.name === 'string' && typeof channel.unread === 'number')
 
+const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string')
+
+// Every field the channel chat reads without a guard.
+const isGroupInfo = (value: unknown): value is GroupInfo => {
+  if (!isGroup(value)) return false
+  const group: Record<string, unknown> = value
+  return typeof group.myMemberId === 'string' && typeof group.role === 'string'
+    && Array.isArray(group.members) && group.members.every(member => isObject(member) && typeof member.memberId === 'string' && typeof member.name === 'string')
+    && Array.isArray(group.bots) && group.bots.every(bot => isObject(bot) && typeof bot.botId === 'string' && typeof bot.name === 'string')
+}
+
+const isChannelInfo = (value: unknown): value is ChannelInfo =>
+  isObject(value) && typeof value.groupId === 'string' && typeof value.channelId === 'string' && typeof value.name === 'string'
+  && isStrings(value.memberIds) && isStrings(value.botIds) && typeof value.adminsOnly === 'boolean'
+
 const GROUPS_KIND: CacheEntryKind<CachedGroups> = {
   format: GROUPS_CACHE_FORMAT,
   parse(value) {
@@ -53,6 +71,10 @@ const GROUPS_KIND: CacheEntryKind<CachedGroups> = {
       return { kind: 'list', groups: value.groups, savedAt: value.savedAt }
     if (value.kind === 'chat' && Array.isArray(value.messages) && value.messages.every(isMessage))
       return { kind: 'chat', messages: value.messages, savedAt: value.savedAt }
+    if (value.kind === 'details' && isGroupInfo(value.group) && (value.channel === undefined || isChannelInfo(value.channel)))
+      return value.channel === undefined
+        ? { kind: 'details', group: value.group, savedAt: value.savedAt }
+        : { kind: 'details', group: value.group, channel: value.channel, savedAt: value.savedAt }
     return undefined
   },
 }
@@ -86,8 +108,13 @@ export const cachedGroups = (entry: CachedGroups | undefined) => (entry?.kind ==
 /** The saved messages, or undefined when the entry is not a chat. */
 export const cachedMessages = (entry: CachedGroups | undefined) => (entry?.kind === 'chat' ? entry.messages : undefined)
 
-/** Whether a saved key belongs to this Group's channels. */
-export const isChatOf = (groupId: string, key: string) => key.startsWith(JSON.stringify(['chat', groupId]).slice(0, -1) + ',')
+/** The saved details, or undefined when the entry holds none. */
+export const cachedDetails = (entry: CachedGroups | undefined) =>
+  (entry?.kind === 'details' ? { group: entry.group, channel: entry.channel } : undefined)
+
+/** Whether a saved key belongs to this Group's channels: their messages or details. */
+export const isOfGroup = (groupId: string, key: string) =>
+  ['chat', 'details'].some(kind => key.startsWith(JSON.stringify([kind, groupId]).slice(0, -1) + ','))
 
 // In slices: one call with every byte of a large entry as an argument goes past the engine's limit.
 function toBase64(bytes: Uint8Array) {
@@ -192,10 +219,33 @@ const scopes = new WeakMap<object, GroupsCacheScope>()
 export function bindGroupsScope(request: object, scope: GroupsCacheScope) { scopes.set(request, scope) }
 export function groupsScopeOf(request: object) { return scopes.get(request) }
 
-/** The saved chats to keep after a whole list: those of its channels, and all of a Group it could not reach for now. */
-export function keptChats(groups: readonly GroupSummary[], refusal: (code: string) => boolean): (key: string) => boolean {
+/** The saved entries to keep after a whole list: those of its channels, and all of a Group it could not reach for now. */
+export function keptEntries(groups: readonly GroupSummary[], refusal: (code: string) => boolean): (key: string) => boolean {
   const keep = new Set<string>([GROUPS_LIST_KEY])
   const unknown = groups.filter(group => group.unreachable && !refusal(group.unreachable)).map(group => group.groupId)
-  for (const group of groups) if (!group.unreachable) for (const channel of group.channels) keep.add(chatKey(group.groupId, channel.channelId))
-  return key => keep.has(key) || unknown.some(groupId => isChatOf(groupId, key))
+  for (const group of groups) if (!group.unreachable) for (const channel of group.channels) {
+    keep.add(chatKey(group.groupId, channel.channelId))
+    keep.add(detailsKey(group.groupId, channel.channelId))
+  }
+  return key => keep.has(key) || unknown.some(groupId => isOfGroup(groupId, key))
+}
+
+// A channel this phone may no longer read: its saved messages and details go, and screens are told, whichever screen
+// heard of it and whether or not that one is still open. With `under`, a copy saved from a later answer stays: a screen
+// lets go of what it shows only when its own sign-in's saved copy is gone (`peek`).
+type ChannelGone = (groupId: string, channelId: string) => void
+const goneListeners = new Set<ChannelGone>()
+export function forgetSavedChannel(scope: GroupsCacheScope | undefined, groupId: string, channelId: string, under?: number) {
+  if (scope && under !== undefined) {
+    void scope.refused(under, chatKey(groupId, channelId))
+    void scope.refused(under, detailsKey(groupId, channelId))
+  } else if (scope) {
+    scope.remove(chatKey(groupId, channelId))
+    scope.remove(detailsKey(groupId, channelId))
+  }
+  for (const listener of [...goneListeners]) listener(groupId, channelId)
+}
+export function onSavedChannelGone(listener: ChannelGone): () => void {
+  goneListeners.add(listener)
+  return () => { goneListeners.delete(listener) }
 }
