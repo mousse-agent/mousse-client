@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bindGroupsScope, cachedGroups, chatKey, detailsKey, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
+import { bindGroupsScope, cachedGroups, type CachedGroups, chatKey, detailsKey, forgetSavedChannel, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
@@ -52,6 +52,11 @@ export type Directory = {
 const channelSet = (groups: readonly GroupSummary[]) =>
   groups.map(group => `${group.groupId}:${group.unreachable ?? ''}:${group.channels.map(channel => channel.channelId).sort().join(',')}`).sort().join('|')
 
+/** A failure of the connection, not of access: what was saved for the sign-in may show, read-only. */
+function keepsSaved(problem?: string) {
+  return !!problem && !isRefusal(problem) && problem !== 'signed_out' && problem !== 'closed'
+}
+
 function readable(group: GroupSummary) {
   return !!group.myMemberId
     && typeof group.revision === 'string' && /^\d+$/.test(group.revision)
@@ -63,7 +68,7 @@ function readable(group: GroupSummary) {
 
 // Collect a complete authorized list before deciding that a saved selection disappeared.
 // A Group that cannot be read is listed with the reason. It never fails the list.
-async function list(session: Session, current: () => boolean) {
+async function list(session: Session, current: () => boolean, refused?: (groupId: string) => void) {
   const groups = new Map<string, GroupSummary>()
   const cursors = new Set<string>()
   let cursor: string | undefined
@@ -77,6 +82,7 @@ async function list(session: Session, current: () => boolean) {
         continue
       }
       const unreachable = group.discovered ? undefined : group.unreachable ?? 'unreadable'
+      if (unreachable && isRefusal(unreachable)) refused?.(group.groupId)
       if (unreachable) console.warn(`[groups] a Group is not reachable: ${codeOf({ code: unreachable })}`)
       groups.set(group.groupId, {
         ...group,
@@ -262,10 +268,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
 
     // Channels taken away from a Group: their saved messages go, and the saved list no longer has them.
     function unsaveChannels(scope: GroupsCacheScope, groupId: string, gone: readonly string[]) {
-      for (const channelId of gone) {
-        scope.remove(chatKey(groupId, channelId))
-        scope.remove(detailsKey(groupId, channelId))
-      }
+      // Screens showing a saved copy of them let go too, also of a Group out of reach that lists no channels.
+      for (const channelId of gone) forgetSavedChannel(scope, groupId, channelId)
       const saved = cachedGroups(scope.peek(GROUPS_LIST_KEY))
       if (saved) scope.write(GROUPS_LIST_KEY, savedList(saved.map(group => group.groupId !== groupId ? group
         : { ...group, channels: group.channels.filter(channel => channel.isGeneral || !gone.includes(channel.channelId)) }), Date.now()))
@@ -452,11 +456,18 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (saved && !saved.peek(GROUPS_LIST_KEY)) void saved.read(GROUPS_LIST_KEY).then(() => {
           if (!current() || cache !== saved) return
           const groups = seed()
-          if (groups.length) setDirectory(shown => shown?.version === version && shown.status === 'loading' ? { ...shown, groups } : shown)
+          // Also once the list failed for want of a connection before the disk answered (a cold start offline).
+          if (groups.length) setDirectory(shown => shown?.version === version && !shown.groups.length
+            && (shown.status === 'loading' || (shown.status === 'failed' && keepsSaved(shown.problem))) ? { ...shown, groups } : shown)
         }, () => {})
       }
       try {
-        const groups = withoutRefused(await list(sourceSession, wanted), version)
+        const groups = withoutRefused(await list(sourceSession, wanted, groupId => evict(scope => {
+          // Told on its page, so a later page that fails cannot bring it back from what was saved.
+          const has = (entry?: CachedGroups) => cachedGroups(entry)?.some(group => group.groupId === groupId)
+          if (has(scope.peek(GROUPS_LIST_KEY))) unsave(scope, groupId)
+          else void scope.read(GROUPS_LIST_KEY).then(entry => { if (has(entry)) unsave(scope, groupId) }, () => {})
+        })), version)
         if (!wanted()) return
         generation = version
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
@@ -483,6 +494,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         void nameDiscovered()
         return ready
       } catch (error) {
+        // Refused as a whole: nothing saved for this sign-in shows again, unless saved from a later answer.
+        if (saved && under !== undefined && isRefusal(codeOf(error))) void saved.refused(under)
         if (current()) return void setDirectory(failed(directory, error))
         // No timer tries it again: the next event, connection or return to the app does.
         if (silent && live && version === started) owed = true
@@ -496,8 +509,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (problem === 'signed_out' || problem === 'closed') forget()
       // The connection failed, not access: the Groups saved for this sign-in stay on screen, read-only, with what is open
       // in them, until the list can be read again. A refusal or sign-out shows none of them.
-      const transient = !isRefusal(problem) && problem !== 'signed_out' && problem !== 'closed'
-      const saved = transient && !directory.groups.length ? cachedGroups(cache?.peek(GROUPS_LIST_KEY)) : undefined
+      const saved = keepsSaved(problem) && !directory.groups.length ? cachedGroups(cache?.peek(GROUPS_LIST_KEY)) : undefined
       return {
         ...directory, ...(saved?.length ? { groups: withoutRefused(saved, 0) } : {}),
         status: 'failed', problem, refresh: () => { if (live) identify(true) },
