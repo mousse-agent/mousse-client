@@ -202,6 +202,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can change a bot's Work model from the phone again, and make a new bot with the models you pick.
 - Going back from a bot's chat no longer ends in "Something went wrong in Mousse".
 - Group info and Channel info look like they do on the computer, with the main actions together at the top.
+- Declining a key a bot or agent asked for now reaches it at once. Before, leaving the chat too soon undid it.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

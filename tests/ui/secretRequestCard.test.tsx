@@ -13,7 +13,7 @@ import {
 } from '../../src/connection/secretRequests'
 import type { ChatItem, ComputerSession } from '../../src/connection/types'
 import { useSecretRequests } from '../../src/ui/hooks/useSecretRequests'
-import { DECLINE_UNDO_MS, ThreadSecretRequests } from '../../src/ui/timeline/SecretRequestCard'
+import { ThreadSecretRequests } from '../../src/ui/timeline/SecretRequestCard'
 import { privateScreenForTests } from '../../src/ui/lib/privateScreen'
 
 const VALUE = 're_dummy-value-123456'
@@ -123,37 +123,20 @@ describe('secret request row and sheet', () => {
     expect(logs()).not.toContain(VALUE)
   })
 
-  it('Decline collapses at once to "<label> · declined"; Undo reopens the row and nothing is sent', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+  it('Decline goes at once, without a value, and collapses to "<label> · declined"', async () => {
     const { sends } = setup()
     await openSheet()
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    expect(screen.getByTestId('secret-request-done').textContent).toBe('Resend API key · declinedUndo')
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    expect(screen.getByTestId('secret-request-card')).toBeTruthy()
-    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
-    expect(sends).toEqual([])
-  })
-
-  it('a Decline goes after its few seconds, without a value, and the line stays without Undo', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    const { sends } = setup()
-    await openSheet()
-    fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
-    await act(async () => { await vi.advanceTimersByTimeAsync(DECLINE_UNDO_MS + 100) })
     await waitFor(() => expect(sends).toEqual([{ key: 'key-1', kind: 'decline' }]))
     await waitFor(() => expect(screen.getByTestId('secret-request-done').textContent).toBe('Resend API key · declined'))
-    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 
-  it('leaving while a Decline waits never declines: nothing is sent', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+  it('a Decline still goes when the chat is left right after the tap', async () => {
     const { sends } = setup()
     await openSheet()
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
     cleanup()
-    await act(async () => { await vi.advanceTimersByTimeAsync(DECLINE_UNDO_MS + 100) })
-    expect(sends).toEqual([])
+    await waitFor(() => expect(sends).toEqual([{ key: 'key-1', kind: 'decline' }]))
   })
 
   it('collapses when the request was answered elsewhere or expired (no longer listed)', async () => {
