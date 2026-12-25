@@ -4,6 +4,9 @@ import type { Availability, Changed, GroupSummary, GroupsSource, Session } from 
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
+/** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
+export const UNNAMED = 'Unnamed Group'
+
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
 export type Directory = {
@@ -56,7 +59,7 @@ async function list(session: Session, current: () => boolean) {
       groups.set(group.groupId, {
         ...group,
         unreachable,
-        name: group.name || `Group ${(group.spaceId ?? group.groupId).slice(0, 6)}`,
+        name: !group.discovered && group.name || UNNAMED,
         revision: '0',
         myMemberId: '',
         role: 'member',
@@ -112,6 +115,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       return () => { if (channels.get(key) === heard) channels.delete(key) }
     }
     let notLive: ReadonlyMap<string, readonly string[]> = new Map()
+    /** Groups of the account this sign-in asked to open by itself, for their names: done (opened or refused), or the
+     * list that was in view when a try failed. A failed one is tried again only with a newer list. */
+    const named = new Set<string>()
+    const unnamed = new Map<string, number>()
+    let naming: Session | undefined
     /** By Group: the last list that had begun when access was refused. That one, and those before it, may still have it. */
     const refused = new Map<string, number>()
     let sessionVersion = 0
@@ -143,6 +151,35 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
 
     function refresh() {
       if (opened) void reload()
+    }
+
+    // A Group synced from another device shows its name only once this phone opened it, as a tap on it does. Opened
+    // here by itself, one at a time and only on screen, so the list never shows a name made of its ID for long.
+    async function nameDiscovered() {
+      const owner = session
+      // One run for each sign-in: one left from the sign-in before ends at its next step.
+      if (!owner || naming === owner) return
+      naming = owner
+      try {
+        while (live && opened && session === owner && document.visibilityState === 'visible') {
+          const view = listed
+          const group = view?.current() && view.groups.find(g => g.discovered && !named.has(g.groupId)
+            && (unnamed.get(g.groupId) ?? -1) < view.version)
+          if (!view || !group) return
+          try {
+            await owner.request('groups.info', { groupId: group.groupId })
+            if (!live || session !== owner) return
+            named.add(group.groupId)
+            silentRefresh()
+          } catch (reason) {
+            if (!live || session !== owner) return
+            if (isRefusal(codeOf(reason))) named.add(group.groupId)
+            else unnamed.set(group.groupId, view.version)
+          }
+        }
+      } finally {
+        if (naming === owner) naming = undefined
+      }
     }
 
     // Access to a Group was refused. What was read of it is taken away at once: the list that says more may fail.
@@ -291,6 +328,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (version === started) owed = false
         listed = ready
         setDirectory(ready)
+        void nameDiscovered()
         return ready
       } catch (error) {
         if (current()) return void setDirectory(failed(directory, error))
@@ -317,6 +355,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // The next watch says it again.
       notLive = new Map()
       refused.clear()
+      named.clear()
+      unnamed.clear()
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: [], notLive, canWrite: () => false })
       } else {
