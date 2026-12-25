@@ -7,7 +7,7 @@ import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
 import type { Directory } from './useGroups'
-import { cachedDetails, chatKey, detailsKey, groupsScopeOf } from '../../connection/groupsCache'
+import { cachedDetails, detailsKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone } from '../../connection/groupsCache'
 
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
 export function ChannelScreen({ directory, summary, target, show, reload }: {
@@ -61,13 +61,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     const since = cache?.mark(key), under = cache?.begin()
     // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
-    const refused = () => {
-      if (cache && under !== undefined) {
-        void cache.refused(under, key)
-        void cache.refused(under, chatKey(groupId, channelId))
-      }
-      if (active && current()) setData(held => held?.cached ? undefined : held)
-    }
+    const refused = () => forgetSavedChannel(cache, groupId, channelId, under)
     void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
       staleReads.current = 0
@@ -76,6 +70,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, { kind: 'details', ...result, savedAt: Date.now() }, since, under)
     }, reason => {
       const code = (reason as { code?: string } | null)?.code
+      // Also a refusal the answers themselves show (no longer a member), and also once this screen is closed.
+      if (isRefusal(code ?? '')) refused()
       if (!active || !current()) return
       // A settings change elsewhere: the chat stays while the list is read again behind it, once.
       if (code === 'stale_revision' && staleReads.current++ < 1) {
@@ -101,6 +97,10 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     return () => { active = false }
     // New unread counts change nothing here.
   }, [directory.current, facts, groupId, channelId, attempt])
+  // Saved details on screen go as soon as anything says the channel is refused, also a screen opened before this one.
+  useEffect(() => onSavedChannelGone((gone, channel) => {
+    if (gone === groupId && channel === channelId) setData(held => held?.cached ? undefined : held)
+  }), [groupId, channelId])
   // After a restart the saved details are on disk, not yet in memory: they show unless the computer answered first.
   useEffect(() => {
     const cache = groupsScopeOf(request), key = detailsKey(groupId, channelId)

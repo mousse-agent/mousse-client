@@ -229,3 +229,23 @@ export function keptEntries(groups: readonly GroupSummary[], refusal: (code: str
   }
   return key => keep.has(key) || unknown.some(groupId => isOfGroup(groupId, key))
 }
+
+// A channel this phone may no longer read: its saved messages and details go, and a screen showing them from what was
+// saved lets go of them, whichever screen heard of it and whether or not that one is still open. With `under`, a copy
+// saved from a later answer stays.
+type ChannelGone = (groupId: string, channelId: string) => void
+const goneListeners = new Set<ChannelGone>()
+export function forgetSavedChannel(scope: GroupsCacheScope | undefined, groupId: string, channelId: string, under?: number) {
+  if (scope && under !== undefined) {
+    void scope.refused(under, chatKey(groupId, channelId))
+    void scope.refused(under, detailsKey(groupId, channelId))
+  } else if (scope) {
+    scope.remove(chatKey(groupId, channelId))
+    scope.remove(detailsKey(groupId, channelId))
+  }
+  for (const listener of [...goneListeners]) listener(groupId, channelId)
+}
+export function onSavedChannelGone(listener: ChannelGone): () => void {
+  goneListeners.add(listener)
+  return () => { goneListeners.delete(listener) }
+}

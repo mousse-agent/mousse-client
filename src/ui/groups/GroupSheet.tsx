@@ -11,7 +11,7 @@ import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
-import { chatKey, detailsKey, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
+import { forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
 
 export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
@@ -112,10 +112,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       // Nothing typed in a channel that was refused stays for when access comes back, nor anything saved of it.
       if (channelId) forgetChannel(groupId, channelId)
       const saved = groupsScopeOf(directory.session.request)
-      if (saved && channelId) {
-        saved.remove(chatKey(groupId, channelId))
-        saved.remove(detailsKey(groupId, channelId))
-      } else if (saved) void saved.retain(key => !isOfGroup(groupId, key))
+      if (channelId) forgetSavedChannel(saved, groupId, channelId)
+      else if (saved) void saved.retain(key => !isOfGroup(groupId, key))
       // Do not carry the denied ID or an old general ID into the next authorized list.
       const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
       reloadNow.current(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
@@ -164,11 +162,14 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       })
       return () => { active = false }
     }
-    void details(request, summary, target).then(result => {
+    // Any refusal of a channel, also after another failure or once this sheet closed, takes its saved copy away.
+    const forget = target.channelId ? () => forgetSavedChannel(groupsScopeOf(request), target.groupId, target.channelId!) : undefined
+    void details(request, summary, target, forget).then(result => {
       if (!active || !current()) return
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
       setData(result)
     }, reason => {
+      if (isRefusal(codeOf(reason))) forget?.()
       if (!active || !current()) return
       // The Group changed again while what is on screen was read again behind it: keep that and read the list once
       // more, which reads this again. Once for each list, so two answers that disagree cannot go on for ever.

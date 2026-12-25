@@ -4,7 +4,7 @@ import { messageText, operationId, type ChannelInfo, type GroupInfo, type Messag
 import { mentionedBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
-import { cachedMessages, chatKey, detailsKey, groupsScopeOf, savedChat } from '../../connection/groupsCache'
+import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, savedChat } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
@@ -74,6 +74,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       setMessages(page.messages)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
+      // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.
+      if (refused(codeOf(reason))) forgetSavedChannel(cache, groupId, channelId, under)
       // The return to the app opens everything anew.
       if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
       if (refused(codeOf(reason))) {
@@ -83,9 +85,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         forgetChannel(groupId, channelId)
         setTextState('')
         setPendingState(undefined)
-        cache?.remove(key)
-        // Nor the details that would open it again.
-        cache?.remove(detailsKey(groupId, channelId))
       }
       if (read === reads.current) setLoadFailed(true)
     }
