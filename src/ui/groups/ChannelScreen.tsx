@@ -3,7 +3,7 @@ import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
 import { ChannelChat, forgetChannel } from './ChannelChat'
-import { details, type Target } from './GroupSheet'
+import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { whyFailed } from './problems'
 import type { Directory } from './useGroups'
@@ -14,7 +14,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   summary: GroupSummary
   target: Target & { channelId: string }
   show(target?: Target & { info?: boolean; fromChat?: boolean }): void
-  reload(target?: Target, message?: string): void
+  reload(target?: Target, message?: string, quiet?: boolean): void
 }) {
   const { request } = directory.session
   const { groupId, channelId } = target
@@ -52,6 +52,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     }, reason => {
       if (!active || !current()) return
       const code = (reason as { code?: string } | null)?.code
+      // A settings change elsewhere: the chat stays while the list is read again behind it, once.
+      if (code === 'stale_revision' && staleReads.current++ < 1) return reload({ groupId, channelId }, undefined, true)
       // What was read before may no longer hold, posting rights included.
       setData(undefined)
       if (code === 'access_denied') {
@@ -61,7 +63,6 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       } else if (code === 'stale_revision') {
         // Read again with the newer list. Should that list be no newer, the person can still try again.
         setError('This channel changed.')
-        if (staleReads.current++ < 1) reload({ groupId, channelId })
       } else setError('Could not load this channel.')
     })
     return () => { active = false }
@@ -101,7 +102,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         )}
         {!data && !error && <p role="status">Loading…</p>}
         {data?.channel && (
-          <ChannelChat group={data.group} channel={data.channel} request={request} hear={directory.hear}
+          // Never more than the list says the person may do, while a newer read is on its way.
+          <ChannelChat group={RANK[summary.role] < RANK[data.group.role] ? { ...data.group, role: summary.role } : data.group} channel={data.channel} request={request} hear={directory.hear}
             recount={directory.recount} writable={directory.status === 'ready'} />
         )}
       </div>

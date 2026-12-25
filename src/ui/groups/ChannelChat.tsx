@@ -129,9 +129,25 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const draft = pending?.input.text ?? text
   const newest = messages?.at(-1)?.messageId
+  // Pinned to the newest while the person has not scrolled up, also when the keyboard or the sheet changes its height.
+  const pinned = useRef(true)
+  useEffect(() => {
+    const box = timeline.current
+    if (!box) return
+    const follow = () => { pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24 }
+    box.addEventListener('scroll', follow, { passive: true })
+    const resized = typeof ResizeObserver === 'undefined' ? undefined
+      : new ResizeObserver(() => { if (pinned.current) box.scrollTop = box.scrollHeight })
+    resized?.observe(box)
+    return () => {
+      box.removeEventListener('scroll', follow)
+      resized?.disconnect()
+    }
+  }, [])
   useEffect(() => {
     const box = timeline.current
     if (box) box.scrollTop = box.scrollHeight
+    pinned.current = true
   }, [newest])
   return (
     <>

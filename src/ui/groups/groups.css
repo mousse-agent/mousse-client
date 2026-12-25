@@ -61,6 +61,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   margin: 0;
 }
 .mg-stack > * { flex-shrink: 0; }
+.mg-lock { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }
 .mg-hero { align-items: center; text-align: center; gap: 8px; padding: 6px 0; }
 .mg-hero .m-chat-avatar { width: 62px; height: 62px; border-radius: 18px; font-size: 26px; }
 .mg-hero strong { font-size: 21px; }

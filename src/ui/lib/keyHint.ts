@@ -4,7 +4,8 @@
 // this device: remembered here in local storage, by the computer's node id and the thread's or bot's id. Nothing here
 // ever holds a value.
 import { newId } from '../../net/canonical'
-import { DEFAULT_SECRET_KEEP, type SecretAnswerOutcome, type SecretAnswerSender } from '../../connection/secretRequests'
+import type { SecretAnswerOutcome, SecretAnswerSender } from '../../connection/secretRequests'
+import { pastedSecretValue } from './secretShapes'
 
 /** What Save as secret ends with: the name the key is kept under, or plain words of why not (never the value). */
 export type KeySaveResult = { ok: true; name: string } | { ok: false; message: string }
@@ -52,15 +53,12 @@ export function keySaveWords(outcome: Exclude<SecretAnswerOutcome, { ok: true }>
 }
 
 /**
- * Keeps a key pasted in a thread's or a bot's composer as its secret (`secrets.keepPasted`), through the computer's
- * secret sender: one idempotency key for every try, retried quietly while the computer is busy or offline. `value` is
- * the key as pasted (an AWS pair whole): the computer picks the secret out of it, as at a window.
+ * Shares a key pasted in a thread's composer with the thread, kept a day, through the computer's secret sender: one
+ * request id for every try, retried quietly while the computer is busy or offline. Of an AWS pair only the secret goes.
  */
-export async function keepPastedKey(sender: SecretAnswerSender, of: { threadId: string } | { botId: string }, value: string): Promise<KeySaveResult> {
+export async function shareKeyWithThread(sender: SecretAnswerSender, threadId: string, pasted: string, name: string): Promise<KeySaveResult> {
   const requestId = `pasted:${newId('rpc')}`
-  const choice = { kind: 'pasted' as const, value, keep: DEFAULT_SECRET_KEEP, ...('botId' in of ? { botId: of.botId } : {}) }
-  const outcome = await sender.send({ threadId: 'threadId' in of ? of.threadId : '', requestId, choice })
+  const outcome = await sender.send({ threadId, requestId, choice: { kind: 'share', name, value: pastedSecretValue(pasted) } })
   sender.forget(requestId)
-  if (outcome.ok) return outcome.name ? { ok: true, name: outcome.name } : { ok: false, message: 'This may have been saved. Check the secrets on the computer before you try again.' }
-  return { ok: false, message: keySaveWords(outcome) }
+  return outcome.ok ? { ok: true, name: outcome.name ?? name } : { ok: false, message: keySaveWords(outcome) }
 }

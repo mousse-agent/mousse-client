@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import type { ChannelInfo, Request } from '../../src/ui/groups/contract'
@@ -114,4 +114,36 @@ it('counts on Group info only the channels still in the list as not live', async
       session: { profileId: 'p', sessionId: 's', writable: true, request: request as unknown as Request } }}
     show={vi.fn()} reload={vi.fn()} />)
   expect(await screen.findByText('New messages in 1 of the channels do not show by themselves. This Group’s server needs an update.')).toBeVisible()
+})
+
+it('keeps Channel info open when the Group reads as changed again and again behind it', async () => {
+  const group = atlas()
+  const channel = design(group)
+  group.channels.push(channel)
+  const request = vi.fn(async (method: string) => {
+    if (method === 'groups.open') return { groupId: 'atlas', channelId: 'd', head: '0', messages: [] }
+    return method === 'groups.info' ? group : channel
+  })
+  const reload = vi.fn()
+  const reread = vi.fn()
+  const directory = (summary: typeof group) => ({
+    sessionVersion: 1, version: 1, readVersion: 0, groups: [summary], status: 'ready' as const, refresh: vi.fn(), reread,
+    revalidate: vi.fn(), current: () => true, canWrite: () => true,
+    session: { profileId: 'p', sessionId: 's', writable: true, chat: true, request: request as unknown as Request },
+  })
+  const target = { groupId: 'atlas', channelId: 'd' }
+  const view = (summary: typeof group) => <GroupSheet summary={summary} target={target} create={vi.fn()}
+    directory={directory(summary)} show={vi.fn()} reload={reload} />
+  const { rerender } = render(view(group))
+  await screen.findByRole('switch', { name: 'Only admins can post' })
+  // The list moved on, and the Group moved on again before its details were read: twice for the same list.
+  const listed = { ...group, revision: '9007199254740994' }
+  group.revision = channel.revision = '9007199254740995'
+  rerender(view(listed))
+  await waitFor(() => expect(reread).toHaveBeenCalledOnce())
+  rerender(view({ ...listed }))
+  await act(async () => {})
+  expect(reread).toHaveBeenCalledOnce()
+  expect(reload).not.toHaveBeenCalled()
+  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
 })

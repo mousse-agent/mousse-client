@@ -5,6 +5,24 @@ import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
+/** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
+export const UNNAMED = 'Unnamed Group'
+
+/** By sign-in (profile and session): the Groups of the account opened by themselves for their names, or refused
+ * (`done`), and those asked for now (`asking`: true once opened, false once refused). It outlives the screen, so a
+ * return to the app or to Groups asks none of them again, nor one still on its way. The last few sign-ins only. */
+type Naming = { done: Map<string, boolean>; asking: Map<string, Promise<boolean>> }
+const namedBySignIn = new Map<string, Naming>()
+function namedFor({ profileId, sessionId }: Session) {
+  const key = JSON.stringify([profileId, sessionId])
+  let named = namedBySignIn.get(key)
+  if (!named) {
+    namedBySignIn.set(key, named = { done: new Map(), asking: new Map() })
+    for (const old of [...namedBySignIn.keys()].slice(0, -4)) namedBySignIn.delete(old)
+  }
+  return named
+}
+
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
 export type Directory = {
@@ -25,6 +43,8 @@ export type Directory = {
   /** Read the unread counts of a Group, after such a read. Never after one that a new list started: that could go on forever. */
   recount?(groupId: string): void
   refresh(): void
+  /** Read the list again behind what is on screen, which stays. For a list that is ready. */
+  reread?(): void
   revalidate(): Promise<Directory | undefined>
 }
 
@@ -57,7 +77,7 @@ async function list(session: Session, current: () => boolean) {
       groups.set(group.groupId, {
         ...group,
         unreachable,
-        name: group.name || `Group ${(group.spaceId ?? group.groupId).slice(0, 6)}`,
+        name: !group.discovered && group.name || UNNAMED,
         revision: '0',
         myMemberId: '',
         role: 'member',
@@ -113,8 +133,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       return () => { if (channels.get(key) === heard) channels.delete(key) }
     }
     let notLive: ReadonlyMap<string, readonly string[]> = new Map()
+    /** Groups of the account whose try to open them for their names failed, by the list that was in view then. Tried
+     * again only with a newer list. Those opened or refused are in `namedFor`. */
+    const unnamed = new Map<string, number>()
+    /** Groups opened for their names, maybe by a screen before this one, that a list still showed unopened: read once more. */
+    const rechecked = new Set<string>()
+    let naming: Session | undefined
     /** By Group: the last list that had begun when access was refused. That one, and those before it, may still have it. */
     const refused = new Map<string, number>()
+    /** By Group: channels its live watch said are gone, the revision that took them, and the last list that had begun
+     * then. That list, and those before it, may still have them. */
+    const removed = new Map<string, { ids: Set<string>; revision?: string; at: number }>()
     let sessionVersion = 0
     /** Counts each time what is on screen is about to be replaced, before React does it. */
     let screen = 0
@@ -146,6 +175,54 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (opened) void reload()
     }
 
+    // A Group synced from another device shows its name only once this phone opened it, as a tap on it does. Opened
+    // here by itself, one at a time and only on screen, so the list never shows a name made of its ID for long.
+    async function nameDiscovered() {
+      const owner = session
+      // One run for each sign-in: one left from the sign-in before ends at its next step.
+      if (!owner || naming === owner) return
+      naming = owner
+      const named = namedFor(owner)
+      try {
+        while (live && opened && session === owner && document.visibilityState === 'visible') {
+          const view = listed
+          // Opened, but this list began before that: the next one has the name. Once each, so it cannot go on.
+          const late = view?.current() ? view.groups.filter(g => g.discovered && named.done.get(g.groupId) && !rechecked.has(g.groupId)) : []
+          for (const group of late) rechecked.add(group.groupId)
+          if (late.length) silentRefresh()
+          const group = view?.current() && view.groups.find(g => g.discovered && !named.done.has(g.groupId)
+            && (unnamed.get(g.groupId) ?? -1) < view.version)
+          if (!view || !group) return
+          const { groupId } = group
+          let asked = named.asking.get(groupId)
+          if (!asked) {
+            const answer = owner.request('groups.info', { groupId }).then(() => true, reason => {
+              if (isRefusal(codeOf(reason))) return false
+              throw reason
+            })
+            asked = answer
+            named.asking.set(groupId, answer)
+            // Kept for the sign-in also when the screen that asked is gone.
+            void answer.then(opened => { named.done.set(groupId, opened) }, () => {})
+              .finally(() => { if (named.asking.get(groupId) === answer) named.asking.delete(groupId) })
+          }
+          try {
+            const opened = await asked
+            if (!live || session !== owner) return
+            if (opened) {
+              rechecked.add(groupId)
+              silentRefresh()
+            }
+          } catch {
+            if (!live || session !== owner) return
+            unnamed.set(groupId, view.version)
+          }
+        }
+      } finally {
+        if (naming === owner) naming = undefined
+      }
+    }
+
     // Access to a Group was refused. What was read of it is taken away at once: the list that says more may fail.
     function refuse(groupId: string) {
       refused.set(groupId, started)
@@ -154,8 +231,20 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     function withoutRefused(groups: GroupSummary[], version: number): GroupSummary[] {
-      return groups.map(group => (refused.get(group.groupId) ?? -1) < version || group.discovered ? group
+      return groups.map(group => (refused.get(group.groupId) ?? -1) < version || group.discovered ? withoutRemoved(group, version)
         : { ...group, unreachable: 'access_denied', channels: [], revision: '0', myMemberId: '', role: 'member' as const })
+    }
+
+    function withoutRemoved(group: GroupSummary, version: number): GroupSummary {
+      const gone = removed.get(group.groupId)
+      if (!gone || gone.at < version || group.unreachable) return group
+      const newer = gone.revision && /^\d+$/.test(group.revision) && BigInt(gone.revision) > BigInt(group.revision)
+      return {
+        ...group,
+        // What is opened instead is read at the revision that took them away.
+        revision: newer ? gone.revision! : group.revision,
+        channels: group.channels.filter(channel => channel.isGeneral || !gone.ids.has(channel.channelId)),
+      }
     }
 
     // One quiet read at a time. Whatever comes during it is one more after it, or a busy channel would start them
@@ -241,6 +330,21 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         silentRefresh(event.groupId)
         return
       }
+      // The live watch of a Group says what changed (a bot or person added, a setting saved elsewhere, old messages
+      // gone): it is read behind what is on screen, so the open channel and what is being written stay. A channel
+      // this device may no longer read goes at once; losing the Group itself ends the watch (`ended`).
+      if (event?.reason === 'revision' || event?.reason === 'reset') {
+        const gone = event.channelsRemoved ?? []
+        if (gone.length) {
+          const before = removed.get(event.groupId)
+          const revision = event.revision && /^\d+$/.test(event.revision) ? event.revision : undefined
+          removed.set(event.groupId, { ids: new Set([...before?.ids ?? [], ...gone]), revision: revision ?? before?.revision, at: started })
+          // Also out of a list that began before this and ends after it.
+          setDirectory(shown => shown && { ...shown, groups: shown.groups.map(group => withoutRemoved(group, 0)) })
+        }
+        return silentRefresh()
+      }
+      // A change that says nothing of what it was may have taken access away: what was read goes at once.
       refresh()
     }
 
@@ -288,11 +392,17 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!wanted()) return
         generation = version
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
-        const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready' }
+        for (const [groupId, gone] of removed) if (gone.at < version) removed.delete(groupId)
+        // `reread`: what is on screen stays while the list is read again behind it, or an edit would close the open channel.
+        const ready: Directory = {
+          ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready',
+          reread: () => { if (current()) silentRefresh() },
+        }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = false
         listed = ready
         setDirectory(ready)
+        void nameDiscovered()
         return ready
       } catch (error) {
         if (current()) return void setDirectory(failed(directory, error))
@@ -319,6 +429,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // The next watch says it again.
       notLive = new Map()
       refused.clear()
+      removed.clear()
+      unnamed.clear()
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: [], notLive, canWrite: () => false })
       } else {

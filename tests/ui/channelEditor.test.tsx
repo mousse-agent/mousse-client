@@ -12,7 +12,7 @@ it('locks the creator, keeps filtered picks and saves both selections together',
   fireEvent.click(screen.getByRole('switch', { name: /^Jo / }))
   fireEvent.change(screen.getByLabelText('Search people'), { target: { value: 'Mina' } })
   expect(screen.queryByRole('switch', { name: /^Jo / })).toBeNull()
-  fireEvent.click(screen.getByRole('switch', { name: /Notes · Offline/ }))
+  fireEvent.click(screen.getByRole('switch', { name: /^Notes · Mina$/ }))
   expect(screen.getByRole('status')).toHaveTextContent('2 people · 1 bot')
   fireEvent.click(screen.getByText('Create channel'))
   expect(save).not.toHaveBeenCalled()

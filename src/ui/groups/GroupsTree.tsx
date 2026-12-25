@@ -179,7 +179,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
     setAdding(undefined)
     track()
     setMessage('')
-    setTarget(next)
+    // The same place keeps its target, so what is open there is not read again against a list that is still on its way.
+    setTarget(now => now && next && JSON.stringify(now) === JSON.stringify(next) ? now : next)
     const group = groups.find(g => g.groupId === next?.groupId)
     if (group && next && !next.fallbackFor) remember(group, next.channelId ? { expanded: true, selected: next.channelId } : { expanded: true })
   }
@@ -228,10 +229,12 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
     } else if (target?.create && !canCreate(active)) instead()
   }, [directory, target, creation, lostAccess])
 
-  function reload(next?: Route, notice?: string) {
+  // `quiet`: what is on screen stays while the list is read again behind it.
+  function reload(next?: Route, notice?: string, quiet?: boolean) {
     show(next)
     setMessage(notice ?? '')
-    directory.refresh()
+    if (quiet && directory.reread) directory.reread()
+    else directory.refresh()
   }
   const chatOf = (route: Route) => route.info && route.fromChat && route.channelId ? { groupId: route.groupId, channelId: route.channelId } : undefined
 
@@ -367,7 +370,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
             create={create} summary={active} directory={directory} target={target}
             // Channel info closes back to its chat, and stays the info page when it is read again.
             show={next => show(next ?? chatOf(target))}
-            reload={(next, notice) => reload(next && target.info && next.channelId === target.channelId && !next.create ? { ...next, info: true, fromChat: target.fromChat } : next, notice)} />
+            reload={(next, notice, quiet) => reload(next && target.info && next.channelId === target.channelId && !next.create ? { ...next, info: true, fromChat: target.fromChat } : next, notice, quiet)} />
         )
       )}
     </>

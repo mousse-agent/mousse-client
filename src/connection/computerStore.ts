@@ -704,12 +704,6 @@ export class ComputerStore {
    * With `retry`, a link already shown as failed gets one fresh attempt first: a send or an action is the person asking
    * for it. Work that was already waiting (the outbox's own retries) passes false and sees the failure as it is.
    */
-  /** Whether the computer keeps keys pasted in a composer (`secrets.keepPasted`): undefined while it can't be read. */
-  async keepsPastedKeys(): Promise<boolean | undefined> {
-    const session = await this.whenOpen(false)
-    return (await session.secretRequests?.support())?.keepPasted
-  }
-
   whenOpen(retry = true, signal?: AbortSignal): Promise<ComputerSession> {
     // A disposed store no longer follows its session, so a view that still says open may hold a closed one.
     if (this.disposed || signal?.aborted) return Promise.reject(this.downError())
@@ -836,8 +830,10 @@ export class ComputerStore {
     // The bots' browsers, through the same layer: their reads wait for the link like the other bot reads. A chat that is
     // followed goes on over the next link by itself (`LiveViews`).
     const follow: ComputerBots['follow'] = (botId, onChat) => this.latestSession()!.bots!.follow(botId, onChat)
+    // Hears the same view, so it answers its stop at once like `follow`: a call through `liveApi` answers a promise.
+    const onVoiceAsk: NonNullable<ComputerBots['onVoiceAsk']> = (botId, listener) => this.latestSession()?.bots?.onVoiceAsk?.(botId, listener) ?? (() => undefined)
     this.botsView ??= new Proxy(bots, {
-      get: (target, prop) => (prop === 'follow' ? follow : prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
+      get: (target, prop) => (prop === 'follow' ? follow : prop === 'onVoiceAsk' ? onVoiceAsk : prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
     })
     return this.botsView
   }
