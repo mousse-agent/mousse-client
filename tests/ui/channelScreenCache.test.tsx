@@ -336,3 +336,29 @@ it('a channel opened again lets go of saved messages an earlier refused read too
   await waitFor(() => expect(screen.queryByText('m1')).toBeNull())
   expect(scope.peek(chat)).toBeUndefined()
 })
+
+it('an open chat stays, read-only with its draft, when reading it again fails for want of a connection', async () => {
+  const { request, answer } = computer()
+  const directory = (current: () => boolean): Directory => ({
+    session: { profileId: 'me', sessionId: 's', writable: true, request },
+    sessionVersion: 1, version: 1, groups: [summary], status: 'ready',
+    current, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
+  })
+  const target = { groupId: 'g1', channelId: 'general' }
+  const view = render(<ChannelScreen directory={directory(() => true)} summary={summary} target={target} show={() => {}} reload={vi.fn()} />)
+  await act(async () => {
+    answer('groups.info')!.resolve(info)
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  await waitFor(() => expect(answer('groups.open')).toBeDefined())
+  await act(async () => answer('groups.open')!.resolve({ groupId: 'g1', channelId: 'general', head: '1', messages: [message(1)] }))
+  await waitFor(() => expect(screen.getByText('m1')).toBeTruthy())
+  typed()
+  // The list is read again (a new directory), and reading the channel again fails offline.
+  view.rerender(<ChannelScreen directory={directory(() => true)} summary={summary} target={target} show={() => {}} reload={vi.fn()} />)
+  await act(async () => answer('groups.info', 1)!.reject({ code: 'offline' }))
+  await waitFor(() => expect(screen.getByText('Could not load this channel.')).toBeTruthy())
+  expect(screen.getByText('m1')).toBeTruthy()
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
+  expect(send().disabled).toBe(true)
+})

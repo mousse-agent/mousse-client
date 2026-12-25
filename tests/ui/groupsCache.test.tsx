@@ -335,3 +335,36 @@ it('a list read before a channel was taken away in the background does not save 
   unmount()
   expect(await reopenedChannels(me)).toEqual(['general'])
 })
+
+it('relaunched offline, the saved Groups stay on screen, read-only, with the failure', async () => {
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1')])).unmount()
+  phone(me, () => Promise.reject({ code: 'offline' }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('failed'))
+  expect(names(result.current)).toEqual(['g1'])
+  expect(result.current?.canWrite()).toBe(false)
+})
+
+it.each(['signed_out', 'access_denied'])('a list that fails with %s shows nothing saved', async code => {
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1')])).unmount()
+  phone(me, () => Promise.reject({ code }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('failed'))
+  expect(names(result.current)).toEqual([])
+})
+
+it('the tree shows the failure above the saved Groups, which still open', async () => {
+  const { GroupsTree } = await import('../../src/ui/groups/GroupsTree')
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1')])).unmount()
+  phone(me, () => Promise.reject({ code: 'offline' }))
+  function Tree() {
+    const directory = useGroups(true)
+    return directory ? <GroupsTree directory={directory} /> : null
+  }
+  render(<Tree />)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Try loading Groups again' })).toBeTruthy())
+  expect(screen.getAllByText('Group g1').length).toBeGreaterThan(0)
+})

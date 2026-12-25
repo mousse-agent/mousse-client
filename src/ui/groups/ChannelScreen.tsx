@@ -80,9 +80,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         setError('This channel changed.')
         return reload({ groupId, channelId })
       }
-      // What was read before may no longer hold, posting rights included. Saved details stay, read-only, while the
-      // computer cannot be reached: that is when they are needed most.
-      setData(held => held?.cached && !isRefusal(code ?? '') && code !== 'stale_revision' ? held : undefined)
+      // What was read before may no longer hold, posting rights included: on a refusal or a change it goes. While the
+      // computer cannot be reached, what is shown stays, read-only like saved details, with what is being typed.
+      setData(held => held && !isRefusal(code ?? '') && code !== 'stale_revision' ? { ...held, cached: true } : undefined)
       if (code === 'access_denied') {
         forgetChannel(groupId, channelId)
         settled.current = true

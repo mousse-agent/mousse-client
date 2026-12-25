@@ -494,7 +494,14 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const problem = codeOf(error)
       console.warn(`[groups] list failed: ${problem}`)
       if (problem === 'signed_out' || problem === 'closed') forget()
-      return { ...directory, status: 'failed', problem, refresh: () => { if (live) identify(true) } }
+      // The connection failed, not access: the Groups saved for this sign-in stay on screen, read-only, with what is open
+      // in them, until the list can be read again. A refusal or sign-out shows none of them.
+      const transient = !isRefusal(problem) && problem !== 'signed_out' && problem !== 'closed'
+      const saved = transient && !directory.groups.length ? cachedGroups(cache?.peek(GROUPS_LIST_KEY)) : undefined
+      return {
+        ...directory, ...(saved?.length ? { groups: withoutRefused(saved, 0) } : {}),
+        status: 'failed', problem, refresh: () => { if (live) identify(true) },
+      }
     }
 
     function identify(foreground = false) {

@@ -285,23 +285,22 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   )
   // Saved Groups show while the list is read.
   if (status === 'loading' && !groups.length) return <>{adder}<p className="m-sb-empty" role="status">Loading Groups…</p>{children}</>
-  if (status === 'failed') return (
-    <>
-      {adder}
-      <div className="mg-stack">
-        <Notice>{whyFailed(directory.problem ?? 'unknown')}</Notice>
-        {directory.problem === 'signed_out' && onSignIn
-          ? <Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>
-          : <Button onClick={directory.refresh}>Try loading Groups again</Button>}
-      </div>
-      {children}
-    </>
+  const failure = status === 'failed' && (
+    <div className="mg-stack">
+      <Notice>{whyFailed(directory.problem ?? 'unknown')}</Notice>
+      {directory.problem === 'signed_out' && onSignIn
+        ? <Button variant="primary" onClick={onSignIn}>Sign in with Mousse ID</Button>
+        : <Button onClick={directory.refresh}>Try loading Groups again</Button>}
+    </div>
   )
+  if (status === 'failed' && !groups.length) return <>{adder}{failure}{children}</>
 
   return (
     <>
       {adder}
-      {session.manage && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
+      {/* Saved Groups stay below, read-only, when the list could not be read. */}
+      {failure}
+      {session.manage && status === 'ready' && <UnfinishedDepartures profileId={session.profileId} listed={directory.groups.map(g => g.groupId)} request={session.request} refresh={directory.refresh} />}
       {message && <Notice>{message}</Notice>}
       {empty && (
         <NoGroups others={children} title="Start a Group" body={ways.length ? '' : ON_COMPUTER} line={ways.length ? 'A Group is a shared chat for people and their bots.' : ON_COMPUTER}
