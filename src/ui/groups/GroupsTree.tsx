@@ -362,21 +362,17 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
           <p role="status">Creating channel…</p>
         </Sheet>
       ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || active.unreachable || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
-        <>
-        {/* The chat stays under its info, so closing the info finds it as it was. */}
-        {target.channelId && (!target.info || target.fromChat) && !target.create && !active.discovered && session.chat && (
-          <ChannelScreen key={JSON.stringify([directory.sessionVersion, target.groupId, target.channelId])}
-            summary={active} directory={directory} target={{ groupId: target.groupId, channelId: target.channelId }} show={show} reload={reload} />
-        )}
-        {!(target.channelId && !target.info && !target.create && !active.discovered && session.chat) && (
+        target.channelId && !target.info && !target.create && !active.discovered && session.chat ? (
+          <ChannelScreen key={JSON.stringify([directory.sessionVersion, target])}
+            summary={active} directory={directory} target={{ ...target, channelId: target.channelId }} show={show} reload={reload} />
+        ) : (
           <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
             retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
             create={create} summary={active} directory={directory} target={target}
             // Channel info closes back to its chat, and stays the info page when it is read again.
             show={next => show(next ?? chatOf(target))}
             reload={(next, notice, quiet) => reload(next && target.info && next.channelId === target.channelId && !next.create ? { ...next, info: true, fromChat: target.fromChat } : next, notice, quiet)} />
-        )}
-        </>
+        )
       )}
     </>
   )
