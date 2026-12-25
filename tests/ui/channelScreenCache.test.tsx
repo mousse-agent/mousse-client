@@ -606,3 +606,21 @@ it('after the list said the Group was back, a later time out of reach is checked
   await act(async () => { toldGroupAnswered('g1') })
   expect(asked.get('groups.info')!.length).toBe(before + 1)
 })
+
+it('a chat opened again before the channel is allowed again shows no saved history', async () => {
+  const { request, scope, answer } = computer()
+  screenFor(request).unmount()
+  // A later read saved the channel, so its copy outlives the older refusal below.
+  seed(scope)
+  const under = scope.begin()
+  scope.write(details, { kind: 'details', group: info, channel, savedAt: 2 }, undefined, under)
+  scope.write(chat, savedChat([message(1), message(2)], 2), undefined, under)
+  const second = screenFor(request)
+  expect(screen.getByText('m1')).toBeTruthy()
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  expect(scope.peek(details)).toBeDefined()
+  second.unmount()
+  // Opened again before any newer read answers: the saved copy is still there, but none of its history shows.
+  screenFor(request)
+  expect(screen.queryByText('m1')).toBeNull()
+})
