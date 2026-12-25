@@ -175,7 +175,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
     setAdding(undefined)
     track()
     setMessage('')
-    setTarget(next)
+    // The same place keeps its target, so what is open there is not read again against a list that is still on its way.
+    setTarget(now => now && next && JSON.stringify(now) === JSON.stringify(next) ? now : next)
     const group = groups.find(g => g.groupId === next?.groupId)
     if (group && next && !next.fallbackFor) remember(group, next.channelId ? { expanded: true, selected: next.channelId } : { expanded: true })
   }
@@ -350,10 +351,11 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
         <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
           retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
           create={create} summary={active} directory={directory} target={target} show={show}
-          reload={(next, notice) => {
+          reload={(next, notice, quiet) => {
             show(next)
             setMessage(notice ?? '')
-            directory.refresh()
+            if (quiet && directory.reread) directory.reread()
+            else directory.refresh()
           }} />
       )}
     </>
