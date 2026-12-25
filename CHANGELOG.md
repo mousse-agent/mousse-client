@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Changing a Group's settings, or adding a bot elsewhere, no longer closes your channel or loses what you typed.
 - Group info no longer calls a bot Offline when that is not known, as with a bot that answers its mentions.
 - A Group you make or join on another device shows on the phone by itself, within a few seconds.
+- Such a Group now shows its real name by itself, instead of a code until you open it.
 - Groups with more than 256 people or bots open on the phone.
 - When a Group's server needs an update to show all new messages by itself, the phone says so.
 - The words now show while you speak, in the message box and in voice chat, and a recording can go on past five minutes.
