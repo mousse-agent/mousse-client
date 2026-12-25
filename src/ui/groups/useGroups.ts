@@ -7,14 +7,16 @@ import { codeOf, isRefusal, UNSEEN } from './problems'
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
 export const UNNAMED = 'Unnamed Group'
 
-/** By sign-in (profile and session): the Groups of the account opened by themselves for their names, or refused.
- * It outlives the screen, so a return to the app or to Groups asks none of them again. The last few sign-ins only. */
-const namedBySignIn = new Map<string, Set<string>>()
+/** By sign-in (profile and session): the Groups of the account opened by themselves for their names, or refused
+ * (`done`), and those asked for now (`asking`: true once opened, false once refused). It outlives the screen, so a
+ * return to the app or to Groups asks none of them again, nor one still on its way. The last few sign-ins only. */
+type Naming = { done: Set<string>; asking: Map<string, Promise<boolean>> }
+const namedBySignIn = new Map<string, Naming>()
 function namedFor({ profileId, sessionId }: Session) {
   const key = JSON.stringify([profileId, sessionId])
   let named = namedBySignIn.get(key)
   if (!named) {
-    namedBySignIn.set(key, named = new Set())
+    namedBySignIn.set(key, named = { done: new Set(), asking: new Map() })
     for (const old of [...namedBySignIn.keys()].slice(0, -4)) namedBySignIn.delete(old)
   }
   return named
@@ -176,18 +178,29 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       try {
         while (live && opened && session === owner && document.visibilityState === 'visible') {
           const view = listed
-          const group = view?.current() && view.groups.find(g => g.discovered && !named.has(g.groupId)
+          const group = view?.current() && view.groups.find(g => g.discovered && !named.done.has(g.groupId)
             && (unnamed.get(g.groupId) ?? -1) < view.version)
           if (!view || !group) return
+          const { groupId } = group
+          let asked = named.asking.get(groupId)
+          if (!asked) {
+            const answer = owner.request('groups.info', { groupId }).then(() => true, reason => {
+              if (isRefusal(codeOf(reason))) return false
+              throw reason
+            })
+            asked = answer
+            named.asking.set(groupId, answer)
+            // Kept for the sign-in also when the screen that asked is gone.
+            void answer.then(() => { named.done.add(groupId) }, () => {})
+              .finally(() => { if (named.asking.get(groupId) === answer) named.asking.delete(groupId) })
+          }
           try {
-            await owner.request('groups.info', { groupId: group.groupId })
+            const opened = await asked
             if (!live || session !== owner) return
-            named.add(group.groupId)
-            silentRefresh()
-          } catch (reason) {
+            if (opened) silentRefresh()
+          } catch {
             if (!live || session !== owner) return
-            if (isRefusal(codeOf(reason))) named.add(group.groupId)
-            else unnamed.set(group.groupId, view.version)
+            unnamed.set(groupId, view.version)
           }
         }
       } finally {
