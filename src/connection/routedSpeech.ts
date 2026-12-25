@@ -12,9 +12,11 @@ import {
   type SpeechClip,
   type SpeechKind,
   type SpeechOptions,
-  type SpeechRecordingUpload,
+  type SentWords,
+  type SpeechRecording,
   type SpeechSelection,
 } from './speech'
+import { isLinkDown } from './types'
 
 /** How long to wait for the picked computer's session before using the thread's computer. */
 export const PREFERRED_CONNECT_MS = 8_000
@@ -43,6 +45,7 @@ export function shouldFallBack(error: unknown): boolean {
   if (error instanceof Unreachable) return true
   if (error instanceof SpeechError) return error.code === 'unavailable' || error.code === 'unsupported' || error.code === 'no_host'
   if (error instanceof NetError) return error.code !== 'cancelled'
+  if (isLinkDown(error)) return true
   return false
 }
 
@@ -211,9 +214,9 @@ export class RoutedSpeech implements ComputerSpeech {
     void this.run(async (target) => target.warm?.()).catch(() => undefined)
   }
 
-  startRecording(): SpeechRecordingUpload {
+  startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
     this.pinned = undefined
-    return new RoutedRecording(this)
+    return new RoutedRecording(this, mimeType, onWords)
   }
 
   /** @internal for RoutedRecording */
@@ -233,32 +236,40 @@ export class RoutedSpeech implements ComputerSpeech {
 }
 
 /**
- * A recording sent to the picked computer while it is made. The phone keeps the bytes too, so a
- * failed transcription can be sent again to the thread's computer. Nothing is sent before the
- * picked computer answers, and nothing at all once the recording is cancelled.
+ * A recording sent to the picked computer while it is made, or to the thread's computer when the picked one cannot be
+ * reached. The phone keeps the bytes too, so one that fails later is sent again to the thread's computer. Nothing is
+ * sent before the picked computer answers, and nothing at all once the recording is cancelled.
  */
-class RoutedRecording implements SpeechRecordingUpload {
+class RoutedRecording implements SpeechRecording {
   private readonly parts: Uint8Array[] = []
   private total = 0
-  private upload?: { speech: ComputerSpeech | undefined; upload?: SpeechRecordingUpload; error?: unknown }
-  private readonly controller = new AbortController()
-  private readonly ready: Promise<void>
-
+  private speech?: ComputerSpeech
+  private recording?: SpeechRecording
+  private error?: unknown
+  private controller = new AbortController()
+  private ready: Promise<void>
   private readonly started = generation
 
-  constructor(private readonly routed: RoutedSpeech) {
-    this.ready = routed.pick(this.controller.signal).then(
-      (speech) => {
-        if (this.controller.signal.aborted) {
-          this.upload = { speech: undefined, error: abortError() }
-          return
-        }
-        const upload = speech.startRecording()
-        for (const part of this.parts) upload.add(part)
-        this.upload = { speech, upload }
-      },
-      (error: unknown) => { this.upload = { speech: undefined, error } },
-    )
+  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void) {
+    this.ready = this.open()
+  }
+
+  private async open(): Promise<void> {
+    const { signal } = this.controller
+    try {
+      this.use(await this.routed.pick(signal), signal)
+    } catch (error) {
+      const next = this.routed.switchAfter(error, undefined, signal, this.started)
+      if (next) this.use(next, signal)
+      else this.error = error
+    }
+  }
+
+  private use(speech: ComputerSpeech, signal: AbortSignal): void {
+    checkAbort(signal)
+    this.speech = speech
+    this.recording = speech.startRecording(this.mimeType, this.onWords)
+    for (const part of this.parts) this.recording.add(part)
   }
 
   get bytes(): number {
@@ -266,44 +277,45 @@ class RoutedRecording implements SpeechRecordingUpload {
   }
 
   add(bytes: Uint8Array): void {
-    if (!bytes.length || this.controller.signal.aborted) return
+    if (!bytes.length) return
     this.parts.push(bytes)
     this.total += bytes.length
-    this.upload?.upload?.add(bytes)
+    this.recording?.add(bytes)
   }
 
-  async transcribe(mimeType: string, options?: { onPartial?: (text: string) => void; signal?: AbortSignal }): Promise<string> {
-    const signal = options?.signal
-    const cancel = () => this.controller.abort()
-    if (signal?.aborted) cancel()
-    signal?.addEventListener('abort', cancel, { once: true })
+  cancel(): void {
+    this.controller.abort()
+    this.recording?.cancel()
+  }
+
+  async finish(): Promise<string> {
+    // Cancelled before, or the picked computer could not be reached and there was no other: starts over.
+    if (this.controller.signal.aborted || this.error !== undefined) {
+      this.controller = new AbortController()
+      this.error = undefined
+      this.recording = undefined
+      this.ready = this.open()
+    }
+    const { signal } = this.controller
+    await this.ready
+    checkAbort(signal)
+    if (this.error !== undefined) throw this.routed.standing(this.error)
     try {
-      checkAbort(signal)
-      await this.ready
-      checkAbort(signal)
-      const current = this.upload!
-      try {
-        if (current.error !== undefined) throw current.error
-        return await this.settle(current.speech, current.upload!.transcribe(mimeType, options))
-      } catch (error) {
-        const next = this.routed.switchAfter(error, current.speech, signal, this.started)
-        if (!next) throw this.routed.standing(error)
-        checkAbort(signal)
-        const upload = next.startRecording()
-        for (const part of this.parts) upload.add(part)
-        // Later tries (after a `no_model` refusal) go to the thread's computer too.
-        this.upload = { speech: next, upload }
-        return await this.settle(next, upload.transcribe(mimeType, options))
-      }
-    } finally {
-      signal?.removeEventListener('abort', cancel)
+      return await this.settle()
+    } catch (error) {
+      const next = this.routed.switchAfter(error, this.speech, signal, this.started)
+      if (!next) throw this.routed.standing(error)
+      // Later tries (after a `no_model` refusal) go to the thread's computer too.
+      this.use(next, signal)
+      return await this.settle()
     }
   }
 
   /** A `no_model` refusal keeps the model chooser on the computer this recording waits on. */
-  private async settle(speech: ComputerSpeech | undefined, result: Promise<string>): Promise<string> {
+  private async settle(): Promise<string> {
+    const { speech } = this
     try {
-      const text = await result
+      const text = await this.recording!.finish()
       if (this.routed.pinned === speech) this.routed.pinned = undefined
       return text
     } catch (error) {
