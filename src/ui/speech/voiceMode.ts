@@ -257,6 +257,8 @@ export function wholeLine(text: string): boolean {
 
 /** The reply of one spoken turn, read aloud as it grows. */
 interface ReplyTurn {
+  /** The computer's models were warmed once this turn's voice ended: once is enough. */
+  warmed?: boolean
   /** Messages there before sending: none of them is this turn's. */
   seen: Set<string>
   said: string
@@ -474,11 +476,19 @@ export class VoiceModeController {
    * so one when voice chat opens and one when each reply is over keep them ready until five minutes after the last.
    */
   private warm(): void {
+    const session = this.session
     try {
-      this.deps.speech.warm?.()
+      this.deps.speech.warm?.({ current: () => session === this.session })
     } catch {
       // Best effort only.
     }
+  }
+
+  /** Warms the models once `turn`'s voice ended, however often the end is noticed (a cue can hold it open). */
+  private warmAfter(turn: ReplyTurn): void {
+    if (turn.warmed) return
+    turn.warmed = true
+    this.warm()
   }
 
   /** Counts link-backs, so only the latest one's options lead to a warm. */
@@ -494,7 +504,9 @@ export class VoiceModeController {
     if (!this.mic) return
     const session = this.session
     const asked = ++this.linkBacks
-    void (async () => this.deps.speech.options('dictation'))().then(
+    // Only what the computer says now, not a choice: the chooser keeps its computer.
+    const { speech } = this.deps
+    void (async () => (speech.recheck ? speech.recheck() : speech.options('dictation')))().then(
       () => {
         if (session === this.session && asked === this.linkBacks && this.mic) this.warm()
       },
@@ -656,7 +668,7 @@ export class VoiceModeController {
   /** The reply's voice ended by itself (all read, or it failed): listen, unless speech over it is being heard. */
   private replyVoiceEnded(turn: ReplyTurn): void {
     if (this.turn !== turn) return
-    this.warm()
+    this.warmAfter(turn)
     if (this.held !== turn) return this.listenAfterCue(turn)
     this.held = null
     this.stopReplyVoice()
@@ -1003,7 +1015,7 @@ export class VoiceModeController {
       if (turn.player) turn.player.end()
       else {
         if (!turn.resumed) this.showNotice('The reply had nothing to read aloud.')
-        this.warm()
+        this.warmAfter(turn)
         this.listenAfterCue(turn)
       }
       return

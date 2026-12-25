@@ -33,6 +33,7 @@ function fakeSpeech(name: string, fail?: () => unknown) {
       }
     }),
     warm: vi.fn(),
+    recheck: vi.fn(async () => undefined),
   } satisfies ComputerSpeech
   return Object.assign(speech, { uploads })
 }
@@ -88,16 +89,45 @@ describe('speech on the computer picked in Settings', () => {
     // Before any options, no computer has said anything.
     speech.warm()
     await vi.waitFor(() => expect(a.warm).toHaveBeenCalledTimes(1))
-    expect(a.warm).toHaveBeenLastCalledWith(false)
+    expect(a.warm).toHaveBeenLastCalledWith({ dictation: false })
     await speech.options('dictation')
     speech.warm()
     await vi.waitFor(() => expect(a.warm).toHaveBeenCalledTimes(2))
-    expect(a.warm).toHaveBeenLastCalledWith(true)
+    expect(a.warm).toHaveBeenLastCalledWith({ dictation: true })
     // A cannot be reached by the time it warms: B serves, and B said nothing about warming safely.
     picked = Promise.reject(new NetError('peer_offline'))
     speech.warm()
     await vi.waitFor(() => expect(b.warm).toHaveBeenCalledTimes(1))
-    expect(b.warm).toHaveBeenLastCalledWith(false)
+    expect(b.warm).toHaveBeenLastCalledWith({ dictation: false })
+  })
+
+  it('sends no warm-up when the one who asked is gone by the time the computer is found', async () => {
+    const a = fakeSpeech('A')
+    let found!: (speech: ComputerSpeech) => void
+    const speech = new RoutedSpeech({ preferred: () => new Promise((resolve) => { found = resolve }), fallback: a })
+    let open = true
+    speech.warm({ current: () => open })
+    open = false
+    found(a)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(a.warm).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the computer that serves speech now without moving the chooser to it', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    let picked: Promise<ComputerSpeech> = Promise.resolve(a)
+    const speech = new RoutedSpeech({ preferred: () => picked, fallback: b })
+    // The chooser shows A's models.
+    await speech.options('dictation')
+    // A goes away, and voice chat rechecks after a reconnect: B serves, yet a choice made now still goes to A.
+    picked = Promise.reject(new NetError('peer_offline'))
+    await speech.recheck()
+    expect(b.recheck).toHaveBeenCalledTimes(1)
+    expect(b.options).not.toHaveBeenCalled()
+    await speech.choose('dictation', { source: 'local', modelId: 'm' })
+    expect(a.choose).toHaveBeenCalledTimes(1)
+    expect(b.choose).not.toHaveBeenCalled()
   })
 
   it('falls back to the thread\'s computer when the picked one is offline', async () => {

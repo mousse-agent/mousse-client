@@ -969,6 +969,8 @@ describe('voice chat', () => {
       hum.lasting = false
       hum.end()
       await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      // The cue held the turn open while the empty reply was noticed again: the models were warmed once for it.
+      expect(ctx.speech.warmed).toBe(2)
       ctx.voice.exit()
     })
 

@@ -131,7 +131,7 @@ describe('computer speech client', () => {
     const speech = new LeafComputerSpeech(rpc)
     const warmed = async (dictation?: boolean) => {
       const before = calls.length
-      speech.warm(dictation)
+      speech.warm(dictation === undefined ? undefined : { dictation })
       await new Promise((resolve) => setImmediate(resolve))
       return calls.slice(before).filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)
     }
@@ -188,6 +188,19 @@ describe('computer speech client', () => {
     link = {}
     await asked
     expect(await warmed()).toEqual(['readAloud'])
+  })
+
+  it('sends no warm-up once the one who asked is gone, and rechecks dictation without a choice', async () => {
+    const { rpc, calls } = fakeRpc((call) => (call.method === 'speech.options' ? optionsAnswer(true) : { ok: true }))
+    const speech = new LeafComputerSpeech(rpc)
+    speech.warm({ current: () => false })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(calls).toEqual([])
+    await speech.recheck()
+    expect(calls.map((call) => [call.method, call.params])).toEqual([['speech.options', { kind: 'dictation' }]])
+    speech.warm({ current: () => true })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(calls.filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)).toEqual(['dictation', 'readAloud'])
   })
 
   it('turns refusals into errors with their code, and an older computer into an update hint', async () => {
