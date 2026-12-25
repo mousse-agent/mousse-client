@@ -500,3 +500,25 @@ it('forgets a draft when the person signs in again or out', async () => {
   await screen.findByRole('region', { name: 'Atlas' }, { timeout: 4000 })
   expect(await openGeneral()).toHaveValue('')
 })
+
+it('forgets the draft of a channel whose chat is refused on opening', async () => {
+  const { openGeneral, next } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'gone with access' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  next['groups.channels.info'] = [() => Promise.reject({ code: 'access_denied' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
+  expect(await openGeneral()).toHaveValue('')
+})
+
+it('reads the list again once by itself when the channel keeps disagreeing with it, and leaves Try again', async () => {
+  const { next, since } = await mount()
+  next['groups.info'] = Array.from({ length: 10 }, () => () => Promise.resolve({ ...atlas(), revision: '1' }))
+  since()
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  // Long enough for a loop to show: each round is a list and two reads.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  expect(since().filter(call => call === 'info atlas')).toHaveLength(2)
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  expect(screen.getByText('This channel changed.')).toBeInTheDocument()
+})
