@@ -10,13 +10,15 @@ import { threadComputers } from '../lib/newThread'
 import { useAppearance } from '../hooks/useAppearance'
 import { useRouter } from '../state/router'
 import { ACCENT_COLORS, type ThemePreference } from '../theme/appearance'
-import { AlertTriangle, Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, Lock, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Trash2, UserCircle, type IconComponent } from '../components/icons'
+import { AlertTriangle, Bot, Check, ChevronLeft, CircleGauge, ChevronRight, ExternalLink, Folder, Info, Lock, LogOut, MessageSquare, Mic, Monitor, Palette, QrCode, Smartphone, Sparkles, Trash2, UserCircle, type IconComponent } from '../components/icons'
 import { Button, IconButton, MousseLogo, Notice, Segmented, StatusDot, TopBar } from '../components/primitives'
 import { faceGuardTripped, faceMode, setFaceMode, subscribeFaceGuard, type FaceMode } from '../bots/face/faceGuard'
 import { LIVE_FACES } from '../bots/face/liveFaces'
 import { setSpeechComputer, speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { SendModeChoice } from '../components/SendModeChoice'
 import { useVoicePill } from '../speech/backgroundVoice'
+import { READ_ONLY_TEXT, UNREACHABLE_TEXT, useVoiceLearning } from '../hooks/useVoiceLearning'
+import type { VoiceLearning } from '../../connection/voiceLearning'
 import { Collapse } from '../components/Collapse'
 import { DirectQuicInfo } from '../components/DirectQuicInfo'
 import { showToast } from '../toast/toastStore'
@@ -171,6 +173,125 @@ function VoiceSection({ computers }: { computers?: Computer[] }) {
         </SettingsRow>
       )}
     </SettingsGroup>
+  )
+}
+
+/**
+ * Settings › Labs: Voice Learning, as the desktop's Labs has it. The computer keeps the setting and does the learning;
+ * a change here shows there and one made there shows here (`useVoiceLearning`). With several computers it is the one
+ * speech runs on, or another picked here.
+ */
+function LabsSection({ computers }: { computers: Computer[] | undefined }) {
+  const picked = speechComputerIn(useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer), computers)
+  const [chosen, setChosen] = useState<string | null>(null)
+  // The computer a change is on its way to stays, whatever else is picked meanwhile, so its answer has a screen to land on.
+  const [busy, setBusy] = useState<string | null>(null)
+  const choices = (computers ?? []).filter((device) => device.kind === 'computer' && device.enrolled)
+  if (choices.length === 0) return null
+  const nodeId = busy ?? choices.find((device) => device.nodeId === chosen)?.nodeId ?? picked ?? choices[0]!.nodeId
+  return <VoiceLearningGroup key={nodeId} nodeId={nodeId} computers={choices} onComputer={setChosen} onBusy={setBusy} />
+}
+
+// The same words as the desktop's Labs. Shown before it is turned on too, so it is read before anything is sent.
+const LEARNING_TEXT = 'Learns the words you use in voice chat, apart from dictation. Once a day, messages you said in voice chat are sent as text to the model you choose. They can include sensitive things you said, and may travel over the internet. Typed messages, replies, audio and private threads are never sent.'
+
+function VoiceLearningGroup({ nodeId, computers, onComputer, onBusy }: { nodeId: string; computers: Computer[]; onComputer(nodeId: string): void; onBusy(nodeId: string | null): void }) {
+  const { view, offline, change } = useVoiceLearning(nodeId)
+  const pending = view.status === 'ready' && !!view.pending
+  useEffect(() => { onBusy(pending ? nodeId : null) }, [pending, nodeId, onBusy])
+  const name = computers.find((device) => device.nodeId === nodeId)?.name ?? 'The computer'
+  // An older computer, one that keeps it for its owner's own devices, or one that removed this phone shows none: with
+  // nothing else to pick, Labs has nothing to show.
+  const hidden = view.status === 'unsupported' || view.status === 'notOwner' || view.status === 'removed'
+  if (hidden && computers.length === 1) return null
+  const ready = view.status === 'ready' ? view : undefined
+  const enabled = ready ? ready.pending?.enabled ?? ready.state.enabled : false
+  const locked = !ready || ready.readOnly || !!ready.pending || offline
+  // Offline also after a good read: what shows is the last known setting. It says why a change could not go, once.
+  const status = offline || view.status === 'offline' ? `${name} is offline.`
+    : view.status === 'loading' ? 'Reading…'
+    : view.status === 'unsupported' ? `Update Mousse on ${name} to use Voice Learning.`
+    : view.status === 'notOwner' ? `Only the owner’s own devices can see Voice Learning on ${name}.`
+    : view.status === 'removed' ? `${name} removed this phone.`
+    : view.status === 'failed' ? view.message : undefined
+  return (
+    <SettingsGroup title="Labs" icon={Sparkles}>
+      {!hidden && <SettingsRow
+        title="Voice Learning"
+        description={LEARNING_TEXT}
+        control={(
+          <Segmented<'on' | 'off'>
+            label="Voice Learning"
+            value={enabled ? 'on' : 'off'}
+            disabled={locked}
+            onChange={(next) => change({ enabled: next === 'on' })}
+            options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+          />
+        )}
+      />}
+      {status && <div className="m-set-row"><span className="m-set-row__desc" role="status">{status}</span></div>}
+      {ready && <VoiceLearningModels view={ready} locked={locked} onPick={(model) => change({ model })} />}
+      {ready?.readOnly && <div className="m-set-row"><Notice tone="info">{READ_ONLY_TEXT}</Notice></div>}
+      {ready?.message && !(offline && ready.message === UNREACHABLE_TEXT) && <div className="m-set-row" role="alert"><Notice tone="info">{ready.message}</Notice></div>}
+      {computers.length > 1 && (
+        // Kept while a change is on its way, so its answer is never left to a screen that is gone.
+        <SettingsRow title="Computer" description="Voice Learning is kept on each computer.">
+          <div className="m-set-choices" role="radiogroup" aria-label="Voice Learning computer">
+            {computers.map((device) => (
+              <button key={device.nodeId} type="button" role="radio" aria-checked={device.nodeId === nodeId} className="m-set-choice" disabled={!!ready?.pending} onClick={() => onComputer(device.nodeId)}>
+                <span className="m-set-choice__text">
+                  <span className="m-set-choice__name">{device.name}</span>
+                  <span className="m-set-choice__detail">{lastSeen(device)}</span>
+                </span>
+                {device.nodeId === nodeId && <Check size={16} strokeWidth={2.4} aria-hidden="true" />}
+              </button>
+            ))}
+          </div>
+        </SettingsRow>
+      )}
+    </SettingsGroup>
+  )
+}
+
+function VoiceLearningModels({ view, locked, onPick }: {
+  view: { state: VoiceLearning; pending?: { enabled?: boolean; model?: { providerId: string; modelId: string } } }
+  locked: boolean
+  onPick(model: { providerId: string; modelId: string }): void
+}) {
+  const { state, pending } = view
+  const current = pending?.model ?? state.model
+  const enabled = pending?.enabled ?? state.enabled
+  const same = (row: { providerId: string; modelId: string }) => !!current && row.providerId === current.providerId && row.modelId === current.modelId
+  // A chosen model the computer no longer offers stays chosen, and nothing runs until another is picked.
+  const gone = state.model && !state.models.some((row) => row.providerId === state.model!.providerId && row.modelId === state.model!.modelId) ? state.model : null
+  const description = state.models.length === 0 && !gone ? 'No model is available. Add a provider in Mousse on the computer.'
+    : enabled && !current ? 'Choose a model'
+    : undefined
+  return (
+    <SettingsRow title="Voice Learning model" description={description}>
+      {(state.models.length > 0 || gone) && (
+        <div className="m-set-choices" role="radiogroup" aria-label="Voice Learning model">
+          {gone && (
+            <button type="button" role="radio" aria-checked={same(gone)} className="m-set-choice" disabled>
+              <span className="m-set-choice__text">
+                <span className="m-set-choice__name">{gone.label}</span>
+                <span className="m-set-choice__detail">Not available on the computer now. Nothing runs until you choose another.</span>
+              </span>
+              {same(gone) && <Check size={16} strokeWidth={2.4} aria-hidden="true" />}
+            </button>
+          )}
+          {state.models.map((row) => (
+            <button key={`${row.providerId}/${row.modelId}`} type="button" role="radio" aria-checked={same(row)} className="m-set-choice" disabled={locked} onClick={() => { if (!same(row)) onPick({ providerId: row.providerId, modelId: row.modelId }) }}>
+              <span className="m-set-choice__text">
+                <span className="m-set-choice__name">{row.label}</span>
+                <span className="m-set-choice__detail">{row.providerLabel}</span>
+              </span>
+              {same(row) && <Check size={16} strokeWidth={2.4} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </SettingsRow>
   )
 }
 
@@ -548,6 +669,8 @@ export function SettingsScreen() {
         <MessagesSection />
 
         <VoiceSection computers={devices.data} />
+
+        <LabsSection computers={devices.data} />
 
         {LIVE_FACES && <BotFacesSection />}
 

@@ -17,6 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat starts getting your computer's speech models ready when you open it.
 - Voice chat keeps your computer's speech models ready for five minutes after each answer.
 - Voice chat also gets the agent ready on your computer when you open it and after each answer.
+- Turn on Voice Learning and pick its model under Labs in Settings. It stays in step with Labs on your computer.
 - Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
