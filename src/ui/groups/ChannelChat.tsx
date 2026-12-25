@@ -17,6 +17,12 @@ const drafts = new Map<string, string>()
 // Channels this person may no longer read. What they wrote there stays, for them to copy or remove; nothing else does.
 const lost = new Set<string>()
 const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
+// Open chats are told at once when their channel is lost, or allowed again, wherever that came from.
+const lostListeners = new Set<(slot: string, lostNow: boolean) => void>()
+function markLost(slot: string) {
+  lost.add(slot)
+  for (const listener of [...lostListeners]) listener(slot, true)
+}
 // Reads of channels in order, by any screen, numbered across sign-ins so a late answer from before one never counts.
 // Each channel keeps the newest read that answered or was refused: an older one changes nothing.
 let readCount = 0
@@ -36,15 +42,18 @@ export function channelAnswered(groupId: string, channelId: string, read: number
   const slot = slotOf(groupId, channelId)
   if (!newest(slot, read)) return false
   answered.set(slot, read)
-  lost.delete(slot)
+  if (lost.delete(slot)) for (const listener of [...lostListeners]) listener(slot, false)
   return true
 }
-/** A read of a channel was refused: the channel is lost, unless a newer read already answered or was refused. */
+/**
+ * A read of a channel was refused: the channel is lost, unless a newer read already answered or was refused. A newer read
+ * that has only begun, or failed, proves nothing: the refusal holds until a newer answer allows the channel again.
+ */
 export function loseChannelAfter(groupId: string, channelId: string, read: number) {
   const slot = slotOf(groupId, channelId)
   if (!newest(slot, read)) return false
   answered.set(slot, read)
-  lost.add(slot)
+  markLost(slot)
   return true
 }
 /** Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. */
@@ -60,8 +69,8 @@ export function forgetUnconfirmedSends() {
  * it stays, to copy or remove, while posting there stops until a read shows the channel again.
  */
 export function loseChannel(groupId: string, channelId?: string) {
-  if (channelId) return void lost.add(slotOf(groupId, channelId))
-  for (const key of new Set([...drafts.keys(), ...unconfirmed.keys()])) if (key.startsWith(groupId + '/')) lost.add(key)
+  if (channelId) return markLost(slotOf(groupId, channelId))
+  for (const key of new Set([...drafts.keys(), ...unconfirmed.keys()])) if (key.startsWith(groupId + '/')) markLost(key)
 }
 /** What the person wrote in a channel they may no longer read: their draft, or a send that may not have gone. */
 export function keptText(groupId: string, channelId: string): { text: string; uncertain: boolean } | undefined {
@@ -86,7 +95,9 @@ export function removeKept(groupId: string, channelId: string) {
 
 /** What the person wrote in a channel they may no longer read, with Copy and an explicit Remove. */
 export function KeptText({ groupId, channelId, removed }: { groupId: string; channelId: string; removed?(): void }) {
-  const [kept, setKept] = useState(() => keptText(groupId, channelId))
+  // Read anew each time it is shown: the channel may be marked lost after this first showed.
+  const [gone, setGone] = useState(false)
+  const kept = gone ? undefined : keptText(groupId, channelId)
   const [copied, setCopied] = useState(false)
   if (!kept) return <p className="mg-chat__composer">You can’t post here any more.</p>
   return (
@@ -99,7 +110,7 @@ export function KeptText({ groupId, channelId, removed }: { groupId: string; cha
       }}>{copied ? 'Copied' : 'Copy'}</Button>
       <Button type="button" variant="ghost" onClick={() => {
         removeKept(groupId, channelId)
-        setKept(undefined)
+        setGone(true)
         removed?.()
       }}>Remove</Button>
     </div>
@@ -142,6 +153,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   // as messages keep coming.
   const ownReads = useRef(0)
   const shown = useRef(0)
+  // Reads begun before the channel was lost from elsewhere: their answers show nothing.
+  const cut = useRef(0)
+  const [, lostTick] = useState(0)
   const load = useCallback(async () => {
     const read = ++ownReads.current
     const order = channelRead(groupId, channelId)
@@ -150,7 +164,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     const since = cache?.mark(key), under = cache?.begin()
     try {
       const page = await request('groups.open', { groupId, channelId })
-      if (!live.current || read < shown.current) return
+      if (!live.current || read < shown.current || read <= cut.current) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       shown.current = read
       // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
@@ -183,6 +197,21 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     }
   }, [request, groupId, channelId])
   useEffect(() => { void load() }, [load])
+  // Lost from anywhere (a send refused in an earlier chat, another screen, the list): the history goes now, and no read
+  // already on its way brings it back.
+  useEffect(() => {
+    const listener = (gone: string, lostNow: boolean) => {
+      if (gone !== slot || !live.current) return
+      // Allowed again by a newer answer elsewhere: read the channel anew, as only a read of it shows its history.
+      if (!lostNow) return void latest.current()
+      cut.current = ownReads.current
+      setMessages(undefined)
+      setRefusedNow(true)
+      lostTick(n => n + 1)
+    }
+    lostListeners.add(listener)
+    return () => { lostListeners.delete(listener) }
+  }, [slot])
   // Saved messages on screen go once a refusal took this sign-in's saved copy away, also one heard by a screen opened
   // before this one. Messages the computer gave this chat stay its own to clear.
   useEffect(() => onSavedChannelGone((gone, channel) => {
