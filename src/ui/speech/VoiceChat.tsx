@@ -33,7 +33,7 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
     () => speech
       ? new VoiceModeController({
           speech,
-          openMic: (onError) => openVoiceMic(speech, { onError }),
+          openMic: (onError, onWords) => openVoiceMic(speech, { onError, onWords }),
           createPlayer: (events) => new ClipPlayer(events),
         })
       : null,
@@ -126,7 +126,7 @@ function backgroundSpeech(state: VoiceState): BackgroundSpeech | null {
 function caption(state: VoiceState): string {
   if (state.phase === 'starting') return state.preparing ?? ''
   if (state.phase === 'transcribing') return state.partial
-  if (state.phase === 'listening') return state.muted ? 'Unmute to talk' : state.heard ? 'Pause to send' : 'Say something'
+  if (state.phase === 'listening') return state.muted ? 'Unmute to talk' : state.heard ? state.partial || 'Pause to send' : 'Say something'
   if (state.phase === 'thinking' || state.phase === 'speaking') return state.said
   return ''
 }
@@ -157,7 +157,9 @@ export function VoiceChatBar({ voice, speech }: { voice: VoiceChat; speech?: Com
       </span>
       <span className="m-voice__text">
         <span className="m-voice__label">{status}</span>
-        {line && <span className="m-voice__caption">{line}</span>}
+        {line && (line === state.partial
+          ? <span className="m-voice__caption m-voice__caption--heard"><bdi>{line}</bdi></span>
+          : <span className="m-voice__caption">{line}</span>)}
       </span>
     </>
   )

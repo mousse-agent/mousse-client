@@ -205,8 +205,8 @@ export function speechComputerIn(picked: string | null, computers: Computer[] | 
 
 /**
  * The speech for a thread on `nodeId`: the computer picked in Settings › Voice first, with the
- * thread's computer (`speech`) when the picked one cannot help. Reuses the picked computer's shared
- * session; it follows no thread.
+ * thread's computer (`speech`) when the picked one cannot help. Both go on over the next session when a link comes
+ * back (`ComputerStore.speech`); the picked one follows no thread.
  */
 export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | undefined): ComputerSpeech | undefined {
   // Outside a ConnectionProvider (some tests and previews) there is no other computer to pick.
@@ -214,9 +214,10 @@ export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | u
   const picked = useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer)
   const list = useSyncExternalStore(context?.computers.subscribe ?? noSubscribe, () => context?.computers.get().data)
   const preferred = context ? speechComputerIn(picked, list) : null
-  const session = context?.session
+  const computer = context?.computer
+  const own = (nodeId && computer?.(nodeId).speech()) || speech
   return useMemo(
-    () => (session ? routeSpeech(speech, nodeId, preferred, (id) => session(id).then((opened) => opened.speech)) : speech),
-    [speech, nodeId, preferred, session],
+    () => (computer ? routeSpeech(own, nodeId, preferred, (id) => computer(id).whenOpen().then(() => computer(id).speech())) : own),
+    [own, nodeId, preferred, computer],
   )
 }

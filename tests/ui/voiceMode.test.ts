@@ -5,7 +5,7 @@ import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
 import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
 import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
-import type { SpeechClip } from '../../src/connection/speech'
+import type { SentWords, SpeechClip } from '../../src/connection/speech'
 import { LinkDownError } from '../../src/connection/types'
 import type { HeardPart } from '../../src/connection/heardReply'
 import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
@@ -124,6 +124,8 @@ class FakeMic implements VoiceMic {
   discards = 0
   uploads = 0
   failRecord = false
+  /** Voice chat's listener for the words of the turn. */
+  onWords: (words: SentWords) => void = () => undefined
   private take: { upload: ReturnType<FakeComputerSpeech['startRecording']> | null } | null = null
   readonly levels = null
   constructor(private readonly speech: FakeComputerSpeech) {}
@@ -138,14 +140,14 @@ class FakeMic implements VoiceMic {
   commit() {
     if (!this.take || this.take.upload) return
     this.uploads++
-    this.take.upload = this.speech.startRecording()
+    this.take.upload = this.speech.startRecording('audio/webm', (words) => this.onWords(words))
     this.take.upload.add(new Uint8Array(100))
   }
   async finish() {
     this.commit()
     const upload = this.take?.upload ?? null
     this.take = null
-    return upload ? { upload, mimeType: 'audio/webm' } : null
+    return upload
   }
   discard() {
     if (this.take) this.discards++
@@ -189,12 +191,12 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error> = []
   const startRecording = speech.startRecording.bind(speech)
-  speech.startRecording = () => {
-    const upload = startRecording()
-    const transcribe = upload.transcribe.bind(upload)
+  speech.startRecording = (...args) => {
+    const upload = startRecording(...args)
+    const { finish } = upload
     return Object.assign(upload, {
-      transcribe: async (...args: Parameters<typeof transcribe>) => {
-        const text = await transcribe(...args)
+      finish: async () => {
+        const text = await finish()
         const next = transcripts.shift() ?? text
         if (next instanceof Error) throw next
         return next
@@ -224,7 +226,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
   }
   voice = new VoiceModeController({
     speech,
-    openMic: async () => mic,
+    openMic: async (_onError, onWords) => Object.assign(mic, { onWords }),
     createPlayer: (events) => { const player = new FakePlayer(events); player.lasting = !!options.lasting; players.push(player); return player },
     tickMs: 2,
     endpointer: { speechLevel: 0.5, speechStartMs: 0, silenceEndMs: 20 },
@@ -291,6 +293,19 @@ describe('voice chat', () => {
     ctx.voice.exit()
     expect(ctx.voice.get().phase).toBe('off')
     expect(ctx.mic.closed).toBe(true)
+  })
+
+  it('shows the words while the person speaks, and forgets them once the turn is sent', async () => {
+    const ctx = setup()
+    await ctx.voice.start()
+    ctx.mic.level = 0.9
+    await waitFor(() => expect(ctx.voice.get().heard).toBe(true))
+    ctx.mic.onWords({ settled: 'Open the', open: ' door' })
+    expect(ctx.voice.get().partial).toBe('Open the door')
+    ctx.mic.level = 0
+    await waitFor(() => expect(ctx.sent).toEqual([FAKE_TRANSCRIPT]))
+    expect(ctx.voice.get().partial).toBe('')
+    ctx.voice.exit()
   })
 
   it('reads every reply of a turn, including the text between tool calls', async () => {

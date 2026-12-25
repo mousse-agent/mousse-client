@@ -424,13 +424,17 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const keyboardAtStart = useRef(false)
   // Dictated text replaces that selection, even if the caret moved since; if the text changed meanwhile (before the
   // microphone opened) it goes at the end, where the text showed it.
-  const insertDictation = (transcript: string) => {
+  // `unfinished`: the words heard of a recording that failed. Retry puts the whole text in their place while the text
+  // is as they left it.
+  const unfinishedWords = useRef<DictationRange | null>(null)
+  const insertDictation = (transcript: string, unfinished = false) => {
     const range = dictationRange
     setDictationRange(null)
     setText((current) => {
       const spot = dictationSpot(range, current)
       const next = insertTranscript(current, spot.start, spot.end, transcript)
       landedCaret.current = next.caret
+      unfinishedWords.current = unfinished ? { start: spot.start, end: next.caret, value: next.value } : null
       return next.value
     })
   }
@@ -449,9 +453,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     markDictationSpot()
     dictation.start()
   }
-  /** Sends a kept recording again; its words land where the caret is now, as a new recording's would. */
+  /** Sends a kept recording again: its text replaces the words heard before, or lands where the caret is now. */
   const resendDictation = () => {
     markDictationSpot()
+    const before = unfinishedWords.current
+    if (before && before.value === (field.current?.value ?? text)) setDictationRange(before)
     dictation.resend()
   }
   // Recording or turning the recording into text: the row under the text is the recorder and Done takes send's place.
@@ -1408,7 +1414,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         onPointerDown={(event) => allowKeyboard(event.currentTarget)}
         onBlur={(event) => allowKeyboard(event.currentTarget)}
       />
-      {dictating && <DictationText text={text} start={spot.start} end={spot.end} heard={dictation.partial} pending={dictation.transcribing} />}
+      {dictating && <DictationText text={text} start={spot.start} end={spot.end} words={dictation.words} pending={dictation.transcribing} />}
     </div>
   )
   // The row under the text while dictating.

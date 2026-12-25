@@ -58,6 +58,8 @@ class Session {
       return { ok: true as const, name: 'KEY' }
     },
   }
+  readonly speech = { rpc: vi.fn(async (method: string, _params: unknown): Promise<unknown> =>
+    method === 'speech.listen' ? { ok: true, text: 'Heard.' } : { ok: true, bytes: 0, selection: null, providers: [], local: [] }) }
   answerQuestions = vi.fn(async (_threadId: string, requestId: string, _answers: unknown, options?: { key?: string }) => {
     this.answered.push({ requestId, key: options?.key })
     return { ok: true }
@@ -343,6 +345,24 @@ describe('what screens hold across a reconnect', () => {
     // React calls it as the clean-up when the chat closes: a promise here took the whole app down.
     stop()
     expect(sessions[0]!.bots.stopHearing).toHaveBeenCalledTimes(1)
+    store.dispose()
+  })
+
+  it('keeps the same speech object: a recording and the options wait for the link, a choice fails at once', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const speech = store.speech()!
+    sessions[0]!.close('lost')
+    expect(store.speech()).toBe(speech)
+    const choice = speech.choose('dictation', { source: 'local', modelId: 'm' }).catch((error: unknown) => error)
+    expect(isLinkDown(await choice)).toBe(true)
+    const recording = speech.startRecording('audio/webm', () => undefined)
+    const options = speech.options('dictation')
+    await vi.advanceTimersByTimeAsync(2_000)
+    await expect(options).resolves.toMatchObject({ providers: [] })
+    await expect(recording.finish()).resolves.toBe('Heard.')
+    expect(sessions[0]!.speech.rpc).not.toHaveBeenCalled()
+    expect(sessions[1]!.speech.rpc.mock.calls.map(([method]) => method)).toEqual(expect.arrayContaining(['speech.options', 'speech.listen']))
     store.dispose()
   })
 

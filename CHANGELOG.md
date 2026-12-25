@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.
+- A Group deleted or left on another device no longer stays on the phone as "Unnamed Group".
 - Groups show at once when you reopen the app, and channels show recent messages while new ones load.
 - Tapping a Group channel opens its chat full screen. Channel info opens on its own page.
 - New messages in an open Group show in about a second, and keep coming after the connection drops or you were away.
@@ -17,6 +18,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Such a Group now shows its real name by itself, instead of a code until you open it.
 - Groups with more than 256 people or bots open on the phone.
 - When a Group's server needs an update to show all new messages by itself, the phone says so.
+- The words now show while you speak, in the message box and in voice chat, and a recording can go on past five minutes.
+- When the connection drops while you dictate, nothing you said is lost. It goes on once the connection is back.
 - In voice chat, ask for a faster voice, a longer pause or no fillers, or to end it, and the phone does so and keeps it.
 - When an agent needs you on a page, to sign in or solve a captcha, the browser screen says why. Tap it to take control.
 - When you hand a page back and the connection drops just then, the agent now goes on by itself. Before, it could wait.
@@ -206,6 +209,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Going back from a bot's chat no longer ends in "Something went wrong in Mousse".
 - Group info and Channel info look like they do on the computer, with the main actions together at the top.
 - Declining a key a bot or agent asked for now reaches it at once. Before, leaving the chat too soon undid it.
+- A card for a key no longer says the agent is waiting once it went on. You can still enter the key.
+- A key you type stays out of screenshots and recordings until its box is gone. Before, it could show for a moment.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

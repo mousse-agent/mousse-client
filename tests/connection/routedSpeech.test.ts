@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import { RoutedSpeech, resetSpeechRouting, routeSpeech } from '../../src/connection/routedSpeech'
 import { setSpeechComputer } from '../../src/ui/lib/voicePrefs'
-import { SpeechError, type ComputerSpeech, type SpeechRecordingUpload } from '../../src/connection/speech'
+import { SpeechError, type ComputerSpeech, type SentWords, type SpeechRecording } from '../../src/connection/speech'
 import { speechComputerIn } from '../../src/ui/hooks/connection'
 import type { Computer } from '../../src/connection/types'
 
@@ -19,16 +19,17 @@ function fakeSpeech(name: string, fail?: () => unknown) {
       if (fail) throw fail()
       options.onClip({ index: 0, bytes: new Uint8Array([1]), mimeType: name, rate: 1 })
     }),
-    startRecording: vi.fn((): SpeechRecordingUpload => {
+    startRecording: vi.fn((_mimeType: string, _onWords: (words: SentWords) => void): SpeechRecording => {
       const parts: Uint8Array[] = []
       uploads.push(parts)
       return {
         add: (bytes) => { parts.push(bytes) },
         get bytes() { return parts.reduce((sum, part) => sum + part.length, 0) },
-        transcribe: async () => {
+        finish: async () => {
           if (fail) throw fail()
           return `${name}:${parts.reduce((sum, part) => sum + part.length, 0)}`
         },
+        cancel: vi.fn(),
       }
     }),
     warm: vi.fn(),
@@ -57,9 +58,9 @@ describe('speech on the computer picked in Settings', () => {
     const clips: string[] = []
     await speech.speak('hi', { onClip: (clip) => clips.push(clip.mimeType) })
     expect(clips).toEqual(['B'])
-    const upload = speech.startRecording()
+    const upload = speech.startRecording('audio/webm', () => undefined)
     upload.add(new Uint8Array(3))
-    expect(await upload.transcribe('audio/webm')).toBe('B:3')
+    expect(await upload.finish()).toBe('B:3')
     expect(open).toHaveBeenCalledWith('node-b')
     expect(a.options).not.toHaveBeenCalled()
     expect(a.speak).not.toHaveBeenCalled()
@@ -83,9 +84,14 @@ describe('speech on the computer picked in Settings', () => {
     const a = fakeSpeech('A')
     const speech = new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: a })
     expect((await speech.options('readAloud')).voice).toBe('A')
-    const upload = speech.startRecording()
+    const words: SentWords[] = []
+    const upload = speech.startRecording('audio/webm', (heard) => words.push(heard))
     upload.add(new Uint8Array(5))
-    expect(await upload.transcribe('audio/webm')).toBe('A:5')
+    // At once, not only when the recording ends: the words come while the person speaks.
+    await vi.waitFor(() => expect(a.uploads).toHaveLength(1))
+    a.startRecording.mock.calls[0]![1]({ settled: 'Hello', open: '' })
+    expect(words).toEqual([{ settled: 'Hello', open: '' }])
+    expect(await upload.finish()).toBe('A:5')
   })
 
   it('falls back when the picked computer does not answer in time', async () => {
@@ -105,11 +111,11 @@ describe('speech on the computer picked in Settings', () => {
     const a = fakeSpeech('A')
     const b = fakeSpeech('B', () => new SpeechError('unavailable', 'Speech is off.'))
     const speech = new RoutedSpeech({ preferred: async () => b, fallback: a })
-    const upload = speech.startRecording()
+    const upload = speech.startRecording('audio/webm', () => undefined)
     upload.add(new Uint8Array(2))
     await Promise.resolve()
     upload.add(new Uint8Array(4))
-    expect(await upload.transcribe('audio/webm')).toBe('A:6')
+    expect(await upload.finish()).toBe('A:6')
     expect(b.uploads[0]!.length).toBe(2)
     const clips: string[] = []
     await speech.speak('hi', { onClip: (clip) => clips.push(clip.mimeType) })
@@ -134,9 +140,9 @@ describe('speech on the computer picked in Settings', () => {
     const speech = new RoutedSpeech({ preferred: async () => a, fallback: a })
     await expect(speech.options('dictation')).rejects.toThrow('Speech is off.')
     expect(a.options).toHaveBeenCalledTimes(1)
-    const upload = speech.startRecording()
+    const upload = speech.startRecording('audio/webm', () => undefined)
     upload.add(new Uint8Array(1))
-    await expect(upload.transcribe('audio/webm')).rejects.toThrow('Speech is off.')
+    await expect(upload.finish()).rejects.toThrow('Speech is off.')
     expect(a.startRecording).toHaveBeenCalledTimes(1)
   })
 
@@ -202,12 +208,11 @@ describe('speech on the computer picked in Settings', () => {
 
     const reading = new AbortController()
     const spoken = speech.speak('hi', { onClip: () => undefined, signal: reading.signal })
-    const recording = new AbortController()
-    const upload = speech.startRecording()
+    const upload = speech.startRecording('audio/webm', () => undefined)
     upload.add(new Uint8Array(3))
-    const transcribed = upload.transcribe('audio/webm', { signal: recording.signal })
+    const transcribed = upload.finish()
     reading.abort()
-    recording.abort()
+    upload.cancel()
     await expect(spoken).rejects.toThrow('cancelled')
     await expect(transcribed).rejects.toThrow('cancelled')
     open(b)
@@ -250,18 +255,18 @@ describe('speech on the computer picked in Settings', () => {
     const b = fakeSpeech('B', () => new SpeechError('unavailable', 'Speech is off.'))
     let needsModel = true
     const plain = a.startRecording.getMockImplementation()!
-    a.startRecording.mockImplementation(() => {
-      const inner = plain()
-      return { add: inner.add, get bytes() { return inner.bytes }, transcribe: async (...args) => {
+    a.startRecording.mockImplementation((...args) => {
+      const inner = plain(...args)
+      return { add: inner.add, get bytes() { return inner.bytes }, cancel: inner.cancel, finish: async () => {
         if (needsModel) throw new SpeechError('no_model', 'Pick a model.')
-        return inner.transcribe(...args)
+        return inner.finish()
       } }
     })
     let now = 0
     const speech = new RoutedSpeech({ preferred: async () => b, fallback: a, skipMs: 10, now: () => now })
-    const recording = speech.startRecording()
+    const recording = speech.startRecording('audio/webm', () => undefined)
     recording.add(new Uint8Array(2))
-    await expect(recording.transcribe('audio/webm')).rejects.toThrow('Pick a model.')
+    await expect(recording.finish()).rejects.toThrow('Pick a model.')
     // B would be tried again now, but the chooser stays on A, where the recording waits.
     now = 100
     b.options.mockClear()
@@ -270,7 +275,7 @@ describe('speech on the computer picked in Settings', () => {
     expect(b.options).not.toHaveBeenCalled()
     expect(b.choose).not.toHaveBeenCalled()
     needsModel = false
-    expect(await recording.transcribe('audio/webm')).toBe('A:2')
+    expect(await recording.finish()).toBe('A:2')
   })
 
   it('keeps each speech kind\'s model list on the computer that sent it', async () => {

@@ -1,14 +1,8 @@
 // The microphone for Voice Mode: one stream held for the whole conversation, metered all the
 // time (for the wave, end of speech and barge-in), recording one utterance at a time to the computer.
-import { MAX_RECORDING_BYTES, type ComputerSpeech, type SpeechRecordingUpload } from '../../connection/speech'
+import type { ComputerSpeech, SentWords, SpeechRecording } from '../../connection/speech'
 import { meterStream, type AudioLevels } from './audioLevels'
 import { AUDIO_BITS_PER_SECOND, blobBytes, pickMimeType } from './useDictation'
-
-/** A recorded utterance, uploaded while it was recorded and ready to transcribe. */
-export interface Utterance {
-  upload: SpeechRecordingUpload
-  mimeType: string
-}
 
 export interface VoiceMic {
   /** Loudness of the microphone right now, 0..1; 0 while muted. */
@@ -17,15 +11,15 @@ export interface VoiceMic {
   readonly levels: AudioLevels | null
   /**
    * Starts recording an utterance. The audio stays on the phone until `commit`, so silence that
-   * is thrown away never takes one of the computer's few upload slots.
+   * is thrown away never takes one of the computer's few places for a recording.
    */
   record(): void
   /** Speech was heard: sends what was recorded so far, and the rest as it comes. */
   commit(): void
   /** True while an utterance is being recorded. */
   readonly recording: boolean
-  /** Stops recording and hands over the utterance, once all of it is queued for upload. */
-  finish(): Promise<Utterance | null>
+  /** Stops recording and hands over the utterance, once all of its sound is in: its `finish` gives the text. */
+  finish(): Promise<SpeechRecording | null>
   /** Stops recording and throws the utterance away. */
   discard(): void
   /** Mutes the microphone: nothing is heard or recorded until unmuted. */
@@ -38,10 +32,9 @@ interface Take {
   recorder: MediaRecorder
   /** Recorded audio kept on the phone until the take is committed. */
   held: Uint8Array[]
-  upload: SpeechRecordingUpload | null
+  sent: SpeechRecording | null
   chain: Promise<void>
   discard: boolean
-  mimeType: string
   stopped: Promise<void>
 }
 
@@ -59,9 +52,10 @@ export const VOICE_TIMESLICE_MS = 250
 
 /**
  * Opens the microphone (on Android this asks for permission the first time). Throws the browser's
- * error. `onError` hears of a recorder that fails later.
+ * error. `onError` hears of a recorder that fails later, and `onWords` gets all the words so far of the utterance
+ * being sent.
  */
-export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(error: unknown): void } = {}): Promise<VoiceMic> {
+export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(error: unknown): void; onWords?(words: SentWords): void } = {}): Promise<VoiceMic> {
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
   const stream = await navigator.mediaDevices.getUserMedia({ audio: VOICE_AUDIO })
   const release = () => { for (const track of stream.getTracks()) track.stop() }
@@ -83,19 +77,26 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
     if (current.recorder.state !== 'inactive') current.recorder.stop()
   }
 
+  const drop = (current: Take) => {
+    current.discard = true
+    current.sent?.cancel()
+    stopTake(current)
+  }
+
   const discard = () => {
     const current = take
     take = null
     if (!current) return
-    current.discard = true
-    stopTake(current)
+    drop(current)
   }
 
   const commit = (current: Take) => {
-    if (current.upload || current.discard) return
-    const upload = speech.startRecording()
-    current.upload = upload
-    for (const bytes of current.held) upload.add(bytes)
+    if (current.sent || current.discard) return
+    const sent = speech.startRecording(current.recorder.mimeType || mimeType || 'audio/webm', (words) => {
+      if (!current.discard) options.onWords?.(words)
+    })
+    current.sent = sent
+    for (const bytes of current.held) sent.add(bytes)
     current.held = []
   }
 
@@ -112,10 +113,9 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
       const current: Take = {
         recorder,
         held: [],
-        upload: null,
+        sent: null,
         chain: Promise.resolve(),
         discard: false,
-        mimeType: mimeType ?? 'audio/webm',
         stopped: new Promise<void>((resolve) => { stopped = resolve }),
       }
       recorder.ondataavailable = (event) => {
@@ -125,22 +125,18 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
           if (current.discard) return
           const bytes = await blobBytes(data)
           if (current.discard) return
-          if (current.upload) current.upload.add(bytes)
+          if (current.sent) current.sent.add(bytes)
           else current.held.push(bytes)
-          const total = current.upload ? current.upload.bytes : current.held.reduce((sum, part) => sum + part.length, 0)
-          if (total >= MAX_RECORDING_BYTES * 0.95) stopTake(current)
         })
       }
       recorder.onerror = (event) => {
         current.discard = true
+        current.sent?.cancel()
         stopped()
         if (take === current) take = null
         if (!closed) options.onError?.((event as { error?: unknown }).error ?? event)
       }
-      recorder.onstop = () => {
-        current.mimeType = recorder.mimeType || current.mimeType
-        stopped()
-      }
+      recorder.onstop = () => stopped()
       recorder.start(VOICE_TIMESLICE_MS)
       take = current
       live.add(current)
@@ -158,8 +154,11 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
       await current.chain
       if (current.discard) return null
       commit(current)
-      if (!current.upload || current.upload.bytes === 0) return null
-      return { upload: current.upload, mimeType: current.mimeType }
+      if (!current.sent?.bytes) {
+        current.sent?.cancel()
+        return null
+      }
+      return current.sent
     },
     discard,
     setMuted(value) {
@@ -171,8 +170,7 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
       closed = true
       discard()
       for (const current of live) {
-        current.discard = true
-        stopTake(current)
+        drop(current)
       }
       meter.stop()
       release()

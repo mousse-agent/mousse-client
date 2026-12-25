@@ -29,6 +29,7 @@
   pointer-events: none;
 }
 .m-dictation-text__heard { color: var(--accent-text); }
+.m-dictation-text__open { opacity: 0.6; }
 .m-dictation-text__caret {
   display: inline-block;
   width: 2px;
@@ -253,6 +254,8 @@
 .m-voice__text { display: flex; flex-direction: column; min-width: 0; }
 .m-voice__label { font-size: 14px; font-weight: 600; }
 .m-voice__caption { font-size: 12.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The words while they are said: the newest stay in view and the start gives way. */
+.m-voice__caption--heard { direction: rtl; text-align: left; }
 .m-voice__mute[aria-pressed='true'] { color: var(--danger); }
 .m-voice__error { display: flex; flex-direction: column; gap: 4px; padding: 4px; font-size: 13px; color: var(--danger); }
 .m-voice__error--quiet { color: var(--text-secondary); }
