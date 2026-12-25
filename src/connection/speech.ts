@@ -343,8 +343,11 @@ export class LeafComputerSpeech implements ComputerSpeech {
   }
 
   warm(): void {
-    // `{ ok: false }` and an older computer's `forbidden` mean the same here: nothing to warm.
-    for (const kind of ['dictation', 'readAloud'] as const) void this.rpc('speech.warm', { kind }).catch(() => undefined)
+    // The computer counts a warm as a change, which it refuses without a key; a fresh one each time so it loads again
+    // instead of replaying the first answer. `{ ok: false }` and an older computer's `forbidden` mean the same here:
+    // nothing to warm.
+    for (const kind of ['dictation', 'readAloud'] as const)
+      void this.rpc('speech.warm', { kind }, { idem: crypto.randomUUID() }).catch(() => undefined)
   }
 
   async speak(markdown: string, options: SpeakOptions): Promise<void> {

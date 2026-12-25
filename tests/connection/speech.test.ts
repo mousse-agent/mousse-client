@@ -58,6 +58,22 @@ describe('computer speech client', () => {
     expect(unhandled).not.toHaveBeenCalled()
   })
 
+  it('warms with a fresh idempotency key on every request, which the computer needs to accept it', async () => {
+    const { rpc, calls } = fakeRpc((call) => {
+      // As the computer's durable dispatcher answers a change without a key.
+      if (!call.options.idem) throw new NetError('bad_request', 'Mutations need durable idempotency.')
+      return { ok: true }
+    })
+    const speech = new LeafComputerSpeech(rpc)
+    speech.warm()
+    speech.warm()
+    await vi.waitFor(() => expect(calls).toHaveLength(4))
+    await expect(Promise.all(rpc.mock.results.map((result) => result.value))).resolves.toHaveLength(4)
+    const keys = calls.map((call) => call.options.idem)
+    expect(keys.every((key) => typeof key === 'string' && key.length > 0)).toBe(true)
+    expect(new Set(keys).size).toBe(4)
+  })
+
   it('turns refusals into errors with their code, and an older computer into an update hint', async () => {
     const refusing = new LeafComputerSpeech(fakeRpc(() => ({ ok: false, code: 'no_host', error: 'Mousse is not open on this computer.' })).rpc)
     await expect(refusing.options('dictation')).rejects.toMatchObject({ name: 'SpeechError', code: 'no_host', message: 'Mousse is not open on this computer.' })
