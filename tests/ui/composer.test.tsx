@@ -842,6 +842,27 @@ describe('composer controls', () => {
     expect(await screen.findByRole('dialog', { name: 'Fork in another mode' })).toBeInTheDocument()
   })
 
+  it('approves a plan in a fork in the mode shown there, though another was picked for the fork', async () => {
+    const { session } = await open('t-showcase')
+    const fork = vi.spyOn(session(), 'forkThread')
+    const tap = async (dialog: string, mode: RegExp) => {
+      fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Access, / }))
+      const option = within(await screen.findByRole('dialog', { name: dialog })).getByRole('menuitemradio', { name: mode })
+      await waitFor(() => expect(option).toBeEnabled())
+      fireEvent.click(option)
+    }
+    await tap('Fork in another mode', /Full access/)
+    await screen.findByRole('button', { name: /^Thread settings: .*Full access$/ })
+    const id = await fork.mock.results[0]!.value as string
+    await tap('Access', /Ask before acting/)
+    await screen.findByRole('button', { name: /^Thread settings: .*Ask before acting$/ })
+
+    fireEvent.click(await within(await screen.findByTestId('plan-card')).findByRole('button', { name: 'Approve' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ threadId: id, options: { mode: 'build', permissionMode: 'ask' } }))
+    expect(await session().getThread(id)).toMatchObject({ permissionMode: 'ask' })
+  })
+
   it('sends the mode of a fork with a message written before the fork is read', async () => {
     const { session } = await open()
     const fork = vi.spyOn(session(), 'forkThread')

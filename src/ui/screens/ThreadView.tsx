@@ -295,10 +295,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
   const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now(), threadId }), [threadId])
   const send = thread.send
+  const { access, accessOpen, started } = settings
   const approvePlan = useCallback(async (markdown: string) => {
-    // Like the desktop's plan card: approve, then build.
-    await send(planApprovalText(markdown), { mode: 'build' })
-  }, [send])
+    // Like the desktop's plan card: approve, then build. As a fork's first message it carries the access shown.
+    await send(planApprovalText(markdown), { mode: 'build', ...(accessOpen && access ? { permissionMode: access, accepted: () => started(access) } : {}) })
+  }, [send, access, accessOpen, started])
   useEffect(() => { onActivityChange?.(thread.active) }, [thread.active, onActivityChange])
 
   // A view that follows the end stays on it as the conversation changes. Older messages put in front keep what the

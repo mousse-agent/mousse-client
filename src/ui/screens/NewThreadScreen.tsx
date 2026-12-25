@@ -290,7 +290,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const send = async (text: string, extras: SendExtras): Promise<boolean> => {
     if (!session) return false
     setError(undefined)
-    if (access && !modes.includes(access)) {
+    if (access && modes.length && !modes.includes(access)) {
       setOpen('access')
       return false
     }
@@ -529,7 +529,8 @@ function useNewThreadSettings(session: ComputerSession | undefined, projectId: s
   const wanted = accessPick ?? (found?.projectId === projectId ? options?.permission?.defaultMode : undefined)
   const missing = !!account && !!wanted && !modes.includes(wanted)
   const stricter = missing && !accessPick ? nearestStricter(wanted, modes) : undefined
-  const access = stricter ?? wanted
+  // No model listed: the computer chooses that and the mode, unless one was picked.
+  const access = stricter ?? (account ? wanted : accessPick)
   const controls: ComposerControls | undefined = session && options ? {
     skills: options.skills,
     // A new thread has nothing to stop, steer or start again: only the skill picker applies.

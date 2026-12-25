@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
-import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { newThreadReport, resetNewThreadTraces } from '../../src/perf/newThread'
 import { resetOutgoing } from '../../src/ui/lib/outgoingMessages'
 import { installMatchMedia, renderApp } from './helpers'
@@ -24,7 +24,7 @@ beforeEach(() => {
   resetNewThreadTraces()
   resetOutgoing()
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 const NEW = [{ name: 'home' as const }, { name: 'new' as const, nodeId: 'node-studio', projectId: 'p-mousse' }]
 
@@ -122,6 +122,20 @@ describe('starting a new thread', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Send' }))
     await shownInThread('Start with a mode it has')
     expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ model: { instanceId: 'antigravity' }, permissionMode: 'ask' })
+  })
+
+  it('leaves the model and access to the computer while its default model is not listed', async () => {
+    const read = FakeSession.prototype.composerOptions
+    vi.spyOn(FakeSession.prototype, 'composerOptions').mockImplementation(async function (this: FakeSession, scope) {
+      return { ...await read.call(this, scope), defaultModel: { instanceId: 'pi:gone', model: 'gone' } }
+    })
+    const create = vi.spyOn(FakeSession.prototype, 'createThread')
+    renderApp({ signedIn: true, routes: NEW })
+    expect(await screen.findByRole('button', { name: 'Access, Default' })).toBeInTheDocument()
+    await write('Go with what there is')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await shownInThread('Go with what there is')
+    expect(create.mock.calls).toEqual([[{ projectId: 'p-mousse', clientRequestId: expect.any(String) }]])
   })
 
   it('starts in the default of the project picked, never another one’s, and keeps a mode picked by hand', async () => {
