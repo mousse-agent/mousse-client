@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bindGroupsScope, cachedGroups, forgetSavedChannel, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
+import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
@@ -385,6 +385,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }
       // Quiet, or it would close what the person has open. `ended` and `resumed` are the live watch of a Group that
       // stopped, and why the list says so, or went on.
+      if (event?.reason === 'resumed') toldGroupAnswered(event.groupId)
       if (event?.reason && ['discovery', 'ended', 'resumed'].includes(event.reason)) return silentRefresh()
       if (event?.reason === 'connected') return owed ? silentRefresh() : undefined
       if (event?.reason === 'coverage') {

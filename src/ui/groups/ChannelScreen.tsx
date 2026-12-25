@@ -7,7 +7,7 @@ import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
 import type { Directory } from './useGroups'
-import { cachedDetails, detailsKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone } from '../../connection/groupsCache'
+import { cachedDetails, cachedGroups, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
 export function ChannelScreen({ directory, summary, target, show, reload }: {
@@ -47,16 +47,24 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     live.current = true
     return () => { live.current = false }
   }, [])
+  // This sign-in's place in the Group as last listed, for when the list says it is out of reach and so cannot say.
+  const known = useRef<GroupSummary | undefined>(undefined)
+  if (!summary.unreachable) known.current = summary
+  else known.current ??= cachedGroups(groupsScopeOf(request)?.peek(GROUPS_LIST_KEY))?.find(group => group.groupId === groupId)
+  // The Group answered while the list still says it is out of reach, and the channel was read again against that place:
+  // the chat is usable again before the list catches up.
+  const [back, setBack] = useState(false)
   // Out of reach: nothing read before stays, as on the info page.
   const { unreachable } = summary
   const data = unreachable && !away ? undefined : loaded
-  const error = unreachable ? `${summary.name} can’t be opened right now. ${whyFailed(unreachable)}` : failed
+  const error = unreachable && !(away && back) ? `${summary.name} can’t be opened right now. ${whyFailed(unreachable)}` : failed
 
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
   const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, channelIds])
   useEffect(() => {
     let active = true
     setError('')
+    setBack(false)
     if (summary.unreachable) {
       setData(held => away && held ? { ...held, cached: true } : undefined)
       return
@@ -101,6 +109,35 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     return () => { active = false }
     // New unread counts change nothing here.
   }, [directory.current, facts, groupId, channelId, attempt])
+  // Out of reach for now, but the Group answered: read the channel again, as the list last placed this sign-in in it. Its
+  // answer is checked the same way, so posting comes back only for what the computer still allows.
+  useEffect(() => {
+    if (!away) return
+    let active = true, checking = false
+    const stop = onGroupAnswered(answered => {
+      const place = known.current
+      if (answered !== groupId || checking || !place || !live.current) return
+      checking = true
+      const cache = groupsScopeOf(request), under = cache?.begin()
+      void details(request, place, target, () => forgetSavedChannel(cache, groupId, channelId, under)).then(result => {
+        if (!active || !live.current) return
+        setData(result)
+        setBack(true)
+      }, reason => {
+        checking = false
+        const code = (reason as { code?: string } | null)?.code ?? ''
+        // The Group changed meanwhile: the list says how, read quietly behind what is on screen.
+        if (code === 'stale_revision' && active && live.current) return reload({ groupId, channelId }, undefined, true)
+        if (!isRefusal(code)) return
+        forgetSavedChannel(cache, groupId, channelId, under)
+        if (active && live.current) setData(undefined)
+      })
+    })
+    return () => {
+      active = false
+      stop()
+    }
+  }, [away, request, groupId, channelId])
   // Saved details on screen go as soon as anything says the channel is refused, also a screen opened before this one.
   useEffect(() => onSavedChannelGone((gone, channel) => {
     if (gone !== groupId || channel !== channelId || groupsScopeOf(request)?.peek(detailsKey(groupId, channelId))) return
@@ -130,6 +167,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
 
   const name = data?.channel?.name ?? listed?.name ?? ''
+  // Never more than the list says the person may do; while it says out of reach, what it last said.
+  const role = away && back && known.current ? known.current.role : summary.role
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
       actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
@@ -145,7 +184,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {/* The same chat stays when live details replace saved ones: its messages are not read twice. */}
         {data?.channel && (
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
-          <ChannelChat group={RANK[summary.role] < RANK[data.group.role] ? { ...data.group, role: summary.role } : data.group} channel={data.channel} request={request} hear={directory.hear}
+          <ChannelChat group={RANK[role] < RANK[data.group.role] ? { ...data.group, role } : data.group} channel={data.channel} request={request} hear={directory.hear}
             recount={directory.recount} writable={directory.status === 'ready' && !data.cached} />
         )}
       </div>

@@ -4,7 +4,7 @@ import { messageText, operationId, type ChannelInfo, type GroupInfo, type Messag
 import { mentionedBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
-import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat } from '../../connection/groupsCache'
+import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
@@ -75,6 +75,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       shown.current = read
       setMessages(page.messages)
       setRefusedNow(false)
+      toldGroupAnswered(groupId)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
       // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.

@@ -468,3 +468,16 @@ it('a Group refused on a page, readable again, then refused again loses what was
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
   }
 })
+
+it('the live watch of a Group going on tells open screens that it answered', async () => {
+  const { onGroupAnswered } = await import('../../src/connection/groupsCache')
+  const me = `p${profile}`
+  const live = phone(me, async () => ({ groups: [group('g1')] }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const heard: string[] = []
+  const stop = onGroupAnswered(groupId => heard.push(groupId))
+  live.change({ groupId: 'g1', reason: 'resumed' } as Changed)
+  stop()
+  expect(heard).toEqual(['g1'])
+})

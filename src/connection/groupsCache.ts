@@ -249,3 +249,16 @@ export function onSavedChannelGone(listener: ChannelGone): () => void {
   goneListeners.add(listener)
   return () => { goneListeners.delete(listener) }
 }
+
+// A Group answered (a live read of one of its channels, or its live watch going on): it is reachable, whatever the last
+// list said. A screen that shows it out of reach checks its channel again then, instead of waiting for a list read that
+// may not come again (one is read when the watch goes on, and its answer may still be the old one).
+type GroupAnswered = (groupId: string) => void
+const answeredListeners = new Set<GroupAnswered>()
+export function toldGroupAnswered(groupId: string) {
+  for (const listener of [...answeredListeners]) listener(groupId)
+}
+export function onGroupAnswered(listener: GroupAnswered): () => void {
+  answeredListeners.add(listener)
+  return () => { answeredListeners.delete(listener) }
+}
