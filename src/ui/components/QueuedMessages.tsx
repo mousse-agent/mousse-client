@@ -169,7 +169,7 @@ export function QueuedMessages({ queue }: { queue: ThreadQueue }) {
         const last = index === items.length - 1
         const editing = editDraft?.itemId === item.id
         // A message sent with files names them in an `[Attached files: …]` line: shown as a count, not as text.
-        const { text: sent, files } = withoutAttachedFiles(item.content)
+        const { text: sent, files } = withoutAttachedFiles(item.agentWords ?? item.content)
         const images = item.images ?? []
         const text = wordsBesideImages(sent, images)
         const at = movable.indexOf(item)

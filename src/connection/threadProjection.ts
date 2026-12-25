@@ -129,7 +129,8 @@ export function queuedMessage(value: unknown): QueuedMessage | undefined {
   return {
     id: value.id,
     content: value.content,
-    ...(sent ? { agent: sent.origin, agentWords: sent.words } : {}),
+    ...(sent?.origin ? { agent: sent.origin } : {}),
+    ...(sent ? { agentWords: sent.words } : {}),
     ...(mode ? { mode } : {}),
     ...(images.length ? { images } : {}),
     ...(typeof value.clientRequestId === 'string' && value.clientRequestId ? { clientRequestId: value.clientRequestId } : {}),
