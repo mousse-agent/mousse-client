@@ -543,3 +543,74 @@ it('a refusal of the newest read still forgets what was typed', async () => {
   screenFor(again.request)
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('')
 })
+
+/** A newer read of the channel answers, but an older refused read stopped it from saving its copy. */
+async function newerReadUnsaved() {
+  const c = computer()
+  screenFor(c.request).unmount()
+  const newer = screenFor(c.request)
+  await act(async () => c.answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  await act(async () => {
+    c.answer('groups.info', 1)!.resolve(info)
+    c.answer('groups.channels.info', 1)!.resolve(channel)
+  })
+  await waitFor(() => expect(send()).toBeTruthy())
+  expect(c.scope.peek(details)).toBeUndefined()
+  return { ...c, newer }
+}
+const sent = (request: Session['request']) =>
+  (vi.mocked(request).mock.calls.find(([method]) => method === 'groups.send')![1]) as { clientMessageId: string }
+const reopen = () => {
+  const again = computer()
+  again.scope.write(details, { kind: 'details', group: info, channel, savedAt: 3 })
+  screenFor(again.request)
+}
+
+it('a send on its way under a newer read survives a stale refusal, and its receipt still lands', async () => {
+  const { request, answer } = await newerReadUnsaved()
+  typed()
+  fireEvent.click(send())
+  await waitFor(() => expect(answer('groups.send')).toBeDefined())
+  await act(async () => answer('groups.channels.info', 0)!.reject({ code: 'access_denied' }))
+  await act(async () => answer('groups.send')!.resolve({
+    clientMessageId: sent(request).clientMessageId, groupId: 'g1', channelId: 'general', messageId: 'm9', sequence: '9',
+  }))
+  await waitFor(() => expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe(''))
+  expect(screen.queryByText('Not sent yet.')).toBeNull()
+})
+
+it('a send not confirmed under a newer read is still there to try again after a stale refusal', async () => {
+  const { answer, newer } = await newerReadUnsaved()
+  typed()
+  fireEvent.click(send())
+  await waitFor(() => expect(answer('groups.send')).toBeDefined())
+  await act(async () => answer('groups.send')!.reject({ code: 'timeout' }))
+  await waitFor(() => expect(screen.getByText('Not sent yet.')).toBeTruthy())
+  newer.unmount()
+  await act(async () => answer('groups.channels.info', 0)!.reject({ code: 'access_denied' }))
+  reopen()
+  expect(screen.getByText('Not sent yet.')).toBeTruthy()
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
+})
+
+it('a send not confirmed is forgotten when the newest read of its channel is refused', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  const first = screenFor(request)
+  await act(async () => {
+    answer('groups.info')!.resolve(info)
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  typed()
+  fireEvent.click(send())
+  await waitFor(() => expect(answer('groups.send')).toBeDefined())
+  await act(async () => answer('groups.send')!.reject({ code: 'timeout' }))
+  await waitFor(() => expect(screen.getByText('Not sent yet.')).toBeTruthy())
+  first.unmount()
+  const second = screenFor(request)
+  await act(async () => answer('groups.info', 1)!.reject({ code: 'not_found' }))
+  second.unmount()
+  reopen()
+  expect(screen.queryByText('Not sent yet.')).toBeNull()
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('')
+})
