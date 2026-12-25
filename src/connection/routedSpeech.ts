@@ -14,6 +14,7 @@ import {
   type SpeechOptions,
   type SentWords,
   type SpeechRecording,
+  type RecordingOptions,
   type SpeechSelection,
 } from './speech'
 import { isLinkDown } from './types'
@@ -218,9 +219,9 @@ export class RoutedSpeech implements ComputerSpeech {
     void this.run(async (target) => target.warm?.(target === this.chooser.dictation)).catch(() => undefined)
   }
 
-  startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
+  startRecording(mimeType: string, onWords: (words: SentWords) => void, options: RecordingOptions = {}): SpeechRecording {
     this.pinned = undefined
-    return new RoutedRecording(this, mimeType, onWords)
+    return new RoutedRecording(this, mimeType, onWords, options)
   }
 
   /** @internal for RoutedRecording */
@@ -254,7 +255,8 @@ class RoutedRecording implements SpeechRecording {
   private ready: Promise<void>
   private readonly started = generation
 
-  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void) {
+  /** Each computer it goes to decides from its own dictation options whether `voice` reaches it. */
+  constructor(private readonly routed: RoutedSpeech, private readonly mimeType: string, private readonly onWords: (words: SentWords) => void, private readonly options: RecordingOptions) {
     this.ready = this.open()
   }
 
@@ -272,7 +274,7 @@ class RoutedRecording implements SpeechRecording {
   private use(speech: ComputerSpeech, signal: AbortSignal): void {
     checkAbort(signal)
     this.speech = speech
-    this.recording = speech.startRecording(this.mimeType, this.onWords)
+    this.recording = speech.startRecording(this.mimeType, this.onWords, this.options)
     for (const part of this.parts) this.recording.add(part)
   }
 
