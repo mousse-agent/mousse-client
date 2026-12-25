@@ -316,7 +316,8 @@ export class LeafComputerSpeech implements ComputerSpeech {
     if (asked && asked === this.dictationAsked) {
       // An answer that came over a link that opened while it was asked is not known to be this link's: not trusted.
       const linkAfter = this.link?.()
-      this.dictationWarmable = warmKeepsListening && linkAfter === linkBefore
+      // With links to tell apart, one must be open: an answer handled with none open belongs to no link.
+      this.dictationWarmable = warmKeepsListening && linkAfter === linkBefore && (!this.link || linkAfter !== undefined)
       this.dictationLink = linkAfter
     }
     return {
@@ -387,7 +388,8 @@ export class LeafComputerSpeech implements ComputerSpeech {
     // instead of replaying the first answer. `{ ok: false }` and an older computer's `forbidden` mean the same here:
     // nothing to warm.
     // The link is checked right before the calls, which go out on the link open now.
-    const sameLink = this.link?.() === this.dictationLink
+    const now = this.link?.()
+    const sameLink = !this.link || (now !== undefined && now === this.dictationLink)
     const kinds: SpeechKind[] = dictation && this.dictationWarmable && sameLink ? ['dictation', 'readAloud'] : ['readAloud']
     for (const kind of kinds)
       void this.rpc('speech.warm', { kind }, { idem: crypto.randomUUID() }).catch(() => undefined)

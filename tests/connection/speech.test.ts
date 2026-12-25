@@ -203,6 +203,26 @@ describe('computer speech client', () => {
     expect(calls.filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)).toEqual(['dictation', 'readAloud'])
   })
 
+  it('trusts no dictation options answered while no link was open, even with none open when it warms', async () => {
+    // Asked offline; a link opened and dropped before the answer was handled: it belongs to no link known now.
+    let link: object | undefined
+    const { rpc, calls } = fakeRpc((call) => (call.method === 'speech.options' ? optionsAnswer(true) : { ok: true }))
+    const speech = new LeafComputerSpeech(rpc, () => link)
+    const warmed = async () => {
+      const before = calls.length
+      speech.warm()
+      await new Promise((resolve) => setImmediate(resolve))
+      return calls.slice(before).filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)
+    }
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['readAloud'])
+    // The next link, maybe to an older Mousse: still nothing of dictation until it is asked there.
+    link = {}
+    expect(await warmed()).toEqual(['readAloud'])
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['dictation', 'readAloud'])
+  })
+
   it('turns refusals into errors with their code, and an older computer into an update hint', async () => {
     const refusing = new LeafComputerSpeech(fakeRpc(() => ({ ok: false, code: 'no_host', error: 'Mousse is not open on this computer.' })).rpc)
     await expect(refusing.options('dictation')).rejects.toMatchObject({ name: 'SpeechError', code: 'no_host', message: 'Mousse is not open on this computer.' })
