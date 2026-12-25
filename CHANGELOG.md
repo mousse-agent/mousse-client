@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.
 - Groups show at once when you reopen the app, and channels show recent messages while new ones load.
 - Tapping a Group channel opens its chat full screen. Channel info opens on its own page.
 - New messages in an open Group show in about a second, and keep coming after the connection drops or you were away.
