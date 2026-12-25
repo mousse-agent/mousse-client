@@ -15,7 +15,7 @@ const model = (id: string, label: string, efforts: string[] = [], extra: Partial
 
 function TitleBar({ session, threadId }: { session: ComputerSession; threadId: string }) {
   const settings = useThreadSettings(session, threadId)
-  return <ThreadTitleBar header={{ title: threadId }} settings={settings} wide={false} />
+  return <ThreadTitleBar header={{ title: threadId }} settings={settings} onFork={vi.fn()} wide={false} />
 }
 
 async function studio() {
@@ -113,7 +113,7 @@ describe('reasoningLevel', () => {
 describe('threadSettingsSaves', () => {
   beforeEach(() => installMatchMedia())
 
-  it('takes back a refused model pick and shows why, even when the access mode was changed while it was being saved', async () => {
+  it('takes back a refused model pick and shows why', async () => {
     const session = await studio()
     let refuse: () => void = () => undefined
     vi.spyOn(session, 'setThreadModel').mockImplementation(() => new Promise((_, reject) => { refuse = () => reject(new Error('That model is no longer offered.')) }))
@@ -121,12 +121,19 @@ describe('threadSettingsSaves', () => {
     await waitFor(() => expect(result.current.ready).toBe(true))
     act(() => result.current.selectModel({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' }))
     expect(result.current.choice).toEqual({ instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'high' })
-    act(() => result.current.selectAccess('full'))
-    await waitFor(async () => expect((await session.getThread('t-voices')).permissionMode).toBe('full'))
     act(() => refuse())
     await waitFor(() => expect(result.current.choice).toEqual({ instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' }))
-    expect(result.current.permission?.mode).toBe('full')
     expect(result.current.error).toBe('That model is no longer offered.')
+  })
+
+  it('keeps the model and says why when the picked one doesn’t have the thread’s mode', async () => {
+    const session = await studio()
+    const { result } = renderHook(() => useThreadSettings(session, 't-voices'))
+    await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(result.current.access).toBe('accept_edits')
+    act(() => result.current.selectModel({ instanceId: 'antigravity', model: 'gemini-3-pro' }))
+    await waitFor(() => expect(result.current.error).toBe('Antigravity has no Auto-accept edits. It has Ask before acting and Full access.'))
+    expect(result.current.choice?.instanceId).toBe('pi:anthropic')
   })
 
   it('reads the thread when the computer can’t confirm a pick, and says nothing when the thread holds it', async () => {

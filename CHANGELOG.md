@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A thread keeps the access you start it with. To go on with another, fork the thread with one tap in its settings.
+- New threads offer only the access modes that the picked model has.
 - A computer's owner now gives you Full, Read-only or no access. With Read-only you can read threads, not change them.
 - When someone lowers your access to their computer, what the phone kept of it goes too.
 - New bots no longer ask which devices may use them.

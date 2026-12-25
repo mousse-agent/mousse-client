@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ContextUsage, PermissionMode, RunState } from '../../connection/types'
+import { errorMessage } from '../hooks/useAsync'
 import type { ThreadSettings } from '../hooks/useThreadSettings'
 import { describeChoice, type ChoiceView } from '../lib/modelChoice'
 import { ContextRing, ContextSheet, ModelSheet, SelectionMark, SheetOption, isPlanless, reasoningLevelLabel, PERMISSION_META } from './ComposerSheets'
@@ -62,23 +63,84 @@ export const ACCESS_DETAIL: Record<PermissionMode, string> = {
   full: 'Allow the agent to act without asking.',
 }
 
+/** Permission modes to pick one of. `busy` is the one being carried out. */
+export function AccessOptions({ modes, selected, busy, disabled = false, onPick }: { modes: readonly PermissionMode[]; selected?: PermissionMode; busy?: PermissionMode; disabled?: boolean; onPick(mode: PermissionMode): void }) {
+  return (
+    <fieldset className="m-sheet__fieldset" disabled={disabled || !!busy} aria-busy={disabled || !!busy || undefined}>
+      <div className="m-options" role="menu" aria-label="Access">
+        {modes.map((mode) => (
+          <SheetOption
+            key={mode}
+            selected={selected === mode}
+            leading={<span className={mode === 'full' ? 'm-settings__warning' : undefined}><AccessIcon mode={mode} /></span>}
+            title={PERMISSION_META[mode].label}
+            detail={ACCESS_DETAIL[mode]}
+            trailing={busy === mode ? <Spinner size={18} /> : undefined}
+            onClick={() => onPick(mode)}
+          />
+        ))}
+      </div>
+    </fieldset>
+  )
+}
+
+/** A thread keeps the mode it was made with: one tap here copies it into a new one with another mode, and opens that. */
+function ForkSheet({ open, onClose, modes, disabled, onFork }: { open: boolean; onClose(): void; modes: readonly PermissionMode[]; disabled: boolean; onFork: ForkInMode }) {
+  const [busy, setBusy] = useState<PermissionMode>()
+  const [error, setError] = useState<string>()
+  // One key for a mode until its fork is made, so a second tap after a lost answer opens the same fork.
+  const keys = useRef(new Map<PermissionMode, string>())
+  const shown = useRef(open)
+  useEffect(() => {
+    shown.current = open
+    if (!open) setError(undefined)
+    return () => { shown.current = false }
+  }, [open])
+  const fork = async (mode: PermissionMode) => {
+    const key = keys.current.get(mode) ?? crypto.randomUUID()
+    keys.current.set(mode, key)
+    setBusy(mode)
+    setError(undefined)
+    try {
+      const openFork = await onFork(mode, key)
+      keys.current.delete(mode)
+      // Closed meanwhile: the fork is in the list, and this thread stays.
+      if (shown.current) { onClose(); openFork() }
+    } catch (cause) {
+      setError(errorMessage(cause))
+    } finally {
+      setBusy(undefined)
+    }
+  }
+  return (
+    <Sheet open={open} title="Fork in another mode" onClose={onClose}>
+      <AccessOptions modes={modes} busy={busy} disabled={disabled} onPick={(mode) => void fork(mode)} />
+      <p className="m-settings__note">Running subagents and the pull request link stay here.</p>
+      {error && <p className="m-settings__note m-settings__note--error" role="alert">{error}</p>}
+    </Sheet>
+  )
+}
+
+/** Makes the fork, and answers how to open it. */
+export type ForkInMode = (mode: PermissionMode, clientRequestId: string) => Promise<() => void>
+
 /**
  * A thread's title bar, as the phone app's (ThreadScreen.kt's DetailBar): Back, the title with where the thread is under
  * it (after a spinner while a reply runs, or the Needs you or Failed mark), then the thread settings button and the screen's own actions. The button is the
  * model's provider mark, with a shield at its corner for Full access, the one mode that acts without asking. It opens
  * the Thread sheet (ThreadSettings.kt): Model and Access rows, each showing its value. Model opens the model
- * sheet, whose Reasoning row sets the effort; Access opens its own choices. On a wide screen the context ring sits beside the button.
+ * sheet, whose Reasoning row sets the effort; Access forks the thread in another mode. On a wide screen the context ring sits beside the button.
  */
-export function ThreadTitleBar({ header, settings, usage, state, wide }: { header: ThreadHeader; settings: ThreadSettings; usage?: ContextUsage; state?: ThreadLiveState; wide: boolean }) {
+export function ThreadTitleBar({ header, settings, onFork, usage, state, wide }: { header: ThreadHeader; settings: ThreadSettings; onFork: ForkInMode; usage?: ContextUsage; state?: ThreadLiveState; wide: boolean }) {
   const [open, setOpen] = useState<Open>()
   const close = () => setOpen(undefined)
-  const { options, choice } = settings
+  const { options, choice, access } = settings
   const providers = options?.providers ?? []
   const view = describeChoice(providers, choice)
   const modelName = choiceName(view)
   const effortName = view.level ? reasoningLevelLabel(view.level) : 'Default'
-  const access = settings.permission?.mode
-  const accessName = access ? PERMISSION_META[access].label : 'Default'
+  const accessName = access ? PERMISSION_META[access].label : ''
+  const forkModes = (view.account?.modes ?? []).filter((mode) => mode !== access)
   const full = access === 'full'
   const ring = wide && usage && !isPlanless(view.account?.id)
   const disabled = !settings.ready
@@ -142,7 +204,7 @@ export function ThreadTitleBar({ header, settings, usage, state, wide }: { heade
           <Sheet open={open === 'thread'} title="Thread" onClose={close}>
             <div className="m-thread-settings">
               <SettingRow label="Model" value={modelName} icon={<SelectionMark providers={providers} instanceId={choice?.instanceId} size={24} />} onClick={() => setOpen('model')} />
-              <SettingRow label="Access" value={accessName} icon={<AccessIcon mode={access} />} warning={full} onClick={() => setOpen('access')} />
+              <SettingRow label="Access" value={accessName} icon={<AccessIcon mode={access} />} warning={full} disabled={!forkModes.length} onClick={() => setOpen('access')} />
               {settings.error && <p className="m-settings__note m-settings__note--error" role="alert">{settings.error}</p>}
             </div>
           </Sheet>
@@ -154,27 +216,10 @@ export function ThreadTitleBar({ header, settings, usage, state, wide }: { heade
             favorites={settings.favorites}
             onToggleFavorite={settings.toggleFavorite}
             onSelect={settings.selectModel}
-            permission={settings.permission}
+            access={access}
             disabled={disabled}
           />
-          <Sheet open={open === 'access'} title="Access" onClose={close}>
-            {settings.accessChoices.length ? (
-              <fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}><div className="m-options" role="menu" aria-label="Access">
-                {settings.accessChoices.map((mode) => (
-                  <SheetOption
-                    key={mode}
-                    selected={access === mode}
-                    leading={<span className={mode === 'full' ? 'm-settings__warning' : undefined}><AccessIcon mode={mode} /></span>}
-                    title={PERMISSION_META[mode].label}
-                    detail={ACCESS_DETAIL[mode]}
-                    onClick={() => { close(); if (mode !== access) settings.selectAccess(mode) }}
-                  />
-                ))}
-              </div></fieldset>
-            ) : (
-              <p className="m-settings__note">{settings.permission?.computer ? `Change access in Mousse on ${settings.permission.computer}.` : 'Change access in Mousse on the computer.'}</p>
-            )}
-          </Sheet>
+          <ForkSheet open={open === 'access'} onClose={close} modes={forkModes} disabled={disabled} onFork={onFork} />
           {wide && <ContextSheet open={open === 'context'} onClose={close} usage={usage} />}
         </>
       )}

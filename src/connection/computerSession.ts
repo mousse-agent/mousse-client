@@ -41,6 +41,7 @@ import type {
   LlmModelOption,
   LlmProviderOption,
   ModelChoice,
+  NewThread,
   PermissionMode,
   Project,
   AnswerCallOptions,
@@ -58,7 +59,7 @@ import type {
   ThreadSummary,
 } from './types'
 import type { AppletSubmission } from './types'
-import { canReorderQueued, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
+import { canReorderQueued, isPermissionMode, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
 import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
@@ -126,12 +127,6 @@ function project(value: unknown): Project | undefined {
     name: typeof value.name === 'string' && value.name ? value.name : value.id,
     ...(typeof value.path === 'string' && value.path ? { path: value.path } : {}),
   }
-}
-
-const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
-
-function isPermissionMode(value: unknown): value is PermissionMode {
-  return typeof value === 'string' && (PERMISSION_MODES as readonly string[]).includes(value)
 }
 
 function threadSummary(value: unknown): ThreadSummary | undefined {
@@ -226,6 +221,7 @@ function composerOptionsOf(value: unknown): ComposerOptions {
       instanceId: provider.instanceId,
       label: typeof provider.label === 'string' && provider.label ? provider.label : provider.id,
       models,
+      modes: Array.isArray(provider.modes) ? provider.modes.filter(isPermissionMode) : [],
     }]
   })
   const named = <T extends { name: string }>(rows: unknown, map: (row: Record<string, unknown>) => T | undefined): T[] =>
@@ -473,13 +469,18 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
-  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary> {
+  async createThread(input: NewThread): Promise<ThreadSummary> {
     // The computer names a thread from its first message only while it has its default name, which is
     // exactly "New Thread": any other name counts as one the person chose and is kept.
     const name = input.title?.trim() || DEFAULT_THREAD_NAME
     const value = await this.leaf.rpc(
       'threads.create',
-      { name, ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) } : {}) } : {}) },
+      {
+        name,
+        ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) } : {}) } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+      },
       { idem: input.clientRequestId ?? crypto.randomUUID() },
     )
     if (isObject(value) && value.kind === 'bridge.artifact.result.v1') {
@@ -762,9 +763,9 @@ export class RealComputerSession implements ComputerSession {
     refusal(await this.leaf.rpc('threads.setModel', { threadId, model }, { idem: crypto.randomUUID() }))
   }
 
-  /** The thread's access, as the desktop's `threads.setPermissionMode` (its param is `mode`). */
-  async setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
-    refusal(await this.leaf.rpc('threads.setPermissionMode', { threadId, mode }, { idem: crypto.randomUUID() }))
+  async forkThread(threadId: string, { permissionMode, clientRequestId }: { permissionMode: PermissionMode; clientRequestId: string }): Promise<string> {
+    const value = await this.leaf.rpc('thread.fork', { sourceThreadId: threadId, permissionMode, clientRequestId }, { idem: clientRequestId })
+    return isObject(value) && typeof value.threadId === 'string' && value.threadId ? value.threadId : badAnswer('thread.fork')
   }
 
   async steer(threadId: string, text: string, options: SteerOptions = {}): Promise<void | SteerQueued> {

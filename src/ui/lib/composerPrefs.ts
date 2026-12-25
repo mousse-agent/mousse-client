@@ -1,4 +1,4 @@
-import type { ComposerSkill, ModelChoice, PermissionMode } from '../../connection/types'
+import { isPermissionMode, type ComposerSkill, type ModelChoice, type PermissionMode } from '../../connection/types'
 import { isModelChoice } from './modelChoice'
 import { remapBotTokens, type BotToken } from './composerText'
 import { appendSharedText } from './sharedItems'
@@ -250,7 +250,6 @@ export interface KnownThreadSettings {
   permissionMode?: PermissionMode
 }
 
-const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
 const threadSettingsKey = (key: string) => `mousse.composer.threadSettings.${key}`
 
 export function loadThreadSettings(key: string): KnownThreadSettings {
@@ -260,7 +259,7 @@ export function loadThreadSettings(key: string): KnownThreadSettings {
     const { model, permissionMode } = parsed as Record<string, unknown>
     return {
       ...(isModelChoice(model) ? { model } : {}),
-      ...(PERMISSION_MODES.includes(permissionMode as PermissionMode) ? { permissionMode: permissionMode as PermissionMode } : {}),
+      ...(isPermissionMode(permissionMode) ? { permissionMode } : {}),
     }
   } catch {
     return {}

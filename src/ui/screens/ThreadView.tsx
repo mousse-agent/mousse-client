@@ -18,7 +18,7 @@ import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { OfflineComputerContext, planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
-import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
+import { ThreadTitleBar, type ForkInMode, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
 import { useThreadSettings } from '../hooks/useThreadSettings'
 import { useContextUsage } from '../hooks/useContextUsage'
 import { useIsWide } from '../hooks/useMediaQuery'
@@ -147,7 +147,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
-  const settings = useThreadSettings(session, threadId, computerName)
+  const settings = useThreadSettings(session, threadId)
+  const fork: ForkInMode = async (permissionMode, clientRequestId) => {
+    const id = await session.forkThread(threadId, { permissionMode, clientRequestId })
+    return () => onOpenThread?.(id)
+  }
   const shownModel = settings.choice ? `${settings.choice.instanceId}\u0000${settings.choice.model}` : undefined
   const usage = useContextUsage(session, threadId, wide && !!header && !!settings.options, thread.active, shownModel)
   // The thread's provider, for the logo of a subagent that inherited it, the computer's providers, to name an account's,
@@ -458,7 +462,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <SubagentProvidersContext.Provider value={subagentProviders}>
     <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
     <div className="m-thread m-thread--timeline">
-      {header && <ThreadTitleBar header={header} settings={settings} usage={usage} state={liveState} wide={wide} />}
+      {header && <ThreadTitleBar header={header} settings={settings} onFork={fork} usage={usage} state={liveState} wide={wide} />}
       <div
         ref={scroller}
         className="m-thread__scroll"

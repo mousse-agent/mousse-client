@@ -6,6 +6,7 @@ import { FakeSession, type FakeMousseConnection } from '../../src/ui/dev/fakeCon
 import { takeBack } from '../../src/ui/state/router'
 import { setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { APPROVAL_SETTLE_MS } from '../../src/ui/timeline/ApprovalDock'
+import { NetError } from '../../src/net/errors'
 import { LinkDownError, SteerNotReadyError, type PendingQuestions } from '../../src/connection/types'
 
 /** Opens the model sheet from the title bar: the thread settings button, then the Thread sheet's Model row. */
@@ -761,15 +762,24 @@ describe('composer controls', () => {
     expect(await screen.findByRole('button', { name: /^Thread settings: Opus 4\.8, Medium effort/ })).toBeInTheDocument()
     await waitFor(async () => expect((await session().getThread('t-voices')).model).toEqual({ instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'medium' }))
 
+    // The mode stays: another one is a fork, made and opened with one tap.
     fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
     fireEvent.click(within(await screen.findByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Access, / }))
-    const access = await screen.findByRole('menu', { name: 'Access' })
-    await waitFor(() => expect(within(access).getByRole('menuitemradio', { name: /Full access/ })).toBeEnabled())
-    fireEvent.click(within(access).getByRole('menuitemradio', { name: /Full access/ }))
-    // Full access shows on the button: its label, and the shield at the mark's corner.
-    expect(await screen.findByRole('button', { name: /, Full access$/ })).toBeInTheDocument()
+    const access = within(await screen.findByRole('dialog', { name: 'Fork in another mode' }))
+    expect(access.getAllByRole('menuitemradio').map((mode) => mode.querySelector('.m-option__title')?.textContent)).toEqual(['Ask before acting', 'Auto', 'Full access'])
+    const full = access.getByRole('menuitemradio', { name: /Full access/ })
+    await waitFor(() => expect(full).toBeEnabled())
+    const fork = vi.spyOn(session(), 'forkThread').mockRejectedValueOnce(new NetError('no_forkable_run', 'Nothing here to fork yet.'))
+    fireEvent.click(full)
+    expect(await access.findByRole('alert')).toHaveTextContent('Nothing here to fork yet.')
+    fireEvent.click(full)
+    // Full access shows on the fork's button: its label, and the shield at the mark's corner.
+    expect(await screen.findByRole('button', { name: /, Medium effort, Full access$/ })).toBeInTheDocument()
     expect(document.querySelector('.m-thread-model__access')).not.toBeNull()
-    await waitFor(async () => expect((await session().getThread('t-voices')).permissionMode).toBe('full'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    // The second tap asked for the same fork.
+    expect(fork.mock.calls[1]).toEqual(fork.mock.calls[0])
+    expect((await session().getThread('t-voices')).permissionMode).toBe('accept_edits')
   })
 
   it('keeps the skill, and shows the thread\'s last known model, when the thread opens again', async () => {

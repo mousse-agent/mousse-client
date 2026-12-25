@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelChoice, PermissionMode, ProjectBranches, ThreadSummary } from '../../connection/types'
+import { PERMISSION_MODES, type Computer, type ComposerOptions, type ComputerSession, type ListProject, type ModelChoice, type PermissionMode, type ProjectBranches, type ThreadSummary } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
 import { isLimited, mayWrite, refusalText } from '../../net/accessByPerson'
 import { errorMessage } from '../hooks/useAsync'
-import { accessChoicesOf } from '../hooks/useThreadSettings'
 import { describeChoice, listedChoice } from '../lib/modelChoice'
+import { accountOf } from '../lib/providerListings'
 import { useRouter } from '../state/router'
 import { Composer, type ComposerControls, type SendExtras } from '../components/Composer'
-import { ModelSheet, PERMISSION_META, SelectionMark, SheetOption, shownPermission, type PermissionView } from '../components/ComposerSheets'
-import { ACCESS_DETAIL, AccessIcon, SettingRow, choiceName } from '../components/ThreadTitleBar'
+import { ModelSheet, PERMISSION_META, SelectionMark, SheetOption } from '../components/ComposerSheets'
+import { AccessIcon, AccessOptions, SettingRow, choiceName } from '../components/ThreadTitleBar'
 import { ThreadWelcome } from '../components/ThreadWelcome'
 import { EmptyState } from '../components/EmptyState'
 import { Check, ChevronLeft, Folder, GitBranch, Monitor, Zap } from '../components/icons'
@@ -240,7 +240,8 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const chosen = lists ? defaultProject(projects, askedProject ?? byName, loadLastProject(computer.nodeId)) : askedProject ?? ''
   // What this project's last new thread started with. Picking another project drops the picks made for this one.
   const remembered = useMemo(() => loadProjectChoice(computer.nodeId, chosen), [computer.nodeId, chosen])
-  const settings = useNewThreadSettings(session, computer.name, chosen, remembered.model)
+  const settings = useNewThreadSettings(session, chosen, remembered.model)
+  const { options, choice, model, modes, access, missingMode } = settings
   const [open, setOpen] = useState<'model' | 'access' | 'worktree'>()
   // A new project choice drops the worktree and model picked for the last one.
   const firstPick = useRef(pick)
@@ -289,11 +290,15 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const send = async (text: string, extras: SendExtras): Promise<boolean> => {
     if (!session) return false
     setError(undefined)
+    if (access && !modes.includes(access)) {
+      setOpen('access')
+      return false
+    }
     const trace = beginNewThread()
     setStarting({ text, images: extras.images, at: Date.now() })
     // One key on every attempt: a thread made while the link dropped is the same thread when it is asked again.
     const key = crypto.randomUUID()
-    const input = { projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}), clientRequestId: key }
+    const input = { projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}), ...(model ? { model } : {}), ...(access ? { permissionMode: access } : {}), clientRequestId: key }
     let created: ThreadSummary | undefined
     let failure: unknown
     const unkeep = link.keep()
@@ -330,16 +335,13 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     if (!quick) saveLastProject(computer.nodeId, chosen)
     if (project) saveProjectComputer(projectGroupKey(project.name), computer.nodeId)
     rememberProjectChoice(computer.nodeId, chosen, { worktree, baseBranch, ...(settings.userPick ? { model: settings.userPick } : {}) })
-    // The thread opens now, with the message at its end, and reads from the computer while the model and access are
-    // set and the message goes.
+    // The thread opens now, with the message at its end, and reads from the computer while the message goes.
     startFirstMessage({
       session,
       link,
       threadId: created.id,
       text,
       options: { ...(extras.mode ? { mode: extras.mode } : {}), ...(extras.images?.length ? { images: extras.images } : {}) },
-      ...(settings.picked ? { model: settings.picked } : {}),
-      ...(settings.accessPick ? { access: settings.accessPick } : {}),
       trace,
     })
     // Left meanwhile (Back): the message still goes, and the thread is in the list, but the screen is not taken over.
@@ -356,10 +358,8 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     : !computer.online ? `${computer.name} is offline. Open Mousse on it to start a thread there.`
     : undefined
 
-  const { options, choice } = settings
   const providers = options?.providers ?? []
   const modelName = choiceName(describeChoice(providers, choice))
-  const access = settings.permission?.mode
   const close = () => setOpen(undefined)
 
   return (
@@ -416,7 +416,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
             {options && (
               <>
                 <SettingRow label="Model" value={modelName} icon={<SelectionMark providers={providers} instanceId={choice?.instanceId} size={24} />} onClick={() => setOpen('model')} />
-                <SettingRow label="Access" value={access ? PERMISSION_META[access].label : 'Default'} icon={<AccessIcon mode={access} />} warning={access === 'full'} onClick={() => setOpen('access')} />
+                <SettingRow label="Access" value={access ? PERMISSION_META[access].label : 'Default'} detail={missingMode} icon={<AccessIcon mode={access} />} warning={access === 'full'} disabled={!modes.length} onClick={() => setOpen('access')} />
               </>
             )}
           </div>
@@ -463,25 +463,11 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
             favorites={settings.favorites}
             onToggleFavorite={settings.toggleFavorite}
             onSelect={settings.selectModel}
-            permission={settings.permission}
+            access={access}
           />
           <Sheet open={open === 'access'} title="Access" onClose={close}>
-            {settings.accessChoices.length ? (
-              <div className="m-options" role="menu" aria-label="Access">
-                {settings.accessChoices.map((mode) => (
-                  <SheetOption
-                    key={mode}
-                    selected={access === mode}
-                    leading={<span className={mode === 'full' ? 'm-settings__warning' : undefined}><AccessIcon mode={mode} /></span>}
-                    title={PERMISSION_META[mode].label}
-                    detail={ACCESS_DETAIL[mode]}
-                    onClick={() => { close(); settings.selectAccess(mode) }}
-                  />
-                ))}
-              </div>
-            ) : (
-              <p className="m-settings__note">{`Change access in Mousse on ${computer.name}.`}</p>
-            )}
+            {missingMode && <p className="m-settings__note">{missingMode}.</p>}
+            <AccessOptions modes={modes} selected={access} onPick={(mode) => { close(); settings.selectAccess(mode) }} />
           </Sheet>
         </>
       )}
@@ -491,24 +477,25 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
 
 /**
  * The new thread's model and access, before the thread exists: the user's pick, else the project's remembered model
- * while the computer still offers it, else the computer's default. A pick or remembered model, and a picked access
- * mode, are set on the thread when it is created (the desktop keeps a new chat's pick the same way).
+ * while the computer still offers it, else the computer's default. The thread is made with what is shown.
  */
-function useNewThreadSettings(session: ComputerSession | undefined, computerName: string, projectId: string, remembered: ModelChoice | undefined): {
+function useNewThreadSettings(session: ComputerSession | undefined, projectId: string, remembered: ModelChoice | undefined): {
   options?: ComposerOptions
   /** The choice shown: the pick, else the computer's default. */
   choice?: ModelChoice
   /** Skills and the skill picker for the composer; the model lives in the settings above it. */
   controls?: ComposerControls
-  /** The choice to set on the new thread; none means the computer's default. */
-  picked?: ModelChoice
+  /** `choice` while the computer lists it: what the thread is made with. */
+  model?: ModelChoice
   /** The choice the person made on this page, to remember for the project. */
   userPick?: ModelChoice
   selectModel(choice: ModelChoice): void
-  permission?: PermissionView
-  accessChoices: readonly PermissionMode[]
-  /** The access mode picked on this page, set on the thread once it exists. */
-  accessPick?: PermissionMode
+  /** The modes the model has. */
+  modes: readonly PermissionMode[]
+  /** The mode shown: the pick, else the computer's default or the nearest stricter one the model has. */
+  access?: PermissionMode
+  /** Said while the model doesn't have the mode picked, or the default. */
+  missingMode?: string
   selectAccess(mode: PermissionMode): void
   favorites: Set<string>
   toggleFavorite(key: string): void
@@ -532,6 +519,13 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
   }, [session, projectId])
 
   const choice = picked ?? options?.defaultModel
+  const model = choice && options ? listedChoice(options.providers, choice) : undefined
+  const account = accountOf(options?.providers ?? [], model?.instanceId)
+  const modes = account?.modes ?? []
+  const wanted = accessPick ?? options?.permission?.defaultMode
+  const missing = !!account && !!wanted && !modes.includes(wanted)
+  const stricter = missing && !accessPick ? PERMISSION_MODES.slice(0, PERMISSION_MODES.indexOf(wanted)).filter((mode) => modes.includes(mode)).at(-1) : undefined
+  const access = stricter ?? wanted
   const controls: ComposerControls | undefined = session && options ? {
     skills: options.skills,
     // A new thread has nothing to stop, steer or start again: only the skill picker applies.
@@ -541,12 +535,12 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
     ...(options ? { options } : {}),
     ...(choice ? { choice } : {}),
     ...(controls ? { controls } : {}),
-    ...(picked ? { picked } : {}),
+    ...(model ? { model } : {}),
     ...(userPick ? { userPick } : {}),
     selectModel: setPicked,
-    ...(options ? { permission: shownPermission(options.permission, accessPick, computerName) } : {}),
-    accessChoices: session ? accessChoicesOf(options?.permission) : [],
-    ...(accessPick ? { accessPick } : {}),
+    modes,
+    ...(access ? { access } : {}),
+    ...(missing ? { missingMode: `${account.label} has no ${PERMISSION_META[wanted].label}` } : {}),
     selectAccess: setAccessPick,
     favorites,
     toggleFavorite: (key) => setFavorites((current) => {
