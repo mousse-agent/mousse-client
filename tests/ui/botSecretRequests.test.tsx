@@ -23,7 +23,7 @@ const bots = { ...fakeFollow, chat: async () => ({ messages: [] }), markRead: as
 
 /** A computer with a bot, as this phone's calls and its live view of the bot's chat see it. */
 function computer(refuses?: string) {
-  const open: Array<typeof asked> = []
+  const open: Array<typeof asked & { detached?: true }> = []
   const calls: Array<{ method: string; params: Record<string, unknown> }> = []
   const heard = new Map<string, Set<(note: { type: string; data: unknown }) => void>>()
   const rpc = async (method: string, params: Record<string, unknown>) => {
@@ -86,6 +86,18 @@ describe('a secret the bot asks for', () => {
     // Leaving the chat stops listening: what `watch` answers is a function, not a promise.
     view.unmount()
     expect(pip.listening()).toBe(0)
+  })
+
+  it('no longer says the bot asks once it went on, and keeps the card', async () => {
+    const pip = computer()
+    pip.open.push(asked)
+    render(pip.chat())
+    await card()
+    await waitFor(() => expect(bubble()).toHaveTextContent('Asking you for a secret'))
+    pip.open.splice(0, 1, { ...asked, detached: true })
+    await pip.tell('secrets.requests.changed')
+    await waitFor(() => expect(bubble()).toHaveTextContent('Working…'))
+    expect(await card()).toHaveTextContent('You can still enter it')
   })
 
   it('says so when the answer came too late to a bot that no longer works', async () => {
