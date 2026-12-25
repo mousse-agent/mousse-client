@@ -1,6 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
+import { forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
@@ -325,6 +326,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }
       void provider.session().then(next => {
         if (!live || version !== generation) return
+        // Another person, or no one: nothing typed or unconfirmed before stays.
+        if (next?.profileId !== prior?.session.profileId) forgetUnconfirmedSends()
         sessionVersion = version
         const same = prior?.provider === provider && next && next.profileId === prior.session.profileId
           && next.sessionId === prior.session.sessionId && next.creation?.port.kind === prior.session.creation?.port.kind
@@ -338,6 +341,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }, error => {
         if (!live || version !== generation) return
         previous.current = undefined
+        forgetUnconfirmedSends()
         // No session opens without a sign-in: there are no Groups to show, unless the person just asked for them.
         const signedOut = codeOf(error) === 'closed'
         if (!opened || (signedOut && !foreground)) {

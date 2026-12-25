@@ -132,3 +132,18 @@ it('forgets drafts on sign-out', async () => {
   open(request)
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
 })
+
+it('drops the draft and an unconfirmed send when the channel is refused, so neither comes back', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([]))
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'private' } })
+  cleanup()
+  request.mockRejectedValueOnce({ code: 'access_denied' })
+  open(request)
+  expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+  cleanup()
+  request.mockResolvedValue(page([]))
+  open(request)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
+})

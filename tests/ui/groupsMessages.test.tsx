@@ -491,3 +491,12 @@ it('leaves the chat for the list when the channel is refused', async () => {
   expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
 })
+
+it('forgets a draft when the person signs in again or out', async () => {
+  const { openGeneral, switched } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'not for the next person' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await switched()
+  await screen.findByRole('region', { name: 'Atlas' }, { timeout: 4000 })
+  expect(await openGeneral()).toHaveValue('')
+})

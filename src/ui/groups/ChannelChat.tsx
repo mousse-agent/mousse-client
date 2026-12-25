@@ -65,9 +65,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       // The return to the app opens everything anew.
       if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
       if (refused(codeOf(reason))) {
-        // Nothing read before it stays or comes back.
+        // Nothing read or typed before it stays or comes back.
         shown.current = read
         setMessages(undefined)
+        drafts.delete(slot)
+        unconfirmed.delete(slot)
+        setTextState('')
+        setPendingState(undefined)
       }
       if (read === reads.current) setLoadFailed(true)
     }
