@@ -141,7 +141,7 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
         <Lock size={16} className="m-secret-row__lock" aria-hidden />
         <span className="m-secret-row__text">
           <span className="m-secret-row__label">{request.label}</span>
-          <span className={`m-secret-row__sub${note?.tone === 'alert' ? ' m-secret-row__sub--alert' : ''}`}>{note ? note.text : 'The agent is waiting for it'}</span>
+          <span className={`m-secret-row__sub${note?.tone === 'alert' ? ' m-secret-row__sub--alert' : ''}`}>{note ? note.text : request.detached ? 'You can still enter it' : 'The agent is waiting for it'}</span>
         </span>
         <span className="m-secret-row__enter">Enter</span>
       </button>
@@ -164,20 +164,19 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
               Create one <ExternalLink size={12} aria-hidden />
             </a>
           )}
-          {open && (
-            <SecretBox
-              value={value}
-              shown={shown && canReveal}
-              label={request.label}
-              placeholder={request.format || 'Paste or type the secret'}
-              disabled={sending}
-              canReveal={canReveal}
-              onChange={(next) => { setValue(next); setProblem(undefined) }}
-              onToggle={() => setShown((current) => !current)}
-              onSubmit={save}
-              onLeave={clear}
-            />
-          )}
+          {/* Stays, emptied and masked, while the sheet slides away: the app is private until it is gone. */}
+          <SecretBox
+            value={value}
+            shown={shown && canReveal}
+            label={request.label}
+            placeholder={request.format || 'Paste or type the secret'}
+            disabled={sending}
+            canReveal={canReveal}
+            onChange={(next) => { setValue(next); setProblem(undefined) }}
+            onToggle={() => setShown((current) => !current)}
+            onSubmit={save}
+            onLeave={clear}
+          />
           <p className="m-secret-sheet__note">Kept on {computer} for {keepDurationText(SECRET_DAY_MS)} as <code>{request.name}</code>. The agent never sees it.</p>
           {problem && <p className="m-tl-question__notice m-tl-question__notice--alert" role="alert">{problem}</p>}
           {request.savedExists && useSaved && (
@@ -204,7 +203,7 @@ interface SecretBoxProps {
   onLeave(): void
 }
 
-/** The masked box. While it is on screen the window is secure; leaving the app empties it. */
+/** The masked box. While it is on screen, a sheet sliding away included, the window is secure; leaving the app empties it. */
 function SecretBox({ value, shown, label, placeholder, disabled, canReveal, onChange, onToggle, onSubmit, onLeave }: SecretBoxProps) {
   const leave = useRef(onLeave)
   leave.current = onLeave
@@ -246,12 +245,14 @@ export interface ThreadSecretRequestsProps {
   /** The computer and thread shown (`nodeId:threadId`): cards from another one are never kept or shown. */
   scope: string
   threadId: string
+  /** Nobody works here now: only open cards stay, and one whose answer came too late, so that is not missed. */
+  idle?: boolean
   /** Answers a request, with the request's own thread. */
   onAnswer(request: SecretRequestView, choice: SecretChoice): void
 }
 
 /** The thread's secret cards: one per open request, kept after it settles so its last line stays readable. */
-export function ThreadSecretRequests({ requests, status, support, elsewhere, computerName, scope, threadId, onAnswer }: ThreadSecretRequestsProps) {
+export function ThreadSecretRequests({ requests, status, support, elsewhere, computerName, scope, threadId, idle, onAnswer }: ThreadSecretRequestsProps) {
   // The cards seen in this thread of this computer, kept after they settle: started over when the thread changes.
   const seen = useRef<{ scope: string; cards: Map<string, SecretRequestView> }>({ scope, cards: new Map() })
   if (seen.current.scope !== scope) seen.current = { scope, cards: new Map() }
@@ -270,6 +271,11 @@ export function ThreadSecretRequests({ requests, status, support, elsewhere, com
     )
   }
   const open = new Set(own.map((request) => request.requestId))
+  if (idle) {
+    for (const id of [...seen.current.cards.keys()]) {
+      if (!open.has(id) && !status[id]?.sending && status[id]?.outcome?.ok !== false) seen.current.cards.delete(id)
+    }
+  }
   // Every request seen in this thread stays: open ones as a row, ended ones (here, on another device, or expired) as one
   // quiet line.
   const shown = [...seen.current.cards.values()].filter((request) => request.threadId === threadId)

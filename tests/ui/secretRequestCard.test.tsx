@@ -1,7 +1,7 @@
 // An agent's `secret_request` answered from the phone: the card, its one key per answer, its calm lines, and that the
 // typed value never shows anywhere but the box, and the screen is kept out of screenshots while the box is there.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
 import {
   SecretAnswerSender,
@@ -17,6 +17,19 @@ import { ThreadSecretRequests } from '../../src/ui/timeline/SecretRequestCard'
 import { privateScreenForTests } from '../../src/ui/lib/privateScreen'
 
 const VALUE = 're_dummy-value-123456'
+// jsdom has no PointerEvent: a swipe needs its position and id.
+class TestPointerEvent extends MouseEvent {
+  readonly pointerId: number
+  readonly isPrimary: boolean
+  constructor(type: string, init: PointerEventInit = {}) {
+    super(type, init)
+    this.pointerId = init.pointerId ?? 0
+    this.isPrimary = init.isPrimary ?? false
+  }
+}
+beforeAll(() => { vi.stubGlobal('PointerEvent', TestPointerEvent) })
+afterAll(() => { vi.unstubAllGlobals() })
+
 const THREAD = 't-1'
 
 const request = (overrides: Partial<SecretRequestView> = {}): SecretRequestView => ({
@@ -197,6 +210,52 @@ describe('secret request row and sheet', () => {
     expect(logs()).not.toContain(VALUE)
   })
 
+  it.each([
+    ['Save', () => fireEvent.click(screen.getByRole('button', { name: 'Save' }))],
+    ['Decline', () => fireEvent.click(screen.getByRole('button', { name: 'Decline' }))],
+    ['Close', () => fireEvent.click(screen.getByRole('button', { name: 'Close' }))],
+    ['Back', () => fireEvent.keyDown(document, { key: 'Escape' })],
+    ['a swipe', () => {
+      const header = screen.getByTestId('sheet-swipe')
+      fireEvent.pointerDown(header, { pointerId: 1, isPrimary: true, clientY: 0 })
+      fireEvent.pointerMove(header, { pointerId: 1, isPrimary: true, clientY: 200 })
+      fireEvent.pointerUp(header, { pointerId: 1, isPrimary: true, clientY: 200 })
+    }],
+  ])('closed by %s: the box is empty and masked as the sheet slides away, and the screen stays secure until it is gone', async (_how, closeIt) => {
+    let away = () => undefined as void
+    const slid = new Promise<void>((resolve) => { away = resolve })
+    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: () => ({ finished: slid, cancel: () => undefined }) })
+    try {
+      const counter = privateScreenForTests(() => undefined)
+      // The computer does not answer meanwhile: only the slide ends the sheet.
+      setup({ send: () => new Promise(() => undefined) })
+      await openSheet()
+      fireEvent.change(box(), { target: { value: VALUE } })
+      fireEvent.click(screen.getByRole('button', { name: 'Show the secret' }))
+      closeIt()
+      expect(screen.getByRole('dialog', { hidden: true })).toBeTruthy()
+      expect(box()).toHaveValue('')
+      expect(box().type).toBe('password')
+      expect(counter.holds()).toBe(1)
+      away()
+      await waitFor(() => expect(screen.queryByTestId('secret-request-sheet')).toBeNull())
+      expect(counter.holds()).toBe(0)
+    } finally {
+      delete (HTMLElement.prototype as { animate?: unknown }).animate
+    }
+  })
+
+  it('leaving the chat with the sheet open lets the screen go, once the sheet is out of the page', async () => {
+    const secure: string[] = []
+    const counter = privateScreenForTests((on) => secure.push(`${on} ${!!document.querySelector('[data-testid="secret-request-sheet"]')}`))
+    const { view } = setup()
+    await openSheet()
+    fireEvent.change(box(), { target: { value: VALUE } })
+    view.unmount()
+    expect(secure).toEqual(['true true', 'false false'])
+    expect(counter.holds()).toBe(0)
+  })
+
   it('marks the screen secure only while the sheet’s box is shown', async () => {
     const calls: boolean[] = []
     const counter = privateScreenForTests((secure) => calls.push(secure))
@@ -287,6 +346,19 @@ describe('secret request reads', () => {
       computer.set([request({ detached: true })])
       computer.change(THREAD)
       expect(await screen.findByTestId('secret-request-card')).toBeTruthy()
+    })
+
+    it('stops saying the agent waits once it went on, and keeps the open sheet and what was typed', async () => {
+      const computer = live()
+      computer.set([request()])
+      computer.change(THREAD)
+      await openSheet()
+      fireEvent.change(box(), { target: { value: VALUE } })
+      computer.set([request({ detached: true })])
+      computer.change(THREAD)
+      await waitFor(() => expect(screen.getByTestId('secret-request-card').textContent).toContain('You can still enter it'))
+      expect(screen.getByTestId('secret-request-card').textContent).not.toContain('waiting')
+      expect(box().value).toBe(VALUE)
     })
 
     it('removes the card once the request was answered on another device', async () => {

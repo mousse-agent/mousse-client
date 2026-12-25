@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   LeafComputerSpeech,
   SpeechError,
-  UPLOAD_PIECE_BYTES,
   bytesToBase64,
   fitSpeakText,
 } from '../../src/connection/speech'
+import { LinkDownError } from '../../src/connection/types'
 import { NetError } from '../../src/net/errors'
 import type { RpcOptions } from '../../src/net/session'
 
@@ -87,54 +87,50 @@ describe('computer speech client', () => {
     expect(calls[0].options.deadlineMs).toBeGreaterThan(30 * 60_000)
   })
 
-  it('sends no more pieces and no transcription once the transcription is cancelled', async () => {
-    const abort = new AbortController()
+  it('sends a recording while it is made, shows the words meanwhile, and gives the text', async () => {
+    let text!: (value: unknown) => void
+    let held = 0
     const { rpc, calls } = fakeRpc((call) => {
-      if (call.method === 'speech.upload') abort.abort()
-      return { ok: true, bytes: 0, text: 'x' }
+      if (call.method === 'speech.listen') return new Promise((resolve) => { text = resolve })
+      held = (call.params.at as number) + atob(call.params.data as string).length
+      return { ok: true, bytes: held }
     })
-    const upload = new LeafComputerSpeech(rpc).startRecording()
-    upload.add(new Uint8Array(UPLOAD_PIECE_BYTES * 2 + 3))
-    await expect(upload.transcribe('audio/webm', { signal: abort.signal })).rejects.toThrow()
-    expect(calls.map((call) => call.method)).toEqual(['speech.upload'])
+    const words: string[] = []
+    const recording = new LeafComputerSpeech(rpc).startRecording('audio/webm;codecs=opus', ({ settled, open }) => words.push(`${settled}|${open}`))
+    recording.add(new Uint8Array(40_000).fill(1))
+    await vi.waitFor(() => expect(held).toBe(40_000))
+    const [listen] = calls.filter((call) => call.method === 'speech.listen')
+    expect(listen!.params).toEqual({ upload: expect.any(String), mimeType: 'audio/webm;codecs=opus' })
+    // Several a second: neither call is written down on the computer, so neither has a key.
+    expect(calls.every((call) => call.options.idem === undefined)).toBe(true)
+    listen!.options.onProgress?.({ type: 'words', settled: 'Hello', open: ' wor' })
+    expect(words).toEqual(['Hello| wor'])
+    recording.add(new Uint8Array(5))
+    const finished = recording.finish()
+    await vi.waitFor(() => expect(calls.at(-1)!.params).toMatchObject({ at: 40_000, end: true }))
+    text({ ok: true, text: 'Hello world' })
+    expect(await finished).toBe('Hello world')
   })
 
-  it('uploads a recording in ordered pieces while it records, then transcribes it with partial text', async () => {
-    const { rpc, calls } = fakeRpc((call) => {
-      if (call.method === 'speech.upload') return { ok: true, bytes: 0 }
-      call.options.onProgress?.({ type: 'partial', text: 'Hello' })
-      return { ok: true, text: 'Hello world' }
-    })
-    const upload = new LeafComputerSpeech(rpc).startRecording()
-    const first = new Uint8Array(UPLOAD_PIECE_BYTES + 10).fill(1)
-    upload.add(first)
-    upload.add(new Uint8Array(UPLOAD_PIECE_BYTES).fill(2))
-    upload.add(new Uint8Array(5).fill(3))
-    expect(upload.bytes).toBe(2 * UPLOAD_PIECE_BYTES + 15)
-    const partials: string[] = []
-    expect(await upload.transcribe('audio/webm;codecs=opus', { onPartial: (text) => partials.push(text) })).toBe('Hello world')
-    const uploads = calls.filter((call) => call.method === 'speech.upload')
-    expect(uploads.map((call) => call.params.index)).toEqual([0, 1, 2])
-    expect(new Set(uploads.map((call) => call.params.upload)).size).toBe(1)
-    expect(uploads.every((call) => (call.params.data as string).length <= 48 * 1024)).toBe(true)
-    expect(uploads[0].params.data).toBe(bytesToBase64(first.subarray(0, UPLOAD_PIECE_BYTES)))
-    const transcribe = calls.find((call) => call.method === 'speech.transcribe')!
-    expect(transcribe.params).toEqual({ upload: uploads[0].params.upload, parts: 3, mimeType: 'audio/webm;codecs=opus' })
-    expect(partials).toEqual(['Hello'])
-  })
-
-  it('can transcribe the same recording again after a model is chosen', async () => {
-    let chosen = false
-    const { rpc, calls } = fakeRpc((call) => {
-      if (call.method === 'speech.upload') return { ok: true, bytes: 3 }
-      return chosen ? { ok: true, text: 'Later' } : { ok: false, code: 'no_model', error: 'Choose a model' }
-    })
-    const upload = new LeafComputerSpeech(rpc).startRecording()
-    upload.add(new Uint8Array([1, 2, 3]))
-    await expect(upload.transcribe('audio/webm')).rejects.toBeInstanceOf(SpeechError)
-    chosen = true
-    expect(await upload.transcribe('audio/webm')).toBe('Later')
-    expect(calls.filter((call) => call.method === 'speech.upload')).toHaveLength(1)
+  it('makes a call again when the link broke, not when the computer refused', async () => {
+    vi.useFakeTimers()
+    try {
+      const breaks: Error[] = [new NetError('peer_offline'), new LinkDownError(), new NetError('cancelled'), new NetError('deadline_exceeded')]
+      const { rpc, calls } = fakeRpc((call) => {
+        if (call.method === 'speech.upload') return { ok: true, bytes: 1 }
+        const broken = breaks.shift()
+        if (broken) throw broken
+        return { ok: false, code: 'unavailable', error: 'Speech is off.' }
+      })
+      const recording = new LeafComputerSpeech(rpc).startRecording('audio/webm', () => undefined)
+      recording.add(new Uint8Array(1))
+      const refused = expect(recording.finish()).rejects.toMatchObject({ code: 'unavailable', message: 'Speech is off.' })
+      await vi.advanceTimersByTimeAsync(5_000)
+      await refused
+      expect(calls.filter((call) => call.method === 'speech.listen')).toHaveLength(5)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('joins streamed audio pieces into clips in order', async () => {

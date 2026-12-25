@@ -16,7 +16,8 @@ import { Outbox } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
-import { liveApi } from './liveApi'
+import { liveApi, NOT_CONNECTED } from './liveApi'
+import { LeafComputerSpeech, type ComputerSpeech } from './speech'
 import { accessEnded, viewFailed } from './liveViews'
 import { keptThreadChanges, ThreadChanges, type KeptThreadChanges } from './threadChanges'
 
@@ -292,6 +293,8 @@ const WAIT_FOR_LINK_EXTRA_MS = 15_000
  * link that opens and drops again at once keeps backing off instead of redialling every second.
  */
 export const STABLE_OPEN_MS = 30_000
+/** How long one call of a recording waits for the link before the recording asks again. */
+const RECORDING_LINK_WAIT_MS = 5_000
 const SAVE_DELAY_MS = 500
 /** Routine saves are at least this far apart: a busy computer changes its lists every second. */
 export const SAVE_EVERY_MS = 5_000
@@ -836,6 +839,34 @@ export class ComputerStore {
       get: (target, prop) => (prop === 'follow' ? follow : prop === 'onVoiceAsk' ? onVoiceAsk : prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
     })
     return this.botsView
+  }
+
+  private speechApi?: ComputerSpeech
+
+  /**
+   * The computer's dictation and read aloud, the same object across reconnects. Its options wait for the link like other
+   * reads; read aloud and every action act only on a link open now. The calls of a recording wait a moment, and the
+   * recording makes them again until they get through (`RecordingSender`), so the store keeps reconnecting meanwhile.
+   */
+  speech(): ComputerSpeech | undefined {
+    const latest = this.latestSession()?.speech
+    if (!latest?.rpc) return latest
+    return (this.speechApi ??= new LeafComputerSpeech(async (method, params, options) => {
+      const recording = method === 'speech.listen' || method === 'speech.upload'
+      const keep = recording ? this.subscribe(() => undefined) : undefined
+      const giveUp = new AbortController()
+      const timer = recording ? setTimeout(() => giveUp.abort(), RECORDING_LINK_WAIT_MS) : undefined
+      try {
+        const now = this.current.link === 'open' && !this.disposed ? this.current.session : undefined
+        const session = now ?? (recording || method === 'speech.options' ? await this.whenOpen(!recording, giveUp.signal) : undefined)
+        clearTimeout(timer)
+        if (!session?.speech?.rpc) throw new LinkDownError(NOT_CONNECTED)
+        return await session.speech.rpc(method, params, options)
+      } finally {
+        clearTimeout(timer)
+        keep?.()
+      }
+    }))
   }
 
   private botsView?: ComputerBots
