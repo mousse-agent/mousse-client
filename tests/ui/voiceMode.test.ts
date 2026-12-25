@@ -3,7 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
-import { CUE_PHRASES, HUM, type CueTiming } from '../../src/ui/speech/voiceCues'
+import { CUE_FADE_MS, CUE_PHRASES, HUM, type CueTiming } from '../../src/ui/speech/voiceCues'
 import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SentWords, SpeechClip } from '../../src/connection/speech'
 import { LinkDownError, type ChatItem } from '../../src/connection/types'
@@ -170,8 +170,21 @@ class FakePlayer implements VoicePlayer {
   heard: number[] = []
   /** Plays until stopped, as a long clip would. */
   lasting = false
-  constructor(private readonly events: { playing(): void; done(): void; failed(error: Error): void }) {}
-  push(clip: SpeechClip, gapMs = 0) { this.clips.push(clip); this.gaps.push(gapMs); if (!this.paused) this.events.playing() }
+  /** The fades asked for; null where it cannot fade, as on iOS. */
+  fades: number[] | null = null
+  /** When its first clip came, and when it was first heard. */
+  readyAt = 0
+  audibleAt = 0
+  private readonly events: { playing(): void; done(): void; failed(error: Error): void }
+  constructor(events: { playing(): void; done(): void; failed(error: Error): void }) {
+    this.events = { ...events, playing: () => { this.audibleAt ||= performance.now(); events.playing() } }
+  }
+  push(clip: SpeechClip, gapMs = 0) { this.readyAt ||= performance.now(); this.clips.push(clip); this.gaps.push(gapMs); if (!this.paused) this.events.playing() }
+  fadeOut(ms: number) {
+    if (!this.fades) return false
+    this.fades.push(ms)
+    return true
+  }
   end() { this.ended = true; if (!this.paused) this.finish() }
   pause() { this.paused = true }
   resume() {
@@ -188,7 +201,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; fades?: boolean; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error> = []
@@ -229,7 +242,13 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
   voice = new VoiceModeController({
     speech,
     openMic: async (_onError, onWords) => Object.assign(mic, { onWords }),
-    createPlayer: (events) => { const player = new FakePlayer(events); player.lasting = !!options.lasting; players.push(player); return player },
+    createPlayer: (events) => {
+      const player = new FakePlayer(events)
+      player.lasting = !!options.lasting
+      if (options.fades) player.fades = []
+      players.push(player)
+      return player
+    },
     tickMs: 2,
     endpointer: { speechLevel: 0.5, speechStartMs: 0, silenceEndMs: 20 },
     bargeIn: { speechLevel: 0.5, speechStartMs: 0 },
@@ -787,7 +806,7 @@ describe('voice chat', () => {
       ctx.voice.exit()
     })
 
-    it('hums, holds the reply until the hum ends, then reads it, never over the hum or cutting it short', async () => {
+    it('where a cue cannot fade (iOS), holds the reply until the hum ends, never over it or cutting it short', async () => {
       const ctx = await ready()
       const voiced = ctx.speech.spoken.length
       await speakTurn(ctx)
@@ -821,6 +840,41 @@ describe('voice chat', () => {
       expect(ctx.players[0].stopped).toBe(true)
       expect(ctx.players[1]).toMatchObject({ stopped: true, paused: true })
       expect(ctx.voice.get().phase).toBe('off')
+    })
+
+    it('starts a reply ready during the hum or a long phrase within the fade, against no cues at all', async () => {
+      /** From the reply's first clip being ready to it being heard, with the reply ready `during` that. */
+      const delay = async (during: 'no cues' | 'hum' | 'phrase') => {
+        const ctx = during === 'no cues' ? setup({ lasting: true }) : await ready({ fades: true })
+        if (during === 'no cues') await ctx.voice.start()
+        await speakTurn(ctx)
+        if (during !== 'no cues') await waitFor(() => expect(ctx.players).toHaveLength(1))
+        if (during === 'phrase') {
+          const hum = ctx.players[0]
+          hum.lasting = false
+          hum.end()
+          await waitFor(() => expect(ctx.players).toHaveLength(2))
+        }
+        const cue = ctx.players.at(-1)
+        ctx.reply('r1', 'Here it is.', false)
+        await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+        const reply = ctx.players.at(-1)!
+        if (during !== 'no cues') {
+          expect(cue).not.toBe(reply)
+          expect(cue).toMatchObject({ fades: [CUE_FADE_MS], stopped: true })
+          // Nothing of the cue is heard under the reply: it was stopped before the reply was heard.
+        }
+        ctx.voice.exit()
+        return reply.audibleAt - reply.readyAt
+      }
+      const none = await delay('no cues')
+      const hum = await delay('hum')
+      const phrase = await delay('phrase')
+      expect(none).toBeLessThan(20)
+      for (const measured of [hum, phrase]) {
+        expect(measured).toBeGreaterThanOrEqual(CUE_FADE_MS - 5)
+        expect(measured).toBeLessThan(CUE_FADE_MS + 80)
+      }
     })
 
     it('lets a cue end before listening again when the reply cannot be voiced', async () => {

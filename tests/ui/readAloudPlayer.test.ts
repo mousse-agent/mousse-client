@@ -243,6 +243,49 @@ describe('read aloud during voice chat', () => {
   })
 })
 
+describe('a sound that fades out', () => {
+  const clip = (): SpeechClip => ({ bytes: new Uint8Array(4), mimeType: 'audio/wav', rate: 1 }) as SpeechClip
+
+  it('lowers the volume to nothing over the time asked, with nothing played after it', async () => {
+    vi.useFakeTimers()
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
+    const audios: HTMLAudioElement[] = []
+    const Real = globalThis.Audio
+    vi.stubGlobal('Audio', class extends Real { constructor() { super(); audios.push(this) } })
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn(), failed: vi.fn() }, 0.6)
+    player.push(clip())
+    player.push(clip())
+    await vi.advanceTimersByTimeAsync(0)
+    const playing = audios.find((audio) => audio.volume === 0.6)!
+    expect(player.fadeOut(120)).toBe(true)
+    await vi.advanceTimersByTimeAsync(60)
+    expect(playing.volume).toBeGreaterThan(0)
+    expect(playing.volume).toBeLessThan(0.6 * 0.5)
+    await vi.advanceTimersByTimeAsync(80)
+    expect(playing.volume).toBe(0)
+    // The clip after it never plays, even once this one ends.
+    playing.dispatchEvent(new Event('ended'))
+    playing.onended?.(new Event('ended'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(play).toHaveBeenCalledTimes(1)
+  })
+
+  it('says it cannot fade where the page cannot set the volume (iOS), and plays on unchanged', async () => {
+    vi.resetModules()
+    vi.spyOn(HTMLMediaElement.prototype, 'volume', 'get').mockReturnValue(1)
+    const { ClipPlayer: Player } = await import('../../src/ui/speech/readAloud')
+    URL.createObjectURL = vi.fn(() => 'blob:clip')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
+    const player = new Player({ playing: vi.fn(), done: vi.fn(), failed: vi.fn() })
+    player.push(clip())
+    expect(player.fadeOut(120)).toBe(false)
+  })
+})
+
 describe('read aloud without a computer voice', () => {
   it('says no computer is available and makes no speech on the phone', () => {
     const speak = vi.fn()
