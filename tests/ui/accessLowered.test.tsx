@@ -119,6 +119,9 @@ it('keeps the words of messages that had failed, beside a message with a file on
   await allow('read')
   expect(await screen.findByText(READS)).toBeInTheDocument()
   await waitFor(() => expect(loadDraft(DRAFT)).toBe('On its way\n\nFailed before'))
+  await allow('full')
+  expect(await screen.findByLabelText('Message')).toHaveValue('On its way\n\nFailed before')
+  expect(await screen.findByRole('group', { name: 'second.pdf' })).toBeInTheDocument()
 })
 
 it('takes back the words of a message that had failed, and leaves one the message box still holds to it', () => {

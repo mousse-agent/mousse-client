@@ -770,7 +770,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           sentDraft.files.forEach(releaseFile)
           if (sendingDrafts.get(key)?.outcome === outcome) sendingDrafts.delete(key)
         } else if (!isUncertain(result)) saveDraftSending(key, false)
-        if (returned.current.length) saveDraft(key, returned.current.splice(0).reduce(appendSharedText, loadDraft(key)))
+        if (returned.current.length) {
+          // With the message too, for a box that opens again and takes it from `sendingDrafts`.
+          const words = returned.current.splice(0)
+          sentDraft.text = words.reduce(appendSharedText, sentDraft.text)
+          saveDraft(key, words.reduce(appendSharedText, loadDraft(key)))
+        }
         return result
       })
     const entry = { draft: sentDraft, outcome }

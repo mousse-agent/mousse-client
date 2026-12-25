@@ -174,11 +174,11 @@ describe('when the owner changes the level', () => {
 
 describe('a message that had failed when access ends', () => {
   it('hands its words over, whether it is left failed or on its way again', async () => {
-    const back: string[][] = []
+    const back: Array<[string, string, boolean]> = []
     const session = { nodeId: 'desk', state: () => 'open', onStateChange: () => () => undefined, watchLists: () => () => undefined, close: () => undefined } as unknown as ComputerSession
     const store = new ComputerStore({
       nodeId: 'desk', accountId: '', cache: storageListsCache(), open: async () => session, drop: () => undefined,
-      unsent: (threadId, text) => back.push([threadId, text]),
+      unsent: (threadId, text, maybeSent) => back.push([threadId, text, maybeSent]),
     })
     store.subscribe(() => undefined)
     await until(() => store.view().link === 'open')
@@ -190,13 +190,13 @@ describe('a message that had failed when access ends', () => {
     await fail('b', 't2')
     await fail('c', 't2')
     store.withdrawThread('t1')
-    expect(back).toEqual([['t1', 'words of a']])
+    expect(back).toEqual([['t1', 'words of a', false]])
     // Tried again, and still waiting as access ends.
     const waiting = store.outbox.enqueue(THREAD_SEND, 'first', { threadId: 't2', text: 'the composer’s own' }, () => new Promise(() => undefined))
     waiting.catch(() => undefined)
     store.retryThreadText('b', () => undefined)
     store.endAccess()
     await until(() => back.length === 3)
-    expect(back.slice(1).sort()).toEqual([['t2', 'words of b'], ['t2', 'words of c']])
+    expect(back.slice(1).sort()).toEqual([['t2', 'words of b', true], ['t2', 'words of c', false]])
   })
 })

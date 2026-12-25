@@ -312,8 +312,11 @@ export interface ComputerStoreOptions {
   access?(): Access | undefined
   /** Closes and forgets the shared session, so the next open starts a new one. */
   drop(): void
-  /** Takes the words of a message that had failed in a thread this phone lost access to: no message box holds them. */
-  unsent?(threadId: string, text: string): void
+  /**
+   * Takes the words of a message that had failed in a thread this phone lost access to: no message box holds them.
+   * `maybeSent`: it was being sent again, and may have arrived.
+   */
+  unsent?(threadId: string, text: string, maybeSent: boolean): void
   reconnectDelaysMs?: number[]
   quietReconnectMs?: number
   stableOpenMs?: number
@@ -789,7 +792,7 @@ export class ComputerStore {
   private clearOutbox(why: string, matches?: (item: OutboxItem) => boolean): void {
     const failed = this.outbox.items().filter((item) => item.kind === THREAD_SEND && item.state === 'failed' && (!matches || matches(item)))
     this.outbox.clear(new LinkDownError(why), matches)
-    for (const { meta } of failed) this.options.unsent?.((meta as ThreadSendMeta).threadId, (meta as ThreadSendMeta).text)
+    for (const { meta } of failed) this.options.unsent?.((meta as ThreadSendMeta).threadId, (meta as ThreadSendMeta).text, false)
   }
 
   private abortThreadSends(): void {
@@ -805,7 +808,7 @@ export class ComputerStore {
     const sending = this.outbox.retry(THREAD_SEND, key)
     if (sending) void sending.then(() => { keep(); sent() }, () => {
       keep()
-      if (meta && !held()) this.options.unsent?.(meta.threadId, meta.text)
+      if (meta && !held()) this.options.unsent?.(meta.threadId, meta.text, true)
     })
     else keep()
   }

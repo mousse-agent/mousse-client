@@ -223,11 +223,11 @@ function letGoOfUrls(which: (key: string) => boolean): void {
   }
 }
 
-/** Lets go of every fetched file, or of those `gone` names, also one still being read: what they were read from isn't shared any more. */
-export function dropReplyFiles(gone?: (key: string) => boolean): void {
-  if (gone) for (const [key, reading] of controllers) if (gone(key)) reading.abort()
-  void letGoOf(gone ?? (() => true))
-  letGoOfUrls(gone ?? (() => true))
+/** Lets go of the files `gone` names, and with `reading` of those still being read: what they were read from isn't shared any more. */
+export function dropReplyFiles(gone: (key: string) => boolean, reading = true): void {
+  if (reading) for (const [key, controller] of controllers) if (gone(key)) controller.abort()
+  void letGoOf(gone)
+  letGoOfUrls(gone)
 }
 
 /** How many fetches have started: in a browser only the newest one's file is kept (`fetchReplyFile`). */

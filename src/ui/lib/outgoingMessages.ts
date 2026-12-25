@@ -1,6 +1,6 @@
 import type { ChatItem, ComputerSession, SendOptions } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
-import { returnToComposer, saveDraftSending } from './composerPrefs'
+import { returnToComposer } from './composerPrefs'
 
 /**
  * A thread's message with pictures, videos or files that this phone is sending, or a new thread's first message: shown
@@ -108,10 +108,7 @@ export function addOutgoing(scope: string, message: OutgoingMessage, signal?: Ab
     const discard = () => {
       const now = outgoingMessages(scope).find((entry) => entry.id === message.id)
       removeOutgoing(scope, message.id)
-      if (!now || now.state === 'sent' || !(now.first || now.failed)) return
-      returnToComposer(scope, now.text)
-      // One on its way may have arrived.
-      if (now.state === 'sending') saveDraftSending(scope, true)
+      if (now && now.state !== 'sent' && (now.first || now.failed)) returnToComposer(scope, now.text, now.state === 'sending')
     }
     signal.addEventListener('abort', discard, { once: true })
     removeGrantListeners.set(message.id, () => signal.removeEventListener('abort', discard))
