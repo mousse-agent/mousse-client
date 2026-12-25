@@ -2125,11 +2125,9 @@ export function BotChat({
               />
             )}
             {/* A settled one leaves its line until the turn that asked ends. */}
-            {(secretWaiting || working) && (
-              <ThreadSecretRequests requests={secretRequests.requests} status={secretRequests.status} support={secretRequests.support} elsewhere={secretRequests.elsewhere}
-                computerName={computerName} scope={`${nodeId}:${secretPlace}`} threadId={secretPlace} onAnswer={answerSecret}
-              />
-            )}
+            <ThreadSecretRequests requests={secretRequests.requests} status={secretRequests.status} support={secretRequests.support} elsewhere={secretRequests.elsewhere}
+              computerName={computerName} scope={`${nodeId}:${secretPlace}`} threadId={secretPlace} idle={!working} onAnswer={answerSecret}
+            />
             {error && (
               <div className="bot-notice" role="alert">
                 <CircleAlert size={15} aria-hidden /><span>{error}</span>

@@ -32,6 +32,7 @@ function computer(refuses?: string) {
     if (method === 'bridge.access.mine') return { work: false }
     if (refuses) throw new NetError(refuses as 'bad_request')
     if (method === 'bots.secrets.requests.list') return { requests: [...open] }
+    if (!open.length) return { ok: false, code: 'not_found', error: 'This request has ended.' }
     open.length = 0
     return { ok: true, name: asked.name }
   }
@@ -85,6 +86,20 @@ describe('a secret the bot asks for', () => {
     // Leaving the chat stops listening: what `watch` answers is a function, not a promise.
     view.unmount()
     expect(pip.listening()).toBe(0)
+  })
+
+  it('says so when the answer came too late to a bot that no longer works', async () => {
+    const pip = computer()
+    pip.open.push(asked)
+    render(pip.chat({ bot: { ...working, state: 'idle', chat: undefined, activity: undefined } }))
+    fireEvent.click(await card())
+    fireEvent.change(box(), { target: { value: VALUE } })
+    // Mousse on the computer started again meanwhile.
+    pip.open.length = 0
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByTestId('secret-request-done')).toHaveTextContent('Weather API key · no longer waiting')
+    await pip.tell('secrets.requests.changed')
+    expect(screen.getByTestId('secret-request-done')).toHaveTextContent('no longer waiting')
   })
 
   it('shows the card in a chat opened while the bot already waits', async () => {
