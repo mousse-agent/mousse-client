@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- A computer's owner now gives you Full, Read-only or no access. With Read-only you read its threads and can't change anything.
+- A computer's owner now gives you Full, Read-only or no access. With Read-only you can read threads, not change them.
 - When someone lowers your access to their computer, what the phone kept of it goes too.
 - New bots no longer ask which devices may use them.
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.

@@ -7,19 +7,20 @@ import { formatAttachedFilesMarker } from '../../src/connection/attachedFilesMar
 import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import { ThreadPicturesContext, type ThreadPictureSource } from '../../src/ui/timeline/replyImageSources'
-import { keepSentAttachments, resetSentAttachments } from '../../src/ui/lib/sentAttachments'
+import { keepSentAttachments, resetSentAttachments, sentFileMediaKey } from '../../src/ui/lib/sentAttachments'
 import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
 import { MEDIA_CACHE_LIMIT, cachedMedia, clearMediaCache, hasCachedMedia, keepMedia, mediaCacheBytes, resetMediaCacheMemory } from '../../src/ui/lib/mediaCache'
 import { BotFilesComputer, BotImageFiles, BotOtherFiles } from '../../src/ui/bots/BotImages'
-import { forgetSentBotFiles, keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
+import { botFileMediaKey, forgetSentBotFiles, keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
 import { Outbox } from '../../src/connection/outbox'
 import { LinkDownError } from '../../src/connection/types'
 import type { ListBot } from '../../src/connection/bots'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { fakeIndexedDb } from './fakeIndexedDb'
-import { keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
+import { botMediaKey, keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
 import { refreshBotFileInfo, resetBotFileInfo } from '../../src/ui/bots/botFiles'
 import { installMatchMedia, renderApp } from './helpers'
+import { ConnectionProvider } from '../../src/ui/hooks/connection'
 
 const FOLDER = '/tmp/mousse-attachments/t1'
 const VIDEO = `${FOLDER}/1a-site-walkthrough.mp4`
@@ -190,6 +191,23 @@ describe('Clear media cache', () => {
     db.rows.set('blob\nleft-behind', new Blob([new Uint8Array(16)]))
     await clearMediaCache()
     expect([...db.rows.keys()].filter((key) => key.startsWith('blob\n'))).toEqual([])
+  })
+})
+
+describe('a computer whose access ended', () => {
+  it('leaves none of its files on the phone, and keeps the others’', async () => {
+    const { connection } = renderApp({ signedIn: true })
+    let ended!: (nodeId: string, state: 'ended' | 'available') => void
+    cleanup()
+    connection.onComputerAccessChange = (listener) => { ended = listener; return () => undefined }
+    render(<ConnectionProvider connection={connection}>{null}</ConnectionProvider>)
+    const keys = (node: string) => [sentFileMediaKey(`${node}.t1`, '/a.png'), botFileMediaKey(node, 'b', 'm', 0, 'a.png')]
+    for (const key of [...keys('desk'), ...keys('desk2')]) await keepMedia(key, 'a.png', new Blob(['x']), 'image/png')
+    for (const node of ['desk', 'desk2']) keepMediaThumb(botMediaKey(node, 'b', 'a.mp4', 1), { durationMs: 1 })
+    ended('desk', 'ended')
+    await waitFor(async () => expect(await Promise.all(keys('desk').map(hasCachedMedia))).toEqual([false, false]))
+    expect(await Promise.all(keys('desk2').map(hasCachedMedia))).toEqual([true, true])
+    expect([mediaThumb(botMediaKey('desk', 'b', 'a.mp4', 1)), mediaThumb(botMediaKey('desk2', 'b', 'a.mp4', 1))]).toEqual([undefined, { durationMs: 1 }])
   })
 })
 
