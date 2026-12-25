@@ -8,7 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - New messages in an open Group show in about a second, and keep coming after the connection drops or you were away.
 - A new message no longer closes what you have open in a Group, or loses what you were typing.
-- Changing a Group's settings, or a bot added from another device, no longer closes the open channel or what you were typing.
+- Changing a Group's settings, or adding a bot elsewhere, no longer closes your channel or loses what you typed.
 - A Group you make or join on another device shows on the phone by itself, within a few seconds.
 - Groups with more than 256 people or bots open on the phone.
 - When a Group's server needs an update to show all new messages by itself, the phone says so.
