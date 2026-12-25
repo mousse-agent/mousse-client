@@ -7,6 +7,19 @@ import { codeOf, isRefusal, UNSEEN } from './problems'
 /** A Group of the account this phone has not opened yet. What native lists as its name is made of its ID. */
 export const UNNAMED = 'Unnamed Group'
 
+/** By sign-in (profile and session): the Groups of the account opened by themselves for their names, or refused.
+ * It outlives the screen, so a return to the app or to Groups asks none of them again. The last few sign-ins only. */
+const namedBySignIn = new Map<string, Set<string>>()
+function namedFor({ profileId, sessionId }: Session) {
+  const key = JSON.stringify([profileId, sessionId])
+  let named = namedBySignIn.get(key)
+  if (!named) {
+    namedBySignIn.set(key, named = new Set())
+    for (const old of [...namedBySignIn.keys()].slice(0, -4)) namedBySignIn.delete(old)
+  }
+  return named
+}
+
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
 export type Directory = {
@@ -115,9 +128,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       return () => { if (channels.get(key) === heard) channels.delete(key) }
     }
     let notLive: ReadonlyMap<string, readonly string[]> = new Map()
-    /** Groups of the account this sign-in asked to open by itself, for their names: done (opened or refused), or the
-     * list that was in view when a try failed. A failed one is tried again only with a newer list. */
-    const named = new Set<string>()
+    /** Groups of the account whose try to open them for their names failed, by the list that was in view then. Tried
+     * again only with a newer list. Those opened or refused are in `namedFor`. */
     const unnamed = new Map<string, number>()
     let naming: Session | undefined
     /** By Group: the last list that had begun when access was refused. That one, and those before it, may still have it. */
@@ -160,6 +172,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // One run for each sign-in: one left from the sign-in before ends at its next step.
       if (!owner || naming === owner) return
       naming = owner
+      const named = namedFor(owner)
       try {
         while (live && opened && session === owner && document.visibilityState === 'visible') {
           const view = listed
@@ -355,7 +368,6 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // The next watch says it again.
       notLive = new Map()
       refused.clear()
-      named.clear()
       unnamed.clear()
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: [], notLive, canWrite: () => false })
