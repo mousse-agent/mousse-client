@@ -571,3 +571,48 @@ it('after the list said the Group was back, a later time out of reach is checked
   await act(async () => { toldGroupAnswered('g1') })
   expect(asked.get('groups.info')!.length).toBe(before + 1)
 })
+
+it.each([['member', true], ['admin', false]] as const)('in a channel only admins post in, a %s cannot post: %s', async (role, off) => {
+  const { request, answer } = computer()
+  const group = { ...summary, role }
+  screenFor(request, group)
+  await act(async () => {
+    answer('groups.info')!.resolve({ ...info, role, members: [{ memberId: 'me', name: 'Me', role }] })
+    answer('groups.channels.info')!.resolve({ ...channel, adminsOnly: true })
+  })
+  await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+  if (off) {
+    expect(screen.getByText('Only admins can post in this channel.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  } else {
+    typed()
+    expect(send().disabled).toBe(false)
+  }
+})
+
+it('posting turned to admins only while the chat is open stops a member posting, and a late answer from before does not bring it back', async () => {
+  const { request, answer } = computer()
+  const target = { groupId: 'g1', channelId: 'general' }
+  const directory = (group: GroupSummary): Directory => ({
+    session: { profileId: 'me', sessionId: 's', writable: true, request },
+    sessionVersion: 1, version: 1, groups: [group], status: 'ready',
+    current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
+  })
+  const view = render(<ChannelScreen directory={directory(summary)} summary={summary} target={target} show={() => {}} reload={vi.fn()} />)
+  // The list is read again with the new revision before the first read of the channel answers.
+  const changed = { ...summary, revision: '2' }
+  view.rerender(<ChannelScreen directory={directory(changed)} summary={changed} target={target} show={() => {}} reload={vi.fn()} />)
+  await act(async () => {
+    answer('groups.info', 1)!.resolve({ ...info, revision: '2' })
+    answer('groups.channels.info', 1)!.resolve({ ...channel, revision: '2', adminsOnly: true })
+  })
+  await waitFor(() => expect(screen.getByText('Only admins can post in this channel.')).toBeTruthy())
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  // The first read answers late, from before the change: it shows nothing.
+  await act(async () => {
+    answer('groups.info', 0)!.resolve(info)
+    answer('groups.channels.info', 0)!.resolve({ ...channel, adminsOnly: false })
+  })
+  expect(screen.getByText('Only admins can post in this channel.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+})
