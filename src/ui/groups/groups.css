@@ -62,16 +62,44 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 }
 .mg-stack > * { flex-shrink: 0; }
 .mg-lock { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }
-.mg-hero { align-items: center; text-align: center; gap: 8px; padding: 6px 0; }
-.mg-hero .m-chat-avatar { width: 62px; height: 62px; border-radius: 18px; font-size: 26px; }
-.mg-hero strong { font-size: 21px; }
+/* Group info and Channel info follow the desktop info panel: an accent tile, the name, one line of totals, then the actions. */
+.mg-hero { align-items: center; text-align: center; gap: 8px; padding: 16px 0 8px; }
+.mg-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+  box-shadow: var(--ui-specular);
+  font-size: 26px;
+  font-weight: 600;
+}
+.mg-symbol svg { width: 26px; height: 26px; }
+.mg-hero strong { font-size: 19px; font-weight: 600; }
+.mg-hero .mg-actions { justify-content: center; margin-top: 6px; }
+.mg-hero .mg-actions:empty { display: none; }
 .mg-sheet h3, .mg-row, .mg-save { justify-content: space-between; }
-.mg-sheet h3 { margin-bottom: 8px; font-size: 16px; }
+.mg-sheet h3 { margin-bottom: 8px; font-size: 15px; font-weight: 600; }
+/* Leave or Delete sits with the actions, as on the desktop; its question reads full width. */
+.mg-hero > .mg-stack { align-self: stretch; align-items: center; }
 .mg-sheet :is(small, p), .mg-save > [role="status"] { color: var(--text-secondary); font-size: 14px; font-weight: 400; }
 .mg-sheet .m-input { margin-top: 6px; }
 .mg-card { border-radius: var(--ui-card-radius); background: var(--ui-hover); }
 .mg-card > p { padding: 12px; }
 .mg-card.mg-server { padding: 16px; }
+/* Join requests and Your devices: the heading and rows sit inside the card's padding, as on the desktop. */
+.mg-card.mg-stack { padding: 12px; gap: 8px; }
+.mg-card.mg-stack > p { padding: 0; }
+.mg-card.mg-stack > .mg-row { padding-inline: 0; }
+.mg-row .mg-code { font-size: 14px; letter-spacing: 0.02em; }
+/* A join request wraps its Approve and Decline onto their own line on a narrow phone; the code stays whole. */
+.mg-card.mg-stack > .mg-line { flex-wrap: wrap; }
+.mg-card.mg-stack > .mg-line > span { flex: 1; }
+.mg-card.mg-stack > .mg-line > .mg-code { white-space: nowrap; }
 .mg-server > p { padding: 0; }
 .mg-server > :is(strong, code) { min-width: 0; overflow-wrap: anywhere; }
 .mg-destination { flex-wrap: wrap; padding-block: 12px; }
