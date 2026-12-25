@@ -421,15 +421,16 @@ export class VoiceModeController {
     this.set({ ...OFF, phase: 'starting' })
     // The voice, speed or model may have changed on the computer since: every voice chat voices its cues afresh.
     this.cues?.forget()
-    // The computer loads its models while the phone gets ready, so the first turn does not wait for them.
-    try {
-      this.deps.speech.warm?.()
-    } catch {
-      // Best effort only.
-    }
     try {
       const [dictation, readAloud] = await Promise.all([this.deps.speech.options('dictation'), this.deps.speech.options('readAloud')])
       if (id !== this.session) return
+      // The computer loads its models while the phone gets ready, so the first turn does not wait for them. After the
+      // options, which say whether the computer can warm a model without cutting off a recording on another one.
+      try {
+        this.deps.speech.warm?.()
+      } catch {
+        // Best effort only.
+      }
       if (!dictation.selection) {
         const controller = new AbortController()
         this.preparation = controller

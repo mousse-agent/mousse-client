@@ -366,6 +366,54 @@ describe('what screens hold across a reconnect', () => {
     store.dispose()
   })
 
+  it('warms dictation only on the link whose options said it is safe: after a reconnect, not until they are read again', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const speech = store.speech()!
+    const warms = (index: number) => sessions[index]!.speech.rpc.mock.calls.filter(([method]) => method === 'speech.warm').map(([, params]) => (params as { kind: string }).kind)
+    // This computer's Mousse leaves a running recording alone when it warms dictation.
+    sessions[0]!.speech.rpc.mockImplementation(async (method: string) =>
+      method === 'speech.options' ? { ok: true, selection: null, providers: [], local: [], warmKeepsListening: true } : { ok: true })
+    await speech.options('dictation')
+    speech.warm!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(warms(0)).toEqual(['dictation', 'readAloud'])
+    // It comes back on an older Mousse, which does not say so: what the old link said does not count on the new one.
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(store.view().link).toBe('open')
+    speech.warm!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(warms(1)).toEqual(['readAloud'])
+    await speech.options('dictation')
+    speech.warm!()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(warms(1)).toEqual(['readAloud', 'readAloud'])
+    store.dispose()
+  })
+
+  it('does not trust options asked on one link and answered after a reconnect, nor a late answer from the old link', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const speech = store.speech()!
+    let answerOld!: (value: unknown) => void
+    sessions[0]!.speech.rpc.mockImplementation((method: string) =>
+      method === 'speech.options' ? new Promise((resolve) => { answerOld = resolve }) : Promise.resolve({ ok: true }))
+    const asked = speech.options('dictation')
+    await vi.advanceTimersByTimeAsync(0)
+    sessions[0]!.close('lost')
+    await vi.advanceTimersByTimeAsync(1_000)
+    // The old link's answer comes late and says safe: the link it came over is gone.
+    answerOld({ ok: true, selection: null, providers: [], local: [], warmKeepsListening: true })
+    await asked
+    speech.warm!()
+    await vi.advanceTimersByTimeAsync(0)
+    const warmed = sessions[1]!.speech.rpc.mock.calls.filter(([method]) => method === 'speech.warm').map(([, params]) => (params as { kind: string }).kind)
+    expect(warmed).toEqual(['readAloud'])
+    expect(sessions[0]!.speech.rpc.mock.calls.filter(([method]) => method === 'speech.warm')).toEqual([])
+    store.dispose()
+  })
+
   it('does an action only on a link open now: while it reconnects, the action fails at once and is never replayed', async () => {
     const { store, sessions } = setup()
     await vi.advanceTimersByTimeAsync(0)
