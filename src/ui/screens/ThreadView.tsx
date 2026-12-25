@@ -125,6 +125,7 @@ export function threadComposerKey(nodeId: string, threadId: string): string {
 const NO_SENDS: readonly OutboxItem[] = []
 export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser, offline = false, place }: ThreadViewProps) {
   const writes = mayWrite(session.access)
+  const shutOut = session.access?.level === 'off'
   const thread = useThread(session, threadId, answers, connected, store)
   const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
   const secretAnswer = secretRequests.answer
@@ -498,8 +499,8 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           {!thread.loading && thread.openError && thread.items.length === 0 && (
             <div className="m-empty" role="alert">
               <h2 className="m-empty__title">Could not open this thread</h2>
-              <p className="m-empty__body">{thread.openError}</p>
-              <div className="m-empty__actions"><Button onClick={thread.retry}>Try again</Button></div>
+              <p className="m-empty__body">{shutOut ? refusalText(session.access) : thread.openError}</p>
+              {!shutOut && <div className="m-empty__actions"><Button onClick={thread.retry}>Try again</Button></div>}
             </div>
           )}
           {!thread.loading && !thread.openError && shownItems.length === 0 && (

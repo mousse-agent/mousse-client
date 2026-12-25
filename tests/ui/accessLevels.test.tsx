@@ -29,6 +29,12 @@ it('starts no thread on it, and offers no thread menu', async () => {
   expect(screen.queryByText('Studio Mac')).toBeNull()
 })
 
+it('says in a thread that is open whose choice Off was', async () => {
+  renderApp({ signedIn: true, access: 'off', routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-landing' }] })
+  expect(await screen.findByText('The owner doesn’t let you in on this computer. Ask them for access.')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+})
+
 it('shows a computer that is off with why, and nothing of it', async () => {
   renderApp({ signedIn: true, access: 'off' })
   await waitFor(() => expect(screen.getByText('Studio Mac: The owner doesn’t let you in on this computer. Ask them for access.')).toBeInTheDocument())
