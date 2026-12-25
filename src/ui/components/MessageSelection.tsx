@@ -14,6 +14,7 @@ import { showToast } from '../toast/toastStore'
 import { copyText } from '../timeline/actions'
 import { ReadAloudButton } from '../speech/readAloud'
 import { picksText } from '../lib/textPicking'
+import { keepTouch, ownsSidewaysDrag } from '../lib/touches'
 import '../theme/selection.css'
 import { preselectWithHandles, wordAt, type Point } from '../lib/preselect'
 import { useBackLayer } from '../state/backLayers'
@@ -125,17 +126,6 @@ interface RowContext {
 
 export const MessageSelectionContext = createContext<RowContext | null>(null)
 
-/** True when something between `target` and `row` scrolls sideways (a code block, a table): its swipe is its own. */
-function scrollsSideways(target: EventTarget | null, row: HTMLElement): boolean {
-  for (let node = target instanceof Element ? target : null; node && node !== row; node = node.parentElement) {
-    if (node.scrollWidth > node.clientWidth + 1) {
-      const overflow = getComputedStyle(node).overflowX
-      if (overflow === 'auto' || overflow === 'scroll') return true
-    }
-  }
-  return false
-}
-
 export interface MessageRowProps {
   ref: RefCallback<HTMLElement>
   className: string
@@ -225,8 +215,9 @@ export function useMessageRow(id: string): MessageRowProps {
       }, LONG_PRESS_MS)
       const current = latest.current.context
       swipeAllowed = !!current?.reply && !current.selection.selecting && touch.clientX > EDGE_ZONE &&
-        touch.clientX < (window.innerWidth || Infinity) - EDGE_ZONE && !scrollsSideways(target, element) &&
+        touch.clientX < (window.innerWidth || Infinity) - EDGE_ZONE && !ownsSidewaysDrag(target, element) &&
         !(target as Element | null)?.closest?.('button, a, input, textarea, select')
+      keepTouch(element, event, (later) => (later.type === 'touchmove' ? onMove(later) : later.type === 'touchend' ? onEnd(later) : reset()))
     }
     const onMove = (event: TouchEvent) => {
       if (!start) return
@@ -248,7 +239,8 @@ export function useMessageRow(id: string): MessageRowProps {
         return
       }
       if (swiping) {
-        if (event.cancelable) event.preventDefault()
+        // Not from `keepTouch`, whose listeners are passive.
+        if (event.cancelable && event.currentTarget === element) event.preventDefault()
         pulled = Math.max(0, Math.min(SWIPE_MAX, -dx))
         setOffset(pulled)
       }
@@ -299,7 +291,7 @@ export function useMessageRow(id: string): MessageRowProps {
     element.addEventListener('click', onClick, true)
     element.addEventListener('contextmenu', onMenu)
     return () => {
-      stopTimer()
+      reset()
       element.removeEventListener('touchstart', onStart)
       document.removeEventListener('touchstart', onAnyTouch, true)
       element.removeEventListener('touchmove', onMove)

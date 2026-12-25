@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
+- Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
+- A message you swipe while its text changes goes back to its place. Before, it could stay pushed to the left.
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.
 - A Group deleted or left on another device no longer stays on the phone as "Unnamed Group".
 - Groups show at once when you reopen the app, and channels show recent messages while new ones load.

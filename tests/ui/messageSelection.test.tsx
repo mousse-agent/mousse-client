@@ -210,6 +210,55 @@ describe('message selection: review fixes', () => {
     fireEvent.touchMove(element, { touches: [{ identifier: 0, clientX: from + Math.sign(to - from) * 30, clientY: 51 }] })
     fireEvent.touchMove(element, { touches: [{ identifier: 0, clientX: to, clientY: 51 }] })
   }
+  /** What a message draws, laid out: `content` px wide in a box of 300. */
+  const wide = (element: Element, content: number) => {
+    Object.defineProperty(element, 'scrollWidth', { configurable: true, value: content })
+    Object.defineProperty(element, 'clientWidth', { configurable: true, value: 300 })
+    ;(element as HTMLElement).style.overflowX = 'auto'
+  }
+  const renderReply = (text: string) => render(<Timeline items={[items[0]!, { ...items[1]!, text }]} display={idle} active={false} selectionKey="t1" />)
+
+  it.each([['scrolls sideways', 600], ['fits', 300]])('a drag to the left on a table that %s never moves the message', (_, content) => {
+    renderReply('Here:\n\n| Thread | Result |\n|---|---|\n| One | Both arrived |')
+    wide(row('a1').querySelector('.m-md-table-wrap')!, content as number)
+    swipe(row('a1').querySelector('td')!, 300, 200)
+    expect(row('a1')).not.toHaveClass('is-swiping')
+  })
+
+  it('a drag to the left on code replies only when the code does not scroll sideways', () => {
+    renderReply('```ts\nconst a = 1\n```')
+    const code = row('a1').querySelector('.m-code__body')!
+    wide(code, 600)
+    swipe(code, 300, 200)
+    expect(row('a1')).not.toHaveClass('is-swiping')
+    fireEvent.touchEnd(code, { touches: [], changedTouches: [{ identifier: 0 }] })
+    wide(code, 300)
+    swipe(code, 300, 200)
+    expect(row('a1')).toHaveClass('is-swiping')
+  })
+
+  it('listens to the rest of a touch without making the browser wait before it scrolls', () => {
+    renderThread()
+    const words = row('a1').querySelector('p')!
+    const add = vi.spyOn(words, 'addEventListener')
+    swipe(words, 300, 299)
+    expect(add).toHaveBeenCalled()
+    for (const [, , options] of add.mock.calls) expect(options).toMatchObject({ passive: true })
+  })
+
+  it('a message swiped to the left goes back when what is under the finger is redrawn meanwhile', () => {
+    renderThread()
+    const words = row('a1').querySelector('p')!
+    swipe(words, 300, 250)
+    expect(row('a1')).toHaveClass('is-swiping')
+    // The words are drawn anew: the finger's events go on to the element that left the page.
+    words.replaceWith(words.cloneNode(true))
+    fireEvent.touchMove(words, { touches: [{ identifier: 0, clientX: 260, clientY: 51 }] })
+    expect(row('a1').style.getPropertyValue('--swipe')).toBe('-40px')
+    fireEvent.touchEnd(words, { touches: [], changedTouches: [{ identifier: 0 }] })
+    expect(row('a1')).not.toHaveClass('is-swiping')
+  })
+
   const listenQuotes = () => {
     const quotes: unknown[] = []
     const listen = (event: Event) => quotes.push((event as CustomEvent).detail)
