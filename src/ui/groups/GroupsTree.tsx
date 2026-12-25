@@ -7,6 +7,7 @@ import { useHeldFor } from '../hooks/useHeldFor'
 import { JoinGroupSheet } from './JoinGroupSheet'
 import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
+import { hasText } from './ChannelChat'
 import { ChannelScreen } from './ChannelScreen'
 import { GroupSheet, type Target } from './GroupSheet'
 
@@ -135,6 +136,13 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   }
 
   const active = groups.find(g => g.groupId === target?.groupId)
+  // The last list entry of each Group, so a chat holding what the person wrote outlives its Group's leaving the list.
+  const seen = useRef(new Map<string, GroupSummary>())
+  if (active) seen.current.set(active.groupId, active)
+  // An open chat holding unsent text stays open to show it, also when its channel or its whole Group is gone.
+  const holding = !!target?.channelId && !target.info && !target.create && hasText(target.groupId, target.channelId)
+  const left = !active && holding ? seen.current.get(target!.groupId) : undefined
+  const shown = active ?? (left && { ...left, unreachable: 'access_denied' as const, channels: [] })
   const lostAccess = creation && (!active || active.groupId !== creation.input.groupId
     || active.myMemberId !== creation.memberId || !canCreate(active))
 
@@ -222,8 +230,9 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       } else instead()
       return
     }
-    if (!active) instead()
+    if (!active) { if (!left) instead() }
     else if (active.unreachable) return
+    else if (holding) return
     else if (target?.channelId && !active.channels.some(c => c.channelId === target.channelId)) {
       instead({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
     } else if (target?.create && !canCreate(active)) instead()
@@ -360,14 +369,15 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>
         </Sheet>
-      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || active.unreachable || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
-        target.channelId && !target.info && !target.create && !active.discovered && session.chat ? (
+      ) : target && !lostAccess && !target.fallbackFor && shown && (shown.discovered || shown.unreachable || !target.channelId
+        || shown.channels.some(c => c.channelId === target.channelId) || holding) && (
+        target.channelId && !target.info && !target.create && !shown.discovered && session.chat ? (
           <ChannelScreen key={JSON.stringify([directory.sessionVersion, target])}
-            summary={active} directory={directory} target={{ ...target, channelId: target.channelId }} show={show} reload={reload} />
+            summary={shown} directory={directory} target={{ ...target, channelId: target.channelId }} show={show} reload={reload} />
         ) : (
           <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
             retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
-            create={create} summary={active} directory={directory} target={target}
+            create={create} summary={shown} directory={directory} target={target}
             // Channel info closes back to its chat, and stays the info page when it is read again.
             show={next => show(next ?? chatOf(target))}
             reload={(next, notice, quiet) => reload(next && target.info && next.channelId === target.channelId && !next.create ? { ...next, info: true, fromChat: target.fromChat } : next, notice, quiet)} />

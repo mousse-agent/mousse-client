@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { forgetChannel } from './ChannelChat'
+import { channelAnswered, channelRead, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
@@ -109,11 +109,13 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   function failure(reason: unknown) {
     const code = (reason as { code?: string } | null)?.code
     if (code === 'access_denied') {
-      // Nothing typed in a channel that was refused stays for when access comes back, nor anything saved of it.
-      if (channelId) forgetChannel(groupId, channelId)
+      // Nothing saved of a channel that was refused stays. What the person wrote there does, to copy or remove.
+      if (channelId) loseChannel(groupId, channelId)
       const saved = groupsScopeOf(directory.session.request)
       if (channelId) forgetSavedChannel(saved, groupId, channelId)
       else if (saved) void saved.retain(key => !isOfGroup(groupId, key))
+      // Back to its chat, which shows what they wrote, with Copy and Remove.
+      if (channelId && keptText(groupId, channelId)) return show({ groupId, channelId })
       // Do not carry the denied ID or an old general ID into the next authorized list.
       const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
       reloadNow.current(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
@@ -166,8 +168,15 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     // Numbered like every read of what is saved, so a late refusal never takes away a copy saved from a later answer.
     const saved = target.channelId ? groupsScopeOf(request) : undefined
     const under = saved?.begin()
-    const forget = target.channelId ? () => forgetSavedChannel(saved, target.groupId, target.channelId!, under) : undefined
+    // Refused, also late or once this page closed: nothing saved of the channel stays; what the person wrote there does.
+    // Ordered with every other read of the channel: a refusal older than a read that answered changes nothing.
+    const read = target.channelId ? channelRead(target.groupId, target.channelId) : 0
+    const forget = target.channelId ? () => {
+      forgetSavedChannel(saved, target.groupId, target.channelId!, under)
+      loseChannelAfter(target.groupId, target.channelId!, read)
+    } : undefined
     void details(request, summary, target, forget).then(result => {
+      if (target.channelId && current()) channelAnswered(target.groupId, target.channelId, read)
       if (!active || !current()) return
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
       setData(result)

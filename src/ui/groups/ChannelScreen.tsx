@@ -2,12 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { ChannelPage } from './ChannelPage'
-import { ChannelChat, forgetChannel } from './ChannelChat'
+import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
 import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
+
+const NO_ACCESS = 'You no longer have access to this channel.'
 
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
 export function ChannelScreen({ directory, summary, target, show, reload }: {
@@ -42,6 +44,16 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // A stale answer reads the list again once by itself. Should list and channel keep disagreeing, Try again is there.
   const staleReads = useRef(0)
   const live = useRef(false)
+  // Refused for sure: the channel is no longer listed, or its Group is refused or gone. What the person wrote stays.
+  // Out of reach for now lists no channels either: that is not a refusal.
+  const refusedHere = summary.unreachable ? !away : !listed
+  // What was written changed to kept: show it now.
+  const [, lost] = useState(0)
+  useLayoutEffect(() => {
+    if (!refusedHere || !hasText(groupId, channelId) || keptText(groupId, channelId)) return
+    loseChannel(groupId, channelId)
+    lost(n => n + 1)
+  }, [refusedHere, groupId, channelId])
   const current = () => live.current && directory.current()
   useLayoutEffect(() => {
     live.current = true
@@ -63,7 +75,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const goneTicks = useRef(0)
   // Out of reach: nothing read before stays, as on the info page.
   const { unreachable } = summary
-  const data = unreachable && !away ? undefined : loaded
+  // Refused for sure (no longer listed, or its Group refused or gone): nothing read before stays, nor can it be posted to,
+  // also while newer reads are still on their way.
+  const data = refusedHere ? undefined : loaded
   const error = unreachable && !(away && back) ? `${summary.name} can’t be opened right now. ${whyFailed(unreachable)}` : failed
 
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
@@ -80,9 +94,16 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     const since = cache?.mark(key), under = cache?.begin()
     // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
-    const refused = () => forgetSavedChannel(cache, groupId, channelId, under)
+    // Ordered with every other read of the channel: a refusal of one older than a read that answered changes nothing.
+    const read = channelRead(groupId, channelId)
+    const refused = () => {
+      forgetSavedChannel(cache, groupId, channelId, under)
+      // What the person wrote there stays, to copy or remove; posting stops. Also a late refusal shows at once.
+      if (loseChannelAfter(groupId, channelId, read) && live.current) lost(n => n + 1)
+    }
     void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
+      channelAnswered(groupId, channelId, read)
       staleReads.current = 0
       settled.current = true
       setData(result)
@@ -102,10 +123,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       // What was read before may no longer hold, posting rights included: on a refusal or a change it goes. While the
       // computer cannot be reached, what is shown stays, read-only like saved details, with what is being typed.
       setData(held => held && !isRefusal(code ?? '') && code !== 'stale_revision' ? { ...held, cached: true } : undefined)
-      if (code === 'access_denied') {
-        forgetChannel(groupId, channelId)
+      if (isRefusal(code ?? '')) {
         settled.current = true
         setData(undefined)
+        // What the person wrote there stays on screen, to copy or remove, until they leave.
+        if (keptText(groupId, channelId)) return setError(NO_ACCESS)
         // Do not carry the denied ID or an old general ID into the next authorized list.
         reload(listed && !listed.isGeneral ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
       } else if (code === 'stale_revision') {
@@ -126,8 +148,15 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       if (answered !== groupId || checking || !place || !live.current || staleFor.current === facts) return
       checking = true
       const cache = groupsScopeOf(request), under = cache?.begin(), since = goneTicks.current
-      void details(request, place, target, () => forgetSavedChannel(cache, groupId, channelId, under)).then(result => {
+      // Ordered with every other read of the channel: a refusal here keeps the person's text, as everywhere else.
+      const read = channelRead(groupId, channelId)
+      const refused = () => {
+        forgetSavedChannel(cache, groupId, channelId, under)
+        if (loseChannelAfter(groupId, channelId, read) && live.current) lost(n => n + 1)
+      }
+      void details(request, place, target, refused).then(result => {
         if (!active || !live.current || goneTicks.current !== since) return
+        if (!channelAnswered(groupId, channelId, read) && isLost(groupId, channelId)) return
         // Usable, but only until the list says otherwise: anything that takes the channel away takes this too.
         setData({ ...result, provisional: true })
         setBack(true)
@@ -140,7 +169,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
           return reload({ groupId, channelId }, undefined, true)
         }
         if (!isRefusal(code)) return
-        forgetSavedChannel(cache, groupId, channelId, under)
+        refused()
         if (active && live.current) setData(undefined)
       })
     })
@@ -179,21 +208,32 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   stop.current = unwatch
   useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
 
-  const name = data?.channel?.name ?? listed?.name ?? ''
+  // Its name stays in the title once it is no longer listed, while the person still has what they wrote there.
+  const named = useRef('')
+  const name = data?.channel?.name ?? listed?.name ?? named.current
+  // The notice on screen says access is refused for sure: the Group refused or gone, or this channel refused. Not a
+  // failure for now, which keeps its Try again also while what the person wrote is kept.
+  const refusalShown = unreachable ? !away : failed === NO_ACCESS
+  named.current = name
   // Never more than the list says the person may do; while it says out of reach, what it last said.
   const role = away && back && known.current ? known.current.role : summary.role
+  // The channel can no longer be read, and the person wrote something there.
+  const kept = keptText(groupId, channelId)
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
       actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
       <div className="mg-sheet mg-chat">
         {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
-        {error && (
+        {/* Access is gone for sure and what the person wrote is kept below: that one calm line says it, with no second
+            notice or Try again over it. A failure for now keeps its notice and Try again. */}
+        {error && !(kept && !data && refusalShown) && (
           <div className="mg-stack">
             <Notice>{error}</Notice>
             <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>
           </div>
         )}
-        {!data && !error && <p role="status">Loading…</p>}
+        {!data && !error && !kept && <p role="status">Loading…</p>}
+        {!data && kept && <KeptText groupId={groupId} channelId={channelId} removed={() => show()} />}
         {/* The same chat stays when live details replace saved ones: its messages are not read twice. */}
         {data?.channel && (
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.

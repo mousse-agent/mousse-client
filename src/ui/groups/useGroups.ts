@@ -2,7 +2,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
-import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
+import { forgetUnconfirmedSends, loseChannel } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
@@ -254,7 +254,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     // Access to a Group was refused. What was read of it is taken away at once: the list that says more may fail.
     function refuse(groupId: string) {
       refused.set(groupId, started)
-      forgetChannel(groupId)
+      loseChannel(groupId)
       setDirectory(shown => shown && { ...shown, groups: withoutRefused(shown.groups, 0) })
       // Nothing of it is saved any more, nor shown at the next start: at once, also while the sign-in is checked again
       // and if Groups closes before that ends. With no scope open yet, the next one for this source forgets it first.
@@ -367,7 +367,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if ((event?.reason === 'revision' || event?.reason === 'reset') && event.channelsRemoved?.length) {
         const { groupId, channelsRemoved: gone } = event
         // Nothing typed in a channel taken away stays for when it comes back.
-        for (const channelId of gone) forgetChannel(groupId, channelId)
+        for (const channelId of gone) loseChannel(groupId, channelId)
         const before = removed.get(groupId)
         const revision = event.revision && /^\d+$/.test(event.revision) ? event.revision : undefined
         removed.set(groupId, { ids: new Set([...before?.ids ?? [], ...gone]), revision: revision ?? before?.revision, at: started })
@@ -551,8 +551,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }
       void provider.session().then(next => {
         if (!live || version !== generation) return
-        // Another person, or no one: nothing typed or unconfirmed before stays.
-        if (next?.profileId !== prior?.session.profileId) forgetUnconfirmedSends()
+        // Another person, a new sign-in of the same one, or no one: nothing typed or unconfirmed before stays.
+        if (next?.profileId !== prior?.session.profileId || next?.sessionId !== prior?.session.sessionId) forgetUnconfirmedSends()
         sessionVersion = version
         const same = prior?.provider === provider && next && next.profileId === prior.session.profileId
           && next.sessionId === prior.session.sessionId && next.creation?.port.kind === prior.session.creation?.port.kind

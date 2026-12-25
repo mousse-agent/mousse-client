@@ -303,8 +303,8 @@ it('a late refusal of an old info page read keeps details and history saved from
   expect(scope.peek(details)).toBeDefined()
 })
 
-it('a screen keeps saved history when an older refusal leaves a newer saved copy', async () => {
-  const { request, scope, answer } = computer()
+it('an older refusal keeps a newer saved copy, but hides history until a newer read allows the channel again', async () => {
+  const { request, scope, answer, asked } = computer()
   screenFor(request).unmount()
   // A later read saved the channel; it now opens from that copy.
   seed(scope)
@@ -314,8 +314,43 @@ it('a screen keeps saved history when an older refusal leaves a newer saved copy
   screenFor(request)
   expect(screen.getByText('m1')).toBeTruthy()
   await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  // The saved copy is newer than the refusal and stays. But a newer read that has only begun proves nothing: nothing
+  // restricted shows until one answers.
   expect(scope.peek(details)).toBeDefined()
-  expect(screen.getByText('m1')).toBeTruthy()
+  expect(screen.queryByText('m1')).toBeNull()
+  await act(async () => {
+    answer('groups.info', 1)!.resolve(info)
+    answer('groups.channels.info', 1)!.resolve(channel)
+  })
+  // A read begun before the refusal shows nothing; the one read anew once the channel is allowed again does.
+  await act(async () => answer('groups.open', 0)!.resolve({ groupId: 'g1', channelId: 'general', head: '2', messages: [message(1), message(2)] }))
+  expect(screen.queryByText('m1')).toBeNull()
+  await waitFor(() => expect(asked.get('groups.open')!.length).toBeGreaterThan(1))
+  await act(async () => asked.get('groups.open')!.at(-1)!.resolve({ groupId: 'g1', channelId: 'general', head: '2', messages: [message(1), message(2)] }))
+  expect(await screen.findByText('m1')).toBeTruthy()
+})
+
+it('an earlier send refused while a newer read fails offline keeps history hidden and the text kept', async () => {
+  const { request, answer } = computer()
+  const { unmount } = screenFor(request)
+  await act(async () => {
+    answer('groups.info')!.resolve(info)
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  await act(async () => answer('groups.open')!.resolve({ groupId: 'g1', channelId: 'general', head: '1', messages: [message(1)] }))
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'mine' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  unmount()
+  screenFor(request)
+  await act(async () => answer('groups.send')!.reject({ code: 'access_denied' }))
+  // The newer screen's reads fail offline: that proves nothing, and the refusal holds.
+  await act(async () => {
+    answer('groups.info', 1)!.reject({ code: 'offline' })
+    answer('groups.channels.info', 1)?.reject({ code: 'offline' })
+  })
+  expect(screen.queryByText('m1')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('mine')
 })
 
 it('a channel opened again lets go of saved messages an earlier refused read took away, though newer details stay', async () => {
@@ -570,4 +605,50 @@ it('after the list said the Group was back, a later time out of reach is checked
   const before = asked.get('groups.info')!.length
   await act(async () => { toldGroupAnswered('g1') })
   expect(asked.get('groups.info')!.length).toBe(before + 1)
+})
+
+it('a refusal when checking again after the Group answered keeps the person’s text, with Copy and Remove', async () => {
+  const { toldGroupAnswered } = await import('../../src/connection/groupsCache')
+  const { answer } = await chatThenAway()
+  await act(async () => { toldGroupAnswered('g1') })
+  await act(async () => answer('groups.info', 1)!.reject({ code: 'access_denied' }))
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('hello')
+  expect(screen.queryByText('m1')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy()
+})
+
+it('Remove after a refusal keeps the channel refused: opened again, it shows no saved history', async () => {
+  const { request, scope, answer } = computer()
+  screenFor(request).unmount()
+  seed(scope)
+  const under = scope.begin()
+  scope.write(details, { kind: 'details', group: info, channel, savedAt: 2 }, undefined, under)
+  scope.write(chat, savedChat([message(1), message(2)], 2), undefined, under)
+  const second = screenFor(request)
+  expect(screen.getByText('m1')).toBeTruthy()
+  typed()
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+  second.unmount()
+  screenFor(request)
+  expect(screen.queryByText('m1')).toBeNull()
+})
+
+it('a chat opened again before the channel is allowed again shows no saved history', async () => {
+  const { request, scope, answer } = computer()
+  screenFor(request).unmount()
+  // A later read saved the channel, so its copy outlives the older refusal below.
+  seed(scope)
+  const under = scope.begin()
+  scope.write(details, { kind: 'details', group: info, channel, savedAt: 2 }, undefined, under)
+  scope.write(chat, savedChat([message(1), message(2)], 2), undefined, under)
+  const second = screenFor(request)
+  expect(screen.getByText('m1')).toBeTruthy()
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  expect(scope.peek(details)).toBeDefined()
+  second.unmount()
+  // Opened again before any newer read answers: the saved copy is still there, but none of its history shows.
+  screenFor(request)
+  expect(screen.queryByText('m1')).toBeNull()
 })
