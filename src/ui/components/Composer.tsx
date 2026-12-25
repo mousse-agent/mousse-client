@@ -8,7 +8,7 @@ import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { COMPOSER_RETURN_EVENT, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
+import { COMPOSER_RETURN_EVENT, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
@@ -389,6 +389,11 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const [highlight, setHighlight] = useState(0)
   const [dismissedFor, setDismissedFor] = useState<string>()
   const field = useRef<HTMLTextAreaElement>(null)
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => { here.current = false }
+  }, [])
   const picker = useRef<HTMLInputElement>(null)
   const camera = useRef<HTMLInputElement>(null)
   const photos = useRef<HTMLInputElement>(null)
@@ -545,6 +550,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       if (key !== draftKey) return
       event.preventDefault()
       setText((current) => appendSharedText(current, words))
+      // Saved now too: words come back as access ends, which takes the box off the screen before it saves them itself.
+      if (!pausedSaves.current) saveDraft(key, appendSharedText(loadDraft(key), words))
     }
     window.addEventListener(COMPOSER_RETURN_EVENT, take)
     return () => window.removeEventListener(COMPOSER_RETURN_EVENT, take)
@@ -669,7 +676,10 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       setText('')
       setQuotes([])
       setError(undefined)
-      if (!(await onSteer(draft.trim()))) { setText((current) => current || typed); restoreQuotes() }
+      if (await onSteer(draft.trim())) return
+      if (!here.current && draftKey) returnToComposer(draftKey, typed)
+      setText((current) => current || typed)
+      restoreQuotes()
       return
     }
     // A thread's message with files keeps its saved draft until the computer answers (`sendingDrafts`).
@@ -698,7 +708,12 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     } finally {
       if (draftKey && held) releaseUnsent(draftKey, held)
     }
-    if (sent !== true) {
+    if (sent !== true && !here.current && draftKey) {
+      // The box went meanwhile, as it does when this phone may only read now: the message is its draft.
+      returnToComposer(draftKey, typed)
+      if (isUncertain(sent)) saveDraftSending(draftKey, true)
+      if (sentImages.length || sentFiles.length) void saveDraftAttachments(draftKey, { images: sentImages, files: sentFiles })
+    } else if (sent !== true) {
       // The words come back unless new ones were written meanwhile; the picked bots come back with them.
       if (!latestText.current) {
         setText(typed)

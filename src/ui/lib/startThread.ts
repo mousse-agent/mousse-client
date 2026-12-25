@@ -5,6 +5,7 @@
 // Not sent, it stays in the thread with why, Retry and Delete.
 import type { ComputerSession, ModelChoice, PermissionMode, SendOptions } from '../../connection/types'
 import { markNewThreadTrace, type NewThreadTrace } from '../../perf/newThread'
+import { returnToComposer } from './composerPrefs'
 import { addOutgoing, settleOutgoing, threadRows, updateOutgoing, type OutgoingTile } from './outgoingMessages'
 import { plainErrorMessage } from './plainError'
 import { sendQuietly } from './sendQuietly'
@@ -25,6 +26,8 @@ export interface FirstMessage {
   model?: ModelChoice
   access?: PermissionMode
   trace?: NewThreadTrace
+  /** Ends with what the computer lets this phone do as the thread was asked for. */
+  signal?: AbortSignal
 }
 
 /** The tiles of a first message's pictures, as the sent message will show them. */
@@ -34,14 +37,16 @@ export function pictureTiles(images: SendOptions['images']): OutgoingTile[] {
 
 /**
  * Shows the first message in the new thread (`scope` `<nodeId>.<threadId>`) and sends it, after the model and access
- * picked for the thread. Returns at once: the thread's screen shows how it goes.
+ * picked for the thread. Returns at once: the thread's screen shows how it goes. Once `signal` ends it is not sent any
+ * more, and its words are the thread's draft.
  */
 export function startFirstMessage(first: FirstMessage): void {
-  const { session, link, threadId, text, options, model, access, trace } = first
+  const { session, link, threadId, text, options, model, access, trace, signal } = first
   const scope = `${session.nodeId}.${threadId}`
+  if (signal?.aborted) return returnToComposer(scope, text)
   // The message's key on every attempt, and its id in the thread until the computer's copy takes its place.
   const id = crypto.randomUUID()
-  addOutgoing(scope, { id, text, tiles: pictureTiles(options.images), createdAt: Date.now(), state: 'sending', first: true })
+  addOutgoing(scope, { id, text, tiles: pictureTiles(options.images), createdAt: Date.now(), state: 'sending', first: true }, signal)
   let settingsDone = !model && !access
   const go = async (): Promise<void> => {
     updateOutgoing(scope, id, { state: 'sending' })
@@ -66,6 +71,7 @@ export function startFirstMessage(first: FirstMessage): void {
           await target.send(threadId, text, {
             ...options,
             clientRequestId: id,
+            signal,
             accepted: (receipt) => {
               if (trace) markNewThreadTrace(trace, 'sent')
               if (receipt.runId) updateOutgoing(scope, id, { runId: receipt.runId })
@@ -77,6 +83,7 @@ export function startFirstMessage(first: FirstMessage): void {
           return { failure: cause }
         }
       }, {
+        signal,
         gate: () => link.open().catch((cause: unknown) => {
           failure = cause
           throw cause
@@ -85,6 +92,7 @@ export function startFirstMessage(first: FirstMessage): void {
     } finally {
       release()
     }
+    if (signal?.aborted) return
     if (sent) {
       updateOutgoing(scope, id, { state: 'sent' })
       settleOutgoing(scope, threadRows(scope)?.() ?? [])

@@ -296,6 +296,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     const input = { projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}), clientRequestId: key }
     let created: ThreadSummary | undefined
     let failure: unknown
+    const signal = store.threadSendSignal()
     const unkeep = link.keep()
     try {
       await sendQuietly<ComputerSession>(async (_first, current) => {
@@ -341,6 +342,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
       ...(settings.picked ? { model: settings.picked } : {}),
       ...(settings.accessPick ? { access: settings.accessPick } : {}),
       trace,
+      signal,
     })
     // Left meanwhile (Back): the message still goes, and the thread is in the list, but the screen is not taken over.
     if (shown.current) router.replace({ name: 'thread', nodeId: computer.nodeId, threadId: created.id })

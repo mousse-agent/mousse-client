@@ -365,6 +365,10 @@ export async function dropMedia(which: readonly string[] | ((key: string) => boo
 /** Whether `key` names something of the computer `nodeId`: its second line does, alone or before a thread. */
 export const mediaOf = (nodeId: string) => (key: string): boolean => key.split('\n', 2)[1]?.split('.', 1)[0] === nodeId
 
+/** The same of a computer that shares only `kept` of its threads: whether `key` names something of another one. */
+export const mediaNotIn = (nodeId: string, kept: ReadonlySet<string>) => (key: string): boolean =>
+  mediaOf(nodeId)(key) && !kept.has(key.split('\n', 2)[1]!.slice(nodeId.length + 1))
+
 /** Lets go of every kept file. */
 export async function clearMediaCache(): Promise<void> {
   if (!(await available())) return

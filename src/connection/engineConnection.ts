@@ -122,6 +122,7 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly peerListeners = new Set<() => void>()
   private readonly pairingListeners = new Set<(event: PairingUpdateEvent) => void>()
   private readonly accessListeners = new Set<(nodeId: string, state: 'ended' | 'available') => void>()
+  private readonly sharedListeners = new Set<(nodeId: string, threadIds: ReadonlySet<string>) => void>()
   private readonly accessEnded = new Set<string>()
   /** What each computer's owner gave this phone, as last heard. */
   private readonly access = new Map<string, Access>()
@@ -706,6 +707,7 @@ export class EngineMousseConnection implements MousseConnection {
         },
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
         botChatCache: this.botChats?.scope(ENGINE_CACHE_ACCOUNT, nodeId),
+        onShared: (threadIds) => { for (const listener of this.sharedListeners) listener(nodeId, threadIds) },
       })
       leaf.onAccessChange?.((access) => {
         // The same level may still cover other projects than before: what was refused is asked for again.
@@ -792,6 +794,11 @@ export class EngineMousseConnection implements MousseConnection {
   onComputerAccessChange(listener: (nodeId: string, state: 'ended' | 'available') => void): () => void {
     this.accessListeners.add(listener)
     return () => this.accessListeners.delete(listener)
+  }
+
+  onSharedThreads(listener: (nodeId: string, threadIds: ReadonlySet<string>) => void): () => void {
+    this.sharedListeners.add(listener)
+    return () => this.sharedListeners.delete(listener)
   }
 
   private endAccess(identity: string): void {

@@ -334,6 +334,8 @@ export interface RealSessionOptions {
   threadCache?: ThreadCacheScope
   /** Saved bot chats for this account and computer; without it every bot chat opens from the computer. */
   botChatCache?: BotChatCacheScope
+  /** Told the threads a reader's phone may read, whenever some may have gone. */
+  onShared?: (threadIds: ReadonlySet<string>) => void
   /** The computer's live views, which outlive the session; its own without them. */
   views?: LiveViews
   /**
@@ -377,7 +379,7 @@ export class RealComputerSession implements ComputerSession {
   private listsUsed = false
   private readonly cache?: ThreadCacheScope
 
-  constructor(options: RealSessionOptions) {
+  constructor(private readonly options: RealSessionOptions) {
     this.nodeId = options.nodeId
     this.leaf = options.leaf
     this.routedStop = options.routedStop === true
@@ -711,6 +713,7 @@ export class RealComputerSession implements ComputerSession {
     const { model, release } = this.views.follow(LISTS, () => new FollowedLists((kept) => {
       void this.cache?.retain((id) => kept.has(id))
       this.views.retainThreads(kept)
+      if (!mayWrite(this.access)) this.options.onShared?.(kept)
     }))
     if (!this.listsUsed) {
       this.listsUsed = true

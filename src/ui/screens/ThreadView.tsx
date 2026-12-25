@@ -474,7 +474,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const onShowQuoted = useCallback((quote: QuoteRef) => { void showQuoted(quote) }, [showQuoted])
 
   return (
-    <SpeechProvider speech={speech} scope={threadId}>
+    <SpeechProvider speech={accessLost ? undefined : speech} scope={threadId}>
     <ShowQuotedContext.Provider value={onShowQuoted}>
     <SubagentProvidersContext.Provider value={subagentProviders}>
     <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
