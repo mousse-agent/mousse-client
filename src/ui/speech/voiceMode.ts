@@ -88,7 +88,8 @@ export interface VoiceModeDeps {
   speech: ComputerSpeech
   /** Opens the microphone; `onError` hears of a recorder that fails later, `onWords` gets the words of the turn so far. */
   openMic(onError: (error: unknown) => void, onWords: (words: SentWords) => void): Promise<VoiceMic>
-  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }): VoicePlayer
+  /** `volume`: of the full volume, for a softer sound (phones that let the page set it). */
+  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number }): VoicePlayer
   now?(): number
   /** How often the microphone is checked. */
   tickMs?: number
@@ -320,6 +321,8 @@ export class VoiceModeController {
   private takeAt = 0
   /** When something last went on: a reply was made or spoken, or the person tapped a control. */
   private activeAt = 0
+  /** When the person last stopped speaking (or tapped Send now): cues count their first pause from here. */
+  private inputEndedAt = 0
   private readonly cues: VoiceCues | null
   /** The voice the computer reads with, once voice chat started. */
   private voice: readonly string[] = []
@@ -349,7 +352,14 @@ export class VoiceModeController {
     this.state = OFF
     this.cues = deps.cues === false
       ? null
-      : new VoiceCues({ speak: this.speak, createPlayer: deps.createPlayer, timing: deps.cues, now: this.now })
+      : new VoiceCues({
+        speak: this.speak,
+        createPlayer: deps.createPlayer,
+        // A reply that waits for the person (an approval, a question, a missing voice) is not a wait to fill.
+        genuine: () => !this.conversation?.waiting && !this.state.chooser,
+        timing: deps.cues,
+        now: this.now,
+      })
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -406,6 +416,8 @@ export class VoiceModeController {
     if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
+    // The voice, speed or model may have changed on the computer since: every voice chat voices its cues afresh.
+    this.cues?.forget()
     // The computer loads its models while the phone gets ready, so the first turn does not wait for them.
     try {
       this.deps.speech.warm?.()
@@ -462,13 +474,15 @@ export class VoiceModeController {
     const { speed, endOfTurnMs, processingCues = true } = voiceValues()
     this.endpointer.silenceEndMs = endOfTurnMs ?? this.deps.endpointer?.silenceEndMs ?? END_OF_TURN_MS
     this.cues?.setVoice(JSON.stringify([...this.voice, speed ?? '']))
-    if (!processingCues) this.cues?.stop()
-    else if (this.state.phase === 'thinking' && this.turn && !this.turn.waiting) this.awaitReply(this.turn)
+    if (!processingCues) {
+      this.cues?.stop()
+      this.cues?.stopPreparing()
+    } else if (this.state.phase === 'thinking' && this.turn && !this.turn.waiting) this.awaitReply(this.turn)
   }
 
   /** Spoken updates fill the wait for `turn`'s reply. A reply already being voiced (it came before the send was confirmed) needs none. */
   private awaitReply(turn: ReplyTurn): void {
-    if (!turn.player && !this.endAfterReply && (voiceValues().processingCues ?? true)) this.cues?.wait()
+    if (!turn.player && !this.endAfterReply && (voiceValues().processingCues ?? true)) this.cues?.wait(this.inputEndedAt)
   }
 
   /**
@@ -491,6 +505,7 @@ export class VoiceModeController {
   private requestEnd(): void {
     this.endAfterReply = true
     this.cues?.stop()
+    this.cues?.stopPreparing()
     if (this.state.phase === 'listening') {
       if (this.state.heard) void this.endTurn()
       else this.exit()
@@ -516,6 +531,8 @@ export class VoiceModeController {
       void this.start()
       return
     }
+    // Cues voiced by the voice used until now would not match the one chosen.
+    if (kind === 'readAloud') this.cues?.forget()
     if (kind === 'readAloud' && this.turn) {
       this.pump()
       return
@@ -537,6 +554,8 @@ export class VoiceModeController {
     this.spokenOver = null
     this.verifying = false
     this.cues?.stop()
+    // Nothing is being voiced while voice chat listens: the computer voices the cues the next wait may need.
+    if (voiceValues().processingCues ?? true) this.cues?.prepare()
     this.releaseWords()
     this.stopReplyVoice()
     this.tellUnheard()
@@ -604,9 +623,20 @@ export class VoiceModeController {
   /** The reply's voice ended by itself (all read, or it failed): listen, unless speech over it is being heard. */
   private replyVoiceEnded(turn: ReplyTurn): void {
     if (this.turn !== turn) return
-    if (this.held !== turn) return this.listen()
+    if (this.held !== turn) return this.listenAfterCue(turn)
     this.held = null
     this.stopReplyVoice()
+  }
+
+  /**
+   * `turn` is over with nothing more to say: listen once a cue that has begun has ended, so it is not cut mid-word and its
+   * sound is not heard as the person's. Nobody asked to stop, so nothing is cut short.
+   */
+  private listenAfterCue(turn: ReplyTurn): void {
+    const { cues } = this
+    if (!cues) return this.listen()
+    cues.replyComing()
+    cues.whenQuiet(() => { if (this.turn === turn) this.listen() })
   }
 
   /** Nothing went on for a long time: voice chat lets the microphone go and says why. */
@@ -629,6 +659,8 @@ export class VoiceModeController {
     if (this.state.phase === 'listening') {
       const event = this.endpointer.push(level, now)
       if (event === 'speech-start') {
+        // The computer hears these words next: no cue is voiced alongside them.
+        this.cues?.stopPreparing()
         mic.commit()
         this.set({ heard: true })
       }
@@ -652,6 +684,7 @@ export class VoiceModeController {
     const verifying = this.verifying
     // What the reply was saying, so its own voice at the start of the recording is not taken for the person's.
     const replyText = verifying && this.held ? [...this.held.taken.values()].join(' ') : ''
+    this.inputEndedAt = this.now()
     const controller = new AbortController()
     this.transcription = controller
     const mine = () => id === this.session && this.transcription === controller && !controller.signal.aborted
@@ -827,7 +860,7 @@ export class VoiceModeController {
         return
       }
       this.showNotice('No reply came back.')
-      this.listen()
+      this.listenAfterCue(turn)
     }, this.deps.replyTimeoutMs ?? 20_000)
   }
 
@@ -933,26 +966,13 @@ export class VoiceModeController {
       if (turn.player) turn.player.end()
       else {
         if (!turn.resumed) this.showNotice('The reply had nothing to read aloud.')
-        this.listen()
+        this.listenAfterCue(turn)
       }
       return
     }
-    const player = turn.player ?? (turn.player = this.deps.createPlayer({
-      playing: () => {
-        if (this.turn !== turn || this.held === turn || this.state.phase === 'speaking') return
-        this.cues?.stop()
-        this.set({ phase: 'speaking' })
-        this.armBargeIn()
-      },
-      done: () => this.replyVoiceEnded(turn),
-      failed: (error) => {
-        if (this.turn !== turn) return
-        this.showNotice(errorMessage(error), 'Read aloud failed')
-        this.replyVoiceEnded(turn)
-      },
-    }))
+    const player = turn.player ?? this.replyPlayer(turn)
     turn.inFlight = true
-    // The reply is being voiced: a cue never holds the computer's voice ahead of it.
+    // The reply is ready: no new cue starts.
     this.cues?.replyComing()
     const { signal } = turn.controller
     this.speak(piece.text, {
@@ -985,6 +1005,30 @@ export class VoiceModeController {
         this.replyVoiceEnded(turn)
       },
     )
+  }
+
+  /** The player for `turn`'s voice. A cue that has begun ends first: the reply is never spoken over it, nor cuts it mid-word. */
+  private replyPlayer(turn: ReplyTurn): VoicePlayer {
+    const player = turn.player = this.deps.createPlayer({
+      playing: () => {
+        if (this.turn !== turn || this.held === turn || this.state.phase === 'speaking') return
+        this.cues?.stop()
+        this.set({ phase: 'speaking' })
+        this.armBargeIn()
+      },
+      done: () => this.replyVoiceEnded(turn),
+      failed: (error) => {
+        if (this.turn !== turn) return
+        this.showNotice(errorMessage(error), 'Read aloud failed')
+        this.replyVoiceEnded(turn)
+      },
+    })
+    const cues = this.cues
+    if (cues?.audible) {
+      player.pause()
+      cues.whenQuiet(() => { if (this.turn === turn && this.held !== turn) player.resume() })
+    }
+    return player
   }
 
   /** Stops reading the reply; the reply itself goes on in the conversation. */
@@ -1077,6 +1121,7 @@ export class VoiceModeController {
     this.verifying = false
     this.endAfterReply = false
     this.cues?.stop()
+    this.cues?.stopPreparing()
     // Words still waiting for their note go before anything here ends.
     this.releaseWords()
     this.stopReplyVoice()

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react'
 import { mayWrite, refusalText } from '../../net/accessByPerson'
 import type { ChatItem, ComputerSession } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
@@ -13,7 +13,8 @@ import { useThreadQueue } from '../hooks/useThreadQueue'
 import { replyTakesSteer, withSteersOnTheWay } from '../lib/steersOnTheWay'
 import { sendRows, withRowsOnTheWay } from '../lib/sendsOnTheWay'
 import { useFollowEnd } from '../hooks/useFollowEnd'
-import { keepInPlace, markScroll, type ScrollMark } from '../lib/keepInPlace'
+import { keepInPlace, type ScrollMark } from '../lib/keepInPlace'
+import { rowOf, topRow, useKeptPlace, type ReadingPlace } from '../lib/readingPlace'
 import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline/Timeline'
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { OfflineComputerContext, planApprovalText } from '../timeline/context'
@@ -65,20 +66,9 @@ export interface ThreadViewProps {
   onOpenBrowser?(): void
   /** The computer cannot be reached (`connectionProblem`): what the thread was doing may be over by now. */
   offline?: boolean
+  /** Where the reader is, kept across the views of this thread: this one starts there, not at the end. */
+  place?: MutableRefObject<ReadingPlace | undefined>
 }
-
-/** The first message the reader sees, and where its row is on screen. */
-function topRow(scroller: HTMLElement): { id: string; at: number; from: ScrollMark } | undefined {
-  const top = scroller.getBoundingClientRect().top
-  for (const row of Array.from(scroller.querySelectorAll('[data-item-id]'))) {
-    const box = row.getBoundingClientRect()
-    if (box.bottom > top) return { id: row.getAttribute('data-item-id')!, at: box.top, from: markScroll(scroller) }
-  }
-  return undefined
-}
-
-/** A message's row in `scroller` now: a page can move it into another turn, drawn anew. */
-const rowOf = (scroller: HTMLElement, id: string) => scroller.querySelector(`[data-item-id="${CSS.escape(id)}"]`)
 
 /** How far from the top (in screens) older turns the phone holds start to be drawn: far enough that a fast fling does not reach the top first. */
 const EARLIER_AHEAD = 3
@@ -134,8 +124,9 @@ export function threadComposerKey(nodeId: string, threadId: string): string {
 }
 
 const NO_SENDS: readonly OutboxItem[] = []
-export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser, offline = false }: ThreadViewProps) {
+export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser, offline = false, place }: ThreadViewProps) {
   const writes = mayWrite(session.access)
+  const shutOut = session.access?.level === 'off'
   const thread = useThread(session, threadId, answers, connected, store)
   const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
   const secretAnswer = secretRequests.answer
@@ -254,7 +245,9 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     const reply = item.role === 'assistant' && (item.kind ?? 'message') === 'message'
     return { id: item.id, reply: reply && scroller.current ? rowOf(scroller.current, item.id) : null }
   }, [])
-  const { following, away, setFollowing, toEnd: followToEnd, land, restart } = useFollowEnd(scroller, transcript, newest)
+  /** While the reader's place is put back: the turns around it are not at their real heights yet, so nothing is read from the view. */
+  const resuming = useRef(false)
+  const { following, away, setFollowing, toEnd: followToEnd, land, restart } = useFollowEnd(scroller, transcript, newest, resuming)
   // A long thread draws its newest turns, and older ones as the reader scrolls up to them.
   const turnWindow = useRef<TurnWindow>(null)
   // Words to add to the draft (Add to draft on a reply), for the thread they came from: the composer is made again for
@@ -276,6 +269,28 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     turnWindow.current?.showLatest()
     followToEnd()
   }, [followToEnd])
+  // The view this one took the place of was away from the end: the reader goes on where they were. Its turn may be older
+  // than those drawn, and is drawn first.
+  // Read once this view is in: the one before notes its place as it goes. Null until then.
+  const resume = useRef<ReadingPlace | null | undefined>(null)
+  const [turnAsked, askTurn] = useState<string>()
+  useLayoutEffect(() => {
+    if (resume.current === null) resume.current = place?.current?.threadId === threadId ? place.current : undefined
+    const element = scroller.current
+    const spot = resume.current
+    if (!element || !spot || !shownItems.length) return
+    const row = rowOf(element, spot.id)
+    const turn = row || turnAsked ? undefined : turnWindow.current?.showTurnOf(spot.id)
+    if (turn) return askTurn(turn)
+    resume.current = undefined
+    // Its row may be behind a fold now: its turn instead.
+    const at = row ?? (turnAsked && element.querySelector(`.m-tl-turn[data-turn-key="${CSS.escape(turnAsked)}"]`))
+    if (!at) return
+    setFollowing(false)
+    resuming.current = true
+    letGo.current = keepInPlace(element, at, spot.at, transcript.current, undefined, () => { resuming.current = false })
+  })
+  useKeptPlace(place, scroller, threadId, following, () => !!resume.current || resuming.current)
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
   const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now(), threadId }), [threadId])
   const send = thread.send
@@ -329,7 +344,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const earlierLoadable = thread.display.earlier?.loadable === true
   const readEarlier = useCallback(() => {
     const element = scroller.current
-    if (!element) return
+    if (!element || resuming.current) return
     if (element.scrollTop < element.clientHeight * EARLIER_AHEAD && turnWindow.current?.showEarlier()) return
     if (!loadEarlier || !earlierLoadable || thread.loadingEarlier) return
     if (element.scrollTop > 200) return
@@ -343,7 +358,13 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   }, [thread.items, readEarlier])
 
   // Another thread: its own rows set where new replies start, never the last thread's.
-  useEffect(() => { restart(); setAddition(undefined) }, [threadId, restart])
+  const opened = useRef(threadId)
+  useEffect(() => {
+    if (opened.current === threadId) return
+    opened.current = threadId
+    restart()
+    setAddition(undefined)
+  }, [threadId, restart])
 
   // A sent reply's quote goes to the message it quoted. One not held yet is found first: older pages are read back to
   // back, in big pages, and only then is the thread drawn, from that message's turn, in one step. A button then takes
@@ -485,8 +506,8 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
           {!thread.loading && thread.openError && thread.items.length === 0 && (
             <div className="m-empty" role="alert">
               <h2 className="m-empty__title">Could not open this thread</h2>
-              <p className="m-empty__body">{thread.openError}</p>
-              <div className="m-empty__actions"><Button onClick={thread.retry}>Try again</Button></div>
+              <p className="m-empty__body">{shutOut ? refusalText(session.access) : thread.openError}</p>
+              {!shutOut && <div className="m-empty__actions"><Button onClick={thread.retry}>Try again</Button></div>}
             </div>
           )}
           {!thread.loading && !thread.openError && shownItems.length === 0 && (
@@ -517,6 +538,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
                 />
               }
               windowRef={turnWindow}
+              away={away}
             />
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>

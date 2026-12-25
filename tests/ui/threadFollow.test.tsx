@@ -355,9 +355,11 @@ describe('older messages put in front of the reader', () => {
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
       if (this === scroller) return box(0, 500)
       lay()
+      // A row, or what holds rows (a turn): where its first row is, as tall as they all are.
+      const held = rows().filter((row) => this.contains(row))
       let y = -top
       for (const row of rows()) {
-        if (row === this) return box(y, sizeOf(row))
+        if (row === held[0]) return box(y, held.reduce((sum, entry) => sum + sizeOf(entry), 0))
         y += sizeOf(row)
       }
       return box(0, 0)

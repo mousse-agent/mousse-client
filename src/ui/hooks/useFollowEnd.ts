@@ -133,9 +133,10 @@ export interface NewestRow {
  * Follows the end of `scroller`. The view lands on the end whenever `scroller` or `content` changes size while it
  * follows, and the caller lands it after each change it draws (`land`). With `newest`, a reply that comes while the view
  * follows is read from its top once it no longer fits: never the one that was there when the view opened or started
- * following again (Go to latest goes to the end).
+ * following again (Go to latest goes to the end). While `held` is true the reader's place is being put back: the end of
+ * content still at its guessed heights can be there, and reaching it does not start following.
  */
-export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObject<HTMLElement>, newest?: () => NewestRow | undefined): FollowEnd {
+export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObject<HTMLElement>, newest?: () => NewestRow | undefined, held?: RefObject<boolean>): FollowEnd {
   const following = useRef(true)
   const [away, setAway] = useState(false)
   const newestRef = useRef(newest)
@@ -186,7 +187,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
     const onScroll = () => {
       const down = element.scrollTop > last
       last = element.scrollTop
-      if (!following.current && down && atEnd(element) && !watch.pulling()) setFollowing(true)
+      if (!following.current && down && atEnd(element) && !watch.pulling() && !held?.current) setFollowing(true)
     }
     element.addEventListener('scroll', onScroll, { passive: true })
     // A long message opened with Show more grows from where the reader is: they read on from there, not from the end.
@@ -203,7 +204,7 @@ export function useFollowEnd(scroller: RefObject<HTMLElement>, content: RefObjec
       element.removeEventListener(FOLD_OPEN_EVENT, onFoldOpen)
       observer?.disconnect()
     }
-  }, [scroller, content, land, setFollowing])
+  }, [scroller, content, land, setFollowing, held])
 
   return { following, away, setFollowing, toEnd, land, restart }
 }

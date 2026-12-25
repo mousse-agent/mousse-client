@@ -11,6 +11,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A computer's owner now gives you Full, Read-only or no access. With Read-only you can read threads, not change them.
 - When someone lowers your access to their computer, what the phone kept of it goes too.
 - New bots no longer ask which devices may use them.
+- Voice chat says a soft "Hmm" when a reply takes over 3 seconds, and never talks over or cuts off the answer.
 - Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
@@ -221,6 +222,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A card for a key no longer says the agent is waiting once it went on. You can still enter the key.
 - A key you type stays out of screenshots and recordings until its box is gone. Before, it could show for a moment.
 - The question of a review you started shows as your own message, not as one from an agent.
+- A turn that ends while you read its earlier steps stays open. It folds once you go to the latest message.
+- The chat no longer jumps to the end when your computer connects or after a long time away. You stay where you read.
 
 ## 0.4.9-rc.2 (2026-12-13)
 
