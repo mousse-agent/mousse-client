@@ -425,6 +425,7 @@ fn decode_spaces_list_page(
     Ok((rows, next, enrollment_enabled))
 }
 
+#[cfg(test)]
 async fn fetch_discovered_spaces<F, Fut>(
     post: F,
     still_current: impl FnMut() -> bool,

@@ -1196,7 +1196,8 @@ fn what_plus_listed_whole_outlives_a_relaunch_but_not_the_sign_in() {
     // Another sign-in has its own folder, and starts with nothing.
     let other = Root::new();
     assert_eq!(listed_ids(&Discovery::at(&other.0)), None);
-    // Sign-out removes the folder, and what was listed goes with it.
+    // Sign-out closes the profile and removes the folder, and what was listed goes with it.
+    drop(profile);
     std::fs::remove_dir_all(&root.0).unwrap();
     std::fs::create_dir(&root.0).unwrap();
     assert_eq!(listed_ids(&Discovery::at(&root.0)), None);
