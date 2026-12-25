@@ -25,7 +25,10 @@ export function allowScreenshotsForDemo(): void {
   send = () => undefined
 }
 
-/** Hides the app from screenshots and the app switcher until every hold is released; returns the release. */
+/**
+ * Hides the app from screenshots and the app switcher until every hold is released; returns the release. Release it once
+ * what it hides is out of the page: Android then waits until the page without it is on the screen (MoussePrivacyPlugin).
+ */
 export function holdPrivateScreen(): () => void {
   holds += 1
   if (holds === 1) send(true)
