@@ -133,7 +133,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   }, [directory.current, facts, target])
 
   // Group info says which channels' new messages do not show by themselves, as the chat last learned from its watch.
-  const notLive = directory.notLive?.get(groupId) ?? []
+  const notLive = (directory.notLive?.get(groupId) ?? []).filter(id => summary.channels.some(c => c.channelId === id))
   const late = !target.create && !summary.discovered && !channelId && !!data && notLive.length > 0
     && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
 
