@@ -166,6 +166,9 @@ function receiptOf(value: unknown): SendReceipt {
   return { ...(typeof value.runId === 'string' && value.runId ? { runId: value.runId } : {}), ...(queued ? { content: queued } : {}) }
 }
 
+/** Gets a thread's agent ready before voice chat's first words (desktop `thread.prepare`): changes nothing, so no key. */
+const THREAD_PREPARE = 'thread.prepare'
+
 function refusal(value: unknown): void {
   if (!isObject(value) || value.ok !== false) return
   if (refusesNotReady(value.code ?? value.reason, value.error)) throw new SteerNotReadyError()
@@ -365,6 +368,8 @@ export class RealComputerSession implements ComputerSession {
   private readonly threadAccessListeners = new Set<(threadId: string) => void>()
   /** What a thread message here may carry besides pictures, read once from `net.info`. */
   private filesInfo?: Promise<ThreadFilesSupport>
+  /** Whether the computer lists `thread.prepare` among its phone methods (`net.info`); a failed read is not kept. */
+  private prepareOffered?: Promise<boolean>
   /** Runs this phone started, by thread: the `orchestrator.send` RPC id that `orchestrator.abort` and `orchestrator.steer` name. */
   private readonly runs = new Map<string, string>()
   /** {@link RealSessionOptions.routedStop}. */
@@ -1108,6 +1113,27 @@ export class RealComputerSession implements ComputerSession {
   async noteHeard(threadId: string, parts: readonly HeardPart[]): Promise<void> {
     if (!this.leaf.routedVersion || (await this.leaf.routedVersion('threads.noteHeard')) < 1) return
     refusal(await this.leaf.rpc('threads.noteHeard', { threadId, parts }, { idem: crypto.randomUUID() }))
+  }
+
+  /**
+   * Asks the computer to get the thread's agent ready for voice chat: nothing runs, no model is asked. Only a computer
+   * that lists the call is asked (an older one, or one whose `net.info` cannot be read, is not); the computer's answer
+   * says nothing the phone acts on, and its refusals come back as they are.
+   */
+  async prepare(threadId: string): Promise<void> {
+    if (!(await this.offersPrepare().catch(() => false))) return
+    await this.leaf.rpc(THREAD_PREPARE, { threadId })
+  }
+
+  private offersPrepare(): Promise<boolean> {
+    const reading = (this.prepareOffered ??= (this.leaf.netInfo ? this.leaf.netInfo() : this.leaf.rpc('net.info', {})).then(
+      (info) => isObject(info) && Array.isArray(info.remote) && info.remote.includes(THREAD_PREPARE),
+      (error: unknown) => {
+        if (this.prepareOffered === reading) this.prepareOffered = undefined
+        throw error
+      },
+    ))
+    return reading
   }
 
   onVoiceAsk(threadId: string, listener: (ask: VoiceAsk) => void): () => void {
