@@ -1,11 +1,16 @@
 // "Looks like a key." under the composer (the desktop's key plan): shown for a key, never blocking Send, remembered
-// per chat once sent as is, and Save as secret in a thread through `secrets.keepPasted` without the value ever shown.
+// per chat once sent as is, and Save as secret in a thread or a bot's chat over the phone's real link without the value ever shown.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installMatchMedia, renderApp } from './helpers'
 import { Composer } from '../../src/ui/components/Composer'
-import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
+import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { threadKeyChat } from '../../src/ui/lib/keyHint'
+import { SessionSecretRequests } from '../../src/connection/secretRequests'
+import type { EngineClient } from '../../src/net/engine/client'
+import { NetError } from '../../src/net/errors'
+import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 
 const KEY = `sk-${'A'.repeat(48)}`
 
@@ -23,6 +28,88 @@ function renderComposer(chat: string, onSend = vi.fn(async () => true as const))
   const view = render(<Composer active={false} onSend={onSend} onStop={() => undefined} keyHint={{ chat }} draftKey={`test:${chat}`} />)
   return { onSend, ...view }
 }
+
+type Call = { method: string; params: Record<string, unknown>; idem?: string }
+
+/**
+ * The app over the phone's real link to a computer that answers as the desktop does: `net.info` lists
+ * `secrets.keepPasted` for the older link, but over this one it only takes `routed.secrets.share`, and answers a
+ * repeat of a request with its first share. `answer` stands in for the first answers.
+ */
+function renderOverRealLink(route: { name: 'thread'; threadId: string } | { name: 'bot'; botId: string }, answer: (share: number) => unknown = () => undefined) {
+  const calls: Call[] = []
+  const shares = new Map<string, unknown>()
+  const rpc = async (method: string, params: Record<string, unknown>, options: { idem?: string } = {}) => {
+    calls.push({ method, params, ...(options.idem ? { idem: options.idem } : {}) })
+    if (method === 'net.info') return { remote: ['secrets.keepPasted'], routed: { 'secrets.share': 1 } }
+    if (method === 'bridge.access.mine') return { work: true }
+    if (method !== 'routed.secrets.share') throw new NetError('forbidden')
+    const names = (params.fields as Array<{ name: string }>).map((field) => `${field.name}_2`)
+    if (!shares.has(options.idem!)) shares.set(options.idem!, { shareId: `s${shares.size}`, threadId: params.threadId, names, createdAt: '2026-12-25T10:00:00.000Z', state: 'saved' })
+    return answer(calls.filter((call) => call.method === method).length) ?? { ok: true, result: { share: shares.get(options.idem!) } }
+  }
+  const link = new RoutedSessionLink({ state: () => 'open', onClosed: () => undefined, rpc } as unknown as EngineClient)
+  const open = FakeMousseConnection.prototype.openComputer
+  vi.spyOn(FakeMousseConnection.prototype, 'openComputer').mockImplementation(async function (this: FakeMousseConnection, nodeId) {
+    const session = await open.call(this, nodeId)
+    Object.defineProperty(session, 'secretRequests', { value: new SessionSecretRequests((method, params, options) => link.rpc(method, params, options), (id, method) => link.rpcResult(id, method)) })
+    return session
+  })
+  renderApp({ signedIn: true, routes: [{ name: 'home' }, { nodeId: 'node-studio', ...route }] })
+  return { shares, sent: () => calls.filter((call) => /secrets\./.test(call.method)) }
+}
+
+async function pressSave() {
+  const save = await screen.findByRole('button', { name: 'Save as secret' })
+  await act(async () => { fireEvent.click(save) })
+}
+
+describe('Save as secret over the phone’s link', () => {
+  const AWS_ID = `AKIA${'Q'.repeat(16)}`
+  const AWS_SECRET = 'aB3/'.repeat(10)
+
+  it.each([
+    ['a key', KEY, 'OPENAI_API_KEY', KEY, 'the secret OPENAI_API_KEY_2'],
+    ['an AWS pair, of which only the secret goes', `${AWS_ID} ${AWS_SECRET}`, 'AWS_SECRET_ACCESS_KEY', AWS_SECRET, `${AWS_ID} the secret AWS_SECRET_ACCESS_KEY_2`],
+  ])('shares %s with the thread for a day, and the draft names it as the computer does', async (_, pasted, name, value, words) => {
+    const { sent } = renderOverRealLink({ name: 'thread', threadId: 't-voices' })
+    await screen.findByLabelText('Message')
+    type(`use ${pasted} now`)
+    await pressSave()
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue(`use ${words} now`))
+    expect(sent()).toEqual([{ method: 'routed.secrets.share', params: { threadId: 't-voices', fields: [{ name }], values: [value], expiry: '1d' }, idem: expect.stringMatching(/^rpc_/) }])
+  })
+
+  it('asks under the same request when the answer was lost, so the key is kept once', async () => {
+    const { sent, shares } = renderOverRealLink({ name: 'thread', threadId: 't-voices' }, (share) => { if (share === 1) throw new NetError('outcome_uncertain') })
+    await screen.findByLabelText('Message')
+    type(KEY)
+    await pressSave()
+    await waitFor(() => expect(screen.getByLabelText('Message')).toHaveValue('the secret OPENAI_API_KEY_2'), { timeout: 3000 })
+    expect(sent()).toHaveLength(2)
+    expect(shares.size).toBe(1)
+  })
+
+  it('never shows a refusal that repeats the key, and leaves the draft', async () => {
+    renderOverRealLink({ name: 'thread', threadId: 't-voices' }, () => ({ ok: false, error: { code: 'invalid_params', message: `Not ${KEY}` } }))
+    await screen.findByLabelText('Message')
+    type(KEY)
+    await pressSave()
+    await waitFor(() => expect(screen.getByTestId('key-hint')).toHaveTextContent('The secret could not be saved. Nothing was stored.'))
+    expect(screen.getByLabelText('Message')).toHaveValue(KEY)
+  })
+
+  it('shares a key pasted in a bot’s chat with the bot', async () => {
+    const share = vi.spyOn(FakeBots.prototype, 'shareSecrets')
+    const { sent } = renderOverRealLink({ name: 'bot', botId: 'bot-inbox' })
+    const box = await screen.findByPlaceholderText(/^Message /)
+    fireEvent.change(box, { target: { value: `use ${KEY}` } })
+    await pressSave()
+    await waitFor(() => expect(box).toHaveValue('use the secret OPENAI_API_KEY'))
+    expect(share).toHaveBeenCalledWith('bot-inbox', { fields: [{ name: 'OPENAI_API_KEY', value: KEY }], expiry: '1d', singleUse: false }, expect.stringMatching(/^rpc_/))
+    expect(sent()).toEqual([])
+  })
+})
 
 describe('key hint', () => {
   it('shows for a key and not for prose, a UUID or a hash', () => {

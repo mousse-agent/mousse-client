@@ -36,7 +36,7 @@ import type {
   BotMemoryItem,
   BotModelPick,
   BotModelsRead,
-  BotModelSlotKey,
+  BotModelRows,
   BotTalkUsage,
   BotPermissionItem,
   BotReminderItem,
@@ -867,7 +867,7 @@ export class FakeBots implements ComputerBots {
     return parseModels({ ...DEMO_MODEL_ANSWER, slots: { ...DEMO_MODEL_ANSWER.slots, ...this.slots.get(botId) } })!
   }
 
-  async setModelSlots(botId: string, slots: Partial<Record<BotModelSlotKey, BotModelPick>>): Promise<ListBot> {
+  async setModelSlots(botId: string, slots: Partial<BotModelRows>): Promise<ListBot> {
     const entry = this.find(botId)
     if (botId === 'bot-inbox') throw new Error('Give this phone Full control on the computer to change this.')
     this.slots.set(botId, { ...this.slots.get(botId), ...slots })
@@ -883,6 +883,10 @@ export class FakeBots implements ComputerBots {
 
   // `/secform`: as the computer keeps them, the names only. A value is dropped here as soon as the call ends.
   private readonly shares = new Map<string, SecretShareView[]>()
+
+  async offersSecretShare(): Promise<boolean> {
+    return true
+  }
 
   async shareSecrets(botId: string, share: BotSecretShare): Promise<SecretShareView> {
     const entry = this.find(botId)
@@ -923,9 +927,7 @@ const DEMO_MODEL_ANSWER = {
   model: 'claude-opus-5-5',
   slots: {
     talk: { instanceId: 'claude-cli', model: 'claude-opus-5-5', effort: 'high' },
-    light: { instanceId: 'claude-cli', model: 'claude-haiku-5-5' },
-    medium: null,
-    hard: { instanceId: 'claude-cli', model: 'claude-opus-5-5', effort: 'max' },
+    work: null,
   },
   images: { today: 3, perDay: 20, perTurn: 4 },
   custom: [],

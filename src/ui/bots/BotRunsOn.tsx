@@ -1,14 +1,16 @@
 // Runs on, on the bot page's Models tab: the model and reasoning level of each of the bot's rows, picked from the
 // entries its computer offers (`bots.model.get`) and saved with `bots.model.setSlots` (desktop BotAboutPanel's
-// RunsOn and BotModelRows). Talk is every chat turn; Work is its three work levels on one pick, shown apart when
-// they differ. Each row is a Thread sheet row (ThreadTitleBar's SettingRow) opening a model list, then its levels.
+// RunsOn and BotModelRows). Talk is every chat turn; Work is everything it works on, on Talk's model until another is
+// picked. Each row is a Thread sheet row (ThreadTitleBar's SettingRow) opening a model list, then its levels.
 import { useEffect, useRef, useState } from 'react'
 import {
   isBotsUnsupported,
+  SAME_AS_TALK,
   type BotModelChoices,
   type BotModelEntry,
   type BotModelOption,
   type BotModelPick,
+  type BotModelRows,
   type BotModelsRead,
   type BotModelSlotKey,
   type ComputerBots,
@@ -21,27 +23,9 @@ import { Sheet } from '../components/Sheet'
 import { EffortIcon, SettingRow } from '../components/ThreadTitleBar'
 import { PageSection } from './BotAboutSections'
 
-/** A row of Runs on: one of the bot's rows, or Work (its three work levels on one pick). */
-type RunsOnRow = { key: 'talk' | 'work' | 'light' | 'medium' | 'hard'; label: string; slots: BotModelSlotKey[] }
-
-const TALK: RunsOnRow = { key: 'talk', label: 'Talk', slots: ['talk'] }
-const WORK: RunsOnRow = { key: 'work', label: 'Work', slots: ['light', 'medium', 'hard'] }
-const LEVELS: RunsOnRow[] = [
-  { key: 'light', label: 'Light work', slots: ['light'] },
-  { key: 'medium', label: 'Medium work', slots: ['medium'] },
-  { key: 'hard', label: 'Hard work', slots: ['hard'] },
-]
-
-/** Each row's name in the rows `bots.model.get` reads (`parseModels`). */
-const SLOT_LEVEL: Record<BotModelSlotKey, string> = { talk: 'Talk', light: 'Light work', medium: 'Medium work', hard: 'Hard work' }
-
-const samePick = (a: BotModelPick | null, b: BotModelPick | null) =>
-  a === b || (!!a && !!b && a.model === b.model && a.instanceId === b.instanceId && a.effort === b.effort)
-
-/** The rows shown: Talk and Work while the work levels share one pick (or none), else Talk and each level. */
-export function runsOnRows(slots: BotModelChoices['slots']): RunsOnRow[] {
-  return samePick(slots.light, slots.medium) && samePick(slots.medium, slots.hard) ? [TALK, WORK] : [TALK, ...LEVELS]
-}
+/** A row of Runs on; `label` is its name in the rows `bots.model.get` reads too (`parseModels`). */
+export interface RunsOnRow { key: BotModelSlotKey; label: string }
+export const RUNS_ON_ROWS: readonly RunsOnRow[] = [{ key: 'talk', label: 'Talk' }, { key: 'work', label: 'Work' }]
 
 function optionOf(entries: readonly BotModelEntry[], pick: BotModelPick | null): { entry?: BotModelEntry; model?: BotModelOption } {
   if (!pick) return {}
@@ -111,10 +95,9 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
   }
 
   const entries = choices.entries
-  const save = async (row: RunsOnRow, pick: BotModelPick) => {
+  const save = async (change: Partial<BotModelRows>) => {
     setPicking(undefined)
     const before = choices
-    const change = Object.fromEntries(row.slots.map((slot) => [slot, pick])) as Partial<Record<BotModelSlotKey, BotModelPick>>
     setChoices({ ...choices, slots: { ...choices.slots, ...change } })
     setSaving(true)
     savingRef.current += 1
@@ -132,20 +115,20 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
     }
     if (saved) onSaved?.()
   }
-  const current = picking ? choices.slots[picking.row.slots[0]!] : null
+  const current = picking ? choices.slots[picking.row.key] : null
   const pickModel = (row: RunsOnRow, entry: BotModelEntry, model: BotModelOption) => {
-    if (!model.efforts.length) { void save(row, { instanceId: entry.instanceId, model: model.id }); return }
+    if (!model.efforts.length) { void save({ [row.key]: { instanceId: entry.instanceId, model: model.id } }); return }
     setPicking({ row, step: 'effort', entry, model })
   }
 
   return (
     <PageSection icon={Cpu} title="Runs on" summary={pickText(entries, choices.slots.talk)}>
       <div className="m-thread-settings bot-runs-on" aria-busy={saving || undefined}>
-        {runsOnRows(choices.slots).map((row) => {
-          const pick = choices.slots[row.slots[0]!]
+        {RUNS_ON_ROWS.map((row) => {
+          const pick = choices.slots[row.key]
           const { entry } = optionOf(entries, pick)
-          // A row not picked yet runs on another row's model (or Mousse chooses), as the computer says.
-          const unpicked = read.rows.find((shown) => shown.level === SLOT_LEVEL[row.slots[0]!])?.detail
+          // Work not picked runs on Talk's model; for Talk Mousse chooses, or runs one by name, as the computer says.
+          const unpicked = row.key === 'work' ? SAME_AS_TALK : read.rows.find((shown) => shown.level === row.label)?.detail
           return (
             <SettingRow
               key={row.key}
@@ -164,11 +147,12 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
           (ModelFamilyMenu's `model-picker-list.is-switched`). */}
       <Sheet open={!!picking} title={picking?.step === 'effort' ? 'Effort' : picking ? `${picking.row.label} model` : 'Model'} onClose={() => setPicking(undefined)}>
         {picking?.step === 'model' && (
-          <BotModelOptions key="model" label={`${picking.row.label} model`} entries={entries} current={current} onPick={(entry, model) => pickModel(picking.row, entry, model)} />
+          <BotModelOptions key="model" label={`${picking.row.label} model`} entries={entries} current={current}
+            onSame={picking.row.key === 'work' ? () => void save({ work: null }) : undefined} onPick={(entry, model) => pickModel(picking.row, entry, model)} />
         )}
         {picking?.step === 'effort' && (
           <BotEffortOptions key="effort" entry={picking.entry} model={picking.model} current={current}
-            onPick={(level) => void save(picking.row, { instanceId: picking.entry.instanceId, model: picking.model.id, effort: level })} />
+            onPick={(level) => void save({ [picking.row.key]: { instanceId: picking.entry.instanceId, model: picking.model.id, effort: level } })} />
         )}
       </Sheet>
     </PageSection>
@@ -176,14 +160,17 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
 }
 
 /** The models a row can run on, by entry (headed when there are several): the Runs on picker's first step. */
-export function BotModelOptions({ label, entries, current, onPick }: {
+export function BotModelOptions({ label, entries, current, onSame, onPick }: {
   label: string
   entries: readonly BotModelEntry[]
   current: BotModelPick | null
+  /** Work's row: puts it on Talk's model. */
+  onSame?(): void
   onPick(entry: BotModelEntry, model: BotModelOption): void
 }) {
   return (
     <div className="m-options bot-runs-on__models bot-runs-on__step" role="menu" aria-label={label}>
+      {onSame && <SheetOption selected={!current} leading={<Sparkles size={20} />} title={SAME_AS_TALK} onClick={onSame} />}
       {entries.map((entry) => (
         <div key={entry.instanceId} role="group" aria-label={entry.label}>
           {entries.length > 1 && (
