@@ -67,6 +67,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const [failed, setError] = useState('')
   const [deniedTerminal, setDeniedTerminal] = useState(false)
   const [retry, setRetry] = useState<() => void>()
+  /** Who the edit to try again was made as: it goes once this device is someone else in the Group. */
+  const retryAs = useRef<string>()
   const pending = useRef(false)
   const caughtUp = useRef<string>()
   // An edit that ends after the list was read again behind it answers to the list now shown.
@@ -114,6 +116,17 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   // allows meanwhile (a role taken away applies at once).
   const behind = !!data && (data.group.revision !== summary.revision || data.group.myMemberId !== summary.myMemberId
     || data.group.role !== summary.role)
+  const who = JSON.stringify([summary.myMemberId, summary.role])
+  const whoNow = useRef(who)
+  whoNow.current = who
+  const behindNow = useRef(behind)
+  behindNow.current = behind
+  useEffect(() => {
+    if (retry && retryAs.current !== who) {
+      retryAs.current = undefined
+      setRetry(undefined)
+    }
+  }, [who, retry])
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
   const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, summary.discovered, channelIds])
   useEffect(() => {
@@ -182,7 +195,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     if (!live.current || !latest.current.canWrite() || pending.current || !data || behind) return
     const edit = retryCreate ?? { groupId, opId: operationId(), expectedRevision: data.group.revision }
     async function submit() {
-      if (!live.current || !latest.current.canWrite() || pending.current) return
+      if (!live.current || !latest.current.canWrite() || pending.current || behindNow.current) return
+      if (retryAs.current !== undefined && retryAs.current !== whoNow.current) return
       pending.current = true
       setBusy(true)
       setError('')
@@ -203,6 +217,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         if (retryCreate || !shown()) return
         if ((reason as { code?: string } | null)?.code === 'timeout') {
           setError('No confirmation yet. Check this change again before making another.')
+          retryAs.current = who
           setRetry(() => submit)
         } else failure(reason)
       } finally {
@@ -296,7 +311,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
-            {retry && <Button disabled={!writable} onClick={retry}>Try again</Button>}
+            {retry && <Button disabled={!writable || behind} onClick={retry}>Try again</Button>}
             {!data && !deniedTerminal && <Button onClick={() => retryCreate ? directory.refresh() : reload(target)}>Try again</Button>}
           </div>
         )}
