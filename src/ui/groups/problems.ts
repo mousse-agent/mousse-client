@@ -4,6 +4,14 @@ export function codeOf(error: unknown): string {
   return typeof code === 'string' && /^\w{1,40}$/.test(code) ? code : 'unknown'
 }
 
+/** Messages were not read, since nobody would see them. */
+export const UNSEEN = 'unseen'
+
+/** This device may no longer read the Group, or it is gone. Anything else is about the connection or the server. */
+export function isRefusal(code: string): boolean {
+  return ['access_denied', 'not_found', 'unknown_operation'].includes(code)
+}
+
 const SERVER = 'The server does not answer right now. Try again in a few minutes.'
 const LATER = 'The server is not ready right now. Try again in a few minutes.'
 

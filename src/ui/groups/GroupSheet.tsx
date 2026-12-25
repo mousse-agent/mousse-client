@@ -95,6 +95,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     else setError('Could not complete that change. Check your connection and try again.')
   }
 
+  const channelIds = summary.channels.map(c => c.channelId).sort().join()
+  const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, summary.discovered, channelIds])
   useEffect(() => {
     let active = true
     setDeniedTerminal(false)
@@ -122,18 +124,32 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       if (!active || !current()) return
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
       setData(result)
-      const watchIds = result.channel ? [result.channel.channelId] : result.group.channels.slice(0, 8).map(c => c.channelId)
-      if (watchIds.length > 0) void directory.session.watch?.(groupId, watchIds).catch(() => {})
     }, reason => {
       if (!active || !current()) return
       if (reason?.code === 'stale_revision' || reason?.code === 'access_denied') failure(reason)
       else setError('Could not load these details.')
     })
-    return () => {
-      active = false
-      void directory.session.unwatch?.(groupId).catch(() => {})
-    }
-  }, [directory.current, summary, target])
+    return () => { active = false }
+    // New unread counts change nothing here.
+  }, [directory.current, facts, target])
+
+  // One live watch of all its channels for as long as the Group is open here. The engine keeps it up and goes on
+  // where it was, so a list that was read again changes it only when the channels did.
+  const { watch, unwatch } = directory.session
+  // Only once the sheet is loaded: each message reads the list again, and that starts the loading over.
+  const watchable = !target.create && !summary.discovered && !!data
+  useEffect(() => {
+    // The one on screen first: an older server watches only the first few.
+    const ids = channelIds.split(',').sort((a, b) => Number(b === channelId) - Number(a === channelId))
+    if (watchable && channelIds) void watch?.(groupId, ids).catch(() => {})
+  }, [directory.sessionVersion, groupId, channelId, watchable, channelIds])
+  const notLive = directory.notLive?.get(groupId) ?? []
+  const late = !watchable ? undefined : !channelId
+    ? notLive.length > 0 && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
+    : notLive.includes(channelId) && 'New messages do not show by themselves here. This Group’s server needs an update.'
+  const stop = useRef(unwatch)
+  stop.current = unwatch
+  useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
 
   const write: Write = action => {
     if (!live.current || !directory.canWrite() || pending.current || !data) return
@@ -209,7 +225,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           )}
         </div>
         {channel && directory.session.chat && (
-          <ChannelChat group={group} channel={channel} request={request} writable={directory.status === 'ready'} />
+          <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
         )}
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
@@ -241,6 +257,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
         {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
+        {late && <Notice tone="info">{late}</Notice>}
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>

@@ -1,0 +1,580 @@
+//! The live watch against a stand-in for a Group's node, on simulated time.
+use super::{failure, live, SpacesError};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    sync::{mpsc, watch},
+    time::{sleep, Duration},
+};
+
+const LONG: Duration = Duration::from_secs(600);
+const GROUP: &str = "atlas";
+
+type Events = mpsc::UnboundedSender<Result<Value, SpacesError>>;
+
+/// What the node has, and who watches it.
+#[derive(Default)]
+struct Node {
+    /// The newest message of each channel this member may see.
+    heads: BTreeMap<String, u64>,
+    reads: BTreeMap<String, u64>,
+    revision: u64,
+    /// An older server: only so many channels in one watch.
+    limit: Option<usize>,
+    /// The newest message of c1 that the app has read.
+    opened: u64,
+    /// The revision of the Group that the app has read.
+    known: Option<u64>,
+    /// The Group changes during so many starts.
+    stale: usize,
+    /// No start succeeds: the reason.
+    refuses: Option<&'static str>,
+    /// The phone has a pass, and whether Plus gives another.
+    pass: bool,
+    plus: Option<&'static str>,
+    watching: Vec<(Vec<String>, Events)>,
+    starts: usize,
+    renewed: usize,
+    /// How long Plus takes to answer.
+    takes: Duration,
+}
+
+impl Node {
+    fn push(&mut self, event: Value) {
+        self.watching.retain(|(channels, events)| {
+            let to = event["channelId"].as_str();
+            if to.is_some_and(|id| !channels.iter().any(|c| c == id)) {
+                return !events.is_closed();
+            }
+            events.send(Ok(event.clone())).is_ok()
+        });
+    }
+
+    fn watch(&mut self, input: &Value, events: Events) -> Result<Value, SpacesError> {
+        self.starts += 1;
+        if self.stale > 0 {
+            self.stale -= 1;
+            return Err(failure("stale_revision"));
+        }
+        if let Some(code) = self.refuses {
+            return Err(failure(code));
+        }
+        if !self.pass {
+            return Err(failure("pass_required"));
+        }
+        assert_eq!((&input["groupId"], &input["readSync"]), (&json!(GROUP), &json!(true)));
+        let known = |key: &str, id: &str| -> Option<u64> { input[key][id].as_str()?.parse().ok() };
+        if input["revision"].as_str().is_some_and(|r| r.parse::<u64>().unwrap() > self.revision) {
+            return Err(failure("reset_required"));
+        }
+        let mut ids: Vec<String> = serde_json::from_value(input["channelIds"].clone()).unwrap();
+        let others = ids.split_off(self.limit.unwrap_or(ids.len()).min(ids.len()));
+        // The one before is closed first, or it would take one of the places.
+        assert!(self.watching.iter().all(|(_, events)| events.is_closed()));
+        let mut channels = Vec::new();
+        for id in &ids {
+            let head = *self.heads.get(id).ok_or_else(|| failure("access_denied"))?;
+            let read = self.reads.get(id).copied().unwrap_or(0);
+            if known("cursors", id).is_some_and(|at| at > head) {
+                return Err(failure("reset_required"));
+            }
+            for seq in known("cursors", id).unwrap_or(head) + 1..=head {
+                let _ = events.send(Ok(message(id, seq)));
+            }
+            let mut channel = json!({"channelId": id, "head": head.to_string()});
+            if self.limit.is_none() {
+                channel["maxRead"] = json!(read.to_string());
+            }
+            channels.push(channel);
+        }
+        self.watching.push((ids, events));
+        let mut ack = json!({"groupId": GROUP, "channels": channels, "revision": self.revision.to_string()});
+        if !others.is_empty() {
+            ack["notLive"] = json!({"channelIds": others, "reason": "server_update"});
+        }
+        Ok(ack)
+    }
+}
+
+fn message(channel: &str, head: u64) -> Value {
+    json!({"ev": "groups.changed", "groupId": GROUP, "channelId": channel, "reason": "message", "head": head.to_string()})
+}
+
+struct Stream(mpsc::UnboundedReceiver<Result<Value, SpacesError>>);
+
+impl live::Live for Stream {
+    async fn next(&mut self) -> Result<Value, SpacesError> {
+        self.0.recv().await.unwrap_or_else(|| Err(failure("unavailable")))
+    }
+}
+
+struct Phone {
+    node: Arc<Mutex<Node>>,
+    told: Arc<Mutex<Vec<Value>>>,
+    open: watch::Sender<bool>,
+    network: watch::Sender<()>,
+    session: Option<watch::Sender<()>>,
+    word: watch::Sender<()>,
+    channels: watch::Sender<Vec<String>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+fn names(count: usize) -> Vec<String> {
+    (1..=count).map(|i| format!("c{i}")).collect()
+}
+
+impl Phone {
+    /// Nine channels at message 5, of which the app read c1 up to `opened`.
+    async fn start(opened: u64, change: impl FnOnce(&mut Node)) -> Self {
+        let mut node = Node { revision: 3, opened, pass: true, ..Node::default() };
+        node.heads = names(9).into_iter().map(|id| (id, 5)).collect();
+        change(&mut node);
+        let node = Arc::new(Mutex::new(node));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (open, network, word) = (watch::Sender::new(true), watch::Sender::new(()), watch::Sender::new(()));
+        let (session, channels) = (watch::Sender::new(()), watch::Sender::new(names(9)));
+        let signals = live::Signals {
+            open: open.subscribe(),
+            network: network.subscribe(),
+            session: session.subscribe(),
+            word: word.subscribe(),
+            channels: channels.subscribe(),
+        };
+        let start = {
+            let node = node.clone();
+            move |mut input: Value| {
+                let node = node.clone();
+                async move {
+                    sleep(Duration::from_millis(5)).await;
+                    let (events, stream) = mpsc::unbounded_channel();
+                    let mut node = node.lock().unwrap();
+                    let (opened, known) = (node.opened, node.known);
+                    live::after_opened(&mut input, known, |id| (id == "c1").then_some(opened));
+                    let ack = node.watch(&input, events)?;
+                    Ok((input, ack, Stream(stream)))
+                }
+            }
+        };
+        let renew = {
+            let node = node.clone();
+            move || {
+                let node = node.clone();
+                async move {
+                    let takes = {
+                        let mut node = node.lock().unwrap();
+                        node.renewed += 1;
+                        node.takes
+                    };
+                    sleep(takes).await;
+                    let mut node = node.lock().unwrap();
+                    if let Some(code) = node.plus {
+                        return Err(failure(code));
+                    }
+                    node.pass = true;
+                    Ok(())
+                }
+            }
+        };
+        let tell = {
+            let told = told.clone();
+            move |event| told.lock().unwrap().push(event)
+        };
+        let task = tokio::spawn(live::keep(GROUP.into(), signals, start, renew, tell));
+        let phone = Self { node, told, open, network, session: Some(session), word, channels, task };
+        settle().await;
+        phone
+    }
+
+    fn node(&self) -> std::sync::MutexGuard<'_, Node> {
+        self.node.lock().unwrap()
+    }
+
+    /// Someone sends a message.
+    fn sends(&self, channel: &str) {
+        let mut node = self.node();
+        let head = node.heads.get_mut(channel).unwrap();
+        *head += 1;
+        let event = message(channel, *head);
+        node.push(event);
+    }
+
+    /// The connection ends with this error.
+    fn breaks(&self, code: &'static str) {
+        for (_, events) in self.node().watching.drain(..) {
+            let _ = events.send(Err(failure(code)));
+        }
+    }
+
+    /// What the app was told since the last look, in short.
+    fn told(&self) -> Vec<String> {
+        let mut told = self.told.lock().unwrap();
+        let (coverage, events) = std::mem::take(&mut *told).into_iter().partition(|event| event["reason"] == "coverage");
+        *told = coverage;
+        let short = events.iter().map(|event| {
+            assert_eq!((&event["ev"], &event["groupId"]), (&json!("groups.changed"), &json!(GROUP)));
+            let of = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
+            let at = of("head") + &of("revision") + &of("maxRead") + &of("error");
+            format!("{} {}{at}", of("reason"), of("channelId")).trim_end().to_owned()
+        });
+        short.collect()
+    }
+
+    /// The channels that are not live, each time the app was told since the last look.
+    fn coverage(&self) -> Vec<Vec<String>> {
+        let mut told = self.told.lock().unwrap();
+        let (coverage, events): (Vec<_>, _) = std::mem::take(&mut *told).into_iter().partition(|event| event["reason"] == "coverage");
+        *told = events;
+        coverage.iter().map(|event| serde_json::from_value(event["notLive"].clone()).unwrap()).collect()
+    }
+
+    fn connections(&self) -> usize {
+        self.node().watching.iter().filter(|(_, events)| !events.is_closed()).count()
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        let node = self.node();
+        (node.starts, node.renewed)
+    }
+}
+
+async fn settle() {
+    sleep(Duration::from_millis(300)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_open_group_hears_all_its_channels_and_asks_for_nothing_while_idle() {
+    let phone = Phone::start(5, |_| {}).await;
+    sleep(LONG).await;
+    assert_eq!((phone.counts(), phone.connections()), ((1, 0), 1));
+    phone.sends("c9");
+    settle().await;
+    assert_eq!(phone.told(), ["message c96"]);
+    // Many at once are one for each channel, the newest.
+    for _ in 0..5 {
+        phone.sends("c1");
+        phone.sends("c2");
+    }
+    settle().await;
+    assert_eq!(phone.told(), ["message c110", "message c210"]);
+    assert_eq!(phone.counts(), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_came_between_two_watches_is_told_once() {
+    // Two came after the app read the page, before the first watch.
+    let phone = Phone::start(3, |_| {}).await;
+    assert_eq!(phone.told(), ["message c15"]);
+
+    // The background has no connection. The return hears what was missed.
+    phone.open.send_replace(false);
+    settle().await;
+    assert_eq!(phone.connections(), 0);
+    phone.sends("c1");
+    phone.sends("c9");
+    sleep(LONG).await;
+    assert_eq!((phone.told().len(), phone.counts()), (0, (1, 0)));
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!(phone.told(), ["message c16", "message c96"]);
+
+    // Another network, and a connection that broke.
+    phone.sends("c2");
+    phone.network.send_modify(|_| {});
+    phone.sends("c2");
+    settle().await;
+    assert_eq!(phone.told().last().unwrap(), "message c27");
+    phone.breaks("unavailable");
+    phone.sends("c3");
+    settle().await;
+    assert_eq!(phone.told(), ["message c36"]);
+    // A return with nothing missed tells nothing.
+    phone.open.send_replace(false);
+    settle().await;
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!((phone.told().len(), phone.connections()), (0, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_without_a_good_pass_renews_it_once() {
+    let phone = Phone::start(5, |node| node.pass = false).await;
+    assert_eq!((phone.counts(), phone.connections()), ((2, 1), 1));
+    assert_eq!(phone.told().len(), 0);
+
+    // It runs out while Plus gives none: told once, and no timer asks.
+    phone.node().pass = false;
+    phone.node().plus = Some("not_found");
+    phone.breaks("unavailable");
+    settle().await;
+    assert_eq!(phone.told(), ["ended not_found"]);
+    let counts = phone.counts();
+    sleep(LONG).await;
+    assert_eq!((phone.counts(), phone.told().len()), (counts, 0));
+    // Plus tells of a change.
+    phone.node().plus = None;
+    phone.sends("c4");
+    phone.word.send_replace(());
+    settle().await;
+    assert_eq!(phone.told(), ["resumed", "message c46"]);
+
+    // Still refused with a fresh pass: no loop.
+    phone.node().refuses = Some("pass_required");
+    let before = phone.counts();
+    phone.breaks("unavailable");
+    sleep(LONG).await;
+    assert_eq!(phone.counts(), (before.0 + 2, before.1 + 1));
+    assert_eq!(phone.told(), ["ended unavailable", "ended pass_required"]);
+}
+
+/// The node closes with a policy reason then, which reads as a denial.
+#[tokio::test(start_paused = true)]
+async fn a_pass_that_ran_out_is_no_denial() {
+    let phone = Phone::start(5, |node| node.plus = Some("offline")).await;
+    // The renewal in place fails, and then the pass is over.
+    phone.node().push(json!({"ev": "pass.needed", "purpose": "open", "groupId": GROUP}));
+    settle().await;
+    phone.node().pass = false;
+    phone.breaks("access_denied");
+    phone.sends("c1");
+    sleep(Duration::from_secs(5)).await;
+    assert_eq!(phone.told(), ["ended offline"]);
+    // Plus can be reached again, and nothing says so.
+    phone.node().plus = None;
+    sleep(Duration::from_secs(31)).await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned(), "message c16".to_owned()], 1));
+}
+
+/// The app reads a page while the watch starts. What comes after that page is told.
+#[tokio::test(start_paused = true)]
+async fn a_page_read_while_the_watch_starts_is_where_it_begins() {
+    let node = Arc::new(Mutex::new(Node { opened: 5, ..Node::default() }));
+    let mut input = json!({"channelIds": ["c1", "c2", "c3"], "cursors": {"c2": "4"}});
+    let opened = |id: &str| (id != "c3").then(|| node.lock().unwrap().opened);
+    live::after_opened(&mut input, Some(7), opened);
+    assert_eq!((&input["cursors"], &input["revision"]), (&json!({"c1": "5", "c2": "4"}), &json!("7")));
+
+    // It breaks before the missed one was told: the next start still has it.
+    let phone = Phone::start(3, |node| node.refuses = Some("access_denied")).await;
+    assert_eq!(phone.told(), ["ended access_denied"]);
+    phone.node().opened = 4;
+    phone.node().refuses = None;
+    phone.word.send_replace(());
+    settle().await;
+    assert_eq!(phone.told(), ["resumed", "message c15"]);
+
+    // The Group changed after the app read it, before the first watch.
+    let phone = Phone::start(5, |node| node.known = Some(2)).await;
+    assert_eq!(phone.told(), ["revision 3"]);
+    let phone = Phone::start(5, |node| node.known = Some(3)).await;
+    assert_eq!(phone.told().len(), 0);
+    // It read a newer one than an older copy of the server has.
+    let phone = Phone::start(5, |node| node.known = Some(9)).await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_is_renewed_while_messages_go_on() {
+    let phone = Phone::start(5, |node| node.takes = Duration::from_secs(4)).await;
+    phone.node().push(json!({"ev": "pass.needed", "purpose": "open", "groupId": GROUP}));
+    settle().await;
+    phone.sends("c9");
+    settle().await;
+    assert_eq!((phone.told(), phone.counts()), (vec!["message c96".to_owned()], (1, 1)));
+    sleep(LONG).await;
+    assert_eq!((phone.counts(), phone.connections()), ((1, 1), 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn removed_access_is_told_and_waits_for_a_word() {
+    let phone = Phone::start(5, |_| {}).await;
+    phone.node().refuses = Some("access_denied");
+    phone.breaks("access_denied");
+    sleep(LONG).await;
+    assert_eq!((phone.told(), phone.counts()), (vec!["ended access_denied".to_owned()], (2, 0)));
+    // Still refused after a word, and after a return: tried once each, told no more.
+    phone.word.send_replace(());
+    settle().await;
+    phone.open.send_replace(false);
+    settle().await;
+    phone.open.send_replace(true);
+    sleep(LONG).await;
+    // The same channels again are no reason either.
+    phone.channels.send_replace(names(9));
+    settle().await;
+    assert_eq!((phone.told().len(), phone.counts()), (0, (4, 0)));
+    phone.node().refuses = None;
+    phone.word.send_replace(());
+    settle().await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_connection_is_tried_again_less_and_less_often() {
+    let phone = Phone::start(5, |_| {}).await;
+    phone.node().refuses = Some("unavailable");
+    phone.breaks("unavailable");
+    sleep(LONG).await;
+    assert_eq!(phone.told(), ["ended unavailable"]);
+    let starts = phone.counts().0;
+    assert!((20..30).contains(&starts), "{starts}");
+    // Another network does not wait.
+    phone.node().refuses = None;
+    phone.sends("c1");
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!((phone.told(), phone.counts().0), (vec!["resumed".to_owned(), "message c16".to_owned()], starts + 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revision_or_read_mark_that_moved_meanwhile_is_told() {
+    let phone = Phone::start(5, |_| {}).await;
+    phone.open.send_replace(false);
+    settle().await;
+    phone.node().revision = 4;
+    phone.node().reads.insert("c2".into(), 5);
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!(phone.told(), ["read c25", "revision 4"]);
+
+    // The node went back, as after a restored copy: everything is read again.
+    phone.open.send_replace(false);
+    settle().await;
+    phone.node().revision = 1;
+    phone.node().heads.insert("c1".into(), 2);
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
+    phone.sends("c1");
+    settle().await;
+    assert_eq!(phone.told(), ["message c13"]);
+
+    // The start after a reset is cut short: the app is still told.
+    phone.node().revision = 0;
+    phone.node().opened = 3;
+    phone.network.send_modify(|_| {});
+    sleep(Duration::from_millis(7)).await;
+    assert_eq!(phone.connections(), 0);
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
+
+    // Also when only a page read before is ahead of it, at the first start.
+    let phone = Phone::start(9, |_| {}).await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned()], 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn channels_that_come_or_go_change_the_watch() {
+    let phone = Phone::start(5, |_| {}).await;
+    phone.node().heads.insert("c10".into(), 0);
+    phone.node().revision = 4;
+    phone.node().push(json!({"ev": "groups.changed", "groupId": GROUP, "reason": "revision", "revision": "4", "channelsAdded": ["c10"]}));
+    settle().await;
+    phone.sends("c10");
+    settle().await;
+    assert_eq!(phone.told(), ["revision 4", "message c101"]);
+    let starts = phone.counts().0;
+    assert_eq!((starts, phone.connections()), (2, 1));
+    // The app read the same list again: nothing to change.
+    phone.channels.send_replace(names(10));
+    settle().await;
+    assert_eq!(phone.counts().0, starts);
+
+    // A channel this member lost while away refuses the whole watch, until
+    // the app has read which ones are left.
+    phone.open.send_replace(false);
+    settle().await;
+    phone.node().heads.remove("c1");
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["ended access_denied".to_owned()], 0));
+    phone.sends("c2");
+    phone.channels.send_replace(names(10).split_off(1));
+    settle().await;
+    assert_eq!((phone.told(), phone.connections()), (vec!["resumed".to_owned(), "message c26".to_owned()], 1));
+}
+
+/// A server from before watches of any size takes the first eight.
+#[tokio::test(start_paused = true)]
+async fn on_an_older_server_the_channel_on_screen_is_live() {
+    let first = |id: &str| {
+        let mut ids = names(9);
+        ids.sort_by_key(|other| other != id);
+        ids
+    };
+    let phone = Phone::start(5, |node| node.limit = Some(8)).await;
+    assert_eq!(phone.coverage(), [["c9"]]);
+    phone.sends("c9");
+    settle().await;
+    assert_eq!((phone.told().len(), phone.counts().0), (0, 1));
+
+    // It is opened: it takes the place of another, and what it missed is not lost.
+    phone.channels.send_replace(first("c9"));
+    settle().await;
+    assert_eq!((phone.coverage(), phone.counts().0, phone.connections()), (vec![vec!["c8".to_owned()]], 2, 1));
+    phone.sends("c9");
+    settle().await;
+    assert_eq!(phone.told(), ["message c97"]);
+    // One that is live already changes nothing, and no timer asks for the others.
+    phone.channels.send_replace(first("c1"));
+    sleep(LONG).await;
+    assert_eq!((phone.coverage().len(), phone.counts().0), (0, 2));
+
+    // Another network. A read elsewhere may have been missed: the app is told each time, and reads the counts.
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!((phone.coverage(), phone.counts().0), (vec![vec!["c9".to_owned()]], 3));
+    phone.network.send_modify(|_| {});
+    settle().await;
+    assert_eq!((phone.coverage(), phone.counts().0), (vec![vec!["c9".to_owned()]], 4));
+
+    // The server is updated. The next connection has them all, and what c9 missed.
+    phone.node().limit = None;
+    phone.sends("c9");
+    phone.breaks("unavailable");
+    settle().await;
+    assert_eq!((phone.coverage(), phone.told()), (vec![vec![]], vec!["message c98".to_owned()]));
+}
+
+/// An older server cannot say what a member may read of the channels that it
+/// leaves out, when the Group changed in between.
+#[tokio::test(start_paused = true)]
+async fn a_group_that_changes_while_the_watch_begins_is_read_again() {
+    let phone = Phone::start(5, |node| (node.limit, node.stale) = (Some(8), 1)).await;
+    assert_eq!((phone.told().len(), phone.counts().0, phone.connections()), (0, 2, 1));
+    assert_eq!(phone.coverage(), [["c9"]]);
+
+    // It never holds still: no busy loop, and it goes on once it does.
+    let phone = Phone::start(5, |node| node.stale = 6).await;
+    assert!(phone.counts().0 <= 2);
+    sleep(LONG).await;
+    assert_eq!((phone.counts().0, phone.connections()), (7, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_is_not_tried_again_for_a_channel_that_was_not_live() {
+    let phone = Phone::start(5, |node| node.limit = Some(8)).await;
+    phone.node().refuses = Some("access_denied");
+    phone.breaks("access_denied");
+    settle().await;
+    let starts = phone.counts().0;
+    let mut ids = names(9);
+    ids.reverse();
+    phone.channels.send_replace(ids);
+    sleep(LONG).await;
+    assert_eq!(phone.counts().0, starts);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_the_session_ends_the_watch() {
+    for refused in [None, Some("access_denied"), Some("unavailable")] {
+        let mut phone = Phone::start(5, |node| node.refuses = refused).await;
+        drop(phone.session.take());
+        settle().await;
+        assert!(phone.task.is_finished());
+        assert_eq!(phone.connections(), 0);
+    }
+}

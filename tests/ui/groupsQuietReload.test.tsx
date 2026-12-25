@@ -76,7 +76,7 @@ it('pays with the next change just as well', async () => {
   expect(list).toHaveBeenCalledTimes(3)
 })
 
-it('still owes the newest reload when an older one works after it', async () => {
+it('still owes a reload that failed right after one that worked', async () => {
   let answer!: (page: unknown) => void
   const slow = () => new Promise(resolve => { answer = resolve })
   const { discovered, connected } = await mount(works, slow, fails, finds)
@@ -132,4 +132,28 @@ it('owes nothing to another account that is reached before its first list is in'
   await act(async () => answer(await works()))
   expect(row('Atlas')).toBeVisible()
   expect(list).toHaveBeenCalledTimes(3)
+})
+
+it('runs one quiet reload at a time, and one more for all that came during it', async () => {
+  const answers: ((page: unknown) => void)[] = []
+  const slow = () => new Promise(resolve => { answers.push(resolve) })
+  const { list, discovered, reset } = await mount(works, slow)
+  for (let i = 0; i < 5; i++) await discovered()
+  expect(list).toHaveBeenCalledTimes(2)
+  await act(async () => answers.shift()!(await finds()))
+  // What the first one found is shown, and the rest is read once.
+  expect(row('Found')).toBeVisible()
+  expect(list).toHaveBeenCalledTimes(3)
+  await act(async () => answers.shift()!(await works()))
+  expect(row('Found')).toBeNull()
+  await after(3600)
+  expect(list).toHaveBeenCalledTimes(3)
+
+  // One that hangs does not hold up the next session.
+  await discovered()
+  await reset()
+  expect(list).toHaveBeenCalledTimes(5)
+  await act(async () => answers.pop()!(await works()))
+  await discovered()
+  expect(list).toHaveBeenCalledTimes(6)
 })

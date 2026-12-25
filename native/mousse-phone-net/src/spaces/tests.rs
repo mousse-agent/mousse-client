@@ -788,7 +788,13 @@ async fn an_open_app_asks_for_groups_only_when_plus_tells_of_a_change() {
 
     // Made on another device: one read, and it is there.
     phone.plus.has(&[GROUP, [7; 16]]);
+    // Whoever tells the app of it also wakes a watch that waits.
+    let mut word = phone.discovery.word.subscribe();
     assert!(phone.discovery.take_untold());
+    assert!(word.has_changed().unwrap());
+    word.mark_unchanged();
+    assert!(!phone.discovery.take_untold());
+    assert!(!word.has_changed().unwrap());
     phone.at(6).await;
     assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 2));
     assert!(phone.discovery.take_untold());
@@ -1013,4 +1019,46 @@ async fn a_read_stops_when_the_app_closes_under_it() {
     };
     step().await;
     assert_eq!(listed(&profile).await, 0);
+}
+
+/// A read that waits for another request must not mark as read what comes
+/// after the person left.
+#[tokio::test]
+async fn a_channel_is_not_opened_once_the_app_left_the_front() {
+    let front = tokio::sync::watch::Sender::new(true);
+    let (profile, read) = (tokio::sync::Mutex::new(()), std::cell::Cell::new(0));
+    let open = || {
+        while_in_front(front.subscribe(), async {
+            let _profile = profile.lock().await;
+            read.set(read.get() + 1);
+            Ok(())
+        })
+    };
+    open().await.unwrap();
+    assert_eq!(read.get(), 1);
+
+    let busy = profile.lock().await;
+    let mut waits = std::pin::pin!(open());
+    assert!(one_step(waits.as_mut()).await.is_none());
+    // Both at once: the app leaves, and the request before is done.
+    front.send_replace(false);
+    drop(busy);
+    assert!(waits.await.is_err());
+    assert!(open().await.is_err());
+    assert_eq!(read.get(), 1);
+
+    front.send_replace(true);
+    open().await.unwrap();
+    assert_eq!(read.get(), 2);
+}
+
+/// One step of `work`: its answer, or none yet.
+async fn one_step<F: std::future::Future>(mut work: std::pin::Pin<&mut F>) -> Option<F::Output> {
+    std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(match work.as_mut().poll(cx) {
+            std::task::Poll::Ready(answer) => Some(answer),
+            std::task::Poll::Pending => None,
+        })
+    })
+    .await
 }

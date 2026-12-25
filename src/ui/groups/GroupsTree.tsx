@@ -208,18 +208,20 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       }
       return
     }
+    // Not over what the person tapped after this list was shown and before this ran.
+    const instead = (next?: Target) => setTarget(now => now === target ? next : now)
     if (target?.fallbackFor) {
       const general = active?.channels.find(c => c.isGeneral)
       if (active && active.myMemberId === target.fallbackFor && general) {
         show({ groupId: active.groupId, channelId: general.channelId })
-      } else setTarget(undefined)
+      } else instead()
       return
     }
-    if (!active) setTarget(undefined)
+    if (!active) instead()
     else if (active.unreachable) return
     else if (target?.channelId && !active.channels.some(c => c.channelId === target.channelId)) {
-      setTarget({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
-    } else if (target?.create && !canCreate(active)) setTarget(undefined)
+      instead({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
+    } else if (target?.create && !canCreate(active)) instead()
   }, [directory, target, creation, lostAccess])
 
   const hosted = session.creation?.port.kind === 'hosted'

@@ -6,7 +6,9 @@ use mousse_spaces_client::{
     SpaceRecord, SpaceSigner,
 };
 use std::{
+    future::Future,
     path::Path,
+    pin::Pin,
     sync::{Arc, Mutex, MutexGuard, TryLockError},
 };
 
@@ -214,6 +216,9 @@ impl PhoneSpacesProfile {
 }
 
 mod follow;
+mod live;
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod tests;
 
@@ -224,10 +229,25 @@ pub(crate) struct Hosted {
     session: String,
     generation: u64,
     profile: Arc<tokio::sync::Mutex<Profile>>,
-    watches: Mutex<std::collections::HashMap<String, tokio::task::JoinHandle<()>>>,
+    watches: Mutex<std::collections::HashMap<String, Watched>>,
+    /// What the app has read: the newest message of each channel, by Group
+    /// and channel, and the revision of each Group, under an empty channel.
+    opened: Mutex<std::collections::HashMap<(String, String), u64>>,
     discovery: Discovery,
     /// Dropped with the session, which ends its stream.
     alive: tokio::sync::watch::Sender<()>,
+}
+
+/// A Group the app watches, until it says otherwise or the session ends.
+struct Watched {
+    channels: tokio::sync::watch::Sender<Vec<String>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl Drop for Hosted {
@@ -239,9 +259,20 @@ impl Drop for Hosted {
 impl Hosted {
     fn abort_watches(&self) {
         if let Ok(mut map) = self.watches.lock() {
-            for (_, task) in map.drain() {
-                task.abort();
-            }
+            map.clear();
+        }
+    }
+
+    /// The app has read this answer: a page of a channel, or a Group.
+    fn note_opened(&self, method: &str, answer: &serde_json::Value) {
+        let text = |key: &str| answer[key].as_str().unwrap_or_default();
+        let (channel, at) = match method {
+            "groups.open" => (text("channelId"), text("head")),
+            "groups.info" => ("", text("revision")),
+            _ => return,
+        };
+        if let (Ok(at), Ok(mut opened)) = (at.parse(), self.opened.lock()) {
+            opened.insert((text("groupId").into(), channel.into()), at);
         }
     }
 
@@ -469,6 +500,9 @@ struct Discovery {
     /// A change was saved that the app was not told of yet. A list of the app
     /// may save one too, and then be dropped for a newer list that missed it.
     untold: std::sync::atomic::AtomicBool,
+    /// Plus told of a change, or can be reached again: what it refused before
+    /// may be allowed now.
+    word: tokio::sync::watch::Sender<()>,
     marks: Arc<follow::Marks>,
 }
 
@@ -531,9 +565,14 @@ impl Discovery {
         }
     }
 
-    /// Whether there is a change to tell the app of. True once for each.
+    /// Whether there is a change to tell the app of. True once for each, and
+    /// then a watch that waits hears of it too.
     fn take_untold(&self) -> bool {
-        self.untold.swap(false, std::sync::atomic::Ordering::SeqCst)
+        let untold = self.untold.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if untold {
+            self.word.send_replace(());
+        }
+        untold
     }
 }
 
@@ -654,6 +693,7 @@ impl PhoneNetEngine {
         };
         let marks = hosted.discovery.marks.clone();
         let link = hosted.link.clone();
+        let word = hosted.discovery.word.clone();
         // Held only during a read, so an ended session frees its database.
         let hosted = Arc::downgrade(hosted);
         let plus = self.plus.clone();
@@ -697,7 +737,11 @@ impl PhoneNetEngine {
             .ok()
         };
         runtime.spawn(async move {
-            follow::follow(signals, &marks, connect, list, || tell(&told, "connected")).await;
+            let connected = || {
+                word.send_replace(());
+                tell(&told, "connected");
+            };
+            follow::follow(signals, &marks, connect, list, connected).await;
         });
     }
 
@@ -829,6 +873,7 @@ impl PhoneNetEngine {
                 session: crate::attempt_id(),
                 generation,
                 watches: Mutex::new(std::collections::HashMap::new()),
+                opened: Mutex::new(std::collections::HashMap::new()),
                 discovery: Discovery::default(),
                 alive: tokio::sync::watch::Sender::new(()),
             });
@@ -877,27 +922,7 @@ impl PhoneNetEngine {
                 return Err(failure("closed"));
             }
         }
-        let link = &hosted.link;
-        let result = runtime.block_on(async {
-            let mut profile = hosted.profile.lock().await;
-            if !current() {
-                return Err(failure("closed"));
-            }
-            profile
-                .plus_request(&method, &input_json, |path, body| async move {
-                    if !current() {
-                        return None;
-                    }
-                    match link.post_bearer_raw(path, &body, 2).await {
-                        Ok(answer) => Some(answer),
-                        // No longer linked reads as the refusal it is, not as no answer.
-                        Err(error) if error.is_signed_out() => Some((401, Vec::new())),
-                        Err(_) => None,
-                    }
-                })
-                .await
-                .map_err(Into::into)
-        });
+        let result = runtime.block_on(self.ask_hosted(&hosted, &method, &input_json));
         if !current() {
             self.drop_if_session(&hosted);
             return Err(failure("closed"));
@@ -905,83 +930,166 @@ impl PhoneNetEngine {
         Ok(result?.to_string())
     }
 
-    /// Start a non-blocking live watch for `group_id` with `readSync: true`.
-    /// Never holds `PhoneNetEngine.hosted` across `watch.next().await`.
+    /// Watch these channels of a Group until `hosted_unwatch`, wherever the
+    /// app is and whatever becomes of the connection. Returns at once; called
+    /// again, it only changes the channels. See `live.rs` for what it tells.
     pub fn hosted_watch(
         &self,
         session_id: String,
         group_id: String,
         channel_ids: Vec<String>,
     ) -> Result<String, SpacesError> {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            return Err(failure("busy"));
-        }
         let hosted = self.hosted_snapshot(&session_id)?;
-        let mut unique = Vec::new();
-        for ch in channel_ids {
-            if unique.len() >= 8 {
-                break;
-            }
-            if !ch.is_empty() && !unique.contains(&ch) {
-                unique.push(ch);
-            }
-        }
-        if unique.is_empty() {
+        if channel_ids.is_empty() || channel_ids.iter().any(String::is_empty) {
             return Err(failure("invalid_request"));
         }
         let runtime = crate::pairing::runtime().map_err(|_| failure("unavailable"))?;
-        let input = serde_json::json!({
-            "groupId": group_id,
-            "channelIds": unique,
-            "readSync": true,
-        })
-        .to_string();
-        let (ack, mut watch) = runtime.block_on(async {
-            let mut profile = hosted.profile.lock().await;
-            profile.watch(&input).await
-        })?;
-        if !hosted.is_current(self) {
-            self.drop_if_session(&hosted);
-            return Err(failure("closed"));
+        let mut watches = hosted.watches.lock().map_err(|_| failure("unavailable"))?;
+        if let Some(watched) = watches.get(&group_id) {
+            watched.channels.send_replace(channel_ids);
+            return Ok("{}".into());
         }
-        let listener = self.groups_listener.lock().ok().and_then(|g| g.clone());
-        let plus = self.plus.clone();
-        let gen_ref = self.hosted_generation_arc();
-        let watch_hosted = hosted.clone();
-        let task = runtime.spawn(async move {
-            loop {
-                let Ok(event) = watch.next().await else {
-                    break;
-                };
-                if gen_ref.load(std::sync::atomic::Ordering::SeqCst) != watch_hosted.generation
-                    || !plus.group_link().is_some_and(|(link, id, _)| {
-                        id == watch_hosted.endpoint && Arc::ptr_eq(&link, &watch_hosted.link)
-                    })
-                {
-                    break;
-                }
-                if let Some(listener) = &listener {
-                    listener.groups_changed(event.to_string());
-                }
-            }
-        });
-        if let Ok(mut map) = hosted.watches.lock() {
-            if let Some(prev) = map.insert(group_id, task) {
-                prev.abort();
-            }
-        } else {
-            task.abort();
-        }
-        Ok(ack.to_string())
+        let channels = tokio::sync::watch::Sender::new(channel_ids);
+        let signals = live::Signals {
+            open: self.app_foreground.subscribe(),
+            network: self.network_changes.subscribe(),
+            session: hosted.alive.subscribe(),
+            word: hosted.discovery.word.subscribe(),
+            channels: channels.subscribe(),
+        };
+        let task = runtime.spawn(self.keep_watch(&hosted, group_id.clone(), signals));
+        watches.insert(group_id, Watched { channels, task });
+        Ok("{}".into())
     }
 
     pub fn hosted_unwatch(&self, session_id: String, group_id: String) {
         let Ok(hosted) = self.hosted_snapshot(&session_id) else {
             return;
         };
-        let prev = hosted.watches.lock().ok().and_then(|mut map| map.remove(&group_id));
-        if let Some(task) = prev {
-            task.abort();
+        let watched = hosted.watches.lock().ok().and_then(|mut map| map.remove(&group_id));
+        drop(watched);
+    }
+}
+
+impl PhoneNetEngine {
+    /// The request itself. On the heap and made here: it is large, and the
+    /// threads that the app calls from have a small stack.
+    #[inline(never)]
+    fn ask_hosted<'a>(
+        &'a self,
+        hosted: &'a Hosted,
+        method: &'a str,
+        input: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, SpacesError>> + 'a>> {
+        let current = || hosted.is_current(self);
+        let link = &hosted.link;
+        let request = Box::pin(async move {
+            let mut profile = hosted.profile.lock().await;
+            if !current() {
+                return Err(failure("closed"));
+            }
+            let answer = profile
+                .plus_request(method, input, |path, body| async move {
+                    if !current() {
+                        return None;
+                    }
+                    ask_plus(link, path, body).await
+                })
+                .await?;
+            // Under the profile lock, so a watch starts either before this
+            // was read or from it on.
+            hosted.note_opened(method, &answer);
+            Ok(answer)
+        });
+        if method != "groups.open" {
+            return request;
         }
+        // To open a channel marks its messages as read, up to the newest at
+        // that time. One that still waits when the person leaves is given up.
+        Box::pin(while_in_front(self.app_foreground.subscribe(), request))
+    }
+
+    fn keep_watch(
+        &self,
+        hosted: &Arc<Hosted>,
+        group: String,
+        signals: live::Signals,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        // Held only while a watch starts, so an ended session frees its database.
+        let session = Arc::downgrade(hosted);
+        let plus = self.plus.clone();
+        let generation = self.hosted_generation_arc();
+        let listener = self.groups_listener.lock().ok().and_then(|g| g.clone());
+        let current = move || {
+            session.upgrade().filter(|hosted| {
+                generation.load(std::sync::atomic::Ordering::SeqCst) == hosted.generation
+                    && plus.group_link().is_some_and(|(link, id, _)| {
+                        id == hosted.endpoint && Arc::ptr_eq(&link, &hosted.link)
+                    })
+            })
+        };
+        let start = {
+            let (current, group) = (current.clone(), group.clone());
+            move |mut input: serde_json::Value| {
+                let (hosted, group) = (current(), group.clone());
+                async move {
+                    let hosted = hosted.ok_or_else(|| failure("closed"))?;
+                    let mut profile = hosted.profile.lock().await;
+                    let opened = |channel: &str| {
+                        let opened = hosted.opened.lock().ok()?;
+                        opened.get(&(group.clone(), channel.to_owned())).copied()
+                    };
+                    live::after_opened(&mut input, opened(""), opened);
+                    let (ack, watch) = profile.watch(&input.to_string()).await?;
+                    Ok((input, ack, watch))
+                }
+            }
+        };
+        let renew = {
+            let (current, group) = (current.clone(), group.clone());
+            move || {
+                let (hosted, group) = (current(), group.clone());
+                async move {
+                    let hosted = hosted.ok_or_else(|| failure("closed"))?;
+                    let mut profile = hosted.profile.lock().await;
+                    let post = |path, body| ask_plus(&hosted.link, path, body);
+                    Ok(profile.plus_renew(&group, post).await?)
+                }
+            }
+        };
+        let tell = move |event: serde_json::Value| {
+            if let (Some(_), Some(listener)) = (current(), &listener) {
+                listener.groups_changed(event.to_string());
+            }
+        };
+        live::keep(group, signals, start, renew, tell)
+    }
+}
+
+/// Do `work` only while the app is in front. The app opens everything anew when
+/// it comes back.
+async fn while_in_front<T>(
+    mut front: tokio::sync::watch::Receiver<bool>,
+    work: impl Future<Output = Result<T, SpacesError>>,
+) -> Result<T, SpacesError> {
+    tokio::select! {
+        // Looked at before each step of the work, also the first after a wait.
+        biased;
+        _ = front.wait_for(|front| !front) => Err(failure("offline")),
+        done = work => done,
+    }
+}
+
+/// One request to Plus as the linked account; none when no answer came.
+async fn ask_plus(
+    link: &Arc<mousse_plus_client::Plus>,
+    path: &'static str,
+    body: Vec<u8>,
+) -> Option<(u16, Vec<u8>)> {
+    match link.post_bearer_raw(path, &body, 2).await {
+        Ok(answer) => Some(answer),
+        // No longer linked reads as the refusal it is, not as no answer.
+        Err(error) if error.is_signed_out() => Some((401, Vec::new())),
+        Err(_) => None,
     }
 }

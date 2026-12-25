@@ -26,6 +26,11 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
       if (method === 'groups.list') return next(lists)
       if (method === 'groups.info' && input.groupId === 'atlas') return infos.length ? infos.shift()!() : Promise.resolve(atlas())
       if (method === 'groups.rename') return saves.shift()!()
+      if (method === 'groups.channels.info') {
+        const { revision, members, bots, channels } = atlas()
+        return Promise.resolve({ ...channels[0], groupId: 'atlas', revision, memberIds: members.map(m => m.memberId), botIds: bots.map(b => b.botId), canManage: true, adminsOnly: false, muted: false })
+      }
+      if (method === 'groups.open') return (opens.shift() ?? (() => Promise.resolve({ ...input, messages: [] })))()
       return Promise.reject({ code: 'unavailable' })
     }) as unknown as Request
     return { profileId: 'p', sessionId, writable: true, chat: true, request }
@@ -34,6 +39,8 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
   /** Answers for the next `groups.info`, before the usual one. */
   const infos: List[] = []
   const saves: List[] = []
+  /** Answers for the next `groups.open`, before an empty one. */
+  const opens: List[] = []
   const source: GroupsSource = {
     session,
     listen: async (notify, switched) => {
@@ -48,8 +55,9 @@ function mount({ sessions = [async () => {}], lists }: { sessions?: List[]; list
   }
   render(<Chats />)
   return {
-    session, asked, infos, saves,
+    session, asked, infos, saves, opens,
     changed: () => act(async () => changed({ groupId: 'atlas', state: 'changed' })),
+    message: () => act(async () => changed({ groupId: 'atlas', channelId: 'g', reason: 'message', head: '9' } as Changed)),
     discovered: () => act(async () => changed({ groupId: '', reason: 'discovery' })),
     reset: () => act(async () => reset()),
   }
@@ -194,4 +202,85 @@ it('can be closed again after a change that a quiet reload overtook', async () =
   await act(async () => fail())
   fireEvent.click(screen.getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+it('keeps the open sheet, and what is typed in it, while a list that changed is read', async () => {
+  let answer!: (page: unknown) => void
+  const { discovered } = mount({ lists: [works, () => new Promise(resolve => { answer = resolve })] })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  const text = await screen.findByRole('textbox')
+  fireEvent.change(text, { target: { value: 'half a thought' } })
+  await discovered()
+  expect(screen.getByRole('textbox')).toBe(text)
+  await act(async () => answer(await works()))
+  expect(screen.getByRole('textbox')).toBe(text)
+  expect(text).toHaveValue('half a thought')
+})
+
+it('keeps the newest messages when an older read of them ends last, or fails', async () => {
+  const { message, discovered, opens } = mount({ lists: [works] })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByRole('textbox')
+  const page = (...texts: string[]) => ({ groupId: 'atlas', channelId: 'g', messages: texts.map((text, i) => ({ messageId: `m${i}`, memberId: 'jo', text, sequence: `${i + 1}` })) })
+  const ends: { resolve(page: unknown): void; reject(reason: unknown): void }[] = []
+  for (let i = 0; i < 6; i++) opens.push(() => new Promise((resolve, reject) => { ends.push({ resolve, reject }) }))
+  // The read of a message, and the one that a new list starts.
+  await message()
+  await discovered()
+  const [first, second] = ends.splice(0)
+  await act(async () => second.resolve(page('one', 'two')))
+  await act(async () => first.resolve(page('one')))
+  expect(screen.getByText('two')).toBeVisible()
+  await message()
+  await discovered()
+  const [third, fourth] = ends.splice(0)
+  await act(async () => fourth.resolve(page('one', 'two', 'three')))
+  await act(async () => third.reject({ code: 'offline' }))
+  expect(screen.getByText('three')).toBeVisible()
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+  // The newest failed: an older answer is shown, and does not hide that.
+  await message()
+  await discovered()
+  const [fifth, sixth] = ends.splice(0)
+  await act(async () => sixth.reject({ code: 'offline' }))
+  await act(async () => fifth.resolve(page('one', 'two', 'three', 'four')))
+  expect(screen.getByText('four')).toBeVisible()
+  expect(screen.getByText('Could not load messages.')).toBeVisible()
+})
+
+it('takes the messages away once access is refused, and no older answer brings them back', async () => {
+  const { message, discovered, opens } = mount({ lists: [works] })
+  const page = (text: string) => ({ groupId: 'atlas', channelId: 'g', messages: [{ messageId: text, memberId: 'jo', text, sequence: '1' }] })
+  opens.push(async () => page('one'))
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByText('one')
+  const ends: { resolve(page: unknown): void; reject(reason: unknown): void }[] = []
+  for (let i = 0; i < 3; i++) opens.push(() => new Promise((resolve, reject) => { ends.push({ resolve, reject }) }))
+  await message()
+  await discovered()
+  await act(async () => ends[1].reject({ code: 'access_denied' }))
+  expect(screen.queryByText('one')).toBeNull()
+  expect(screen.getByText('Could not load messages.')).toBeVisible()
+  await act(async () => ends[0].resolve(page('two')))
+  expect(screen.queryByText('two')).toBeNull()
+  // Allowed again: only a later read shows them.
+  await message()
+  await act(async () => ends[2].resolve(page('three')))
+  expect(screen.getByText('three')).toBeVisible()
+  expect(screen.queryByText('Could not load messages.')).toBeNull()
+})
+
+it('shows each answer while messages keep coming faster than they are read', async () => {
+  const { message, opens } = mount({ lists: [works] })
+  fireEvent.click(await screen.findByLabelText('Open #general'))
+  await screen.findByRole('textbox')
+  const ends: ((page: unknown) => void)[] = []
+  for (let i = 0; i < 4; i++) opens.push(() => new Promise(resolve => { ends.push(resolve) }))
+  await message()
+  for (const text of ['one', 'two', 'three']) {
+    // The next read begins before this one ends.
+    await message()
+    await act(async () => ends.shift()!({ groupId: 'atlas', channelId: 'g', messages: [{ messageId: text, memberId: 'jo', text, sequence: '1' }] }))
+    expect(screen.getByText(text)).toBeVisible()
+  }
 })

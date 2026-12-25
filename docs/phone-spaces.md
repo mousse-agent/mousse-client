@@ -26,13 +26,30 @@ in its private database and validates signed passes before opening WSS.
 While the app is in front, the engine holds a stream to Plus
 (`/v1/account/events`) that says when the account's Groups changed. It then
 reads them once and sends `groups.changed` with reason `discovery`. No timer
-asks. In the background there is no stream. Each return to the app and each
+asks. In the background there is no stream, except while the engine is held for
+an upload or a voice chat. The app reads nothing then: a message that nobody
+saw must not count as read. Each return to the app and each
 change of network starts a new one, whose first number says whether anything
 was missed. A read or a quiet reload that failed stays owed until the next
 event, connection (`connected`) or return. Where no stream comes up, from an
 older Plus or on a network that lets none through, Plus is read once each time
 the app opens. Groups from other devices are listed only when
 Plus says that this device may enroll (`3: 1` on `/v1/spaces/list`).
+
+While a Group is open and the app is in front, the engine keeps one live watch
+of all its channels (`spaces/live.rs`). Whatever ends it, it goes on from the
+last message, revision and read mark it had, so no message in between is
+missed. An older server does not say what was read in between: the counts are
+read when each watch on it begins.
+It renews its pass once for each start and in place while it is up. Only a lost
+connection is tried again after a wait, from 1 to 30 seconds. A refusal waits
+until Plus tells of a change or the app comes back to the front. The app hears
+`ended` with the reason, and `resumed` when it must read everything again.
+When access was refused, the app takes away what it shows of the Group at
+once, before it asks anything.
+A server that is not updated yet watches only the first 8 channels. The one on
+screen is asked for first, and `coverage` names those that are not live
+(`notLive`). The app says so until the next connection covers them.
 
 ## Prepare the sources
 
@@ -88,8 +105,10 @@ Use the method names from the client directly. For private creation,
 `groups.connect` reviews the server locally. Confirm the verified server with
 `groups.confirm` and pass its server handle to `groups.create`.
 
-Omit absent fields. The client limits each input and output to less than
-256 KiB and applies a 30-second request timeout. Keep the signing callback
+Omit absent fields. The client limits each input to less than 64 MiB and
+applies a 30-second request timeout. There is no general limit on an output: it
+grows with the people and bots of the Group. A page of messages stays within
+256 KiB. Keep the signing callback
 bounded, since a blocking platform call cannot be interrupted by Tokio.
 Joins and Group commands are journaled by their operation ID: after any outcome that is not a definite answer (`uncertain`, `unavailable`, a timeout, or a denied or expired lookup), ask `groups.join.status` or `groups.commands.status`, and repeat a join with the same ID and input only when its state is `retry`. On an uncertain send, retry explicitly with the original client message ID
 and unchanged content. Surface the returned failure code without logging
