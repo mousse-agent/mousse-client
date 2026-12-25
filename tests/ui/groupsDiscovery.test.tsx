@@ -8,15 +8,36 @@ import { atlas, design } from './atlas'
 
 afterEach(cleanup)
 
-it('shows Inactive for disabled/inactive runner bots and keeps Online/Offline for others', () => {
+it('shows Inactive and a confirmed Online, and no unverified Offline', () => {
   const group = atlas()
   group.bots.push({ botId: 'runner', name: 'Runner', ownerMemberId: 'mina', online: false, inactive: true })
   group.bots.find(b => b.botId === 'notes')!.online = true
   group.bots.find(b => b.botId === 'build')!.online = false
   const view = roster(group)
-  expect(view.bots.find(b => b.id === 'runner')?.detail).toContain('Inactive')
-  expect(view.bots.find(b => b.id === 'notes')?.detail).toContain('Online')
-  expect(view.bots.find(b => b.id === 'build')?.detail).toContain('Offline')
+  expect(view.bots.find(b => b.id === 'runner')?.detail).toBe('Inactive · Mina')
+  expect(view.bots.find(b => b.id === 'notes')?.detail).toBe('Online · Mina')
+  // Groups servers send online: false for every bot today, also one that answers its mentions.
+  expect(view.bots.find(b => b.id === 'build')?.detail).toBe('Jo')
+  expect(view.people.find(p => p.id === 'jo')?.detail).toBe('member')
+})
+
+it('never calls a bot that answers in the channel Offline on Group info', async () => {
+  const group = atlas()
+  for (const bot of group.bots) bot.online = false
+  const request = vi.fn()
+    .mockResolvedValueOnce(group)
+    .mockResolvedValueOnce({ groupId: 'atlas', requests: [] })
+  render(
+    <GroupSheet summary={group} target={{ groupId: group.groupId }} create={vi.fn()} reload={vi.fn()} show={vi.fn()}
+      directory={{
+        sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(),
+        current: () => true, canWrite: () => true,
+        session: { profileId: 'p', sessionId: 's', writable: true, chat: true, manage: true, request: request as Request },
+      }} />,
+  )
+  expect(await screen.findByText('Build')).toBeInTheDocument()
+  expect(screen.getByText('Notes')).toBeInTheDocument()
+  expect(screen.queryByText(/Offline/)).toBeNull()
 })
 
 it('does not offer inactive bots for channel add, while keeping already-added ones visible', () => {
