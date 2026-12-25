@@ -32,7 +32,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     if (!away && (!listed || saved.group.myMemberId !== summary.myMemberId)) return undefined
     return { ...saved, cached: true }
   }
-  const [loaded, setData] = useState<{ group: GroupInfo; channel?: ChannelInfo; cached?: boolean } | undefined>(
+  const [loaded, setData] = useState<{ group: GroupInfo; channel?: ChannelInfo; cached?: boolean; provisional?: boolean } | undefined>(
     () => fromCache(groupsScopeOf(request)?.peek(detailsKey(groupId, channelId))))
   // Set once the computer answered or refused: saved details read back later no longer show.
   const settled = useRef(false)
@@ -54,6 +54,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // The Group answered while the list still says it is out of reach, and the channel was read again against that place:
   // the chat is usable again before the list catches up.
   const [back, setBack] = useState(false)
+  // The list as it was when checking again found the Group changed: no new check until the list says something else, or
+  // each quiet read of it would bring another check (a new request reads the chat again) and another read.
+  const staleFor = useRef<string>()
+  // Counts each time something said the channel is gone or refused, so a check that began before it shows nothing.
+  const goneTicks = useRef(0)
   // Out of reach: nothing read before stays, as on the info page.
   const { unreachable } = summary
   const data = unreachable && !away ? undefined : loaded
@@ -116,18 +121,22 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     let active = true, checking = false
     const stop = onGroupAnswered(answered => {
       const place = known.current
-      if (answered !== groupId || checking || !place || !live.current) return
+      if (answered !== groupId || checking || !place || !live.current || staleFor.current === facts) return
       checking = true
-      const cache = groupsScopeOf(request), under = cache?.begin()
+      const cache = groupsScopeOf(request), under = cache?.begin(), since = goneTicks.current
       void details(request, place, target, () => forgetSavedChannel(cache, groupId, channelId, under)).then(result => {
-        if (!active || !live.current) return
-        setData(result)
+        if (!active || !live.current || goneTicks.current !== since) return
+        // Usable, but only until the list says otherwise: anything that takes the channel away takes this too.
+        setData({ ...result, provisional: true })
         setBack(true)
       }, reason => {
         checking = false
         const code = (reason as { code?: string } | null)?.code ?? ''
-        // The Group changed meanwhile: the list says how, read quietly behind what is on screen.
-        if (code === 'stale_revision' && active && live.current) return reload({ groupId, channelId }, undefined, true)
+        // The Group changed meanwhile: the list says how, read quietly behind what is on screen, once for this list.
+        if (code === 'stale_revision' && active && live.current) {
+          staleFor.current = facts
+          return reload({ groupId, channelId }, undefined, true)
+        }
         if (!isRefusal(code)) return
         forgetSavedChannel(cache, groupId, channelId, under)
         if (active && live.current) setData(undefined)
@@ -137,11 +146,13 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       active = false
       stop()
     }
-  }, [away, request, groupId, channelId])
+  }, [away, request, groupId, channelId, facts])
   // Saved details on screen go as soon as anything says the channel is refused, also a screen opened before this one.
   useEffect(() => onSavedChannelGone((gone, channel) => {
     if (gone !== groupId || channel !== channelId || groupsScopeOf(request)?.peek(detailsKey(groupId, channelId))) return
-    setData(held => held?.cached ? undefined : held)
+    goneTicks.current++
+    setData(held => held?.cached || held?.provisional ? undefined : held)
+    setBack(false)
   }), [request, groupId, channelId])
   // After a restart the saved details are on disk, not yet in memory: they show unless the computer answered first.
   useEffect(() => {

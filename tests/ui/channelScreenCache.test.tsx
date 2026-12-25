@@ -503,3 +503,43 @@ it('a Group that changed while out of reach stays read-only and has its list rea
   await waitFor(() => expect(reload).toHaveBeenCalledWith({ groupId: 'g1', channelId: 'general' }, undefined, true))
   expect(send().disabled).toBe(true)
 })
+
+it('checks a changed Group again only once for the same list, without a loop of reads', async () => {
+  const { toldGroupAnswered } = await import('../../src/connection/groupsCache')
+  const { answer, asked, reload } = await chatThenAway()
+  const changed = () => act(async () => {
+    const at = (asked.get('groups.info')?.length ?? 1) - 1
+    answer('groups.info', at)!.resolve({ ...info, revision: '2' })
+    answer('groups.channels.info', at)!.resolve({ ...channel, revision: '2' })
+  })
+  await act(async () => { toldGroupAnswered('g1') })
+  await changed()
+  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+  const infos = asked.get('groups.info')!.length
+  // More answers of the Group while the list says the same: no new check, no new list read.
+  await act(async () => { toldGroupAnswered('g1'); toldGroupAnswered('g1') })
+  expect(asked.get('groups.info')!.length).toBe(infos)
+  expect(reload).toHaveBeenCalledTimes(1)
+})
+
+it('a channel taken away after it came back while out of reach goes, and a late check does not bring it back', async () => {
+  const { toldGroupAnswered, forgetSavedChannel } = await import('../../src/connection/groupsCache')
+  const { answer, scope } = await chatThenAway()
+  await act(async () => { toldGroupAnswered('g1') })
+  await act(async () => {
+    answer('groups.info', 1)!.resolve(info)
+    answer('groups.channels.info', 1)!.resolve(channel)
+  })
+  await waitFor(() => expect(send().disabled).toBe(false))
+  await act(async () => forgetSavedChannel(scope, 'g1', 'general'))
+  await waitFor(() => expect(screen.queryByLabelText('Message')).toBeNull())
+  // A check that began before it was taken away answers late: nothing comes back.
+  await act(async () => { toldGroupAnswered('g1') })
+  const at = 2
+  await act(async () => forgetSavedChannel(scope, 'g1', 'general'))
+  await act(async () => {
+    answer('groups.info', at)?.resolve(info)
+    answer('groups.channels.info', at)?.resolve(channel)
+  })
+  expect(screen.queryByLabelText('Message')).toBeNull()
+})
