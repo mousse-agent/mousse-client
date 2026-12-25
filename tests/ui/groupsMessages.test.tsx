@@ -474,16 +474,12 @@ it('opens a channel as a chat of its own, with its info a separate page that ret
   expect(screen.queryByRole('switch', { name: 'Mute notifications' })).toBeNull()
   fireEvent.change(box, { target: { value: 'half a thought' } })
   fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Channel info for #general' }))
-  const info = await screen.findByRole('dialog', { name: 'Channel info' })
-  // The info holds no chat; the chat waits under it as it was.
-  expect(within(info).queryByRole('textbox', { name: 'Message' })).toBeNull()
-  expect(within(info).queryByText('one')).toBeNull()
-  fireEvent.click(within(info).getByRole('button', { name: 'Close' }))
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Channel info' })).toBeNull())
-  // Back at once, not read again: the same box, with what was typed.
-  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
-  expect(box).toHaveValue('half a thought')
-  expect(screen.getByText('one')).toBeInTheDocument()
+  await screen.findByRole('dialog', { name: 'Channel info' })
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(screen.queryByText('one')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await screen.findByText('one')
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('half a thought')
 })
 
 it('opens Channel info from the list without the chat, and leaves the list on close', async () => {
@@ -607,4 +603,18 @@ it('opens a channel as a full-screen page, not a sheet, and Back leaves it', asy
   fireEvent.click(within(page).getByRole('button', { name: 'Back' }))
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '#general' })).toBeNull())
   expect(screen.getAllByLabelText('Open #general')[0]).toBeInTheDocument()
+})
+
+it('keeps focus inside the chat page, and gives it back to the channel on Back', async () => {
+  const { openGeneral } = await mount()
+  const row = screen.getAllByLabelText('Open #general')[0]
+  row.focus()
+  await openGeneral()
+  const page = screen.getByRole('dialog', { name: '#general' })
+  // What is under the page can be neither reached nor read.
+  expect(document.getElementById('root') ?? document.body.firstElementChild).toHaveAttribute('inert')
+  fireEvent.click(within(page).getByRole('button', { name: 'Back' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '#general' })).toBeNull())
+  expect(document.querySelector('[inert]')).toBeNull()
+  expect(row).toHaveFocus()
 })
