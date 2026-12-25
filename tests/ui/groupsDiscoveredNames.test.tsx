@@ -22,7 +22,9 @@ const unseen = (groupId = 'disc') => ({
 const beacon = (): GroupInfo => ({ ...atlas(), groupId: 'disc', name: 'Beacon' })
 
 type Answer = () => Promise<unknown>
-function mount({ infos, profiles = ['p'] }: { infos: Answer[]; profiles?: string[] }) {
+let signIn = 0
+function mount({ infos, profiles = ['p'], sameSession = false }: { infos: Answer[]; profiles?: string[]; sameSession?: boolean }) {
+  const run = ++signIn
   const named = new Set<string>()
   const info = vi.fn((groupId: string, profileId: string) => {
     const next = infos.length > 1 ? infos.shift()! : infos[0]
@@ -39,7 +41,8 @@ function mount({ infos, profiles = ['p'] }: { infos: Answer[]; profiles?: string
       const profileId = profiles[Math.min(opened, profiles.length - 1)]
       opened++
       return {
-        profileId, sessionId: `s${opened}`, writable: true, chat: true,
+        // Native keeps one session ID for one sign-in.
+        profileId, sessionId: sameSession ? `run${run}` : `run${run}-s${opened}`, writable: true, chat: true,
         request: ((method: string, input: { groupId: string }) => method === 'groups.list' ? list(profileId)
           : method === 'groups.info' ? info(input.groupId, profileId) : Promise.reject({ code: 'offline' })) as unknown as Request,
       }
@@ -54,9 +57,11 @@ function mount({ infos, profiles = ['p'] }: { infos: Answer[]; profiles?: string
     const directory = useGroups(true, source)
     return directory ? <GroupsTree directory={directory} /> : null
   }
-  render(<Chats />)
+  const { unmount } = render(<Chats />)
   return {
     info, list,
+    /** Groups closed and opened again, as when the person goes to another tab and back. */
+    reopen() { unmount(); render(<Chats />) },
     settle: () => act(async () => { await vi.advanceTimersByTimeAsync(0) }),
     discovered: () => act(async () => changed({ groupId: '', reason: 'discovery' })),
     reset: () => act(async () => reset()),
@@ -135,5 +140,21 @@ it('gives nothing of one account to the next: a late answer neither names nor re
   expect(list.mock.calls.length).toBe(reads)
   expect(info).toHaveBeenLastCalledWith('disc', 'q')
   expect(row('Beacon')).toBeNull()
+  expect(row('Unnamed Group')).toBeVisible()
+})
+
+it('does not ask again for a refused Group when the person comes back to the app or to Groups', async () => {
+  const { info, settle, reopen } = mount({ infos: [refuse('access_denied')], sameSession: true })
+  await settle()
+  expect(info).toHaveBeenCalledTimes(1)
+  visibility = 'hidden'
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  visibility = 'visible'
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await settle()
+  reopen()
+  await settle()
+  await settle()
+  expect(info).toHaveBeenCalledTimes(1)
   expect(row('Unnamed Group')).toBeVisible()
 })
