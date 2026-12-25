@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A Group deleted or left on another device no longer stays on the phone as "Unnamed Group".
 - Groups show at once when you reopen the app, and channels show recent messages while new ones load.
 - Tapping a Group channel opens its chat full screen. Channel info opens on its own page.
 - New messages in an open Group show in about a second, and keep coming after the connection drops or you were away.

@@ -1062,3 +1062,163 @@ async fn one_step<F: std::future::Future>(mut work: std::pin::Pin<&mut F>) -> Op
     })
     .await
 }
+
+// Groups deleted on another device, or left, must not stay listed as Groups of the account this phone
+// has not opened. Plus's whole list says which Groups are the account's; nothing else drops one.
+
+fn plus_page(rows: &[([u8; 16], &str)], next: Option<[u8; 16]>, enrollment: bool) -> Vec<u8> {
+    use mousse_net_core::cbor::{encode, Value};
+    let rows = rows
+        .iter()
+        .map(|(space, state)| {
+            Value::Map(vec![
+                (1, Value::Bytes(space.to_vec())),
+                (2, Value::Text((*state).into())),
+                (3, Value::Text("member".into())),
+            ])
+        })
+        .collect();
+    let mut map = vec![(1, Value::Array(rows))];
+    if let Some(next) = next {
+        map.push((2, Value::Bytes(next.to_vec())));
+    }
+    if enrollment {
+        map.push((3, Value::Uint(1)));
+    }
+    encode(&Value::Map(map))
+}
+
+/// Plus answers each read with these pages in turn; `None` is a read that fails.
+fn read_with(
+    discovery: &Discovery,
+    profile: &tokio::sync::Mutex<Profile>,
+    pages: Vec<Option<Vec<u8>>>,
+) {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let pages = std::cell::RefCell::new(pages.into_iter());
+    rt.block_on(discovery.sync(
+        profile,
+        |_body| {
+            let next = pages.borrow_mut().next().flatten();
+            async move { next.map(|reply| (200, reply)) }
+        },
+        || true,
+        true,
+    ));
+}
+
+fn listed_ids(discovery: &Discovery) -> Option<Vec<String>> {
+    let listed = discovery.listed.lock().unwrap();
+    listed.as_ref().map(|ids| {
+        let mut ids: Vec<String> = ids.iter().cloned().collect();
+        ids.sort();
+        ids
+    })
+}
+
+fn discovered(space: [u8; 16]) -> serde_json::Value {
+    serde_json::json!({ "groupId": hex(&space), "spaceId": hex(&space), "name": "Unnamed", "discovered": true, "channels": [] })
+}
+
+fn shown(discovery: &Discovery, groups: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+    let mut page = serde_json::json!({ "groups": groups });
+    discovery.drop_gone(&mut page);
+    page["groups"].as_array().unwrap().clone()
+}
+
+const KEPT: [u8; 16] = [0x41; 16];
+const DELETED: [u8; 16] = [0x42; 16];
+
+#[test]
+fn a_group_plus_no_longer_lists_whole_leaves_the_list_and_nothing_else_does() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let discovery = Discovery::at(&root.0);
+    // No whole list yet (first start, offline): nothing is dropped.
+    assert_eq!(listed_ids(&discovery), None);
+    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(), 2);
+
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active"), (DELETED, "deleted")], None, true))]);
+    assert_eq!(listed_ids(&discovery), Some(vec![hex(&KEPT)]));
+    let enrolled = serde_json::json!({ "groupId": "g", "name": "Atlas", "revision": "3", "channels": [] });
+    // Not opened here and not reachable right now: no `discovered`, so never dropped.
+    let unreachable = serde_json::json!({ "groupId": "u", "spaceId": hex(&DELETED), "name": "Beta", "unreachable": "unavailable", "channels": [] });
+    let left = shown(&discovery, vec![enrolled.clone(), unreachable.clone(), discovered(KEPT), discovered(DELETED)]);
+    assert_eq!(left, vec![enrolled, unreachable, discovered(KEPT)]);
+    // Upper-case IDs compare the same.
+    let mut upper = discovered(KEPT);
+    upper["spaceId"] = serde_json::json!(hex(&KEPT).to_uppercase());
+    assert_eq!(shown(&discovery, vec![upper]).len(), 1);
+}
+
+#[test]
+fn a_list_that_is_not_whole_or_failed_or_says_nothing_drops_nothing() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let discovery = Discovery::at(&root.0);
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active"), (DELETED, "active")], None, true))]);
+    let both = Some({
+        let mut ids = vec![hex(&KEPT), hex(&DELETED)];
+        ids.sort();
+        ids
+    });
+    assert_eq!(listed_ids(&discovery), both);
+    // The second page fails: the read changes nothing.
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], Some(KEPT), true)), None]);
+    assert_eq!(listed_ids(&discovery), both);
+    // Plus repeats a cursor: the list stops early and is not whole.
+    let looping = plus_page(&[(KEPT, "active")], Some(KEPT), true);
+    read_with(&discovery, &profile, vec![Some(looping.clone()), Some(looping.clone()), Some(looping)]);
+    assert_eq!(listed_ids(&discovery), both);
+    // Offline: the first page fails.
+    read_with(&discovery, &profile, vec![None]);
+    assert_eq!(listed_ids(&discovery), both);
+    // New-device enrollment off: Plus lists nothing, which says nothing of the Groups opened here.
+    read_with(&discovery, &profile, vec![Some(plus_page(&[], None, false))]);
+    assert_eq!(listed_ids(&discovery), both);
+    assert_eq!(shown(&discovery, vec![discovered(KEPT), discovered(DELETED)]).len(), 2);
+}
+
+#[test]
+fn what_plus_listed_whole_outlives_a_relaunch_but_not_the_sign_in() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let discovery = Discovery::at(&root.0);
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    assert!(root.0.join(LISTED_FILE).exists());
+    // Relaunched, offline: the deletion seen before still applies, with no read.
+    let relaunched = Discovery::at(&root.0);
+    assert_eq!(listed_ids(&relaunched), Some(vec![hex(&KEPT)]));
+    assert_eq!(shown(&relaunched, vec![discovered(KEPT), discovered(DELETED)]), vec![discovered(KEPT)]);
+    // Another sign-in has its own folder, and starts with nothing.
+    let other = Root::new();
+    assert_eq!(listed_ids(&Discovery::at(&other.0)), None);
+    // Sign-out removes the folder, and what was listed goes with it.
+    std::fs::remove_dir_all(&root.0).unwrap();
+    std::fs::create_dir(&root.0).unwrap();
+    assert_eq!(listed_ids(&Discovery::at(&root.0)), None);
+    // A damaged file counts as nothing listed.
+    std::fs::write(root.0.join(LISTED_FILE), b"not json").unwrap();
+    assert_eq!(listed_ids(&Discovery::at(&root.0)), None);
+}
+
+#[test]
+fn a_group_joined_again_or_made_anew_shows_again() {
+    let root = Root::new();
+    let profile = tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap());
+    let discovery = Discovery::at(&root.0);
+    read_with(&discovery, &profile, vec![Some(plus_page(&[(KEPT, "active")], None, true))]);
+    assert!(shown(&discovery, vec![discovered(DELETED)]).is_empty());
+    // Joined again (Plus lists it again), and one made anew with the same name (a new Space).
+    let anew = [0x43; 16];
+    read_with(
+        &discovery,
+        &profile,
+        vec![Some(plus_page(&[(KEPT, "active"), (DELETED, "active")], Some(DELETED), true)), Some(plus_page(&[(anew, "active")], None, true))],
+    );
+    assert_eq!(shown(&discovery, vec![discovered(DELETED), discovered(anew)]).len(), 2);
+    assert_eq!(listed_ids(&Discovery::at(&root.0)).unwrap().len(), 3);
+}
