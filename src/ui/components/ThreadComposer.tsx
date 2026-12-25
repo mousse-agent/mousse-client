@@ -30,8 +30,7 @@ import { Notice } from './primitives'
 import { ApprovalBar, ApprovalDock } from '../timeline/ApprovalDock'
 import { isApprovalRequest } from '../timeline/approvalPrompt'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
-import type { VoiceMessage } from '../speech/voiceMode'
-import { replyWaits, sendVoiceTurn } from '../speech/voiceTurn'
+import { replyWaits, sendVoiceTurn, threadVoiceMessages } from '../speech/voiceTurn'
 
 /**
  * The thread's composer with the computer's controls: skills, slash commands, pictures, videos, files and the queue. The thread's model,
@@ -315,12 +314,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   latestSendTyped.current = sendTyped
   useEffect(() => offerComposerSend(session.nodeId, threadId, (text) => latestSendTyped.current(text)), [session.nodeId, threadId])
 
-  // Voice chat speaks the replies to its message: the assistant's messages without their chat-only text, not thinking
-  // or tool rows.
-  const voiceMessages = useMemo<VoiceMessage[]>(() => thread.items.flatMap((item): VoiceMessage[] => {
-    if (item.role === 'user') return [{ id: item.id, text: item.text, mine: true }]
-    return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.voiceText ?? item.text }] : []
-  }), [thread.items])
+  // Voice chat speaks the replies to its message (threadVoiceMessages).
+  const voiceMessages = useMemo(() => threadVoiceMessages(thread.items), [thread.items])
   // What voice chat says is marked spoken. While a reply runs it steers or queues by the send setting, as typed text does.
   const sendSpoken = (text: string): Promise<boolean> => sendVoiceTurn(text, {
     // A steer needs the link; without it the words go through the outbox, which keeps them until it is back.
