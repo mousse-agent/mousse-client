@@ -2,7 +2,8 @@
 // whatever the page asks: a gain in front of each filler makes the hum soft and lets a filler fade out for the reply.
 // Only the fillers go this way; replies keep their own <audio> element (ClipPlayer), as routing that element through
 // Web Audio can take the sound from other audio on iOS. A filler this cannot play reliably is skipped, never played
-// another way: the context is not running (not unlocked by a tap, interrupted by a call, the app in the background),
+// another way: the context is not running (not unlocked by a tap yet, interrupted by a call, the app in the background;
+// WebKit may resume it by itself once an interruption is over, and fillers then play again),
 // its sound cannot be read, or it would need another speed, which Web Audio can only give by changing the pitch.
 import type { SpeechClip } from '../../connection/speech'
 import { ClipPlayer } from './readAloud'
@@ -93,9 +94,10 @@ export class WebAudioCuePlayer implements VoicePlayer {
   fadeOut(ms: number): boolean {
     const { context, gain } = this
     if (this.stopped || !context) return false
-    // Not started yet: nothing is heard, and nothing will be.
+    // Nothing heard yet (its sound is still being read): it ends now, so the reply does not wait for a fade.
     if (!gain) {
-      this.stop()
+      this.stopped = true
+      this.done()
       return true
     }
     const now = context.currentTime
@@ -110,6 +112,8 @@ export class WebAudioCuePlayer implements VoicePlayer {
     const { context } = this
     if (!context || context.state !== 'running') return this.fail(new Error('Sound is not ready on this phone'))
     if (this.clips.some((clip) => clip.rate !== 1)) return this.fail(new Error('The filler would play at another pitch'))
+    // From now on: a call that comes and goes while the sound is being read still ends this filler.
+    context.addEventListener('statechange', this.onState)
     let buffers: AudioBuffer[]
     try {
       // Each read gets its own copy: decoding takes the bytes away from the clip kept for next time.
@@ -125,7 +129,6 @@ export class WebAudioCuePlayer implements VoicePlayer {
     gain.gain.value = this.volume
     gain.connect(context.destination)
     this.gain = gain
-    context.addEventListener('statechange', this.onState)
     let at = context.currentTime
     buffers.forEach((buffer, index) => {
       const source = context.createBufferSource()

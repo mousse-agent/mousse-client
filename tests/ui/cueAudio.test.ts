@@ -153,6 +153,7 @@ describe('a filler through Web Audio', () => {
 
   it('never starts a filler stopped, or faded, while its sound was being read', async () => {
     for (const end of ['stop', 'fade'] as const) {
+      // A fade with nothing heard yet ends it at once, so the reply does not wait for the fade's length.
       const context = new FakeContext()
       context.state = 'running'
       context.hold = true
@@ -166,9 +167,28 @@ describe('a filler through Web Audio', () => {
       await flush()
       expect(context.sources).toHaveLength(0)
       expect(on.playing).not.toHaveBeenCalled()
-      expect(on.done).not.toHaveBeenCalled()
+      expect(on.done).toHaveBeenCalledTimes(end === 'fade' ? 1 : 0)
       expect(on.failed).not.toHaveBeenCalled()
     }
+  })
+
+  it('ends a filler at once, and never starts it, when a call comes and goes while its sound is being read', async () => {
+    const context = new FakeContext()
+    context.state = 'running'
+    context.hold = true
+    const on = events()
+    const player = new WebAudioCuePlayer(context as unknown as AudioContext, on, 1)
+    player.push(clip())
+    player.end()
+    context.become('interrupted')
+    expect(on.failed).toHaveBeenCalledTimes(1)
+    context.become('running')
+    context.decodes[0].resolve()
+    await flush()
+    expect(context.sources).toHaveLength(0)
+    expect(on.playing).not.toHaveBeenCalled()
+    expect(on.failed).toHaveBeenCalledTimes(1)
+    expect(on.done).not.toHaveBeenCalled()
   })
 
   it('is skipped when the phone stops the sound while it was being read', async () => {
