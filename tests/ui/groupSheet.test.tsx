@@ -107,3 +107,40 @@ it('offers Delete Group to the owner on Group info when the profile can manage',
   request.mockResolvedValueOnce({ groupId: 'atlas', requests: [] })
   expect(await screen.findByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
 })
+
+it('lays out Group info like the desktop panel: tile, totals, actions, then counted sections', async () => {
+  const group = atlas()
+  open(group, undefined, false, true)
+  const manage = await screen.findByRole('button', { name: 'Manage Group' })
+  const hero = manage.closest('.mg-hero')!
+  expect(hero.querySelector('.mg-symbol')).toHaveTextContent('#')
+  expect(hero.querySelector('.mg-actions')).toContainElement(manage)
+  expect(screen.getByRole('heading', { name: `People · ${group.members.length}` })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: `Bots · ${group.bots.length}` })).toBeInTheDocument()
+  expect(screen.getByRole('switch', { name: 'Members can add channels' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
+})
+
+it('keeps Channel info to its settings and members, with Manage access among the actions', async () => {
+  const group = atlas()
+  open(group, design(group))
+  const access = await screen.findByRole('button', { name: 'Manage access' })
+  expect(access.closest('.mg-actions')).not.toBeNull()
+  expect(access.closest('.mg-hero')!.querySelector('.mg-symbol svg')).not.toBeNull()
+  expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeEnabled()
+  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeEnabled()
+  expect(screen.getByRole('heading', { name: /^People · \d+$/ })).toBeInTheDocument()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it('disables info actions and switches once the profile can no longer write', async () => {
+  const again = atlas()
+  const request = vi.fn().mockResolvedValueOnce(again)
+  render(<GroupSheet summary={again} target={{ groupId: again.groupId }} create={vi.fn()}
+    directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [again], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite: () => false,
+      session: { profileId: 'p', sessionId: 's', writable: false, chat: false, manage: false, request: request as Request } }}
+    show={vi.fn()} reload={vi.fn()} />)
+  expect(await screen.findByRole('button', { name: 'Manage Group' })).toBeDisabled()
+  expect(screen.getByRole('switch', { name: 'Members can invite people' })).toBeDisabled()
+  expect(screen.getByText('Reconnect to make changes.')).toBeInTheDocument()
+})
