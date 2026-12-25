@@ -113,6 +113,29 @@ describe('following the end of a thread', () => {
     expect(scroller.scrollTop).toBe(end())
   })
 
+  it('leaves a reader who moves up though what is under the finger is redrawn as the reply streams', async () => {
+    const resized = observeSizes()
+    const { scroller, transcript } = await open()
+    const { view, end } = layout(scroller, 3000)
+    scroller.scrollTop = end()
+    const words = transcript.appendChild(document.createElement('p'))
+    const fire = (type: string, y: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [{ identifier: 1, clientX: 100, clientY: y }] })
+      act(() => { words.dispatchEvent(event) })
+    }
+    fire('touchstart', 300)
+    words.remove()
+    fire('touchmove', 340)
+    scroller.scrollTop -= 40
+    fireEvent.scroll(scroller)
+    fire('touchend', 340)
+    expect(jumpShown()).toBe(true)
+    view.height += 400
+    resized(transcript)
+    expect(scroller.scrollTop).toBe(end() - 440)
+  })
+
   it('stops a long reply with its top under the header and lets it grow below, until the reader asks for the latest', async () => {
     const resized = observeSizes()
     const { scroller, transcript } = await open({ tickMs: 150 })

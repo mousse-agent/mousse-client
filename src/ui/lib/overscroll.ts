@@ -13,6 +13,7 @@
 import { useEffect } from 'react'
 import { Capacitor } from '@capacitor/core'
 import { picksText } from './textPicking'
+import { keepTouch } from './touches'
 
 /** The most a list stretches, as a share of its height (the system's stretch tops out about here). */
 export const MAX_STRETCH = 0.07
@@ -184,6 +185,7 @@ export function attachOverscrollStretch(root: Document | HTMLElement, options: O
     id = touch.identifier
     start = { x: touch.clientX, y: touch.clientY }
     recent = [{ y: touch.clientY, at: now() }]
+    if (mode === 'pending') keepTouch(root, event, (later) => (later.type === 'touchmove' ? onMove(later) : later.type === 'touchend' ? onEnd(later) : onCancel()))
   }
 
   const onMove = (event: TouchEvent) => {

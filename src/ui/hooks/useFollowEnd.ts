@@ -11,6 +11,7 @@
 // then, and Go to latest shows.
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { replyTop } from '../lib/replyTop'
+import { keepTouch } from '../lib/touches'
 import { FOLD_OPEN_EVENT } from '../components/FoldedText'
 
 /** How close to the end (px) a view counts as at it: the rounding of a fractional scroll position, nothing more. */
@@ -54,6 +55,7 @@ export function watchLeaving(element: HTMLElement, onLeave: () => void): { pulli
     const touch = event.touches[0]
     finger = event.touches.length === 1 && touch ? { x: touch.clientX, top: touch.clientY, y: touch.clientY, target: event.target } : undefined
     pulling = false
+    if (finger) keepTouch(element, event, (later) => (later.type === 'touchmove' ? onTouchMove(later) : onTouchEnd(later)))
   }
   const onTouchMove = (event: TouchEvent) => {
     const touch = event.touches[0]
