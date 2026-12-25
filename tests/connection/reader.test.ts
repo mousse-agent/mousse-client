@@ -59,24 +59,26 @@ describe('a computer this phone may only read', () => {
     session.openThread('fix', (next, display) => { items = next; state = display })
     const view = await remote.view('thread')
     view.full(step('first state', 'thread fix')[0])
-    await until(() => items.length === 3)
+    await until(() => items.length === 4)
     expect(items.map((item) => [item.role, item.text])).toEqual([
       ['user', 'The login fails, one word is wrong.'],
-      ['assistant', 'The word was spelled wrong. The report is attached.'],
-      ['user', 'Please look at the word again.'],
+      ['assistant', 'The word was spelled wrong. The report is attached, the key is [secret LOGIN_KEY hidden].'],
+      ['user', 'Is the word right now?'],
+      ['user', 'It says:\n\n```\nwrong word'],
     ])
     expect(items.map((item) => item.handedFiles?.map(({ id, type }) => [id, type]))).toEqual([
       [['image:0', 'image'], ['file:0', 'pdf']],
       [['hf_1', 'text'], ['applet:chart:rev_1', 'applet']],
       undefined,
+      [['file:0', 'text']],
     ])
     expect(state?.phase).toBeTruthy()
     const [first, second] = step('changes', 'thread fix').filter(Array.isArray)
     view.send(...(first as unknown as LiveChange[]))
-    await until(() => items.length === 4)
+    await until(() => items.length === 5)
     expect(state?.phase).toBeUndefined()
     view.send(...(second as unknown as LiveChange[]))
-    await until(() => items.at(-1)!.text === 'Now it works.')
+    await until(() => items.at(-1)!.text === 'Now it works with [secret LOGIN_KEY hidden].')
 
     const applet = session.readerApplet('fix', 'm3', 'applet:chart:rev_1')
     const asked = await remote.next()
@@ -91,7 +93,7 @@ describe('a computer this phone may only read', () => {
     session.openThread('fix', (next) => { items = next })
     const view = await remote.view('thread')
     view.full({ ...(step('first state', 'thread fix')[0] as object), earlier: { before: 'c1' } })
-    await until(() => items.length === 4)
+    await until(() => items.length === 5)
     expect(items[0]!.text).toBe('Earlier messages')
     const loading = session.loadEarlier('fix')
     const first = await remote.answer('thread.messages', { messages: [], earlier: { before: 'c2' } })
@@ -109,7 +111,7 @@ describe('a computer this phone may only read', () => {
     session.openThread('fix', (next, display) => { items = next; state = display })
     const view = await remote.view('thread')
     view.full(step('first state', 'thread fix')[0])
-    await until(() => items.length === 3)
+    await until(() => items.length === 4)
     view.end({ code: 'stream_unknown' })
     await until(() => !!state?.accessError)
     expect(items).toEqual([])
