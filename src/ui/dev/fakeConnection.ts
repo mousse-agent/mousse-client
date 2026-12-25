@@ -244,6 +244,9 @@ function initialItems(threadId: string, title: string): ChatItem[] {
 }
 
 const DEFAULT_MODE: PermissionMode = 'accept_edits'
+/** Projects with a default mode of their own. */
+const PROJECT_MODES: Record<string, PermissionMode> = { 'p-site': 'ask' }
+const defaultModeOf = (projectId = ''): PermissionMode => PROJECT_MODES[projectId] ?? DEFAULT_MODE
 
 /** The demo computer's models: two model APIs and three agents (two accounts of Claude Code), efforts, a Fast variant and a long-context variant. */
 export const FAKE_COMPOSER_OPTIONS: ComposerOptions = {
@@ -497,9 +500,10 @@ export class FakeSession implements ComputerSession {
     return this.branches
   }
 
-  async createThread({ clientRequestId: _key, model, permissionMode, ...input }: NewThread): Promise<ThreadSummary> {
+  async createThread({ clientRequestId: _key, model, permissionMode: picked, ...input }: NewThread): Promise<ThreadSummary> {
     await sleep(this.opts.latencyMs)
-    this.requireMode(model, permissionMode ?? DEFAULT_MODE)
+    const permissionMode = picked ?? defaultModeOf(input.projectId)
+    this.requireMode(model, permissionMode)
     this.created.push({ ...input })
     const thread: ThreadSummary = {
       id: `t-new-${this.nextId++}`,
@@ -510,7 +514,7 @@ export class FakeSession implements ComputerSession {
     this.threads.unshift(thread)
     this.items.set(thread.id, [])
     if (model) this.models.set(thread.id, { ...model })
-    if (permissionMode) this.permissionModes.set(thread.id, permissionMode)
+    this.permissionModes.set(thread.id, permissionMode)
     if (this.opts.startMs > 0) this.unset.add(thread.id)
     if (!input.title?.trim() || /^new (thread|chat)$/i.test(input.title.trim())) this.unstarted.add(thread.id)
     this.emitLists()
@@ -630,9 +634,9 @@ export class FakeSession implements ComputerSession {
     return this.isActive(threadId)
   }
 
-  async composerOptions(_scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions> {
+  async composerOptions(scope?: { threadId?: string; projectId?: string }): Promise<ComposerOptions> {
     await sleep(this.opts.latencyMs)
-    return structuredClone(FAKE_COMPOSER_OPTIONS)
+    return { ...structuredClone(FAKE_COMPOSER_OPTIONS), permission: { defaultMode: defaultModeOf(scope?.projectId) } }
   }
 
   async getThread(threadId: string): Promise<ThreadDetails> {

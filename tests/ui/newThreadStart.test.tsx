@@ -124,6 +124,40 @@ describe('starting a new thread', () => {
     expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ model: { instanceId: 'antigravity' }, permissionMode: 'ask' })
   })
 
+  it('starts in the default of the project picked, never another one’s, and keeps a mode picked by hand', async () => {
+    const { connection } = renderApp({ signedIn: true, routes: NEW })
+    const pickProject = async (name: string) => {
+      fireEvent.click(await screen.findByRole('button', { name: /^Project, / }))
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Project' })).getByText(name))
+    }
+    expect(await screen.findByRole('button', { name: 'Access, Auto-accept edits' })).toBeInTheDocument()
+    const session = (connection as FakeMousseConnection).sessions.get('node-studio')!
+    const read = session.composerOptions.bind(session)
+    let answer = () => {}
+    const asked = vi.spyOn(session, 'composerOptions').mockImplementationOnce(async (scope) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      return read(scope)
+    })
+
+    // Until the computer answers for the website, the last project's default isn't shown for it.
+    await pickProject('website')
+    expect(await screen.findByRole('button', { name: 'Access, Default' })).toBeInTheDocument()
+    expect(asked).toHaveBeenLastCalledWith({ projectId: 'p-site' })
+    answer()
+    expect(await screen.findByRole('button', { name: 'Access, Ask before acting' })).toBeInTheDocument()
+
+    await pickProject('mousse')
+    fireEvent.click(await screen.findByRole('button', { name: 'Access, Auto-accept edits' }))
+    fireEvent.click(within(await screen.findByRole('menu', { name: 'Access' })).getByRole('menuitemradio', { name: /^Auto(?!-)/ }))
+    await pickProject('website')
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(3))
+    await write('Keep my pick')
+    expect(screen.getByRole('button', { name: 'Access, Auto' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await shownInThread('Keep my pick')
+    expect(await session.getThread(session.sent[0]!.threadId)).toMatchObject({ projectId: 'p-site', permissionMode: 'auto' })
+  })
+
   it('keeps a first message the computer did not take in the thread, with why and Retry, and sends it again with the same key', async () => {
     const { connection } = renderApp({ signedIn: true, routes: NEW })
     await write('Try this again')

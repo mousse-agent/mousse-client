@@ -477,7 +477,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
 
 /**
  * The new thread's model and access, before the thread exists: the user's pick, else the project's remembered model
- * while the computer still offers it, else the computer's default. The thread is made with what is shown.
+ * while the computer still offers it, else the default the computer gives for the project. The thread is made with what is shown.
  */
 function useNewThreadSettings(session: ComputerSession | undefined, projectId: string, remembered: ModelChoice | undefined): {
   options?: ComposerOptions
@@ -492,7 +492,7 @@ function useNewThreadSettings(session: ComputerSession | undefined, projectId: s
   selectModel(choice: ModelChoice): void
   /** The modes the model has. */
   modes: readonly PermissionMode[]
-  /** The mode shown: the pick, else the computer's default or the nearest stricter one the model has. */
+  /** The mode shown: the pick, else the project's default or the nearest stricter one the model has. */
   access?: PermissionMode
   /** Said while the model doesn't have the mode picked, or the default. */
   missingMode?: string
@@ -502,7 +502,8 @@ function useNewThreadSettings(session: ComputerSession | undefined, projectId: s
   /** Drops the model pick, for another project: a pick for one project does not carry over. */
   clearPick(): void
 } {
-  const [options, setOptions] = useState<ComposerOptions>()
+  const [found, setFound] = useState<{ projectId: string; options: ComposerOptions }>()
+  const options = found?.options
   const [userPick, setPicked] = useState<ModelChoice>()
   const [accessPick, setAccessPick] = useState<PermissionMode>()
   const rememberedOffered = useMemo(() => remembered && options ? listedChoice(options.providers, remembered) : undefined, [remembered, options])
@@ -513,8 +514,8 @@ function useNewThreadSettings(session: ComputerSession | undefined, projectId: s
     if (!session) return undefined
     let cancelled = false
     setFavorites(loadFavorites(session.nodeId))
-    // The models the project offers: the computer checks the pick in the new thread's project.
-    session.composerOptions(projectId ? { projectId } : {}).then((value) => { if (!cancelled) setOptions(value) }, () => undefined)
+    // The models the project offers and the mode it starts in: the computer checks the pick in the new thread's project.
+    session.composerOptions(projectId ? { projectId } : {}).then((value) => { if (!cancelled) setFound({ projectId, options: value }) }, () => undefined)
     return () => { cancelled = true }
   }, [session, projectId])
 
@@ -522,7 +523,8 @@ function useNewThreadSettings(session: ComputerSession | undefined, projectId: s
   const model = choice && options ? listedChoice(options.providers, choice) : undefined
   const account = accountOf(options?.providers ?? [], model?.instanceId)
   const modes = account?.modes ?? []
-  const wanted = accessPick ?? options?.permission?.defaultMode
+  // Another project's default is never used: until this one's is read, the row says Default and the computer decides.
+  const wanted = accessPick ?? (found?.projectId === projectId ? options?.permission?.defaultMode : undefined)
   const missing = !!account && !!wanted && !modes.includes(wanted)
   const stricter = missing && !accessPick ? PERMISSION_MODES.slice(0, PERMISSION_MODES.indexOf(wanted)).filter((mode) => modes.includes(mode)).at(-1) : undefined
   const access = stricter ?? wanted
