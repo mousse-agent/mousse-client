@@ -17,11 +17,32 @@ const drafts = new Map<string, string>()
 // Channels this person may no longer read. What they wrote there stays, for them to copy or remove; nothing else does.
 const lost = new Set<string>()
 const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
+// Reads of each channel in order, by any screen: a refusal of a read older than one that already answered changes nothing.
+const reads = new Map<string, { begun: number; answered: number }>()
+const orderOf = (slot: string) => reads.get(slot) ?? reads.set(slot, { begun: 0, answered: 0 }).get(slot)!
+/** A read of a channel begins; its number orders it against the others. */
+export function channelRead(groupId: string, channelId: string) {
+  return ++orderOf(slotOf(groupId, channelId)).begun
+}
+/** A read of a channel answered: posting is back unless a newer read already answered otherwise. */
+export function channelAnswered(groupId: string, channelId: string, read: number) {
+  const order = orderOf(slotOf(groupId, channelId))
+  if (read < order.answered) return
+  order.answered = read
+  lost.delete(slotOf(groupId, channelId))
+}
+/** A read of a channel was refused: the channel is lost, unless a newer read already answered. */
+export function loseChannelAfter(groupId: string, channelId: string, read: number) {
+  if (read < orderOf(slotOf(groupId, channelId)).answered) return false
+  lost.add(slotOf(groupId, channelId))
+  return true
+}
 /** Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. */
 export function forgetUnconfirmedSends() {
   unconfirmed.clear()
   drafts.clear()
   lost.clear()
+  reads.clear()
 }
 /**
  * Access to a channel, or to every channel of a Group, was refused. What the person wrote there is not thrown away:
@@ -107,10 +128,11 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
 
   // A read counts unless a later one was shown before it ended. Waiting for the newest would show nothing for as long
   // as messages keep coming.
-  const reads = useRef(0)
+  const ownReads = useRef(0)
   const shown = useRef(0)
   const load = useCallback(async () => {
-    const read = ++reads.current
+    const read = ++ownReads.current
+    const order = channelRead(groupId, channelId)
     setLoadFailed(false)
     const cache = groupsScopeOf(request), key = chatKey(groupId, channelId)
     const since = cache?.mark(key), under = cache?.begin()
@@ -121,8 +143,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       shown.current = read
       setMessages(page.messages)
       // Allowed again: posting is back, with what was written.
-      lost.delete(slot)
-      setRefusedNow(false)
+      channelAnswered(groupId, channelId, order)
+      setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
@@ -131,7 +153,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       // The return to the app opens everything anew. A refusal of a read older than one shown changes nothing more.
       if (read < shown.current || codeOf(reason) === UNSEEN) return
       // Also once the chat closed: what was written stays, and posting stops.
-      if (refused(codeOf(reason))) loseChannel(groupId, channelId)
+      // The history goes on any refusal newer than what it shows; keeping the text follows every screen's reads.
+      if (refused(codeOf(reason))) loseChannelAfter(groupId, channelId, order)
       if (!live.current) return
       if (refused(codeOf(reason))) {
         // Nothing read before it stays or comes back; what the person wrote does, to copy or remove.
@@ -139,7 +162,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         setMessages(undefined)
         setRefusedNow(true)
       }
-      if (read === reads.current) setLoadFailed(true)
+      if (read === ownReads.current) setLoadFailed(true)
     }
   }, [request, groupId, channelId])
   useEffect(() => { void load() }, [load])
@@ -188,21 +211,31 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     setPending({ input, busy: true })
     try {
       const receipt = await request('groups.send', input)
-      // Forgotten meanwhile (sign-out, discarded, removed): its end changes nothing. Sent, it is sent, also after a refusal.
+      // Forgotten meanwhile (sign-out, discarded, removed): its end changes nothing.
       if (unconfirmed.get(slot) !== input) return
+      if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
+        || typeof receipt.messageId !== 'string' || !receipt.messageId
+        || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
+      // Sent, it is sent, also after a refusal or once the chat closed.
       if (!live.current) {
         unconfirmed.delete(slot)
         if (drafts.get(slot) === input.text) drafts.delete(slot)
         return
       }
-      if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
-        || typeof receipt.messageId !== 'string' || !receipt.messageId
-        || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
       setPending(undefined)
       setText('')
       void load()
-    } catch {
-      if (live.current && unconfirmed.get(slot) === input) setPending({ input, busy: false })
+    } catch (reason) {
+      if (unconfirmed.get(slot) !== input) return
+      // Refused: the text stays, with a warning that it may not have been sent, and posting stops.
+      const refusal = refused(codeOf(reason))
+      if (refusal) loseChannel(groupId, channelId)
+      if (!live.current) return
+      if (refusal) {
+        setMessages(undefined)
+        setRefusedNow(true)
+      }
+      setPending({ input, busy: false })
     }
   }
 
@@ -244,7 +277,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           </ol>
         )}
       </div>
-      {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} />
+      {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => {
+        setTextState('')
+        setPendingState(undefined)
+      }} />
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <form className="mg-chat__composer" onSubmit={event => {
           event.preventDefault()
