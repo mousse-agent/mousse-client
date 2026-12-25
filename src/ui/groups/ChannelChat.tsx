@@ -4,7 +4,7 @@ import { messageText, operationId, type ChannelInfo, type GroupInfo, type Messag
 import { mentionedBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
-import { cachedMessages, chatKey, groupsScopeOf, savedChat } from '../../connection/groupsCache'
+import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
@@ -75,8 +75,11 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       shown.current = read
       setMessages(page.messages)
       setRefusedNow(false)
+      toldGroupAnswered(groupId)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
+      // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.
+      if (refused(codeOf(reason))) forgetSavedChannel(cache, groupId, channelId, under)
       // The return to the app opens everything anew.
       if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
       if (refused(codeOf(reason))) {
@@ -87,12 +90,18 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         setTextState('')
         setPendingState(undefined)
         setRefusedNow(true)
-        cache?.remove(key)
       }
       if (read === reads.current) setLoadFailed(true)
     }
   }, [request, groupId, channelId])
   useEffect(() => { void load() }, [load])
+  // Saved messages on screen go once a refusal took this sign-in's saved copy away, also one heard by a screen opened
+  // before this one. Messages the computer gave this chat stay its own to clear.
+  useEffect(() => onSavedChannelGone((gone, channel) => {
+    if (gone !== groupId || channel !== channelId || shown.current !== 0) return
+    if (groupsScopeOf(request)?.peek(chatKey(groupId, channelId))) return
+    setMessages(undefined)
+  }), [request, groupId, channelId])
   // After a restart the saved messages are on disk, not yet in memory: they show unless a read came first.
   useEffect(() => {
     const cache = groupsScopeOf(request), key = chatKey(groupId, channelId)

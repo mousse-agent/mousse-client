@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bindGroupsScope, cachedGroups, chatKey, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isChatOf, keptChats, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
+import { bindGroupsScope, cachedGroups, forgetSavedChannel, toldGroupAnswered, forgetGroups, forgetWhenOpen, GROUPS_LIST_KEY, isOfGroup, keptEntries, openGroupsScope, savedList, takeDeferred, type GroupsCacheScope } from '../../connection/groupsCache'
 import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
@@ -52,6 +52,11 @@ export type Directory = {
 const channelSet = (groups: readonly GroupSummary[]) =>
   groups.map(group => `${group.groupId}:${group.unreachable ?? ''}:${group.channels.map(channel => channel.channelId).sort().join(',')}`).sort().join('|')
 
+/** A failure of the connection, not of access: what was saved for the sign-in may show, read-only. */
+function keepsSaved(problem?: string) {
+  return !!problem && !isRefusal(problem) && problem !== 'signed_out' && problem !== 'closed'
+}
+
 function readable(group: GroupSummary) {
   return !!group.myMemberId
     && typeof group.revision === 'string' && /^\d+$/.test(group.revision)
@@ -63,7 +68,7 @@ function readable(group: GroupSummary) {
 
 // Collect a complete authorized list before deciding that a saved selection disappeared.
 // A Group that cannot be read is listed with the reason. It never fails the list.
-async function list(session: Session, current: () => boolean) {
+async function list(session: Session, current: () => boolean, refused?: (groupId: string) => void) {
   const groups = new Map<string, GroupSummary>()
   const cursors = new Set<string>()
   let cursor: string | undefined
@@ -77,6 +82,7 @@ async function list(session: Session, current: () => boolean) {
         continue
       }
       const unreachable = group.discovered ? undefined : group.unreachable ?? 'unreadable'
+      if (unreachable && isRefusal(unreachable)) refused?.(group.groupId)
       if (unreachable) console.warn(`[groups] a Group is not reachable: ${codeOf({ code: unreachable })}`)
       groups.set(group.groupId, {
         ...group,
@@ -160,6 +166,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let session: Session | undefined
     /** The saved Groups of the session's sign-in. */
     let cache: GroupsCacheScope | undefined
+    /** Groups a list page refused, already taken away for this sign-in check. */
+    const refusedOnPage = new Set<string>()
     /** The scope of the sign-in being checked again: the same person's saved Groups until it says otherwise. */
     let checking: GroupsCacheScope | undefined
     /** The Groups and channels of the last whole list whose saved chats were checked. */
@@ -262,7 +270,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
 
     // Channels taken away from a Group: their saved messages go, and the saved list no longer has them.
     function unsaveChannels(scope: GroupsCacheScope, groupId: string, gone: readonly string[]) {
-      for (const channelId of gone) scope.remove(chatKey(groupId, channelId))
+      // Screens showing a saved copy of them let go too, also of a Group out of reach that lists no channels.
+      for (const channelId of gone) forgetSavedChannel(scope, groupId, channelId)
       const saved = cachedGroups(scope.peek(GROUPS_LIST_KEY))
       if (saved) scope.write(GROUPS_LIST_KEY, savedList(saved.map(group => group.groupId !== groupId ? group
         : { ...group, channels: group.channels.filter(channel => channel.isGeneral || !gone.includes(channel.channelId)) }), Date.now()))
@@ -270,7 +279,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }
 
     function unsave(scope: GroupsCacheScope, groupId: string) {
-      void scope.retain(key => !isChatOf(groupId, key))
+      void scope.retain(key => !isOfGroup(groupId, key))
       const saved = cachedGroups(scope.peek(GROUPS_LIST_KEY))
       // Before a saved list is read back after a restart, it goes whole: it may hold the Group.
       if (saved) scope.write(GROUPS_LIST_KEY, savedList(saved.filter(group => group.groupId !== groupId), Date.now()))
@@ -376,6 +385,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }
       // Quiet, or it would close what the person has open. `ended` and `resumed` are the live watch of a Group that
       // stopped, and why the list says so, or went on.
+      if (event?.reason === 'resumed') toldGroupAnswered(event.groupId)
       if (event?.reason && ['discovery', 'ended', 'resumed'].includes(event.reason)) return silentRefresh()
       if (event?.reason === 'connected') return owed ? silentRefresh() : undefined
       if (event?.reason === 'coverage') {
@@ -449,14 +459,24 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (saved && !saved.peek(GROUPS_LIST_KEY)) void saved.read(GROUPS_LIST_KEY).then(() => {
           if (!current() || cache !== saved) return
           const groups = seed()
-          if (groups.length) setDirectory(shown => shown?.version === version && shown.status === 'loading' ? { ...shown, groups } : shown)
+          // Also once the list failed for want of a connection before the disk answered (a cold start offline).
+          if (groups.length) setDirectory(shown => shown?.version === version && !shown.groups.length
+            && (shown.status === 'loading' || (shown.status === 'failed' && keepsSaved(shown.problem))) ? { ...shown, groups } : shown)
         }, () => {})
       }
       try {
-        const groups = withoutRefused(await list(sourceSession, wanted), version)
+        // A Group refused on its page is refused at once (on screen, its draft, what was saved), so a later page that
+        // fails cannot keep or bring it back. Once for each sign-in check: a list read again says the same.
+        const groups = withoutRefused(await list(sourceSession, wanted, groupId => {
+          if (!live || session !== sourceSession || refusedOnPage.has(groupId)) return
+          refusedOnPage.add(groupId)
+          refuse(groupId)
+        }), version)
         if (!wanted()) return
         generation = version
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
+        // Readable again: a later refusal of it counts anew.
+        for (const group of groups) if (!group.unreachable) refusedOnPage.delete(group.groupId)
         for (const [groupId, gone] of removed) if (gone.at < version) removed.delete(groupId)
         if (saved && saved === cache && under !== undefined && !saved.outdated(under)) {
           saved.write(GROUPS_LIST_KEY, savedList(groups, Date.now()), since, under)
@@ -465,7 +485,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           const set = channelSet(groups)
           if (set !== retained) {
             retained = set
-            void saved.retain(keptChats(groups, isRefusal))
+            void saved.retain(keptEntries(groups, isRefusal))
           }
         }
         // `reread`: what is on screen stays while the list is read again behind it, or an edit would close the open channel.
@@ -480,6 +500,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         void nameDiscovered()
         return ready
       } catch (error) {
+        // Refused as a whole: nothing saved for this sign-in shows again, unless saved from a later answer, and what is on
+        // screen goes too, also after a quiet read: it may not stay usable.
+        const refusedList = isRefusal(codeOf(error))
+        if (saved && under !== undefined && refusedList) void saved.refused(under)
+        if (refusedList && live && session === sourceSession && version >= generation) generation = version
         if (current()) return void setDirectory(failed(directory, error))
         // No timer tries it again: the next event, connection or return to the app does.
         if (silent && live && version === started) owed = true
@@ -491,7 +516,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const problem = codeOf(error)
       console.warn(`[groups] list failed: ${problem}`)
       if (problem === 'signed_out' || problem === 'closed') forget()
-      return { ...directory, status: 'failed', problem, refresh: () => { if (live) identify(true) } }
+      // The connection failed, not access: the Groups saved for this sign-in stay on screen, read-only, with what is open
+      // in them, until the list can be read again. A refusal or sign-out shows none of them.
+      const saved = keepsSaved(problem) && !directory.groups.length ? cachedGroups(cache?.peek(GROUPS_LIST_KEY)) : undefined
+      return {
+        ...directory, ...(saved?.length ? { groups: withoutRefused(saved, 0) } : {}),
+        status: 'failed', problem, refresh: () => { if (live) identify(true) },
+      }
     }
 
     function identify(foreground = false) {
@@ -511,6 +542,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       cache = undefined
       removed.clear()
       unnamed.clear()
+      refusedOnPage.clear()
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: kept, notLive, canWrite: () => false })
       } else {

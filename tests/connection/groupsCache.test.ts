@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
-  cachedGroups, cachedMessages, chatKey, encryptedBackend, forgetGroups, groupsCache, GROUPS_CACHE_FORMAT, GROUPS_CACHE_MESSAGES, GROUPS_LIST_KEY,
-  isChatOf, openGroupsScope, savedChat, savedList, secureCacheKey, type CachedGroups,
+  cachedDetails, cachedGroups, cachedMessages, chatKey, detailsKey, encryptedBackend, forgetGroups, groupsCache, GROUPS_CACHE_FORMAT, GROUPS_CACHE_MESSAGES, GROUPS_LIST_KEY,
+  isOfGroup, keptEntries, openGroupsScope, savedChat, savedList, secureCacheKey, type CachedGroups,
 } from '../../src/connection/groupsCache'
 import { memoryThreadCacheBackend, ThreadCache, type ThreadCacheBackend } from '../../src/connection/threadCache'
 
 const groupsCacheOver = (backend: ThreadCacheBackend) => groupsCache(backend)
-import type { GroupSummary, Message } from '../../src/ui/groups/contract'
+import type { ChannelInfo, GroupInfo, GroupSummary, Message } from '../../src/ui/groups/contract'
 
 const group = (groupId: string, extra: Partial<GroupSummary> = {}): GroupSummary => ({
   groupId, name: `Group ${groupId}`, revision: '1', myMemberId: 'me', role: 'member', membersCanAddChannels: true, membersCanInvite: true,
@@ -100,6 +100,39 @@ describe('groups cache', () => {
   })
 })
 
+describe('saved channel details', () => {
+  const info: GroupInfo = { ...group('g1'), retentionDays: 30, members: [{ memberId: 'me', name: 'Me', role: 'member' }], bots: [] }
+  const channel: ChannelInfo = {
+    ...info.channels[0]!, groupId: 'g1', revision: '1', memberIds: ['me'], botIds: [], canManage: false, adminsOnly: false, muted: false,
+  }
+  const key = detailsKey('g1', 'general')
+  async function readBack(change?: (value: Record<string, unknown>) => Record<string, unknown>) {
+    const backend = memoryThreadCacheBackend()
+    groupsCache(backend).scope('acct', 'node').write(key, { kind: 'details', group: info, channel, savedAt: 1 })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    if (change) for (const [row, data] of backend.data) backend.data.set(row, JSON.stringify(change(JSON.parse(data))))
+    return groupsCache(backend).scope('acct', 'node').read(key)
+  }
+
+  it('reads back the Group and channel details after a restart', async () => {
+    expect(cachedDetails(await readBack())).toEqual({ group: info, channel })
+    expect(cachedDetails(await readBack(value => ({ ...value, channel: undefined })))).toEqual({ group: info, channel: undefined })
+  })
+
+  it('drops details missing a field the chat reads', async () => {
+    const broken: ((value: Record<string, unknown>) => Record<string, unknown>)[] = [
+      value => ({ ...value, group: { ...info, members: [{ memberId: 'me' }] } }),
+      value => ({ ...value, group: { ...info, bots: undefined } }),
+      value => ({ ...value, group: { ...info, myMemberId: 1 } }),
+      value => ({ ...value, group: { ...info, channels: undefined } }),
+      value => ({ ...value, channel: { ...channel, botIds: [1] } }),
+      value => ({ ...value, channel: { ...channel, adminsOnly: 'no' } }),
+      value => ({ ...value, channel: null }),
+    ]
+    for (const change of broken) expect(await readBack(change)).toBeUndefined()
+  })
+})
+
 describe('groups cache on disk', () => {
   const keys = () => {
     let raw: string | null = null
@@ -171,8 +204,20 @@ describe('groups cache on disk', () => {
 
   it('does not save discovered Groups or their names, and tells which entries are a Group\'s chats', () => {
     expect(cachedGroups(savedList([group('g1'), group('g2', { discovered: true, name: 'native-id-name' })], 1))?.map(g => g.groupId)).toEqual(['g1'])
-    expect(isChatOf('g1', chatKey('g1', 'general'))).toBe(true)
-    expect(isChatOf('g1', chatKey('g10', 'general'))).toBe(false)
-    expect(isChatOf('g1', GROUPS_LIST_KEY)).toBe(false)
+    expect(isOfGroup('g1', chatKey('g1', 'general'))).toBe(true)
+    expect(isOfGroup('g1', detailsKey('g1', 'general'))).toBe(true)
+    expect(isOfGroup('g1', chatKey('g10', 'general'))).toBe(false)
+    expect(isOfGroup('g1', detailsKey('g10', 'general'))).toBe(false)
+    expect(isOfGroup('g1', GROUPS_LIST_KEY)).toBe(false)
+  })
+
+  it('keeps the details of listed channels and of a Group out of reach for now, and drops the rest', () => {
+    const keep = keptEntries([group('g1'), group('g2', { unreachable: 'offline', channels: [] }), group('g3', { unreachable: 'access_denied', channels: [] })],
+      code => code === 'access_denied')
+    expect(keep(detailsKey('g1', 'general'))).toBe(true)
+    expect(keep(detailsKey('g1', 'gone'))).toBe(false)
+    expect(keep(detailsKey('g2', 'general'))).toBe(true)
+    expect(keep(detailsKey('g3', 'general'))).toBe(false)
+    expect(keep(detailsKey('g4', 'general'))).toBe(false)
   })
 })

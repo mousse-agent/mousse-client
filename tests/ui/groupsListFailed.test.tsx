@@ -159,9 +159,11 @@ it('marks a Group with details it cannot read instead of failing the list', asyn
 })
 
 it('says why in an open channel whose Group can no longer be reached, and comes back to it', async () => {
-  const { changed } = mount({ lists: [works, async () => ({ groups: [{ ...beacon, groupId: 'atlas', name: 'Atlas' }] }), works] })
+  const { changed, opens } = mount({ lists: [works, async () => ({ groups: [{ ...beacon, groupId: 'atlas', name: 'Atlas' }] }), works] })
   fireEvent.click(await screen.findByLabelText('Open #general'))
   await screen.findByRole('textbox', { name: 'Message' })
+  // Out of reach, its server does not answer reads either (one that did would show it is back).
+  opens.push(() => Promise.reject({ code: 'no_capacity' }))
   await changed()
   expect(await screen.findByText(/Atlas can’t be opened right now/)).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
