@@ -239,6 +239,25 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         silentRefresh(event.groupId)
         return
       }
+      // The live watch of a Group says what changed (a bot or person added, a setting saved elsewhere, old messages
+      // gone): it is read behind what is on screen, so the open channel and what is being written stay. A channel
+      // this device may no longer read goes at once; losing the Group itself ends the watch (`ended`).
+      if (event?.reason === 'revision' || event?.reason === 'reset') {
+        const gone = event.channelsRemoved ?? []
+        if (gone.length) {
+          setDirectory(shown => shown && {
+            ...shown,
+            groups: shown.groups.map(group => group.groupId !== event.groupId ? group : {
+              ...group,
+              // What is opened instead is read at the revision that took it away.
+              revision: event.revision && /^\d+$/.test(event.revision) ? event.revision : group.revision,
+              channels: group.channels.filter(channel => channel.isGeneral || !gone.includes(channel.channelId)),
+            }),
+          })
+        }
+        return silentRefresh()
+      }
+      // A change that says nothing of what it was may have taken access away: what was read goes at once.
       refresh()
     }
 
@@ -286,7 +305,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!wanted()) return
         generation = version
         for (const [groupId, at] of refused) if (at < version) refused.delete(groupId)
-        const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready' }
+        // What is on screen stays while the list is read again behind it, or an edit would close the open channel.
+        const ready: Directory = {
+          ...directory, session: scopedSession(true), canWrite, groups, notLive, status: 'ready',
+          refresh: () => { if (current()) silentRefresh() },
+        }
         // An older one that works after it does not pay for the newest.
         if (version === started) owed = false
         listed = ready
