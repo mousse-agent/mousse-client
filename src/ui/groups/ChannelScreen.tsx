@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { ChannelChat, forgetChannel } from './ChannelChat'
+import { beginChannelRead, ChannelChat, channelAnswered, forgetChannel, forgetChannelAfter } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
@@ -62,19 +62,20 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       return
     }
     const cache = summary.discovered ? undefined : groupsScopeOf(request), key = detailsKey(groupId, channelId)
-    const since = cache?.mark(key), under = cache?.begin()
+    const since = cache?.mark(key), under = cache?.begin(), read = beginChannelRead()
     // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
     const refused = () => {
       forgetSavedChannel(cache, groupId, channelId, under)
-      // Nor what was being typed or sent there, unless a later read of the channel answered: that copy survived above,
-      // and what is typed now belongs to it.
-      if (!cache?.peek(detailsKey(groupId, channelId))) forgetChannel(groupId, channelId)
+      // Nor what was being typed or sent there, unless a later read of the channel answered: what is typed now
+      // belongs to that one, whether or not its copy could be saved.
+      forgetChannelAfter(groupId, channelId, read)
     }
     void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
       staleReads.current = 0
       settled.current = true
+      channelAnswered(groupId, channelId, read)
       setData(result)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, { kind: 'details', ...result, savedAt: Date.now() }, since, under)
     }, reason => {

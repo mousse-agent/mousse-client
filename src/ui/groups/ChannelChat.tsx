@@ -18,6 +18,22 @@ const drafts = new Map<string, string>()
 export function forgetUnconfirmedSends() {
   unconfirmed.clear()
   drafts.clear()
+  answered.clear()
+}
+
+// Every read of a channel (its details, its messages), numbered as it starts, and the newest one that answered, by
+// channel: a refusal of an older read must not take away what is typed or sent under a newer one that answered.
+let channelReads = 0
+const answered = new Map<string, number>()
+export function beginChannelRead() { return ++channelReads }
+export function channelAnswered(groupId: string, channelId: string, read: number) {
+  const slot = groupId + '/' + channelId
+  answered.set(slot, Math.max(answered.get(slot) ?? 0, read))
+}
+/** Forget what was typed or unconfirmed in a channel for a refusal of read `read`, unless a newer read answered. */
+export function forgetChannelAfter(groupId: string, channelId: string, read: number) {
+  if ((answered.get(groupId + '/' + channelId) ?? 0) > read) return
+  forgetChannel(groupId, channelId)
 }
 /** Forget what was typed or unconfirmed in a channel, or in every channel of a Group, once access to it is refused. */
 export function forgetChannel(groupId: string, channelId?: string) {
@@ -64,7 +80,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const reads = useRef(0)
   const shown = useRef(0)
   const load = useCallback(async () => {
-    const read = ++reads.current
+    const read = ++reads.current, channelRead = beginChannelRead()
     setLoadFailed(false)
     const cache = groupsScopeOf(request), key = chatKey(groupId, channelId)
     const since = cache?.mark(key), under = cache?.begin()
@@ -72,6 +88,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       const page = await request('groups.open', { groupId, channelId })
       if (!live.current || read < shown.current) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
+      channelAnswered(groupId, channelId, channelRead)
       shown.current = read
       setMessages(page.messages)
       setRefusedNow(false)
@@ -81,7 +98,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       // meanwhile; unless a later read of it answered, whose copy survives and to which what is typed now belongs.
       if (refused(codeOf(reason))) {
         forgetSavedChannel(cache, groupId, channelId, under)
-        if (!cache?.peek(chatKey(groupId, channelId))) forgetChannel(groupId, channelId)
+        forgetChannelAfter(groupId, channelId, channelRead)
       }
       // The return to the app opens everything anew.
       if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return

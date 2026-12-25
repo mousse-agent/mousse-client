@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { forgetChannel } from './ChannelChat'
+import { beginChannelRead, channelAnswered, forgetChannel, forgetChannelAfter } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
@@ -11,7 +11,7 @@ import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
-import { detailsKey, forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
+import { forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
 
 export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
@@ -165,15 +165,16 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     // Any refusal of a channel, also after another failure or once this sheet closed, takes its saved copy away.
     // Numbered like every read of what is saved, so a late refusal never takes away a copy saved from a later answer.
     const saved = target.channelId ? groupsScopeOf(request) : undefined
-    const under = saved?.begin()
+    const under = saved?.begin(), read = beginChannelRead()
     const forget = target.channelId ? () => {
       forgetSavedChannel(saved, target.groupId, target.channelId!, under)
-      // What is typed there now belongs to a later read that answered, if one did (its copy survived above).
-      if (!saved?.peek(detailsKey(target.groupId, target.channelId!))) forgetChannel(target.groupId, target.channelId)
+      // What is typed there now belongs to a later read that answered, if one did.
+      forgetChannelAfter(target.groupId, target.channelId!, read)
     } : undefined
     void details(request, summary, target, forget).then(result => {
       if (!active || !current()) return
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
+      if (target.channelId) channelAnswered(target.groupId, target.channelId, read)
       setData(result)
     }, reason => {
       if (isRefusal(codeOf(reason))) forget?.()

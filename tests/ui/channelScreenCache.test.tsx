@@ -500,3 +500,46 @@ it('a refused read of the messages that comes after the chat closed forgets what
   screenFor(again.request)
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('')
 })
+
+it.each([['open', false], ['closed', true]] as const)('a stale refusal keeps what is typed under a newer read whose copy could not be saved (chat %s)', async (_, close) => {
+  const { request, scope, answer } = computer()
+  screenFor(request).unmount()
+  const newer = screenFor(request)
+  // The old Group read is refused first, which also stops the newer read from saving its copy.
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  await act(async () => {
+    answer('groups.info', 1)!.resolve(info)
+    answer('groups.channels.info', 1)!.resolve(channel)
+  })
+  await waitFor(() => expect(screen.getByLabelText('Message')).toBeTruthy())
+  expect(scope.peek(details)).toBeUndefined()
+  typed()
+  if (close) newer.unmount()
+  // Then the old channel read is refused too.
+  await act(async () => answer('groups.channels.info', 0)!.reject({ code: 'access_denied' }))
+  if (!close) newer.unmount()
+  const again = computer()
+  again.scope.write(details, { kind: 'details', group: info, channel, savedAt: 3 })
+  screenFor(again.request)
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
+})
+
+it('a refusal of the newest read still forgets what was typed', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  const first = screenFor(request)
+  await act(async () => {
+    answer('groups.info')!.resolve(info)
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  typed()
+  first.unmount()
+  // Opened again: this newer read is the one refused.
+  const second = screenFor(request)
+  await act(async () => answer('groups.info', 1)!.reject({ code: 'not_found' }))
+  second.unmount()
+  const again = computer()
+  again.scope.write(details, { kind: 'details', group: info, channel, savedAt: 3 })
+  screenFor(again.request)
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('')
+})
