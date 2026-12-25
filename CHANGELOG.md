@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Groups show at once when you reopen the app, and channels show recent messages while new ones load.
 - New messages in an open Group show in about a second, and keep coming after the connection drops or you were away.
 - A new message no longer closes what you have open in a Group, or loses what you were typing.
 - A Group you make or join on another device shows on the phone by itself, within a few seconds.
