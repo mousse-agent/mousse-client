@@ -88,7 +88,8 @@ export interface VoiceModeDeps {
   speech: ComputerSpeech
   /** Opens the microphone; `onError` hears of a recorder that fails later, `onWords` gets the words of the turn so far. */
   openMic(onError: (error: unknown) => void, onWords: (words: SentWords) => void): Promise<VoiceMic>
-  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }): VoicePlayer
+  /** `volume`: of the full volume, for a softer sound (phones that let the page set it). */
+  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number }): VoicePlayer
   now?(): number
   /** How often the microphone is checked. */
   tickMs?: number
