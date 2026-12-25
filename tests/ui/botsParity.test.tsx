@@ -322,13 +322,13 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
         canMakeBots
       />,
     )
-    expect(screen.getByText('No bots shared with this phone')).toBeInTheDocument()
-    expect(screen.getByText(/allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices\. Or make a new bot from here\./)).toBeInTheDocument()
+    expect(screen.getByText('No bots yet')).toBeInTheDocument()
+    expect(screen.getByText('The bots on your computers show here.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'New bot' })).toBeInTheDocument()
     expect(document.querySelector('.bot-mascot')).not.toBeNull()
   })
 
-  it('says how to share a bot with this phone when it cannot make one', () => {
+  it('says where bots show when this phone cannot make one', () => {
     render(
       <Sidebar
         lists={EMPTY_LISTS}
@@ -339,8 +339,8 @@ describe('sidebar bots list (#1404, #915, #1579)', () => {
         onOpenBot={vi.fn()}
       />,
     )
-    expect(screen.getByText('No bots shared with this phone')).toBeInTheDocument()
-    expect(screen.getByText('A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.')).toBeInTheDocument()
+    expect(screen.getByText('No bots yet')).toBeInTheDocument()
+    expect(screen.getByText('Bots show here from the computers where you have Full.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'New bot' })).toBeNull()
   })
 

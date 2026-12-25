@@ -71,8 +71,6 @@ export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError,
   const tabs = useRef<Array<HTMLButtonElement | null>>([])
   const current = BOT_PAGE_TABS.find((entry) => entry.tab === tab) ?? BOT_PAGE_TABS[0]!
   const checklistHidden = useBotChecklistHidden(bot.id)
-  // A phone at Use reads no sandbox there, nor the system instructions: both need Full control.
-  const needsFull = Boolean(useBotSandbox(bots, bot.id).needsFull)
 
   // Arrow keys move between the tabs, as a tab list's do.
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -137,7 +135,7 @@ export function BotPage({ bot, bots, tab, status, live, onTab, onClose, onError,
     body = (
       <>
         <BotHero bot={bot} status={status} now={about.now} canEdit={Boolean(bots.update)} onRename={onRename} onLook={onLook}>
-          <BotSystemInstructions bot={bot} bots={bots} needsFull={needsFull} />
+          <BotSystemInstructions bot={bot} bots={bots} />
         </BotHero>
         <BotPermissionsSection bot={bot} bots={bots} about={about} onError={onError} />
         <BotSecretsSection bot={bot} bots={bots} onError={onError} />

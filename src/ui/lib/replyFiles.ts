@@ -9,7 +9,7 @@ import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import { NetError } from '../../net/errors'
 import type { HandedFilePiece, HandedFileRef } from '../../connection/handedFiles'
-import { adoptMediaFile, cachedMedia, keepMedia, mediaCachePath, onMediaDropped } from './mediaCache'
+import { adoptMediaFile, cachedMedia, dropMedia, keepMedia, mediaCachePath, onMediaDropped } from './mediaCache'
 
 /** Why a file could not be fetched. */
 export type ReplyFileFailure = 'offline' | 'busy' | 'no_answer' | 'gone' | 'refused' | 'denied' | 'changed' | 'update' | 'too_large' | 'unreadable' | 'cancelled'
@@ -196,14 +196,14 @@ export function useReplyFile(key: string): ReplyFileLoad {
 /** Set once the files an earlier run of the app left in the cache are gone. */
 let cleared = false
 
-/** Lets go of every fetched file but `keep`'s: an .apk is large, and the cache holds one file at a time. */
-async function letGoOfOthers(keep: string): Promise<void> {
+/** Lets go of the fetched files `which` names. */
+async function letGoOf(which: (key: string) => boolean): Promise<void> {
   if (!cleared) {
     cleared = true
     await Filesystem.rmdir({ path: REPLY_FILES_CACHE, directory: Directory.Cache, recursive: true }).catch(() => undefined)
   }
   for (const [key, path] of [...cachedPaths]) {
-    if (key === keep || states.get(key)?.step === 'reading') continue
+    if (!which(key) || states.get(key)?.step === 'reading') continue
     cachedPaths.delete(key)
     const state = states.get(key)
     if (state?.step === 'ready') set(key, REPLY_FILE_IDLE)
@@ -215,12 +215,19 @@ async function letGoOfOthers(keep: string): Promise<void> {
  * In a browser a fetched file is held in memory behind an object URL; as in the app's cache, one is kept at a time (a
  * sent video can be 18 MB), so the others are let go and read again when tapped.
  */
-function letGoOfOtherUrls(keep: string): void {
+function letGoOfUrls(which: (key: string) => boolean): void {
   for (const [key, state] of [...states]) {
-    if (key === keep || state.step !== 'ready' || !state.url) continue
+    if (!which(key) || state.step !== 'ready' || !state.url) continue
     URL.revokeObjectURL(state.url)
     set(key, REPLY_FILE_IDLE)
   }
+}
+
+/** Lets go of the files `gone` names, and with `reading` of those still being read: what they were read from isn't shared any more. */
+export function dropReplyFiles(gone: (key: string) => boolean, reading = true): void {
+  if (reading) for (const [key, controller] of controllers) if (gone(key)) controller.abort()
+  void letGoOf(gone)
+  letGoOfUrls(gone)
 }
 
 /** How many fetches have started: in a browser only the newest one's file is kept (`fetchReplyFile`). */
@@ -254,9 +261,11 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
   const native = Capacitor.isNativePlatform()
   const path = cache ? mediaCachePath(cache.key, file.name) : `${REPLY_FILES_CACHE}/${folderOf(key)}/${savedName(file.name)}`
   const chunks: Uint8Array[] = []
+  // An .apk is large, and the cache holds one file at a time.
+  const others = (other: string) => other !== key
   try {
-    if (native) await letGoOfOthers(key)
-    else letGoOfOtherUrls(key)
+    if (native) await letGoOf(others)
+    else letGoOfUrls(others)
     const kept = cache ? await cachedMedia(cache.key, cache.size) : undefined
     if (kept && cache) {
       mediaKeys.set(key, cache.key)
@@ -290,12 +299,18 @@ export async function fetchReplyFile(key: string, file: Pick<HandedFileRef, 'nam
         set(key, REPLY_FILE_IDLE)
         return REPLY_FILE_IDLE
       }
-      letGoOfOtherUrls(key)
+      letGoOfUrls(others)
       const blob = new Blob(chunks as BlobPart[], { type: mimeType })
       const stored = cache ? await keepMedia(cache.key, file.name, blob, mimeType) : undefined
       if (stored?.url) URL.revokeObjectURL(stored.url)
       if (stored && cache) mediaKeys.set(key, cache.key)
       ready = { step: 'ready', size: done.size, mimeType, url: URL.createObjectURL(blob) }
+    }
+    if (controller.signal.aborted) {
+      if (ready.url) URL.revokeObjectURL(ready.url)
+      cachedPaths.delete(key)
+      if (cache) void dropMedia([cache.key])
+      throw new NetError('cancelled')
     }
     set(key, ready)
     return ready

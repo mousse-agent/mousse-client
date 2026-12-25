@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Computer, ComposerOptions, ComputerSession, ListProject, ModelChoice, PermissionMode, ProjectBranches, ThreadSummary } from '../../connection/types'
 import { useComputer, useComputers, useComputerViews, useSpeech } from '../hooks/connection'
+import { isLimited, mayWrite, refusalText } from '../../net/accessByPerson'
 import { errorMessage } from '../hooks/useAsync'
 import { accessChoicesOf } from '../hooks/useThreadSettings'
 import { describeChoice, listedChoice } from '../lib/modelChoice'
@@ -42,8 +43,10 @@ import { beginNewThread, markNewThreadTrace } from '../../perf/newThread'
 export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: { nodeId?: string; projectId?: string }) {
   const router = useRouter()
   const computers = useComputers()
-  const usable = useMemo(() => threadComputers(computers.data ?? []), [computers.data])
-  const [nodeId, setNodeId] = useState<string | undefined>(() => askedNode ?? defaultComputer(computers.data ?? [], loadLastComputer())?.nodeId)
+  const enrolled = useMemo(() => threadComputers(computers.data ?? []), [computers.data])
+  const views = useComputerViews(useMemo(() => enrolled.map((entry) => ({ nodeId: entry.nodeId, connect: entry.online })), [enrolled]))
+  const usable = useMemo(() => enrolled.filter((entry) => !isLimited(views.get(entry.nodeId)?.access)), [enrolled, views])
+  const [nodeId, setNodeId] = useState<string | undefined>(() => askedNode ?? defaultComputer(usable, loadLastComputer())?.nodeId)
   const [picking, setPicking] = useState(false)
   const [pickingProject, setPickingProject] = useState(false)
   // The project the body should start on, for the computer it names (`group`: by name, once that computer lists its
@@ -59,8 +62,6 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
   const [quickPick, setQuickPick] = useState<string>()
   const quickChoice = useMemo(() => quickChatComputer(usable, { picked: quickPick, lastUsed: loadLastComputer() }), [usable, quickPick])
 
-  const entries = useMemo(() => usable.map((entry) => ({ nodeId: entry.nodeId, connect: entry.online })), [usable])
-  const views = useComputerViews(entries)
   const groups = useMemo(
     () => projectGroups(usable.flatMap((entry) => {
       const projects = views.get(entry.nodeId)?.lists?.projects
@@ -123,9 +124,9 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
     choose(next, place ? place.projectId : current?.projectId === '' ? '' : undefined, place ? undefined : currentGroup?.key.split('\u0000')[0])
   }
 
-  // The list may arrive after the screen opened.
+  // The list, and what each computer lets this phone do, may arrive after the screen opened.
   useEffect(() => {
-    if (!nodeId && usable.length) setNodeId(defaultComputer(usable, loadLastComputer())?.nodeId)
+    if (usable.length && !usable.some((entry) => entry.nodeId === nodeId)) setNodeId(defaultComputer(usable, loadLastComputer())?.nodeId)
   }, [nodeId, usable])
 
   // With no computer online, Quick chat stays on the computer the screen would use, which shows it is offline.
@@ -156,7 +157,9 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
         />
       ) : (
         <div className="m-scroll"><div className="m-content">
-          <EmptyState title="No computers yet" body="Threads run on your computers. They show here once this phone is added to them." />
+          {enrolled.length
+            ? <EmptyState title="No computer to run it on" body="Your computers don’t let this phone start threads. Ask their owner for Full." />
+            : <EmptyState title="No computers yet" body="Threads run on your computers. They show here once this phone is added to them." />}
         </div></div>
       )}
       <Sheet open={picking} title="Run on" onClose={() => setPicking(false)}>
@@ -293,6 +296,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     const input = { projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}), clientRequestId: key }
     let created: ThreadSummary | undefined
     let failure: unknown
+    const signal = store.threadSendSignal()
     const unkeep = link.keep()
     try {
       await sendQuietly<ComputerSession>(async (_first, current) => {
@@ -338,6 +342,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
       ...(settings.picked ? { model: settings.picked } : {}),
       ...(settings.accessPick ? { access: settings.accessPick } : {}),
       trace,
+      signal,
     })
     // Left meanwhile (Back): the message still goes, and the thread is in the list, but the screen is not taken over.
     if (shown.current) router.replace({ name: 'thread', nodeId: computer.nodeId, threadId: created.id })
@@ -347,7 +352,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const noneOnline = !!quick && !quick.reason
   const status =
     noneOnline ? 'No computer is online. Open Mousse on one to chat.'
-    : linkState === 'open' ? undefined
+    : linkState === 'open' ? (session && !mayWrite(session.access) ? refusalText(session.access) : undefined)
     : linkState === 'error' || linkState === 'closed' ? linkError ?? `${computer.name} is offline. Open Mousse on it to start a thread there.`
     : linkState === 'removed' ? `${computer.name} removed this phone.`
     : !computer.online ? `${computer.name} is offline. Open Mousse on it to start a thread there.`
@@ -428,7 +433,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
         {error && <Notice>{error}</Notice>}
         <Composer
           active={false}
-          disabled={!session || noneOnline || !!starting}
+          disabled={!mayWrite(session?.access) || noneOnline || !!starting}
           draftKey={`${computer.nodeId}.new`}
           controls={settings.controls}
           speech={speech}
@@ -503,7 +508,7 @@ function useNewThreadSettings(session: ComputerSession | undefined, computerName
   userPick?: ModelChoice
   selectModel(choice: ModelChoice): void
   permission?: PermissionView
-  accessChoices: PermissionMode[]
+  accessChoices: readonly PermissionMode[]
   /** The access mode picked on this page, set on the thread once it exists. */
   accessPick?: PermissionMode
   selectAccess(mode: PermissionMode): void

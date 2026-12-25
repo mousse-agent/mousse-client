@@ -10,7 +10,7 @@ import { isComputerId, type ComputerId } from '../net/ref'
 import type { LiveChange } from '../net/live'
 import type { SessionLink } from '../net/session'
 import { VIEW_LIVE } from './liveViews'
-import { needsComputerGrant, routedCall } from './terminals'
+import { routedCall } from './terminals'
 import { routedRead } from './workspaceFiles'
 
 type Link = Pick<SessionLink, 'rpc'>
@@ -89,15 +89,9 @@ export interface SubagentIdentity {
   removed?: true
 }
 
-/** What this phone may do with a thread's background work, as the computer says. */
-export interface BackgroundAccess {
-  /** Stop and Cancel: the computer lets this phone work on its threads. */
-  act: boolean
-}
-
 export interface ThreadBackgroundApi {
-  /** Whether the computer sends a thread's background work to this phone; undefined when it does not. */
-  access(): Promise<BackgroundAccess | undefined>
+  /** Whether the computer sends a thread's background work. */
+  offered(): Promise<boolean>
   /**
    * Follows a thread's background work: `onJobs` gets the whole list now and after every change, with every subagent of
    * the thread, finished ones too (the same list again while none of them changes). Returns a stop.
@@ -302,8 +296,6 @@ export function backgroundJobs(subagents: unknown, work: unknown): BackgroundJob
 
 /** What to say when Stop or Cancel failed. */
 export function backgroundMessage(error: unknown, fallback: string): string {
-  if (needsComputerGrant(error) || (error instanceof NetError && error.reason === 'work_off'))
-    return 'This computer lets this phone view its threads only, so stop it on the computer.'
   if (error instanceof NetError) {
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer.'
     if (!error.unsaid) return error.message
@@ -313,7 +305,6 @@ export function backgroundMessage(error: unknown, fallback: string): string {
 
 export class SessionBackground implements ThreadBackgroundApi {
   private routes?: Promise<Record<string, unknown> | undefined>
-  private granted?: Promise<BackgroundAccess | undefined>
 
   constructor(private readonly link: Link, private readonly notes: ThreadNotes) {}
 
@@ -329,21 +320,8 @@ export class SessionBackground implements ThreadBackgroundApi {
     return this.routes
   }
 
-  access(): Promise<BackgroundAccess | undefined> {
-    this.granted ??= this.ask().catch((error: unknown) => {
-      this.granted = undefined
-      throw error
-    })
-    return this.granted
-  }
-
-  private async ask(): Promise<BackgroundAccess | undefined> {
-    const routed = await this.routed()
-    if (!routed || !('threads.backgroundWork' in routed)) return undefined
-    if (!('threads.stopBackground' in routed)) return { act: false }
-    // Stop and Cancel need "Work on threads" there; a computer that does not say lets the phone try, and says why if not.
-    const mine = await this.link.rpc('bridge.access.mine', {}).catch(() => undefined)
-    return { act: isObject(mine) && typeof mine.work === 'boolean' ? mine.work : true }
+  async offered(): Promise<boolean> {
+    return 'threads.backgroundWork' in ((await this.routed()) ?? {})
   }
 
   watch(threadId: string, onJobs: (jobs: BackgroundJob[], subagents: SubagentIdentity[]) => void): () => void {

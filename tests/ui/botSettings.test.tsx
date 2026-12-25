@@ -5,8 +5,6 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import {
   BOT_CHANGE_UNCONFIRMED,
   BotStaleError,
-  BotsFullNeededError,
-  BOTS_FULL_NEEDED,
   isUncertainOutcome,
   parseBot,
   parseFileAccessView,
@@ -56,7 +54,6 @@ function computer(answers: Record<string, Answer>) {
 const bot: ListBot = { id: 'b1', name: 'Juno', description: 'Watches the nightly.', look: { colour: 'purple' }, state: 'idle', stateText: '', unread: 0, createdAt: '2026-12-01T00:00:00.000Z' } as ListBot
 
 const conflict = (reason?: string) => new NetError('conflict', 'conflict', reason ? { reason } : undefined)
-const fullNeeded = () => new NetError('forbidden', 'forbidden', { reason: 'bots_full_needed' })
 
 /** A sandbox as `bots.sandbox.get` answers it. */
 const sandboxView = (overrides: Record<string, unknown> = {}, setting: Record<string, unknown> = {}) => ({
@@ -181,15 +178,7 @@ describe('a bot’s settings on the phone', () => {
       expect(parseSystemInstructions({ ...instructions, revision: 'r7' })?.revision).toBe('r7')
     })
 
-    it('tells a phone at Use it needs Full access, and a change from an old revision that it is stale', async () => {
-      const use = computer({
-        'bots.systemInstructions.get': () => { throw fullNeeded() },
-        'bots.sandbox.get': () => { throw fullNeeded() },
-        'bots.fileAccess.get': () => { throw fullNeeded() },
-      }).bots
-      await expect(use.systemInstructions!('b1')).rejects.toBeInstanceOf(BotsFullNeededError)
-      await expect(use.sandbox!('b1')).rejects.toThrow(BOTS_FULL_NEEDED)
-      await expect(use.fileAccess!('b1')).rejects.toBeInstanceOf(BotsFullNeededError)
+    it('tells a change from an old revision that it is stale', async () => {
       const stale = computer({ 'bots.sandbox.set': () => { throw conflict('stale') }, 'bots.fileAccess.set': () => { throw conflict('stale') } }).bots
       await expect(stale.setSandbox!('b1', { sandbox: 'off' }, 3)).rejects.toBeInstanceOf(BotStaleError)
       await expect(stale.setFileAccess!('b1', { remove: '/x' }, 3)).rejects.toThrow('Changed on another device. This is how it is now.')
@@ -555,31 +544,8 @@ describe('a bot’s settings on the phone', () => {
     })
   })
 
-  describe('a phone at Use', () => {
-    it('shows the settings without changing them, and says Full access is needed', async () => {
-      const { bots, calls } = computer({
-        'bots.sandbox.get': () => { throw fullNeeded() },
-        'bots.systemInstructions.get': () => { throw fullNeeded() },
-        'bots.fileAccess.get': () => { throw fullNeeded() },
-      })
-      settingsPage(bots)
-      const sandbox = await screen.findByTestId('bot-sandbox')
-      await waitFor(() => expect(sandbox).toHaveTextContent(BOTS_FULL_NEEDED))
-      expect(screen.queryByRole('button', { name: /^Sandbox: / })).not.toBeInTheDocument()
-      const entry = await screen.findByRole('button', { name: `System instructions: ${BOTS_FULL_NEEDED}` })
-      expect(entry).toBeDisabled()
-      // Nothing that changes a setting was sent.
-      expect(calls.every((call) => !call.idem)).toBe(true)
-
-      // The card in the chat says so instead of its buttons.
-      render(<BotCards cards={[{ type: 'sandbox', text: 'x', reason: 'start_failed', repair: 'none' }]} bots={bots} botId="b1" messageId="m1" />)
-      expect(await screen.findByRole('note')).toHaveTextContent(BOTS_FULL_NEEDED)
-      expect(screen.queryByRole('button', { name: 'Turn off this limit' })).not.toBeInTheDocument()
-    })
-  })
-
   describe('in the dev build', () => {
-    it('shows Juno’s system instructions, sandbox and folders, and Pip’s need for Full control', async () => {
+    it('shows Juno’s system instructions, sandbox and folders', async () => {
       renderApp({ signedIn: true, routes: [{ name: 'home' }, { name: 'bot', nodeId: 'node-studio', botId: 'bot-release' }] })
       await screen.findByPlaceholderText('Message Juno')
       // The card in the chat offers what Studio Mac can do.

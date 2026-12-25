@@ -175,14 +175,10 @@ describe('a thread’s background work', () => {
     expect(backgroundJobs(undefined, { items: [], providerWork: true, providerTasks: [{ id: 'x', kind: 'shell', description: 'Build' }] })[0]!.stopId).toBe('provider')
   })
 
-  it('is offered when the computer lists the rows, and Stop when this phone may work on its threads', async () => {
-    const rows = { 'threads.backgroundWork': 1, 'subagents.list': 1, 'threads.stopBackground': 1 }
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: { 'subagents.list': 1 } }) }).link, notes().notes).access()).toBeUndefined()
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: { 'threads.backgroundWork': 1 } }) }).link, notes().notes).access()).toEqual({ act: false })
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }), 'bridge.access.mine': () => ({ v: 1, work: false }) }).link, notes().notes).access()).toEqual({ act: false })
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }), 'bridge.access.mine': () => ({ v: 1, work: true }) }).link, notes().notes).access()).toEqual({ act: true })
-    // A computer that does not say lets the phone try.
-    expect(await new SessionBackground(fakeLink({ 'net.info': () => ({ routed: rows }) }).link, notes().notes).access()).toEqual({ act: true })
+  it('is offered when the computer lists the rows', async () => {
+    const offered = (routed: Record<string, number>) => new SessionBackground(fakeLink({ 'net.info': () => ({ routed }) }).link, notes().notes).offered()
+    expect(await offered({ 'subagents.list': 1 })).toBe(false)
+    expect(await offered({ 'threads.backgroundWork': 1 })).toBe(true)
   })
 
   it('reads it when the thread opens and follows its notices, without polling', async () => {
@@ -255,7 +251,6 @@ describe('a thread’s background work', () => {
   })
 
   it('says plainly why a Stop failed', () => {
-    expect(backgroundMessage(new NetError('forbidden', 'x', { reason: 'work_off' }), 'f')).toBe('This computer lets this phone view its threads only, so stop it on the computer.')
     expect(backgroundMessage(new NetError('peer_offline'), 'f')).toBe('The computer didn’t answer.')
     expect(backgroundMessage(new Error('boom'), 'Couldn’t stop it.')).toBe('Couldn’t stop it.')
   })

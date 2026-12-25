@@ -2,7 +2,6 @@
 // desktop. The actions for every project hold the built-in "Commit and push", for every thread; the phone app's project
 // adds one action of each other kind. `older` plays a computer from before `quickActions.list`, with project actions
 // only.
-import type { PanelOffer } from '../../connection/threadPanels'
 import type { QuickAction, QuickActionsApi, ThreadQuickActions } from '../../connection/quickActions'
 
 const EVERY_PROJECT: QuickAction[] = [
@@ -32,7 +31,7 @@ export class FakeQuickActions implements QuickActionsApi {
     return new Promise((resolve) => setTimeout(resolve, this.latencyMs))
   }
 
-  async offer(_thread: { threadId: string; projectId?: string }): Promise<PanelOffer> {
+  async offer(): Promise<boolean> {
     await this.wait()
     return true
   }

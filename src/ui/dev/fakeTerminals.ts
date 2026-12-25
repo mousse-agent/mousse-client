@@ -48,7 +48,7 @@ export class FakeTerminals implements ThreadTerminals {
     return new Promise((resolve) => setTimeout(resolve, this.latencyMs))
   }
 
-  async supported(_threadId: string): Promise<boolean> {
+  async supported(): Promise<boolean> {
     return true
   }
 

@@ -6,6 +6,7 @@ import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { THREAD_VIEW_RENEW_MS } from '../../src/net/engine/threadView'
 import { BROWSER_LIVE_ELSEWHERE, BROWSER_LIVE_OUTDATED, browserPageSize, keyboardShown, pageIdentity, pageWhileTyping, pictureTakesInput, panelMessage, SessionThreadPanels, showsOtherPage, type LiveBrowser } from '../../src/connection/threadPanels'
 import { FakeConnection, type ServerStream } from '../net/engine/harness'
+import { FULL } from '../access'
 
 type Handler = (params: Record<string, unknown>) => unknown
 
@@ -27,34 +28,21 @@ function fakeLink(handlers: Record<string, Handler>) {
 const PR = { number: 7, title: 'Panels', url: 'https://github.com/o/r/pull/7', state: 'open', isDraft: false, headRefName: 'feat', baseRefName: 'main', checks: 'failing', checkCounts: { passed: 1, failed: 1, pending: 0, waiting: 0, total: 2 } }
 
 describe('a thread’s panels', () => {
-  it('offers a panel only when the computer lists its rows and lets this phone call them', async () => {
-    const { link, calls } = fakeLink({
-      'net.info': () => ({ routed: { 'review.files': 1, 'review.file': 1, 'pullRequests.get': 1, 'pullRequests.detail': 1 } }),
-      'routed.review.files': () => { throw new NetError('forbidden', 'needs work access', { reason: 'work_off' }) },
-    })
+  it('offers a panel only when the computer lists its rows, asked once', async () => {
+    const { link, calls } = fakeLink({ 'net.info': () => ({ routed: { 'review.files': 1, 'review.file': 1, 'pullRequests.get': 1, 'pullRequests.detail': 1 } }) })
     const panels = new SessionThreadPanels(link)
-    expect(await panels.offer('browser', 't1')).toBeUndefined()
-    expect(await panels.offer('changes', 't1')).toBe('This computer lets this phone view threads only')
-    // A pull request is offered on its rows alone: its lookup asks GitHub, so it is not made just to ask.
-    expect(await panels.offer('pullRequest', 't1')).toBe(true)
-    // Asked once per thread, and net.info once.
-    await panels.offer('changes', 't1')
-    expect(calls.filter((call) => call.method === 'net.info')).toHaveLength(1)
-    expect(calls.filter((call) => call.method === 'routed.review.files')).toHaveLength(1)
-    expect(calls.some((call) => call.method.startsWith('routed.pullRequests'))).toBe(false)
+    expect([await panels.offer('browser'), await panels.offer('changes'), await panels.offer('pullRequest')]).toEqual([false, true, true])
+    expect(calls.map((call) => call.method)).toEqual(['net.info'])
   })
 
-  it('asks again after a failure that was not a refusal', async () => {
+  it('asks again after a failure', async () => {
     let fail = true
-    const panels = new SessionThreadPanels(fakeLink({
-      'net.info': () => ({ routed: ALL_ROWS }),
-      'routed.browser.view.get': () => {
-        if (fail) { fail = false; throw new NetError('peer_offline') }
-        return { browser: { open: false, control: 'bot', tabs: [], loading: false, windowed: false } }
-      },
-    }).link)
-    await expect(panels.offer('browser', 't1')).rejects.toMatchObject({ code: 'peer_offline' })
-    expect(await panels.offer('browser', 't1')).toBe(true)
+    const panels = new SessionThreadPanels(fakeLink({ 'net.info': () => {
+      if (fail) { fail = false; throw new NetError('peer_offline') }
+      return { routed: ALL_ROWS }
+    } }).link)
+    await expect(panels.offer('browser')).rejects.toMatchObject({ code: 'peer_offline' })
+    expect(await panels.offer('browser')).toBe(true)
   })
 
   it('lists the files the thread changed and reads one’s two sides', async () => {
@@ -170,7 +158,7 @@ describe('a thread’s browser, watched live', () => {
     const connection = new FakeConnection((stream, message) => {
       if (message.header.t === 'browser.watch') answer(message.header, stream)
     })
-    const panels = new SessionThreadPanels(new RoutedSessionLink(new EngineClient(connection)))
+    const panels = new SessionThreadPanels(new RoutedSessionLink(new EngineClient(connection), FULL))
     const seen: LiveBrowser[] = []
     const views = () => connection.opened.filter((open) => open.label === 'mousse.rpc').map((open) => open.server)
     return { connection, panels, seen, views, listen: (live: LiveBrowser) => seen.push(live) }
@@ -395,21 +383,12 @@ describe('a thread’s browser, watched live', () => {
     views()[0]!.send({ t: 'update', event: { watchId: 'w', live: true, frame }, pieces: 1, n: 1 }, [new Uint8Array([1])])
     await vi.advanceTimersByTimeAsync(0)
     expect(seen.at(-1)).toMatchObject({ live: true, picture: { width: 400 } })
-    views()[0]!.send({ t: 'error', error: { code: 'forbidden', reason: 'work_off' } })
+    views()[0]!.send({ t: 'error', error: { code: 'forbidden' } })
     views()[0]!.reset('forbidden')
     await vi.advanceTimersByTimeAsync(0)
-    expect(seen.at(-1)).toEqual({ live: false, lost: 1, unsupported: 'This computer lets this phone view threads only.' })
+    expect(seen.at(-1)).toEqual({ live: false, lost: 1, unsupported: BROWSER_LIVE_ELSEWHERE })
     watch.stop()
     vi.useRealTimers()
-  })
-
-  it('words a refusal of this phone as the panel words it', async () => {
-    const { panels, seen, listen } = computer((_watch, stream) => {
-      stream.send({ t: 'error', error: { code: 'forbidden', reason: 'work_off' } })
-      stream.reset('forbidden')
-    })
-    panels.watchBrowser('t1', { width: 600, fps: 5 }, listen)
-    await vi.waitFor(() => expect(seen.at(-1)).toEqual({ live: false, lost: 1, unsupported: 'This computer lets this phone view threads only.' }))
   })
 })
 
@@ -420,7 +399,7 @@ describe('the Browser screen’s page, frames and control', () => {
     const connection = new FakeConnection((stream, message) => {
       if (message.header.t === 'browser.watch') stream.send({ t: 'view', browser, acks: true })
     })
-    const panels = new SessionThreadPanels(new RoutedSessionLink(new EngineClient(connection)))
+    const panels = new SessionThreadPanels(new RoutedSessionLink(new EngineClient(connection), FULL))
     const seen: LiveBrowser[] = []
     const views = () => connection.opened.filter((open) => open.label === 'mousse.rpc').map((open) => open.server)
     return { panels, seen, views, listen: (live: LiveBrowser) => seen.push(live) }

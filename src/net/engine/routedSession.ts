@@ -3,6 +3,7 @@
 import { fromB64url, fromUtf8, equalBytes, utf8 } from '../bytes'
 import { newId } from '../canonical'
 import { sha256 } from '../crypto'
+import { refusalOf, type Access } from '../accessByPerson'
 import { checkCancelled, NetError } from '../errors'
 import type { LiveSubject } from '../live'
 import type { LiveOpened } from '../liveReader'
@@ -89,7 +90,7 @@ function bytesLost(error: unknown): boolean {
 }
 
 /** Methods the engine owner serves as themselves (no routed twin). */
-const PASSTHROUGH_EXACT = new Set(['net.info', 'bridge.access.mine', 'bridge.dispatch'])
+const PASSTHROUGH_EXACT = new Set(['net.info', 'bridge.dispatch'])
 const PASSTHROUGH_PREFIXES = ['bots.', 'speech.']
 
 export function isPassthroughMethod(method: string): boolean {
@@ -239,7 +240,8 @@ function fromBase64(data: string): Uint8Array {
 }
 
 export interface RoutedSessionOptions {
-  accessChanges?: boolean
+  /** What the hello said this phone may do there; without it, nothing that writes. */
+  access?: Access
   /** The computer id the computer proved in this session's hello; absent for a computer that proves none yet. */
   computer?: ComputerId
 }
@@ -253,8 +255,7 @@ export class RoutedSessionLink implements SessionLink {
   private info?: Promise<Record<string, unknown>>
   /** `info` once it has answered. */
   private infoKnown?: Record<string, unknown>
-  private readonly accessChanges: boolean
-  private access?: Promise<unknown>
+  private accessValue?: Access
   /** Pages of paged replies being fetched, over every reply. */
   private readonly pages = new Gate(PAGES_IN_FLIGHT)
   /** Paged replies being read whole; a third, rather than wait behind them or be refused for room, is read in pages. */
@@ -269,7 +270,7 @@ export class RoutedSessionLink implements SessionLink {
     options: RoutedSessionOptions = {},
   ) {
     if (options.computer) this.computer = options.computer
-    this.accessChanges = options.accessChanges === true
+    this.accessValue = options.access
     this.stateValue = client.state() === 'open' ? 'open' : 'closed'
     client.onClosed((error) => this.fail(error ?? new NetError('peer_offline')))
   }
@@ -293,29 +294,23 @@ export class RoutedSessionLink implements SessionLink {
     return () => this.closeListeners.delete(listener)
   }
 
-  onAccessChange(listener: (mine: unknown) => void): () => void {
-    if (!this.accessChanges || this.stateValue !== 'open') return () => undefined
-    try {
-      const stop = this.client.watchAccessChanges(() => {
-        const read = this.client.rpc('bridge.access.mine', {})
-        this.access = read
-        void read.then(
-          (mine) => { if (this.access === read && this.stateValue === 'open') listener(mine) },
-          () => {
-            if (this.access !== read) return
-            this.access = undefined
-            // It changed all the same: only what to is not known.
-            if (this.stateValue === 'open') listener(undefined)
-          },
-        )
-      }, () => { this.access = undefined })
-      return () => {
-        this.access = undefined
-        stop()
-      }
-    } catch {
-      return () => undefined
-    }
+  get access(): Access | undefined {
+    return this.accessValue
+  }
+
+  onAccessChange(listener: (access: Access | undefined) => void): () => void {
+    if (this.stateValue !== 'open') return () => undefined
+    return this.client.watchAccess((access) => {
+      this.accessValue = access
+      listener(access)
+    })
+  }
+
+  /** The one check every call, send and view passes before anything of it leaves the phone. */
+  private require(name: string): void {
+    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    const refused = refusalOf(this.accessValue, name.replace(/^routed\./, ''))
+    if (refused) throw refused
   }
 
   sayForgotten(): Promise<boolean> {
@@ -323,8 +318,7 @@ export class RoutedSessionLink implements SessionLink {
   }
 
   async rpc(method: string, params: unknown, options: RpcOptions = {}): Promise<unknown> {
-    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
-    if (method === 'bridge.access.mine' && this.access) return this.access
+    this.require(method)
     const call = routedCall(method, params, options)
     const value = await this.client.rpc(call.method, call.params, options)
     return call.routed ? this.unwrap(value, options.signal) : value
@@ -335,14 +329,14 @@ export class RoutedSessionLink implements SessionLink {
    * (a bot call) is asked for so; a routed call's reply would need its routed twin's id.
    */
   async rpcResult(id: string, method: string): Promise<unknown> {
-    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    this.require(method)
     if (!isPassthroughMethod(method)) throw new NetError('outcome_uncertain')
     return this.client.rpcResult(id, { method })
   }
 
   /** A bot's file in one stream (`mousse.blob` `botFile`); a third at once is refused `rate_limited`. */
-  readBotFile(botId: string, path: string, maxBytes: number, options: BotFileReadOptions = {}): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
-    if (this.stateValue !== 'open') return Promise.reject(this.closeError ?? new NetError('peer_offline'))
+  async readBotFile(botId: string, path: string, maxBytes: number, options: BotFileReadOptions = {}): Promise<{ bytes: Uint8Array; mime: string; name: string }> {
+    this.require('bots.chat.file')
     return this.botFileReads.tryRun(() => this.client.getBotFile(botId, path, maxBytes, options)) ?? Promise.reject(new NetError('rate_limited'))
   }
 
@@ -369,7 +363,7 @@ export class RoutedSessionLink implements SessionLink {
     onProgress?: (sent: number, total: number) => void,
     signal?: AbortSignal,
   ): Promise<{ named: Record<string, string>; raw: string[] }> {
-    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    this.require(method)
     const keys = Object.keys(values)
     if ((!keys.length && !raw.length) || keys.length > ROUTED_STAGED_MAX_PER_CALL) throw new NetError('bad_request', 'Nothing to send ahead.')
     await this.requireStaging(method)
@@ -408,7 +402,7 @@ export class RoutedSessionLink implements SessionLink {
     onProgress?: (sent: number, total: number) => void,
     signal?: AbortSignal,
   ): Promise<string[]> {
-    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    this.require('bots.send')
     const items = values.map(({ size, blob }) => ({ size, blob }))
     for (let round = 1; ; round++) {
       checkCancelled(signal)
@@ -461,13 +455,13 @@ export class RoutedSessionLink implements SessionLink {
 
   /** A live view of a thread agent's browser: its own stream to the computer, opened now. */
   openThreadView(threadId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream {
-    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    this.require('browser.view')
     return new ThreadViewStream(this.client, threadId, watchId, handlers)
   }
 
   /** A live view of a bot's browser: a `mousse.botview` stream of its own to the bot's computer, opened now. */
   openBotView(botId: string, watchId: string, handlers: ThreadViewHandlers): ThreadViewStream {
-    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    this.require('bots.browser')
     return new ThreadViewStream(this.client, botId, watchId, handlers, { target: 'bot' })
   }
 
@@ -558,7 +552,7 @@ export class RoutedSessionLink implements SessionLink {
   }
 
   view(subject: LiveSubject, handlers: LiveViewHandlers): LiveOpened {
-    if (this.stateValue !== 'open') throw this.closeError ?? new NetError('peer_offline')
+    this.require(`view:${subject.kind}`)
     return this.client.view(subject, handlers)
   }
 

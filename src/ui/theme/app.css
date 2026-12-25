@@ -1877,6 +1877,7 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
   .m-page-layer[data-enter], .m-page-layer[data-state='leaving'] { animation: none; }
 }
 
+.m-read-only { margin: 0; padding: 10px 16px; text-align: center; font-size: 13px; color: var(--text-secondary); }
 /* ---------- A thread's page (ThreadPanels.tsx): one panel at a time over the thread, as the desktop's panels ---------- */
 .thread-screen { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; overflow: hidden; }
 .thread-screen__chat { display: flex; flex-direction: column; min-height: 0; flex: 1; position: relative; }
@@ -1898,13 +1899,9 @@ html[data-keyboard='open'] .m-files-bar-wrap { display: none; }
   font-size: 15px;
   text-align: left;
 }
-.m-panels__row:active:not(:disabled) { background: var(--ui-pressed); }
-.m-panels__row:disabled { color: var(--text-secondary); }
-.m-panels__row:disabled .m-panels__icon { opacity: .5; }
+.m-panels__row:active { background: var(--ui-pressed); }
 .m-panels__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: var(--text-secondary); }
-.m-panels__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.m-panels__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.m-panels__text small { font-size: 12.5px; color: var(--text-secondary); }
+.m-panels__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-panels__chevron { flex: none; color: var(--ui-faint); }
 .m-panels__empty { margin: 0; padding: 48px 24px; text-align: center; color: var(--text-secondary); }
 /* Under the list, past a hairline: the app's Queue or Steer choice, its name as a row's and the control under it. */
@@ -2225,7 +2222,6 @@ html[data-browser-fullscreen] .thread-page-layer { will-change: auto; }
 .m-bg-row__meta { flex: 0 1 auto; min-width: 0; max-width: min(9em, 30vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .m-bg-row__actions { flex: none; display: flex; }
 .m-bg-row__stop { color: var(--danger); }
-.m-bg-note { margin: 0; font-size: 13px; color: var(--text-secondary); }
 @media (prefers-reduced-motion: reduce) {
   .m-bg-rail[data-enter], .m-bg-rail[data-state='leaving'], .m-bg-ring[data-turning] > .m-bg-ring__svg { animation: none; }
 }

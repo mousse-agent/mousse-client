@@ -19,6 +19,7 @@ import type { VoiceAsk, VoiceValues } from './voiceAsk'
 import type { ThreadPicture } from './threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from './handedFiles'
 import type { AttachedFileEntry } from './attachedFilesMarker'
+import type { Access } from '../net/accessByPerson'
 import type { NetError } from '../net/errors'
 import type { LiveState } from '../net/liveReader'
 
@@ -562,7 +563,7 @@ export interface ComposerOptions {
   skills: ComposerSkill[]
   commands: ComposerCommand[]
   /** The computer's default permission mode, and the most it lets this phone have. */
-  permission?: { defaultMode: PermissionMode; limit?: PermissionMode }
+  permission?: { defaultMode: PermissionMode }
 }
 
 /** An image to send, as base64 without a `data:` prefix. */
@@ -731,6 +732,8 @@ export function isUnreachable(error: unknown): boolean {
 
 export interface ComputerSession {
   readonly nodeId: string
+  /** What the computer's owner gave this phone, for as long as the session runs: another level starts a new one. */
+  readonly access?: Access
   state(): SessionState
   onStateChange(listener: (state: SessionState) => void): () => void
   /** The computer definitively withdrew read access to a thread on this session. */
@@ -866,6 +869,8 @@ export interface ComputerSession {
     sink: (piece: HandedFilePiece) => Promise<void> | void,
     signal?: AbortSignal,
   ): Promise<{ size: number; mimeType: string }>
+  /** An applet of the reply `messageId`, which a reader is given as an attachment (`thread.handedFile`). */
+  readerApplet?(threadId: string, messageId: string, fileId: string): Promise<AppletSubmission>
   /** What each file the reply `messageId` hands is now (`thread.handedFileStates`), by id. */
   handedFileStates?(threadId: string, messageId: string): Promise<Map<string, HandedFileState>>
   /**
@@ -925,7 +930,11 @@ export interface MousseConnection {
   onComputerPaired?(listener: (nodeId: string) => void): () => void
   /** Access ended or a computer can be reached again under a new grant. */
   onComputerAccessChange?(listener: (nodeId: string, state: 'ended' | 'available') => void): () => void
+  /** The threads a computer that shares only some of its projects lets this phone read, as they change. */
+  onSharedThreads?(listener: (nodeId: string, threadIds: ReadonlySet<string>) => void): () => void
   openComputer(nodeId: string): Promise<ComputerSession>
+  /** What a computer's owner gave this phone when it last said, without a session. */
+  accessTo?(nodeId: string): Access | undefined
   /** The Mousse Plus account's computers, reached with no pairing; absent where the app has none. */
   readonly accounts?: AccountComputersApi
 }

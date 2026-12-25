@@ -541,26 +541,6 @@ describe('a Show answer that comes after the stream already reached that tab', (
   })
 })
 
-describe('this phone’s access to a computer’s threads (bridge.access.mine)', () => {
-  it('reads work as use, its absence as view, an older answer as unknown, and asks again after no answer', async () => {
-    const answers: unknown[] = [{ v: 1, threads: true, work: false }, { v: 1, threads: true, work: true }, { v: 1 }]
-    let fail = true
-    const link = { rpc: vi.fn(async (method: string) => {
-      if (method !== 'bridge.access.mine') throw new NetError('forbidden')
-      if (fail) { fail = false; throw new NetError('peer_offline') }
-      return answers.shift()
-    }) }
-    // No answer is not a refusal: unknown, and the next screen asks again.
-    const panels = new SessionThreadPanels(link)
-    expect(await panels.browserAccess()).toBe('unknown')
-    expect(await panels.browserAccess()).toBe('view')
-    // Asked once per session (a changed role ends the session): the same answer while it lasts.
-    expect(await panels.browserAccess()).toBe('view')
-    expect(await new SessionThreadPanels(link).browserAccess()).toBe('use')
-    expect(await new SessionThreadPanels(link).browserAccess()).toBe('unknown')
-  })
-})
-
 describe('the last tab closed, and what comes late or after', () => {
   const ops = ['show', 'new', 'close']
   const A = { id: 'tA', url: 'http://127.0.0.1/a', title: 'A' }

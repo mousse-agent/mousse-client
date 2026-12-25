@@ -8,11 +8,8 @@ import { sameChoice } from '../lib/modelChoice'
 
 export const ACCESS_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
 
-/** The access modes a phone may pick: up to the computer's limit, none where the computer doesn't say. */
-export function accessChoicesOf(permission: ComposerOptions['permission']): PermissionMode[] {
-  if (!permission) return []
-  return ACCESS_ORDER.slice(0, permission.limit ? ACCESS_ORDER.indexOf(permission.limit) + 1 : ACCESS_ORDER.length)
-}
+/** The access modes a phone may pick: none where the computer doesn't say. */
+export const accessChoicesOf = (permission: ComposerOptions['permission']): readonly PermissionMode[] => (permission ? ACCESS_ORDER : [])
 
 /**
  * The catalog in each thread's scope (the computer checks a pick in the thread's project), kept per session so a thread
@@ -46,8 +43,8 @@ export interface ThreadSettings {
   favorites: Set<string>
   toggleFavorite(key: string): void
   selectModel(choice: ModelChoice): void
-  /** The access modes this phone may pick, up to the computer's limit. */
-  accessChoices: PermissionMode[]
+  /** The access modes this phone may pick. */
+  accessChoices: readonly PermissionMode[]
   selectAccess(mode: PermissionMode): void
   /** Reads the catalog and the thread again (another device may have changed them). */
   refresh(): void

@@ -30,11 +30,8 @@ export const THREAD_PANELS: ReadonlyArray<{ kind: ThreadPanelKind; label: string
 
 export const panelLabel = (kind: ThreadPanelKind) => THREAD_PANELS.find((entry) => entry.kind === kind)!.label
 
-/**
- * Whether the computer offers a panel to this phone: `true`, or the short reason it cannot be opened (shown under its
- * name in the list). A panel absent from the map is not offered at all and is left out of the list.
- */
-export type PanelOffers = Partial<Record<ThreadPanelKind, true | string>>
+/** The panels the computer has for the thread; the others are left out of the list. */
+export type PanelOffers = Partial<Record<ThreadPanelKind, boolean>>
 
 // Each opening of a linked pull request (a tap on its link) gets a panel of its own, so it reads afresh even when the
 // page of the one before it is still sliding out: the route's object stands for the opening.
@@ -51,7 +48,7 @@ function openingOf(linked: LinkedPullRequest): number {
 
 /** The list of panels to pick from, as the desktop's "Add a panel": an icon and a name on each row. */
 function PanelChooser({ offers, onPick }: { offers: PanelOffers; onPick(kind: ThreadPanelKind): void }) {
-  const rows = THREAD_PANELS.filter((entry) => offers[entry.kind] !== undefined)
+  const rows = THREAD_PANELS.filter((entry) => offers[entry.kind])
   if (!rows.length) return <p className="m-panels__empty">This computer offers no panels to this phone.</p>
   // Up and Down (Home, End) move between the panels that can be opened.
   const onKey = (event: KeyboardEvent<HTMLUListElement>) => {
@@ -67,17 +64,12 @@ function PanelChooser({ offers, onPick }: { offers: PanelOffers; onPick(kind: Th
   return (
     <ul className="m-panels__list" aria-label="Panels" onKeyDown={onKey}>
       {rows.map(({ kind, label, icon: Icon }) => {
-        const offer = offers[kind]
-        const reason = offer === true ? undefined : offer
         return (
           <li key={kind}>
-            <button type="button" className="m-panels__row" disabled={Boolean(reason)} onClick={() => onPick(kind)} {...(reason ? { 'aria-description': reason } : {})}>
+            <button type="button" className="m-panels__row" onClick={() => onPick(kind)}>
               <span className="m-panels__icon" aria-hidden="true"><Icon size={20} /></span>
-              <span className="m-panels__text">
-                <span className="m-panels__name">{label}</span>
-                {reason && <small>{reason}</small>}
-              </span>
-              {!reason && <ChevronRight size={18} className="m-panels__chevron" aria-hidden="true" />}
+              <span className="m-panels__name">{label}</span>
+              <ChevronRight size={18} className="m-panels__chevron" aria-hidden="true" />
             </button>
           </li>
         )

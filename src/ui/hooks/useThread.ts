@@ -256,7 +256,7 @@ export function useThread(session: ComputerSession | undefined, threadId: string
       baseline.current = null
       if (safe) {
         // The outbox keeps a send that ran out of retries, where it can be tried again with its original key.
-        if (isLinkDown(cause) || isUnreachable(cause)) return true
+        if ((isLinkDown(cause) || isUnreachable(cause)) && safe.outbox.items().some((item) => item.key === key)) return true
         safe.outbox.forget(THREAD_SEND, key)
       }
       // A failure the caller shows itself (a file the computer refused, on its tile) is not the thread's error.

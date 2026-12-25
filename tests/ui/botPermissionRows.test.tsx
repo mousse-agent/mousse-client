@@ -111,7 +111,7 @@ describe('About → Can use rows', () => {
   const permissions = [
     item('p-full', 'run full commands', 'Any command without asking you, destructive ones too.'),
     item('p-browser', 'use the browser', BROWSER_NOTE),
-    item('p-threads', 'use your threads', THREADS_TIP, { needsFullAccess: true }),
+    item('p-threads', 'use your threads', THREADS_TIP),
   ]
 
   it('shows the short line, never the whole note, under each permission', async () => {
@@ -131,7 +131,6 @@ describe('About → Can use rows', () => {
     fireEvent.click(within(await row('Use your threads')).getByRole('button', { name: 'Use your threads' }))
     const sheet = await screen.findByRole('dialog', { name: 'Use your threads' })
     expect(within(sheet).getByTestId('bot-permission-detail')).toHaveTextContent(THREADS_TIP)
-    expect(within(sheet).getByText('Only a device with Full control can switch this on.')).toBeInTheDocument()
     expect(setPermission).not.toHaveBeenCalled()
     expect(revokePermission).not.toHaveBeenCalled()
   })

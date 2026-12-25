@@ -11,6 +11,7 @@ import { SessionSecretRequests } from '../../src/connection/secretRequests'
 import type { EngineClient } from '../../src/net/engine/client'
 import { NetError } from '../../src/net/errors'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
+import { FULL } from '../access'
 
 const KEY = `sk-${'A'.repeat(48)}`
 
@@ -42,13 +43,12 @@ function renderOverRealLink(route: { name: 'thread'; threadId: string } | { name
   const rpc = async (method: string, params: Record<string, unknown>, options: { idem?: string } = {}) => {
     calls.push({ method, params, ...(options.idem ? { idem: options.idem } : {}) })
     if (method === 'net.info') return { remote: ['secrets.keepPasted'], routed: { 'secrets.share': 1 } }
-    if (method === 'bridge.access.mine') return { work: true }
     if (method !== 'routed.secrets.share') throw new NetError('forbidden')
     const names = (params.fields as Array<{ name: string }>).map((field) => `${field.name}_2`)
     if (!shares.has(options.idem!)) shares.set(options.idem!, { shareId: `s${shares.size}`, threadId: params.threadId, names, createdAt: '2026-12-25T10:00:00.000Z', state: 'saved' })
     return answer(calls.filter((call) => call.method === method).length) ?? { ok: true, result: { share: shares.get(options.idem!) } }
   }
-  const link = new RoutedSessionLink({ state: () => 'open', onClosed: () => undefined, rpc } as unknown as EngineClient)
+  const link = new RoutedSessionLink({ state: () => 'open', onClosed: () => undefined, rpc } as unknown as EngineClient, FULL)
   const open = FakeMousseConnection.prototype.openComputer
   vi.spyOn(FakeMousseConnection.prototype, 'openComputer').mockImplementation(async function (this: FakeMousseConnection, nodeId) {
     const session = await open.call(this, nodeId)

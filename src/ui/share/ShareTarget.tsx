@@ -1,6 +1,7 @@
 // "Share to": what another app shared to Mousse (sharedItems.ts) goes to the thread or bot chat picked here, into its
 // composer, ready for a note before it is sent. Shown when the app opens with a share, or a share reaches it.
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { isLimited } from '../../net/accessByPerson'
 import { Capacitor } from '@capacitor/core'
 import { useComputers, useComputerViews } from '../hooks/connection'
 import { useRouter, type Route } from '../state/router'
@@ -53,7 +54,7 @@ function useShareSources(): { sources: ShareSource[]; complete: boolean } | unde
     complete: true,
     sources: enrolled.flatMap((computer): ShareSource[] => {
       const view = views.get(computer.nodeId)
-      if (view?.link === 'removed') return []
+      if (view?.link === 'removed' || isLimited(view?.access)) return []
       const complete = view?.listsState === 'live' ? { threads: true, bots: true } : undefined
       return [{ nodeId: computer.nodeId, name: computer.name, ...(view?.lists ? { lists: view.lists } : {}), ...(complete ? { complete } : {}) }]
     }),

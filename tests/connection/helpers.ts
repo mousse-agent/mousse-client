@@ -3,6 +3,7 @@ import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { liveParts, type LiveChange, type LiveKind, type LivePosition, type LiveSubject } from '../../src/net/live'
 import { FakeConnection, type ServerStream } from '../net/engine/harness'
+import { FULL } from '../access'
 
 export const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
@@ -32,7 +33,7 @@ export interface OpenView {
 }
 
 /** Scripted desktop for session tests, using the engine's real frames. */
-export function fakeComputer() {
+export function fakeComputer(access = FULL) {
   const inbox: Request[] = []
   const opened: OpenView[] = []
   const waiters: Array<() => void> = []
@@ -85,7 +86,7 @@ export function fakeComputer() {
     }
   })
 
-  const link = new RoutedSessionLink(new EngineClient(connection))
+  const link = new RoutedSessionLink(new EngineClient(connection), access)
 
   async function next(): Promise<Request> {
     while (!inbox.length) await woken()

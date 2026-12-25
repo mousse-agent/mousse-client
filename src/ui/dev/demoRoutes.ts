@@ -10,6 +10,7 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   ?signedIn&screen=new:node-studio
  *   &manyProjects  (each computer has 14 projects, for a long Project sheet)
  *   ?signedIn&manyThreads  (Studio Mac has 300 more threads; "Weekly report" and "Dev server" can't be archived yet)
+ *   &access=read  (Studio Mac lets this phone only read; &access=off: nothing)
  *   ?signedIn&screen=settings
  *   ?signedIn&usageDemo&screen=usage  (Usage limits, over made-up accounts on several computers: fakeUsageLimits.ts)
  *   ?signedIn&screen=reports  (Settings › Your reports; fakePlus.ts's &reports and &revoke switches pick the answers)
@@ -28,8 +29,8 @@ const PANELS = new Set(['choose', 'browser', 'terminal', 'files', 'changes', 'pu
  *   &latencyMs=600  (each call to the computer takes that long; 250 by default)
  *   ?signedIn&screen=terminal:node-studio:t-redesign  (any panel of the thread's page: terminal, files, choose, …)
  *   ?signedIn&screen=browser:node-studio:t-redesign&browserControl  (the thread's Browser screen, which this phone may use;
- *     &browserAsks: the agent needs a person, &browserTabs: shared pages with Show, New and Close, &browserViewOnly: watch
- *     only, &browserDrop=8000: the view's stream is lost a few seconds in and comes back after that long)
+ *     &browserAsks: the agent needs a person, &browserTabs: shared pages with Show, New and Close,
+ *     &browserDrop=8000: the view's stream is lost a few seconds in and comes back after that long)
  *   ?plus  (the first screen signs in with a fake Mousse Plus; see fakePlus.ts for its other switches)
  *   ?signedIn&plusLinked&screen=settings  (Settings with the Mousse Plus account card)
  */

@@ -635,7 +635,6 @@ export interface BotPermissionItem {
   grantedAt: string
   asksFirst?: true
   enabled?: boolean
-  needsFullAccess?: true
   builtIn?: true
   under?: string
   gone?: true
@@ -789,7 +788,7 @@ export const isBotsUnsupported = (error: unknown): boolean => error instanceof B
 /** The computer lets this phone use none of its bots (it turned the phone off): every bot call is refused. */
 export class BotsNotSharedError extends Error {
   constructor() {
-    super('This computer doesn’t let this phone use its bots now. Turn this phone on in Mousse there (Settings, Devices).')
+    super('This computer doesn’t let this phone use its bots now. Ask its owner for Full.')
     this.name = 'BotsNotSharedError'
   }
 }
@@ -801,16 +800,6 @@ export class BotGoneError extends Error {
     this.name = 'BotGoneError'
   }
 }
-
-/** A row that needs Full control, refused to a phone at Use (`bots_full_needed`). */
-export class BotsFullNeededError extends Error {
-  constructor() {
-    super(BOTS_FULL_NEEDED)
-    this.name = 'BotsFullNeededError'
-  }
-}
-
-export const isBotsFullNeeded = (error: unknown): boolean => error instanceof BotsFullNeededError
 
 /** A change sent under a revision the bot's computer has moved past (`stale`): it changed elsewhere, and nothing changed. */
 export class BotStaleError extends Error {
@@ -933,10 +922,7 @@ export interface ComputerBots {
    * revision the read gave the text the edit was made on, if any; throws `BotStaleError` when they changed since.
    */
   setSystemInstructions?(botId: string, text: string | null, expectedRevision?: string): Promise<BotSystemInstructions>
-  /**
-   * The bot's command sandbox as its computer reads it now (`bots.sandbox.get`); `recheck` starts it again first. Throws
-   * `BotsFullNeededError` on a phone at Use.
-   */
+  /** The bot's command sandbox as its computer reads it now (`bots.sandbox.get`); `recheck` starts it again first. */
   sandbox?(botId: string, recheck?: boolean): Promise<BotSandboxView>
   /**
    * One change of the sandbox setting (`bots.sandbox.set`), under `expectedRevision` when given. Throws `BotStaleError`
@@ -957,16 +943,16 @@ export interface ComputerBots {
   pause(botId: string): Promise<ListBot>
   resume(botId: string): Promise<ListBot>
   /**
-   * New bot: makes a bot here. Its models (`slots`), the devices that reach it (`access`) and its sandbox go only to a
+   * New bot: makes a bot here. Its models (`slots`) and its sandbox go only to a
    * computer whose `bots.create` takes them; `newBotChoices` says which it offers. Throws `BotModelGoneError` when a
    * model picked is no longer offered there.
    */
   create(input: NewBotInput): Promise<ListBot>
-  /** Whether this phone can make a bot on this computer (net.info's bot versions and `bridge.access.mine`). */
+  /** Whether this phone can make a bot on this computer (net.info's bot versions). */
   newBotHost?(): Promise<NewBotHost>
   /**
-   * What New bot offers on this computer (`bots.model.choices`): its models, the owner's newest bot's picks, its other
-   * devices and whether it takes a sandbox. Undefined from a computer without it.
+   * What New bot offers on this computer (`bots.model.choices`): its models, the owner's newest bot's picks
+   * and whether it takes a sandbox. Undefined from a computer without it.
    */
   newBotChoices?(): Promise<NewBotChoices | undefined>
   update?(botId: string, change: { name?: string; look?: BotLook }): Promise<ListBot>
@@ -1109,10 +1095,8 @@ export interface BotModelChoices {
   slots: Record<BotModelSlotKey, BotModelPick | null>
 }
 
-/** What `bots.model.get` tells a phone, or that the computer shows the models only at Full control (`bots_full_needed`). */
-export type BotModelsRead =
-  | { rows: BotModelRow[]; images?: { today: number; perDay: number }; choices?: BotModelChoices }
-  | { needsFull: true }
+/** What `bots.model.get` tells a phone. */
+export type BotModelsRead = { rows: BotModelRow[]; images?: { today: number; perDay: number }; choices?: BotModelChoices }
 
 /** The rows as they are saved: a pick for Talk, and one for Work or null, which runs on Talk's model. */
 export interface BotModelRows {
@@ -1120,20 +1104,8 @@ export interface BotModelRows {
   work: BotModelPick | null
 }
 
-/**
- * Whether this phone can make a bot on a computer: `ready`, `needsFull` (this phone is at Use there), `off` (bots are
- * off for this phone there) or `older` (its Mousse makes no bots for other devices).
- */
-export type NewBotHost = 'ready' | 'needsFull' | 'off' | 'older'
-
-/** Another of the owner's devices a new bot can reach (New bot's Devices step). This phone always reaches it. */
-export interface NewBotDevice {
-  node: string
-  name: string
-  kind: 'computer' | 'phone' | 'unknown'
-  /** Bots are off for that device on the bot's computer: it reaches none of them, whatever is picked. */
-  botsOff?: true
-}
+/** Whether this phone can make a bot on a computer: `ready` or `older` (its Mousse makes no bots for other devices). */
+export type NewBotHost = 'ready' | 'older'
 
 /** What New bot offers on one computer (`bots.model.choices`), as far as its `bots.create` takes it from a phone. */
 export interface NewBotChoices {
@@ -1141,8 +1113,6 @@ export interface NewBotChoices {
   entries: BotModelEntry[]
   /** The owner's newest bot's picks there that are still offered, which a new bot starts from. */
   last: Partial<BotModelRows>
-  /** The owner's other devices, for the Devices step; empty where `bots.create` takes no `access`. */
-  devices: NewBotDevice[]
   /** `bots.create` takes a sandbox there (the Sandbox step). */
   sandbox: boolean
 }
@@ -1153,15 +1123,11 @@ export interface NewBotSandbox {
   network: { kind: BotSandboxNetworkKind }
 }
 
-/** The devices a new bot reaches besides its computer and this phone, which it always reaches. */
-export type NewBotAccess = { mode: 'this_computer' } | { mode: 'chosen'; nodes: string[] }
-
 export interface NewBotInput {
   look: BotLook
   description: string
   name?: string
   slots?: BotModelRows
-  access?: NewBotAccess
   sandbox?: NewBotSandbox
 }
 
@@ -1173,12 +1139,9 @@ export class BotModelGoneError extends Error {
   }
 }
 
-const isDeviceKind = (value: unknown): value is NewBotDevice['kind'] => value === 'computer' || value === 'phone' || value === 'unknown'
-
 /**
  * `bots.model.choices`'s answer as New bot uses it, keeping only what this computer's `bots.create` takes from a phone
- * at `createVersion`: models from 3, devices from 3 (with `reachOnCreate`), the sandbox from 4 (with `sandboxOnCreate`).
- * The device asking (`caller`) is left out of the devices: it always reaches the bot. Undefined when it is not an answer.
+ * at `createVersion`: models from 3, the sandbox from 4 (with `sandboxOnCreate`). Undefined when it is not an answer.
  */
 export function parseNewBotChoices(value: unknown, createVersion: number): NewBotChoices | undefined {
   if (!isObject(value)) return undefined
@@ -1200,19 +1163,7 @@ export function parseNewBotChoices(value: unknown, createVersion: number): NewBo
   const lastWork = offered(pickOf(lastRows.work))
   if (lastTalk) last.talk = lastTalk
   if (lastWork) last.work = lastWork
-  const devices: NewBotDevice[] = []
-  if (createVersion >= 3 && value.reachOnCreate === true && Array.isArray(value.devices)) {
-    for (const device of value.devices.filter(isObject)) {
-      if (!str(device.node) || device.caller === true) continue
-      devices.push({
-        node: device.node as string,
-        name: str(device.name) ? device.name as string : device.node as string,
-        kind: isDeviceKind(device.kind) ? device.kind : 'unknown',
-        ...(device.botsOff === true ? { botsOff: true as const } : {}),
-      })
-    }
-  }
-  return { entries, last, devices, sandbox: createVersion >= 4 && value.sandboxOnCreate === true }
+  return { entries, last, sandbox: createVersion >= 4 && value.sandboxOnCreate === true }
 }
 
 const MODEL_LEVELS: ReadonlyArray<readonly [BotModelSlotKey, string]> = [['talk', 'Talk'], ['work', 'Work']]
@@ -1914,7 +1865,6 @@ export function parseDetail(value: unknown): BotDetail | undefined {
           grantedAt: str(entry.grantedAt) ?? '',
           ...(entry.asksFirst === true ? { asksFirst: true as const } : {}),
           ...(typeof entry.enabled === 'boolean' ? { enabled: entry.enabled } : {}),
-          ...(entry.needsFullAccess === true ? { needsFullAccess: true as const } : {}),
           ...(entry.builtIn === true ? { builtIn: true as const } : {}),
           ...(str(entry.under) ? { under: entry.under as string } : {}),
           ...(entry.gone === true ? { gone: true as const } : {}),
@@ -2177,7 +2127,6 @@ const BOT_PERSON = { window: 'person' } as const
 /** Why the folders of the bot's computer couldn't be read, in plain words. */
 function folderBrowseText(error: unknown): string {
   if (error instanceof NetError) {
-    if (error.reason === 'work_off') return 'This computer lets this phone view threads only. Pick the folder on the computer.'
     if (error.code === 'forbidden') return 'This computer doesn’t let this phone see its folders. Pick the folder on the computer.'
     if (['not_found', 'unknown_method', 'upgrade_required', 'unsupported_version'].includes(error.code)) return 'Update Mousse on the computer to pick a folder there from your phone.'
     if (['deadline_exceeded', 'peer_offline', 'route_unreachable'].includes(error.code)) return 'The computer didn’t answer.'
@@ -2353,9 +2302,6 @@ const GONE: Record<string, string> = {
   'bots.chat.react': 'This message is gone.',
 }
 
-/** A Full row refused to a phone at Use (`bots_full_needed`). */
-export const BOTS_FULL_NEEDED = 'Give this phone Full control on the computer to change this.'
-
 /** A folder ask's refusals (desktop `BOT_FILE_ACCESS_REFUSALS`, shared/bots/personal/fileAccess.ts): only the reason crosses. */
 export const BOT_FILE_ACCESS_REFUSALS: Readonly<Record<string, string>> = {
   bot_not_found: 'This bot is gone.',
@@ -2410,8 +2356,6 @@ export function plainBotError(method: string, error: unknown): unknown {
   if (code === 'forbidden') {
     // `bots_off`: this phone may not use bots at all (its device setting on the computer).
     if (reason === 'setting_off' || reason === 'bots_off') return new BotsNotSharedError()
-    // A Full row at Use.
-    if (reason === 'bots_full_needed') return new BotsFullNeededError()
     // An ask only the bot's computer answers: one from before it took a let-alone or memory export answer from a phone.
     if (reason === 'answer_on_computer') return new Error('Answer this on the computer.')
     // A grant that would let the bot use threads with full access needs Full control there.
@@ -2998,12 +2942,11 @@ export class SessionBots implements ComputerBots {
   async create(input: NewBotInput): Promise<ListBot> {
     const description = input.description.trim()
     if (!description) throw new Error('Say what the bot should do.')
-    // Models and devices only to a computer whose `bots.create` takes them from a phone (3), the sandbox from 4: an
+    // Models only to a computer whose `bots.create` takes them from a phone (3), the sandbox from 4: an
     // older one refuses a key it does not know.
-    const version = input.slots || input.access || input.sandbox ? await this.botVersion('bots.create') : 0
+    const version = input.slots || input.sandbox ? await this.botVersion('bots.create') : 0
     const params: Record<string, unknown> = { look: input.look, description, ...(input.name?.trim() ? { name: input.name.trim() } : {}), clientRequestId: crypto.randomUUID() }
     if (input.slots && version >= 3) params.slots = rowParams(input.slots)
-    if (input.access && version >= 3) params.access = input.access
     if (input.sandbox && version >= 4) params.sandbox = input.sandbox
     return this.summary('bots.create', params)
   }
@@ -3011,13 +2954,7 @@ export class SessionBots implements ComputerBots {
   async newBotHost(): Promise<NewBotHost> {
     // A computer that can't be asked throws: whether it makes bots is not known then.
     const versions = await this.botVersions()
-    if (typeof versions['bots.create'] !== 'number') return 'older'
-    // What this phone may do there; a computer that does not say lets the phone try, and says why if not.
-    const mine = await this.rpc('bridge.access.mine', {}).catch(() => undefined)
-    const level = isObject(mine) ? mine.bots : undefined
-    if (level === 'off') return 'off'
-    if (level === 'use') return 'needsFull'
-    return 'ready'
+    return typeof versions['bots.create'] === 'number' ? 'ready' : 'older'
   }
 
   async newBotChoices(): Promise<NewBotChoices | undefined> {
@@ -3289,8 +3226,6 @@ export class SessionBots implements ComputerBots {
       value = await this.rpc('bots.model.get', { botId })
       refusalOf(value)
     } catch (error) {
-      // Only a phone with less is told it needs Full control; any other refusal (bots off, a bot gone) hides the models.
-      if ((error as { reason?: unknown } | undefined)?.reason === 'bots_full_needed') return { needsFull: true }
       throw plainBotError('bots.model.get', error)
     }
     const read = parseModels(value)

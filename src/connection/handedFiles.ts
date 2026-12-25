@@ -2,10 +2,11 @@
 // never a path the phone reads out of the words. The computer hands a file over only by the reply and the file's id
 // (`thread.handedFile`, in pieces), and says what each file is now (`thread.handedFileStates`). After the desktop's
 // shared/handedFiles.ts and mms/handedFiles/read.ts.
+import { READER_APPLET_MIME } from '../net/accessByPerson'
 import { NetError } from '../net/errors'
 
-/** What a handed file is, from its first bytes and its name, as the computer says: the card's icon. */
-export type HandedFileType = 'image' | 'pdf' | 'text' | 'document' | 'other'
+/** What a handed file is, from its first bytes and its name, as the computer says: the card's icon. A reader's may be an applet. */
+export type HandedFileType = 'image' | 'pdf' | 'text' | 'document' | 'applet' | 'other'
 
 /** A file a reply hands over, as the phone shows it. Its path on the computer is never used here. */
 export interface HandedFileRef {
@@ -31,6 +32,10 @@ export const HANDED_FILE_PIECE_BYTES = 2 * 1024 * 1024
 const TYPES: readonly HandedFileType[] = ['image', 'pdf', 'text', 'document', 'other']
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
+/** By the type a reader's attachment has. */
+const typeOf = (mime: unknown): HandedFileType =>
+  mime === READER_APPLET_MIME ? 'applet' : mime === 'application/pdf' ? 'pdf' : typeof mime !== 'string' ? 'other' : mime.startsWith('image/') ? 'image' : mime.startsWith('text/') ? 'text' : 'other'
+
 /** The handed files of a reply as stored on the computer: each well-formed one once, at most `MAX_HANDED_FILES`. */
 export function handedFilesOf(value: unknown): HandedFileRef[] {
   if (!Array.isArray(value)) return []
@@ -38,7 +43,7 @@ export function handedFilesOf(value: unknown): HandedFileRef[] {
   const seen = new Set<string>()
   return value.slice(0, MAX_HANDED_FILES).flatMap((item): HandedFileRef[] => {
     if (!isObject(item)) return []
-    const { id, name, size, type, caption, path, modifiedAt } = item
+    const { id, name, size, type, mime, caption, path, modifiedAt } = item
     if (typeof id !== 'string' || !id || id.length > 256 || typeof name !== 'string' || !name.trim()) return []
     if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return []
     // The same file is the same place, size and change time (the desktop's rule); its path is used for nothing else.
@@ -51,7 +56,7 @@ export function handedFilesOf(value: unknown): HandedFileRef[] {
       id,
       name: name.slice(0, 120),
       size,
-      type: TYPES.includes(type as HandedFileType) ? (type as HandedFileType) : 'other',
+      type: TYPES.includes(type as HandedFileType) ? (type as HandedFileType) : typeOf(mime),
       ...(typeof caption === 'string' && caption.trim() ? { caption: caption.slice(0, 120) } : {}),
     }]
   })

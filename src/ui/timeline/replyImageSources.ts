@@ -1,7 +1,7 @@
 // Where a thread's pictures come from (ReplyImages.tsx draws them): which image sources are pictures of the thread's
 // computer, the thread and reply they belong to, and the thread's gallery with those pictures once read.
 import { createContext, useContext, useMemo } from 'react'
-import type { ChatImage } from '../../connection/types'
+import type { AppletSubmission, ChatImage } from '../../connection/types'
 import type { ThreadPicture } from '../../connection/threadPictures'
 import type { HandedFilePiece, HandedFileRef, HandedFileState } from '../../connection/handedFiles'
 import type { GalleryImage } from './ImageLightbox'
@@ -84,6 +84,8 @@ export interface ThreadPictureSource {
     sink: (piece: HandedFilePiece) => Promise<void> | void,
     signal?: AbortSignal,
   ) => Promise<{ size: number; mimeType: string }>
+  /** Reads an applet a reader is given as an attachment. */
+  readerApplet?: (messageId: string, fileId: string) => Promise<AppletSubmission>
   /** What each file a reply hands is now (`thread.handedFileStates`). */
   handedFileStates?: (messageId: string) => Promise<Map<string, HandedFileState>>
   /** The thread's id on its computer: a sent file opens only from its attachment folder (`isThreadAttachmentPath`). */
