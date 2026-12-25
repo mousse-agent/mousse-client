@@ -839,6 +839,8 @@ const TurnView = memo(function TurnView({
   hideEnd = false,
   unfold,
   start,
+  readIn,
+  folds,
 }: {
   turn: Turn
   live: boolean
@@ -853,6 +855,10 @@ const TurnView = memo(function TurnView({
   unfold?: Unfold
   /** A turn not started yet: what the computer's setup does, and whether it is a new thread's first turn. */
   start?: { setup?: TurnSetupStep; starting?: boolean }
+  /** Whether the reader, away from the end, has this turn (its element) on screen. */
+  readIn: (turn: HTMLElement | null) => boolean
+  /** Changes when the view is sent to the latest: a turn left open for its reader folds then. */
+  folds: number
 }) {
   // Mousse's line that a Stop or a restart cut the turn off shows nothing itself: the Worked line reads it.
   const end = useMemo(() => [...turn.replies].reverse().find((item) => item.turnEnd)?.turnEnd, [turn.replies])
@@ -901,6 +907,22 @@ const TurnView = memo(function TurnView({
     return { replies, subagents: subagents.size }
   }, [segments, folded])
   const [workOpen, setWorkOpen] = useState(false)
+  // A turn that ends while its reader is in it does not fold its work away under them: it stays open, each row where it
+  // is, until the view is sent to the latest (`folds`) or the line is tapped.
+  const element = useRef<HTMLDivElement>(null)
+  const [wasLive, setWasLive] = useState(live)
+  const [leftOpen, setLeftOpen] = useState<number>()
+  if (wasLive !== live) {
+    setWasLive(live)
+    if (wasLive && readIn(element.current)) {
+      setLeftOpen(folds)
+      setWorkOpen(true)
+    }
+  }
+  if (leftOpen !== undefined && leftOpen !== folds) {
+    setLeftOpen(undefined)
+    setWorkOpen(false)
+  }
   // The messages drawn whether the Worked line is open or not: a jump to one of them leaves it as it is, so what the
   // reader is sent to does not move down while it is lit.
   const unfoldedIds = useMemo(() => {
@@ -946,7 +968,7 @@ const TurnView = memo(function TurnView({
   }
   return (
     <RecoveredFailuresContext.Provider value={recovered}>
-      <div className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
+      <div ref={element} className="m-tl-turn" data-turn-key={turn.key} data-settled={live ? undefined : true}>
         {turn.user && <UserMessage item={turn.user} unfold={unfold} />}
         {turn.user && (
           <WorkStatus
@@ -982,7 +1004,8 @@ const TurnView = memo(function TurnView({
             // The work behind "Worked for" folds as one piece when it is one run of segments, as it usually is.
             const first = folded.indexOf(true)
             const last = folded.lastIndexOf(true)
-            const oneRun = first >= 0 && folded.slice(first, last + 1).every(Boolean)
+            // Left open for its reader, its rows stay the elements they were: drawn anew, what is read could move.
+            const oneRun = leftOpen === undefined && first >= 0 && folded.slice(first, last + 1).every(Boolean)
             if (!oneRun) {
               const rows = segments.map((segment, index) => (folded[index] && !workOpen ? null : drawSegment(segment, index)))
               // What the agent does now, above the steers it has not taken yet.
@@ -1040,6 +1063,8 @@ export interface TimelineProps {
   secretWaiting?: boolean
   /** Lets the thread draw older turns as the reader scrolls up, and drop them again at the latest. */
   windowRef?: Ref<TurnWindow>
+  /** The reader is away from the end: nothing they may be reading is folded or left out. */
+  away?: boolean
   /** A new thread's first message waits for the computer to set the thread up: its turn's live line reads "Starting…". */
   starting?: boolean
 }
@@ -1149,7 +1174,7 @@ function useStableTurns(items: ChatItem[]): Turn[] {
 export const TURN_WINDOW = 20
 export const TURN_STEP = 10
 
-export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false }: TimelineProps) {
+export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, onSendSteersNow, onAnswer, onDismiss, onOpenBrowser, answerStatus, computerName, selectionKey, secretCards, secretWaiting, windowRef, starting = false, away = false }: TimelineProps) {
   const turns = useStableTurns(useMemo(() => collapseUsageLimits(items, !!display.pause), [items, display.pause]))
   const approvedPlansNow = useMemo(() => {
     const approved = new Set<string>()
@@ -1194,7 +1219,22 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     setFrom(undefined)
   }, [selectionKey])
   const fromIndex = from ? turns.findIndex((turn) => turn.key === from.key) : -1
-  const firstShown = from ? (fromIndex >= 0 ? fromIndex : Math.max(0, turns.length - from.count)) : Math.max(0, turns.length - TURN_WINDOW)
+  // While the reader is away from the end, new turns leave out none of those drawn: one of them may be what they read.
+  const drawnFrom = useRef<string>()
+  const newest = Math.max(0, turns.length - TURN_WINDOW)
+  const kept = away && !from ? turns.findIndex((turn) => turn.key === drawnFrom.current) : -1
+  const firstShown = from ? (fromIndex >= 0 ? fromIndex : Math.max(0, turns.length - from.count)) : kept >= 0 ? Math.min(kept, newest) : newest
+  useLayoutEffect(() => { drawnFrom.current = turns[firstShown]?.key })
+  const awayRef = useRef(away)
+  awayRef.current = away
+  const readIn = useCallback((turn: HTMLElement | null) => {
+    const scroller = awayRef.current ? scrollerOf(turn) : null
+    if (!turn || !scroller) return false
+    const box = turn.getBoundingClientRect()
+    const view = scroller.getBoundingClientRect()
+    return box.bottom > view.top && box.top < view.bottom
+  }, [])
+  const [folds, setFolds] = useState(0)
   const keepMounted = useMemo(() => {
     const keep = new Set<number>()
     if (!firstShown) return keep
@@ -1234,6 +1274,7 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
     // Older turns about to be drawn are not: nothing is waiting on them any more.
     revealing.current = undefined
     setFrom(undefined)
+    setFolds((count) => count + 1)
   }, [letGo])
   // Turns a jump went to, by key: when it last asked, and the message it went to (its Worked fold opens if that is behind it).
   const [unfolded, setUnfolded] = useState<ReadonlyMap<string, Unfold>>(() => new Map())
@@ -1289,6 +1330,8 @@ export function Timeline({ items, display, active, onApprovePlan, onAddToDraft, 
                 {...(last && active && (display.setup || starting) ? { start: { ...(display.setup ? { setup: display.setup } : {}), starting } } : {})}
                 hideEnd={last && stoppedAfterLast}
                 unfold={unfolded.get(turn.key)}
+                readIn={readIn}
+                folds={folds}
               />
             </TurnProvider>
           )

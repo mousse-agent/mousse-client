@@ -173,6 +173,11 @@ export class ThreadProjection {
   earlierBefore?: string
   /** The first message of the newest page the computer gave, and what was older than it: what is saved starts there. */
   private page: { first?: string; earlier: number; before?: string } = { earlier: 0 }
+  /**
+   * What the phone held when the computer's whole state started after all of it, and what was older than that: it shows
+   * in front of `messages` until the pages between are read and the two meet (`prependEarlier`).
+   */
+  private apart?: { messages: DesktopMessage[]; earlier: number; before?: string }
 
   constructor(readonly threadId: string) {}
 
@@ -203,10 +208,17 @@ export class ThreadProjection {
     // still carried) stay in front when the new one continues them, so the reader keeps their place.
     const first = value.earlier !== undefined && messages.length ? this.messages.findIndex((message) => message.id === messages[0]!.id) : -1
     const held = first > 0 ? { count: this.earlier, before: this.earlierBefore } : undefined
+    // It starts after all the phone has (a long time away from a busy thread): what the phone has stays in front, so
+    // what the reader reads is not taken away.
+    const known = new Set(messages.map((message) => message.id))
+    if (this.messages.length && value.earlier !== undefined && messages.length && !this.messages.some((message) => known.has(message.id)))
+      this.apart ??= { messages: this.messages, earlier: this.earlier, before: this.earlierBefore }
+    else if (value.earlier === undefined) this.apart = undefined
     this.setEarlier(value.earlier)
     this.page = { first: messages[0]?.id, earlier: this.earlier, before: this.earlierBefore }
     if (held) this.setEarlier(held)
     this.messages = first > 0 ? [...this.messages.slice(0, first), ...messages] : messages
+    this.meet()
     this.localItems = []
     this.questions = pendingQuestionsOf(value.pendingQuestions, this.threadId) ?? []
     this.queue = queueOf(value.queue) ?? []
@@ -233,7 +245,31 @@ export class ThreadProjection {
     const known = new Set(this.messages.map((message) => message.id))
     this.messages = [...page.filter((message) => !known.has(message.id)), ...this.messages]
     this.setEarlier(value.earlier)
+    this.meet()
     return true
+  }
+
+  /** Whether messages are missing between what the phone held and what the computer gave since. */
+  get broken(): boolean {
+    return this.apart !== undefined
+  }
+
+  /** Lets go of what is before the missing messages. */
+  dropApart(): void {
+    this.apart = undefined
+  }
+
+  /** Joins what the phone held to the messages read since, once they reach it or nothing older is left to read. */
+  private meet(): void {
+    const { apart } = this
+    if (!apart) return
+    const known = new Set(this.messages.map((message) => message.id))
+    if (this.earlierBefore && !apart.messages.some((message) => known.has(message.id))) return
+    this.apart = undefined
+    const at = apart.messages.findIndex((message) => message.id === this.messages[0]?.id)
+    if (at < 0) return
+    this.messages = [...apart.messages.slice(0, at), ...this.messages]
+    this.setEarlier({ count: apart.earlier, before: apart.before })
   }
 
   /** Adds an item that exists only on this phone, such as a send that failed after it was dispatched. */
@@ -243,7 +279,7 @@ export class ThreadProjection {
 
   items(): ChatItem[] {
     const items: ChatItem[] = []
-    for (const message of this.messages) {
+    for (const message of this.apart ? [...this.apart.messages, ...this.messages] : this.messages) {
       let item = this.mapped.get(message)
       if (item === undefined) {
         item = toChatItem(message) ?? null

@@ -42,9 +42,10 @@ export const markScroll = (scroller: Element): ScrollMark => ({ top: scroller.sc
  * Puts `row` back at `at` (its top on screen) in `scroller`, and keeps it there while `content` changes size: until it
  * has not for SETTLED_MS, for HOLD_MS at most, or until the reader moves the view (a new touch, a drag or fling already
  * under way). With `from`, the scroller's position when `at` was taken, the reader's scrolling since then is kept: the
- * row goes where that scrolling took it. Returns what lets go early (the view is sent elsewhere).
+ * row goes where that scrolling took it. Returns what lets go early (the view is sent elsewhere); `onEnd` hears when it
+ * is let go.
  */
-export function keepInPlace(scroller: HTMLElement, row: Element, at: number, content: Element | null, from?: ScrollMark): () => void {
+export function keepInPlace(scroller: HTMLElement, row: Element, at: number, content: Element | null, from?: ScrollMark, onEnd?: () => void): () => void {
   watchInput()
   // A scroll event since `at` was taken came before the new content was drawn (it is dispatched a frame later), so it
   // is the reader's own scrolling.
@@ -65,6 +66,7 @@ export function keepInPlace(scroller: HTMLElement, row: Element, at: number, con
     clearTimeout(timer)
     for (const type of GESTURES) scroller.removeEventListener(type, stop)
     scroller.removeEventListener('scroll', onScroll)
+    onEnd?.()
   }
   const put = () => {
     if (!row.isConnected) return stop()
