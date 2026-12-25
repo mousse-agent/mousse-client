@@ -49,6 +49,8 @@ export interface VoiceMessage {
   text: string
   /** Written (or spoken) by the person, not a reply. */
   mine?: boolean
+  /** Written to its end: its words do not change any more. Never of a reply cut short, or of one that may be out of date. */
+  final?: true
   /** A notice from Mousse to the agent (a subagent's result, a background command's end): no one's message, never read. */
   notice?: boolean
 }
@@ -117,7 +119,8 @@ const NOTICE_VISIBLE_MS = 4000
 
 /**
  * A line that ends a sentence and that nobody has added to for this long is whole, and is read to its end (as on the
- * desktop). Nothing else tells: a tool, a thought or a wait for a command shows no message, and can take minutes.
+ * desktop). While its message is still open nothing else tells: a tool, a thought or a wait for a command shows no
+ * message, and can take minutes. A message written to its end (`final`) needs no wait.
  */
 const LINE_WHOLE_MS = 1000
 
@@ -875,9 +878,11 @@ export class VoiceModeController {
     turn.admitted = true
     if (conversation.working) turn.sawWorking = true
     // Once the conversation is idle, what the replies say so far is whole: read it all now. A part that follows later
-    // is read when it comes; the turn ends only once the conversation stays idle (settleTurn).
+    // is read when it comes; the turn ends only once the conversation stays idle (settleTurn). So is a message written to
+    // its end, unless it closed in the middle of a sentence: the next message may go on with it.
     const replies = repliesAfter(conversation.messages, anchor.at, anchor.exact)
-    this.collect(replies, !conversation.working)
+    const last = replies.at(-1)
+    this.collect(replies, !conversation.working || (last?.final === true && wholeLine(last.text)))
     const text = replies.map((reply) => reply.text).join('\n')
     if (text !== turn.text) {
       turn.text = text
