@@ -62,16 +62,44 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
 }
 .mg-stack > * { flex-shrink: 0; }
 .mg-lock { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }
-.mg-hero { align-items: center; text-align: center; gap: 8px; padding: 6px 0; }
-.mg-hero .m-chat-avatar { width: 62px; height: 62px; border-radius: 18px; font-size: 26px; }
-.mg-hero strong { font-size: 21px; }
+/* Group info and Channel info follow the desktop info panel: an accent tile, the name, one line of totals, then the actions. */
+.mg-hero { align-items: center; text-align: center; gap: 8px; padding: 16px 0 8px; }
+.mg-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  flex: none;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+  box-shadow: var(--ui-specular);
+  font-size: 26px;
+  font-weight: 600;
+}
+.mg-symbol svg { width: 26px; height: 26px; }
+.mg-hero strong { font-size: 19px; font-weight: 600; }
+.mg-hero .mg-actions { justify-content: center; margin-top: 6px; }
+.mg-hero .mg-actions:empty { display: none; }
 .mg-sheet h3, .mg-row, .mg-save { justify-content: space-between; }
-.mg-sheet h3 { margin-bottom: 8px; font-size: 16px; }
+.mg-sheet h3 { margin-bottom: 8px; font-size: 15px; font-weight: 600; }
+/* Leave or Delete sits with the actions, as on the desktop; its question reads full width. */
+.mg-hero > .mg-stack { align-self: stretch; align-items: center; }
 .mg-sheet :is(small, p), .mg-save > [role="status"] { color: var(--text-secondary); font-size: 14px; font-weight: 400; }
 .mg-sheet .m-input { margin-top: 6px; }
 .mg-card { border-radius: var(--ui-card-radius); background: var(--ui-hover); }
 .mg-card > p { padding: 12px; }
 .mg-card.mg-server { padding: 16px; }
+/* Join requests and Your devices: the heading and rows sit inside the card's padding, as on the desktop. */
+.mg-card.mg-stack { padding: 12px; gap: 8px; }
+.mg-card.mg-stack > p { padding: 0; }
+.mg-card.mg-stack > .mg-row { padding-inline: 0; }
+.mg-row .mg-code { font-size: 14px; letter-spacing: 0.02em; }
+/* A join request wraps its Approve and Decline onto their own line on a narrow phone; the code stays whole. */
+.mg-card.mg-stack > .mg-line { flex-wrap: wrap; }
+.mg-card.mg-stack > .mg-line > span { flex: 1; }
+.mg-card.mg-stack > .mg-line > .mg-code { white-space: nowrap; }
 .mg-server > p { padding: 0; }
 .mg-server > :is(strong, code) { min-width: 0; overflow-wrap: anywhere; }
 .mg-destination { flex-wrap: wrap; padding-block: 12px; }
@@ -96,7 +124,44 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   background: var(--floating-surface);
 }
 
-.mg-messages { list-style: none; margin: 0; padding: 12px; display: flex; flex-direction: column; gap: 10px; max-height: 50vh; overflow-y: auto; }
-.mg-messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.mg-stack textarea { min-height: 72px; resize: vertical; font: inherit; }
+/* A channel's chat: the timeline fills the sheet and the composer stays at its foot, above the keyboard. */
+/* The timeline scrolls on its own, so the composer never covers the newest message. */
+.m-sheet__panel:has(.mg-chat) .m-sheet__body { flex: 1; min-height: 0; padding-bottom: 0; overflow: hidden; }
+.mg-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.mg-chat > * { flex-shrink: 0; }
+.mg-chat__title { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.mg-chat__title :is(strong, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-chat__title small { color: var(--text-secondary); font-size: 13px; font-weight: 400; }
+.mg-chat > .mg-chat__timeline { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; }
+.mg-chat__timeline > :first-child { margin-top: auto; }
+.mg-messages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.mg-messages strong { font-size: 15px; }
+.mg-sheet .mg-messages p { margin: 2px 0 0; color: var(--text-primary); font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mg-messages__empty { color: var(--text-secondary); text-align: center; padding: 24px 0; }
+.mg-chat__composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 0 -16px;
+  padding: 8px 16px calc(8px + var(--safe-bottom, 0px));
+  border-top: 1px solid var(--ui-line);
+  background: var(--floating-surface);
+}
+html[data-keyboard='open'] .mg-chat__composer { padding-bottom: 8px; }
+.mg-chat__composer textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 160px;
+  padding: 10px 14px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: 22px;
+  background: var(--ui-hover);
+  color: var(--text-primary);
+  font: inherit;
+  resize: none;
+  field-sizing: content;
+}
+.mg-chat__composer > .m-notice { flex-basis: 100%; }
 .mg-code { font-family: var(--font-mono, monospace); font-size: 1.25rem; letter-spacing: 0.08em; }

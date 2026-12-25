@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Changed, GroupInfo, GroupsSource, Request } from '../../src/ui/groups/contract'
@@ -464,4 +464,100 @@ it('drops counts that a newer list in view overtook', async () => {
   expect(screen.getByLabelText('4 unread')).toBeVisible()
   await counts.answer(old)
   expect(screen.getByLabelText('4 unread')).toBeVisible()
+})
+
+it('opens a channel as a chat of its own, with its info a separate page that returns to the chat and its draft', async () => {
+  const { openGeneral } = await mount()
+  const box = await openGeneral()
+  expect(screen.getByRole('dialog', { name: /#general/ })).toBeInTheDocument()
+  // No info in the chat: no switches, no rosters.
+  expect(screen.queryByRole('switch', { name: 'Mute notifications' })).toBeNull()
+  fireEvent.change(box, { target: { value: 'half a thought' } })
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Channel info for #general' }))
+  await screen.findByRole('dialog', { name: 'Channel info' })
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(screen.queryByText('one')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await screen.findByText('one')
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('half a thought')
+})
+
+it('opens Channel info from the list without the chat, and leaves the list on close', async () => {
+  await mount()
+  fireEvent.click(screen.getAllByLabelText('Channel info for #general')[0])
+  await screen.findByRole('switch', { name: 'Mute notifications' })
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await act(async () => {})
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+
+it('reads the chat again with the newer list after a stale answer', async () => {
+  const { next } = await mount()
+  next['groups.info'] = [() => Promise.resolve({ ...atlas(), revision: '1' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByText('one')).toBeInTheDocument()
+  expect(screen.queryByText('This channel changed.')).toBeNull()
+})
+
+it('leaves the chat for the list when the channel is refused', async () => {
+  const { next } = await mount()
+  next['groups.info'] = [() => Promise.reject({ code: 'access_denied' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+})
+
+it('forgets a draft when the person signs in again or out', async () => {
+  const { openGeneral, switched } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'not for the next person' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  await switched()
+  await screen.findByRole('region', { name: 'Atlas' }, { timeout: 4000 })
+  expect(await openGeneral()).toHaveValue('')
+})
+
+it('forgets the draft of a channel whose chat is refused on opening', async () => {
+  const { openGeneral, next } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'gone with access' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  next['groups.channels.info'] = [() => Promise.reject({ code: 'access_denied' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
+  expect(await openGeneral()).toHaveValue('')
+})
+
+it('reads the list again once by itself when the channel keeps disagreeing with it, and leaves Try again', async () => {
+  const { next, since } = await mount()
+  next['groups.info'] = Array.from({ length: 10 }, () => () => Promise.resolve({ ...atlas(), revision: '1' }))
+  since()
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  // Long enough for a loop to show: each round is a list and two reads.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  expect(since().filter(call => call === 'info atlas')).toHaveLength(2)
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  expect(screen.getByText('This channel changed.')).toBeInTheDocument()
+})
+
+it('forgets the draft of a channel whose info is refused', async () => {
+  const { openGeneral, next } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'gone with access' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  next['groups.channels.info'] = [() => Promise.reject({ code: 'access_denied' })]
+  fireEvent.click(screen.getAllByLabelText('Channel info for #general')[0])
+  expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
+  expect(await openGeneral()).toHaveValue('')
+})
+
+it('keeps the chat and its draft when a settings change elsewhere moves the Group on', async () => {
+  const { openGeneral, state, tell } = await mount()
+  const box = await openGeneral()
+  fireEvent.change(box, { target: { value: 'still here' } })
+  for (const group of state.groups) group.revision = String(BigInt(group.revision) + 1n)
+  await tell({ reason: 'revision', revision: state.groups[0].revision })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)) })
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+  expect(box).toHaveValue('still here')
+  expect(screen.getByText('one')).toBeInTheDocument()
 })

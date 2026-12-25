@@ -2,6 +2,7 @@ import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
 import { bindGroupsScope, cachedGroups, forgetGroups, GROUPS_LIST_KEY, isChatOf, keptChats, openGroupsScope, savedList, type GroupsCacheScope } from '../../connection/groupsCache'
+import { forgetChannel, forgetUnconfirmedSends } from './ChannelChat'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
@@ -244,6 +245,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     // Access to a Group was refused. What was read of it is taken away at once: the list that says more may fail.
     function refuse(groupId: string) {
       refused.set(groupId, started)
+      forgetChannel(groupId)
       setDirectory(shown => shown && { ...shown, groups: withoutRefused(shown.groups, 0) })
       // Nothing of it is saved any more, nor shown at the next start. While the sign-in is checked again there is no
       // scope yet: the one that opens next forgets it first.
@@ -496,6 +498,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }
       void provider.session().then(next => {
         if (!live || version !== generation) return
+        // Another person, or no one: nothing typed or unconfirmed before stays.
+        if (next?.profileId !== prior?.session.profileId) forgetUnconfirmedSends()
         sessionVersion = version
         const same = prior?.provider === provider && next && next.profileId === prior.session.profileId
           && next.sessionId === prior.session.sessionId && next.creation?.port.kind === prior.session.creation?.port.kind
@@ -516,6 +520,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }, error => {
         if (!live || version !== generation) return
         previous.current = undefined
+        forgetUnconfirmedSends()
         // No session opens without a sign-in: there are no Groups to show, unless the person just asked for them.
         const signedOut = codeOf(error) === 'closed'
         if (signedOut) forget()

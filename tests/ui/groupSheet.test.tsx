@@ -81,15 +81,12 @@ it('lets an ordinary member mute a read-only channel without a revision', async 
   await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeEnabled())
 })
 
-it('shows channel messages only when the profile reports chat', async () => {
+it('keeps the chat out of Channel info, also when the profile reports chat', async () => {
   const group = atlas()
-  const { request } = open(group, design(group), true)
-  request.mockResolvedValueOnce({ groupId: 'atlas', channelId: 'd', head: '0', messages: [] })
-  expect(await screen.findByText('No messages yet.')).toBeInTheDocument()
-  cleanup()
-  open(atlas(), design(atlas()))
+  open(group, design(group), true)
   expect(await screen.findByText('Mute notifications')).toBeInTheDocument()
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(screen.queryByRole('list', { name: 'Messages' })).toBeNull()
 })
 
 it('shows join requests on Group info only when the profile can manage', async () => {
@@ -108,7 +105,96 @@ it('offers Delete Group to the owner on Group info when the profile can manage',
   expect(await screen.findByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
 })
 
-it('keeps the channel open when the Group reads as changed again and again behind it', async () => {
+it('counts on Group info only the channels still in the list as not live', async () => {
+  const group = atlas()
+  const request = vi.fn().mockResolvedValueOnce(group)
+  render(<GroupSheet summary={group} target={{ groupId: 'atlas' }} create={vi.fn()}
+    directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite: () => true,
+      notLive: new Map([['atlas', ['g', 'gone', 'also-gone']]]),
+      session: { profileId: 'p', sessionId: 's', writable: true, request: request as unknown as Request } }}
+    show={vi.fn()} reload={vi.fn()} />)
+  expect(await screen.findByText('New messages in 1 of the channels do not show by themselves. This Group’s server needs an update.')).toBeVisible()
+})
+
+it('lays out Group info like the desktop panel: tile, totals, actions, then counted sections', async () => {
+  const group = atlas()
+  open(group, undefined, false, true)
+  const manage = await screen.findByRole('button', { name: 'Manage Group' })
+  const hero = manage.closest('.mg-hero')!
+  expect(hero.querySelector('.mg-symbol')).toHaveTextContent('#')
+  expect(hero.querySelector('.mg-actions')).toContainElement(manage)
+  expect(screen.getByRole('heading', { name: `People · ${group.members.length}` })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: `Bots · ${group.bots.length}` })).toBeInTheDocument()
+  expect(screen.getByRole('switch', { name: 'Members can add channels' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
+})
+
+it('keeps Channel info to its settings and members, with Manage access among the actions', async () => {
+  const group = atlas()
+  open(group, design(group))
+  const access = await screen.findByRole('button', { name: 'Manage access' })
+  expect(access.closest('.mg-actions')).not.toBeNull()
+  expect(access.closest('.mg-hero')!.querySelector('.mg-symbol svg')).not.toBeNull()
+  expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeEnabled()
+  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeEnabled()
+  expect(screen.getByRole('heading', { name: /^People · \d+$/ })).toBeInTheDocument()
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+function sheet(group: ReturnType<typeof atlas>, channel?: ChannelInfo) {
+  if (channel && !channel.isGeneral) group.channels.push(channel)
+  const request = vi.fn().mockResolvedValueOnce(group)
+  if (channel) request.mockResolvedValueOnce(channel)
+  const view = (writable: boolean) => (
+    <GroupSheet summary={group} target={{ groupId: group.groupId, channelId: channel?.channelId }} create={vi.fn()}
+      directory={{ sessionVersion: 1, version: 1, readVersion: 0, groups: [group], status: 'ready', refresh: vi.fn(), revalidate: vi.fn(), current: () => true, canWrite: () => writable,
+        session: { profileId: 'p', sessionId: 's', writable, chat: false, manage: true, request: request as Request } }}
+      show={vi.fn()} reload={vi.fn()} />
+  )
+  const { rerender } = render(view(true))
+  return (writable: boolean) => rerender(view(writable))
+}
+
+it('turns Group info actions and switches off while the profile cannot write, and back on after', async () => {
+  const group = atlas()
+  const set = sheet(group)
+  expect(await screen.findByRole('button', { name: 'Manage Group' })).toBeEnabled()
+  set(false)
+  expect(screen.getByRole('button', { name: 'Manage Group' })).toBeDisabled()
+  expect(screen.getByRole('switch', { name: 'Members can invite people' })).toBeDisabled()
+  expect(screen.getByText('Reconnect to make changes.')).toBeInTheDocument()
+  set(true)
+  expect(screen.getByRole('button', { name: 'Manage Group' })).toBeEnabled()
+  expect(screen.getByRole('switch', { name: 'Members can invite people' })).toBeEnabled()
+  expect(screen.queryByText('Reconnect to make changes.')).toBeNull()
+})
+
+it('turns Channel info actions and switches off while the profile cannot write, and back on after', async () => {
+  const group = atlas()
+  const set = sheet(group, design(group))
+  expect(await screen.findByRole('button', { name: 'Manage access' })).toBeEnabled()
+  set(false)
+  expect(screen.getByRole('button', { name: 'Manage access' })).toBeDisabled()
+  expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeDisabled()
+  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
+  set(true)
+  expect(screen.getByRole('button', { name: 'Manage access' })).toBeEnabled()
+  expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeEnabled()
+})
+
+it('keeps Leave or Delete with the Group actions at the top, asking once before it runs', async () => {
+  const group = atlas()
+  sheet(group)
+  const remove = await screen.findByRole('button', { name: 'Delete Group' })
+  const hero = remove.closest('.mg-hero')!
+  expect(hero).toContainElement(screen.getByRole('button', { name: 'Manage Group' }))
+  fireEvent.click(remove)
+  expect(hero).toHaveTextContent(`Delete ${group.name} for everyone?`)
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
+})
+
+it('keeps Channel info open when the Group reads as changed again and again behind it', async () => {
   const group = atlas()
   const channel = design(group)
   group.channels.push(channel)
@@ -127,8 +213,7 @@ it('keeps the channel open when the Group reads as changed again and again behin
   const view = (summary: typeof group) => <GroupSheet summary={summary} target={target} create={vi.fn()}
     directory={directory(summary)} show={vi.fn()} reload={reload} />
   const { rerender } = render(view(group))
-  const box = await screen.findByRole('textbox', { name: 'Message' })
-  fireEvent.change(box, { target: { value: 'still here' } })
+  await screen.findByRole('switch', { name: 'Only admins can post' })
   // The list moved on, and the Group moved on again before its details were read: twice for the same list.
   const listed = { ...group, revision: '9007199254740994' }
   group.revision = channel.revision = '9007199254740995'
@@ -138,6 +223,5 @@ it('keeps the channel open when the Group reads as changed again and again behin
   await act(async () => {})
   expect(reread).toHaveBeenCalledOnce()
   expect(reload).not.toHaveBeenCalled()
-  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('still here')
   expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
 })

@@ -89,43 +89,51 @@ async function openChannel(name: string) {
   return box
 }
 
-it('keeps the channel, its draft and focus through a settings edit made here', async () => {
+/** Channel info, from the list or, with a chat open, from its header. */
+async function openInfo(name: string) {
+  const chat = screen.queryByRole('dialog')
+  fireEvent.click(chat ? within(chat).getByRole('button', { name: `Channel info for #${name}` })
+    : (await screen.findAllByLabelText(`Channel info for #${name}`))[0])
+  await screen.findByRole('switch', { name: 'Mute notifications' })
+}
+
+/** Channel info opened from the chat closes back to it. */
+async function backToChat() {
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  return screen.findByRole('textbox', { name: 'Message' })
+}
+
+it('keeps the channel and its draft through a settings edit made in its info', async () => {
   mount()
-  const box = await openChannel('Design')
+  await openChannel('Design')
+  await openInfo('Design')
   fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
   await waitFor(() => expect(screen.getByRole('switch', { name: 'Only admins can post' })).toHaveAttribute('aria-checked', 'true'))
-  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
-  expect(box).toHaveValue('half a thought')
-  expect(box).toHaveFocus()
-  expect(screen.getByText('#Design')).toBeInTheDocument()
   expect(screen.queryByText(/This Group changed/)).toBeNull()
+  expect(await backToChat()).toHaveValue('half a thought')
+  expect(screen.getByText('#Design')).toBeInTheDocument()
 })
 
-it('lets the person go on writing while an edit is on its way', async () => {
+it('shows an edit through once it is saved, and the draft is still there after', async () => {
   const { holdWrites } = mount()
   let release!: () => void
   holdWrites(new Promise(resolve => { release = resolve }))
-  const box = await openChannel('Design')
+  await openChannel('Design')
+  await openInfo('Design')
   fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' }))
-  expect(box).toBeEnabled()
-  expect(box).toHaveFocus()
-  fireEvent.change(box, { target: { value: 'half a thought, and more' } })
-  expect(box).toHaveValue('half a thought, and more')
   await act(async () => release())
   await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toHaveAttribute('aria-checked', 'true'))
-  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
-  expect(box).toHaveValue('half a thought, and more')
+  expect(await backToChat()).toHaveValue('half a thought')
 })
 
 it('keeps the draft and the channel when an edit fails', async () => {
   const { failWrites } = mount()
   failWrites('offline')
-  const box = await openChannel('Design')
+  await openChannel('Design')
+  await openInfo('Design')
   fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
   expect(await screen.findByText(/Could not complete that change/)).toBeInTheDocument()
-  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
-  expect(box).toHaveValue('half a thought')
-  expect(box).toHaveFocus()
+  expect(await backToChat()).toHaveValue('half a thought')
 })
 
 it('shows a bot added elsewhere without closing the channel or losing the draft', async () => {
@@ -134,24 +142,27 @@ it('shows a bot added elsewhere without closing the channel or losing the draft'
   group.bots.push({ botId: 'scout', name: 'Scout', ownerMemberId: 'mina', online: true })
   group.revision = String(BigInt(group.revision) + 1n)
   await revised()
-  expect(await screen.findByText('Scout')).toBeInTheDocument()
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
   expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
   expect(box).toHaveValue('half a thought')
   expect(box).toHaveFocus()
   expect(screen.queryByText('Loading Groups…')).toBeNull()
+  await openInfo('general')
+  expect(await screen.findByText('Scout')).toBeInTheDocument()
 })
 
 it('applies a role taken away elsewhere at once, without closing the channel', async () => {
   const { group, revised } = mount()
   const box = await openChannel('general')
-  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeEnabled()
   group.role = 'member'
   group.members[0].role = 'member'
   group.revision = String(BigInt(group.revision) + 1n)
   await revised()
-  await waitFor(() => expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled())
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
   expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
   expect(box).toHaveValue('half a thought')
+  await openInfo('general')
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled())
 })
 
 it('moves to general when access to the open channel is taken away elsewhere', async () => {
@@ -161,7 +172,7 @@ it('moves to general when access to the open channel is taken away elsewhere', a
   group.channels = group.channels.filter(c => c.channelId !== 'd')
   group.revision = String(BigInt(group.revision) + 1n)
   await revised()
-  expect(await screen.findByText('Everyone in this Group')).toBeInTheDocument()
+  expect(await screen.findByRole('dialog', { name: /#general/ })).toBeInTheDocument()
   expect(screen.queryByText('#Design')).toBeNull()
   const tree = screen.getAllByRole('region', { name: 'Atlas' })[0]
   expect(within(tree).queryByLabelText('Open #Design')).toBeNull()
@@ -180,7 +191,7 @@ it('takes a channel away at once when the live watch says it is gone, before the
   expect(within(tree).queryByLabelText('Open #Design')).toBeNull()
   expect(screen.queryByText('#Design')).toBeNull()
   await act(async () => release())
-  expect(await screen.findByText('Everyone in this Group')).toBeInTheDocument()
+  expect(await screen.findByRole('dialog', { name: /#general/ })).toBeInTheDocument()
 })
 
 it('keeps a channel the live watch took away out of a list that began before, also when the next list fails', async () => {
@@ -206,19 +217,16 @@ it('keeps a channel the live watch took away out of a list that began before, al
   expect(within(tree).getByLabelText('Open #general')).toBeInTheDocument()
 })
 
-it('takes a role away from what is shown as soon as the list says so, while the Group is still read again', async () => {
+it('takes posting away from the chat as soon as the list says so, while the Group is still read again', async () => {
   const { group, channels, revised, holdDetails } = mount()
   channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!.adminsOnly = true
   const box = await openChannel('Design')
-  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeEnabled()
   holdDetails(new Promise(() => {}))
   group.role = 'member'
   group.members[0].role = 'member'
   group.revision = String(BigInt(group.revision) + 1n)
   await revised()
-  await waitFor(() => expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled())
-  expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeDisabled()
-  expect(screen.getByText('Only admins can post in this channel.')).toBeInTheDocument()
+  expect(await screen.findByText('Only admins can post in this channel.')).toBeInTheDocument()
   expect(box).not.toBeInTheDocument()
   expect(screen.getByText('#Design')).toBeInTheDocument()
 })
@@ -228,7 +236,7 @@ it('still says an edit failed when the list was read again while it was on its w
   let release!: () => void
   holdWrites(new Promise(resolve => { release = resolve }))
   failWrites('offline')
-  const box = await openChannel('general')
+  await openInfo('general')
   fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
   group.bots.push({ botId: 'scout', name: 'Scout', ownerMemberId: 'mina', online: true })
   group.revision = String(BigInt(group.revision) + 1n)
@@ -236,15 +244,13 @@ it('still says an edit failed when the list was read again while it was on its w
   expect(await screen.findByText('Scout')).toBeInTheDocument()
   await act(async () => release())
   expect(await screen.findByText(/Could not complete that change/)).toBeInTheDocument()
-  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
-  expect(box).toHaveValue('half a thought')
 })
 
 it('goes back from the editor when a save ends after the list was read again', async () => {
   const { group, answerLate, revised } = mount()
   let release!: () => void
   answerLate(new Promise(resolve => { release = resolve }))
-  fireEvent.click((await screen.findAllByLabelText('Open #Design'))[0])
+  await openInfo('Design')
   fireEvent.click(await screen.findByText('Manage access'))
   fireEvent.click(screen.getByRole('switch', { name: /^Jo / }))
   fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
@@ -254,27 +260,25 @@ it('goes back from the editor when a save ends after the list was read again', a
   await revised()
   await act(async () => release())
   expect(await screen.findByRole('button', { name: 'Manage access' })).toBeInTheDocument()
-  expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
 })
 
 it('shows what an edit saved when the list was read again before it was saved', async () => {
   const { group, holdWrites, revised } = mount()
   let release!: () => void
   holdWrites(new Promise(resolve => { release = resolve }))
-  const box = await openChannel('Design')
+  await openInfo('Design')
   fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' }))
   group.bots.push({ botId: 'scout', name: 'Scout', ownerMemberId: 'mina', online: true })
   group.revision = String(BigInt(group.revision) + 1n)
   await revised()
   await act(async () => release())
   await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toHaveAttribute('aria-checked', 'true'))
-  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
 })
 
 it('tries an unconfirmed edit again with the same operation after the list was read again', async () => {
   const { group, writes, failWrites, revised } = mount()
   failWrites('timeout')
-  await openChannel('Design')
+  await openInfo('Design')
   fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' }))
   const retry = await screen.findByRole('button', { name: 'Try again' })
   group.bots.push({ botId: 'scout', name: 'Scout', ownerMemberId: 'mina', online: true })
@@ -290,7 +294,7 @@ it('tries an unconfirmed edit again with the same operation after the list was r
 it('takes away the Try again of an admin edit once the role is taken away', async () => {
   const { group, writes, failWrites, revised } = mount()
   failWrites('timeout')
-  await openChannel('general')
+  await openInfo('general')
   fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
   expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
   failWrites()
@@ -306,7 +310,7 @@ it('takes away the Try again of an admin edit once the role is taken away', asyn
 it('lets a member make the edits still theirs after a retried admin edit and a role taken away', async () => {
   const { group, writes, failWrites, revised } = mount()
   failWrites('timeout')
-  await openChannel('Design')
+  await openInfo('Design')
   fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
   const retry = await screen.findByRole('button', { name: 'Try again' })
   failWrites()

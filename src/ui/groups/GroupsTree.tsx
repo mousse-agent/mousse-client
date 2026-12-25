@@ -7,7 +7,11 @@ import { useHeldFor } from '../hooks/useHeldFor'
 import { JoinGroupSheet } from './JoinGroupSheet'
 import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
+import { ChannelScreen } from './ChannelScreen'
 import { GroupSheet, type Target } from './GroupSheet'
+
+/** What is open: a channel's chat, or with `info` its info page, which goes back to the chat when opened from it. */
+type Route = Target & { info?: boolean; fromChat?: boolean }
 import { Portrait } from './Roster'
 import { shortly, whyFailed } from './problems'
 import { canCreate, visibleChannels, type GroupSummary, type Input, type Reply, type Session } from './contract'
@@ -117,7 +121,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
   const [creation, setCreation] = useState<Creation>()
   const attempt = useRef<Creation>()
   const revalidation = useRef<{ opId: string; version: number }>()
-  const [target, setTarget] = useState<Target>()
+  const [target, setTarget] = useState<Route>()
   const [message, setMessage] = useState('')
   const [choices, setChoices] = useState(new Map<string, Choice>())
   const { session, groups, status } = directory
@@ -171,7 +175,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
     }
   }
 
-  function show(next?: Target) {
+  function show(next?: Route) {
     setAdding(undefined)
     track()
     setMessage('')
@@ -210,7 +214,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       return
     }
     // Not over what the person tapped after this list was shown and before this ran.
-    const instead = (next?: Target) => setTarget(now => now === target ? next : now)
+    const instead = (next?: Route) => setTarget(now => now === target ? next : now)
     if (target?.fallbackFor) {
       const general = active?.channels.find(c => c.isGeneral)
       if (active && active.myMemberId === target.fallbackFor && general) {
@@ -224,6 +228,15 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
       instead({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
     } else if (target?.create && !canCreate(active)) instead()
   }, [directory, target, creation, lostAccess])
+
+  // `quiet`: what is on screen stays while the list is read again behind it.
+  function reload(next?: Route, notice?: string, quiet?: boolean) {
+    show(next)
+    setMessage(notice ?? '')
+    if (quiet && directory.reread) directory.reread()
+    else directory.refresh()
+  }
+  const chatOf = (route: Route) => route.info && route.fromChat && route.channelId ? { groupId: route.groupId, channelId: route.channelId } : undefined
 
   const hosted = session.creation?.port.kind === 'hosted'
   const ways = waysIn(session)
@@ -327,7 +340,7 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
                         {isGeneral ? <b aria-hidden="true">#</b> : <Lock size={16} />}
                         <span>{name}</span>{unread > 0 && <small aria-label={`${unread} unread`}>{unread}</small>}
                       </button>
-                      <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId })}>
+                      <IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true })}>
                         <Info size={18} />
                       </IconButton>
                     </div>
@@ -349,15 +362,17 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
           <p role="status">Creating channel…</p>
         </Sheet>
       ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || active.unreachable || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
-        <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
-          retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
-          create={create} summary={active} directory={directory} target={target} show={show}
-          reload={(next, notice, quiet) => {
-            show(next)
-            setMessage(notice ?? '')
-            if (quiet && directory.reread) directory.reread()
-            else directory.refresh()
-          }} />
+        target.channelId && !target.info && !target.create && !active.discovered && session.chat ? (
+          <ChannelScreen key={JSON.stringify([directory.sessionVersion, target])}
+            summary={active} directory={directory} target={{ ...target, channelId: target.channelId }} show={show} reload={reload} />
+        ) : (
+          <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
+            retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
+            create={create} summary={active} directory={directory} target={target}
+            // Channel info closes back to its chat, and stays the info page when it is read again.
+            show={next => show(next ?? chatOf(target))}
+            reload={(next, notice, quiet) => reload(next && target.info && next.channelId === target.channelId && !next.create ? { ...next, info: true, fromChat: target.fromChat } : next, notice, quiet)} />
+        )
       )}
     </>
   )

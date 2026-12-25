@@ -2,12 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { ChannelChat } from './ChannelChat'
+import { forgetChannel } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
 import { GroupSettings, type Write } from './GroupSettings'
-import { Portrait, Roster, roster, Switch, totals } from './Roster'
+import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, whyFailed } from './problems'
@@ -17,7 +17,7 @@ export type Target = { groupId: string; channelId?: string; create?: boolean; fa
 
 type Details = { group: GroupInfo; channel?: ChannelInfo }
 
-async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target): Promise<Details> {
+export async function details(request: Request, summary: GroupSummary, { groupId, channelId }: Target): Promise<Details> {
   const [group, channel] = await Promise.all([
     request('groups.info', { groupId }),
     channelId ? request('groups.channels.info', { groupId, channelId }) : undefined,
@@ -43,7 +43,7 @@ async function details(request: Request, summary: GroupSummary, { groupId, chann
   return { group, channel }
 }
 
-const RANK = { member: 0, admin: 1, owner: 2 }
+export const RANK = { member: 0, admin: 1, owner: 2 }
 
 const typing = (element: Element | null) => element instanceof HTMLTextAreaElement
   || (element instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'submit'].includes(element.type))
@@ -104,6 +104,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   function failure(reason: unknown) {
     const code = (reason as { code?: string } | null)?.code
     if (code === 'access_denied') {
+      // Nothing typed in a channel that was refused stays for when access comes back.
+      if (channelId) forgetChannel(groupId, channelId)
       // Do not carry the denied ID or an old general ID into the next authorized list.
       const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
       reloadNow.current(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
@@ -172,23 +174,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     // New unread counts change nothing here.
   }, [directory.current, facts, target])
 
-  // One live watch of all its channels for as long as the Group is open here. The engine keeps it up and goes on
-  // where it was, so a list that was read again changes it only when the channels did.
-  const { watch, unwatch } = directory.session
-  // Only once the sheet is loaded: each message reads the list again, and that starts the loading over.
-  const watchable = !target.create && !summary.discovered && !!data
-  useEffect(() => {
-    // The one on screen first: an older server watches only the first few.
-    const ids = channelIds.split(',').sort((a, b) => Number(b === channelId) - Number(a === channelId))
-    if (watchable && channelIds) void watch?.(groupId, ids).catch(() => {})
-  }, [directory.sessionVersion, groupId, channelId, watchable, channelIds])
-  const notLive = directory.notLive?.get(groupId) ?? []
-  const late = !watchable ? undefined : !channelId
-    ? notLive.length > 0 && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
-    : notLive.includes(channelId) && 'New messages do not show by themselves here. This Group’s server needs an update.'
-  const stop = useRef(unwatch)
-  stop.current = unwatch
-  useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
+  // Group info says which channels' new messages do not show by themselves, as the chat last learned from its watch.
+  const notLive = (directory.notLive?.get(groupId) ?? []).filter(id => summary.channels.some(c => c.channelId === id))
+  const late = !target.create && !summary.discovered && !channelId && !!data && notLive.length > 0
+    && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
 
   const shown = () => live.current && latest.current.current()
   const write: Write = action => {
@@ -264,21 +253,19 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     return (
       <>
         {lock(<div className="mg-hero">
-          <Portrait name={group.name} group>{limited ? <Lock /> : '#'}</Portrait>
+          <span className="mg-symbol" aria-hidden="true">{limited ? <Lock /> : '#'}</span>
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
-          {!hosted && !channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
-          {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
-          {channel?.isGeneral && (
-            <>
-              <p>Everyone in this Group</p>
-              <Button onClick={() => show({ groupId })}>Group info</Button>
-            </>
+          {channel?.isGeneral && <p>Everyone in this Group</p>}
+          <div className="mg-actions">
+            {!hosted && !channel && !editing && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage Group</Button>}
+            {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
+            {channel?.isGeneral && <Button onClick={() => show({ groupId })}>Group info</Button>}
+          </div>
+          {!channel && !editing && directory.session.manage && (
+            <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
           )}
         </div>)}
-        {channel && directory.session.chat && (
-          <ChannelChat group={RANK[summary.role] < RANK[group.role] ? { ...group, role: summary.role } : group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
-        )}
         {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
@@ -298,9 +285,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             <Roster title="Bots" entries={bots} />
             {limited && <p>Only these people and bots have access.</p>}
           </>
-        )}
-        {!channel && !editing && directory.session.manage && (
-          <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
         )}
         </>)}
       </>
