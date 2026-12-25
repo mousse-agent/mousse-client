@@ -166,7 +166,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     // Numbered like every read of what is saved, so a late refusal never takes away a copy saved from a later answer.
     const saved = target.channelId ? groupsScopeOf(request) : undefined
     const under = saved?.begin()
-    const forget = target.channelId ? () => forgetSavedChannel(saved, target.groupId, target.channelId!, under) : undefined
+    const forget = target.channelId ? () => {
+      forgetChannel(target.groupId, target.channelId)
+      forgetSavedChannel(saved, target.groupId, target.channelId!, under)
+    } : undefined
     void details(request, summary, target, forget).then(result => {
       if (!active || !current()) return
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })

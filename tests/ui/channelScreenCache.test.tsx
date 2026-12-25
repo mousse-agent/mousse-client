@@ -399,3 +399,39 @@ it('a Group out of reach opens its channel from what was saved, read-only; a ref
   screenFor(request, { ...away, unreachable: 'access_denied' })
   expect(screen.queryByText('m1')).toBeNull()
 })
+
+async function draftAfterRefusal(code: string, late = false) {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  const first = screenFor(request)
+  typed()
+  if (late) await act(async () => answer('groups.info')!.reject({ code: 'offline' }))
+  await act(async () => answer(late ? 'groups.channels.info' : 'groups.info')!.reject({ code }))
+  first.unmount()
+  // Opened again where the channel is still listed and its details come from what was saved.
+  const again = computer()
+  again.scope.write(details, { kind: 'details', group: info, channel, savedAt: 3 })
+  screenFor(again.request)
+  return (screen.getByLabelText('Message') as HTMLTextAreaElement).value
+}
+
+it.each(['access_denied', 'not_found', 'unknown_operation'])('a refusal (%s) of the channel forgets what was typed there', async code => {
+  expect(await draftAfterRefusal(code)).toBe('')
+})
+
+it.each(['access_denied', 'not_found'])('a late refusal (%s) after an offline failure forgets what was typed there too', async code => {
+  expect(await draftAfterRefusal(code, true)).toBe('')
+})
+
+it('an offline failure keeps what was typed', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  const first = screenFor(request)
+  typed()
+  await act(async () => answer('groups.info')!.reject({ code: 'offline' }))
+  first.unmount()
+  const again = computer()
+  again.scope.write(details, { kind: 'details', group: info, channel, savedAt: 3 })
+  screenFor(again.request)
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
+})
