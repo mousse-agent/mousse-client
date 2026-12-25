@@ -39,6 +39,20 @@ describe('whether a reply waits for the person', () => {
   })
 })
 
+describe('which replies voice chat takes for finished', () => {
+  const reply = (extra: Partial<ChatItem>): ChatItem => ({ id: 'a1', role: 'assistant', text: 'It passed.', createdAt: 0, ...extra })
+  it.each<[string, Partial<ChatItem>, boolean, boolean]>([
+    ['one written to its end', { status: 'done' }, true, true],
+    ['one still being written', { status: 'streaming' }, true, false],
+    ['one cut short by a stop', { status: 'done', incomplete: true }, true, false],
+    ['one that failed', { status: 'error' }, true, false],
+    // A copy kept on the phone calls a half written reply done.
+    ['one from the phone\'s own copy, before the computer answers', { status: 'done' }, false, false],
+  ])('%s', (_what, extra, current, final) => {
+    expect(threadVoiceMessages([reply(extra)], current)[0]!.final).toBe(final || undefined)
+  })
+})
+
 describe('what voice chat follows of a thread', () => {
   const item = (id: string, role: ChatItem['role'], text: string, extra: Partial<ChatItem> = {}): ChatItem => ({ id, role, text, createdAt: 0, ...extra })
 

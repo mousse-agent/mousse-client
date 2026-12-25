@@ -29,10 +29,13 @@ export function sendVoiceTurn(text: string, target: VoiceTurnTarget): Promise<bo
  * not thinking or tool rows. A notice from Mousse (a subagent's result, a background command's end) is not the person's:
  * as in the timeline (groupTurns), it joins the reply it arrived in, and what the agent writes after it is read on. It
  * stays in the list, never read, so it still marks where the thread was when words were sent.
+ *
+ * `current`: `items` is what the computer has now. The phone's own copy of a thread calls a half written reply done, so
+ * none of its replies count as finished.
  */
-export function threadVoiceMessages(items: readonly ChatItem[]): VoiceMessage[] {
+export function threadVoiceMessages(items: readonly ChatItem[], current = true): VoiceMessage[] {
   return items.flatMap((item): VoiceMessage[] => {
     if (item.role === 'user') return [item.notice || isNoticeText(item.text) ? { id: item.id, text: '', notice: true } : { id: item.id, text: item.text, mine: true }]
-    return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.voiceText ?? item.text }] : []
+    return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.voiceText ?? item.text, ...(current && item.status === 'done' && !item.incomplete ? { final: true } : {}) }] : []
   })
 }
