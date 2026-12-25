@@ -551,8 +551,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       }
       void provider.session().then(next => {
         if (!live || version !== generation) return
-        // Another person, or no one: nothing typed or unconfirmed before stays.
-        if (next?.profileId !== prior?.session.profileId) forgetUnconfirmedSends()
+        // Another person, a new sign-in of the same one, or no one: nothing typed or unconfirmed before stays.
+        if (next?.profileId !== prior?.session.profileId || next?.sessionId !== prior?.session.sessionId) forgetUnconfirmedSends()
         sessionVersion = version
         const same = prior?.provider === provider && next && next.profileId === prior.session.profileId
           && next.sessionId === prior.session.sessionId && next.creation?.port.kind === prior.session.creation?.port.kind

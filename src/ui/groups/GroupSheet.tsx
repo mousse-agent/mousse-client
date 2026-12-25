@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
-import { keptText, loseChannel } from './ChannelChat'
+import { channelAnswered, channelRead, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
 import { ChannelEditor } from './ChannelEditor'
 import { JoinRequests } from './JoinRequests'
 import { LeaveGroup } from './LeaveGroup'
@@ -169,11 +169,14 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     const saved = target.channelId ? groupsScopeOf(request) : undefined
     const under = saved?.begin()
     // Refused, also late or once this page closed: nothing saved of the channel stays; what the person wrote there does.
+    // Ordered with every other read of the channel: a refusal older than a read that answered changes nothing.
+    const read = target.channelId ? channelRead(target.groupId, target.channelId) : 0
     const forget = target.channelId ? () => {
       forgetSavedChannel(saved, target.groupId, target.channelId!, under)
-      loseChannel(target.groupId, target.channelId!)
+      loseChannelAfter(target.groupId, target.channelId!, read)
     } : undefined
     void details(request, summary, target, forget).then(result => {
+      if (target.channelId && current()) channelAnswered(target.groupId, target.channelId, read)
       if (!active || !current()) return
       if (target.create && !canCreate(result.group)) return failure({ code: 'access_denied' })
       setData(result)

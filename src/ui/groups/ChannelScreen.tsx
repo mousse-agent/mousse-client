@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { ChannelPage } from './ChannelPage'
-import { ChannelChat, hasText, KeptText, keptText, loseChannel } from './ChannelChat'
+import { channelAnswered, channelRead, ChannelChat, hasText, KeptText, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
@@ -41,12 +41,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const [attempt, setAttempt] = useState(0)
   // A stale answer reads the list again once by itself. Should list and channel keep disagreeing, Try again is there.
   const staleReads = useRef(0)
-  // Details reads in order, and the newest that answered: a refusal of an older read than that changes nothing.
-  const detailReads = useRef(0)
-  const answeredRead = useRef(0)
   const live = useRef(false)
   // Refused for sure: the channel is no longer listed, or its Group is refused or gone. What the person wrote stays.
-  const refusedHere = !listed || (!!summary.unreachable && !away)
+  // Out of reach for now lists no channels either: that is not a refusal.
+  const refusedHere = summary.unreachable ? !away : !listed
+  // What was written changed to kept: show it now.
   const [, lost] = useState(0)
   useLayoutEffect(() => {
     if (!refusedHere || !hasText(groupId, channelId) || keptText(groupId, channelId)) return
@@ -74,7 +73,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const goneTicks = useRef(0)
   // Out of reach: nothing read before stays, as on the info page.
   const { unreachable } = summary
-  const data = unreachable && !away ? undefined : loaded
+  // Refused for sure (no longer listed, or its Group refused or gone): nothing read before stays, nor can it be posted to,
+  // also while newer reads are still on their way.
+  const data = refusedHere ? undefined : loaded
   const error = unreachable && !(away && back) ? `${summary.name} can’t be opened right now. ${whyFailed(unreachable)}` : failed
 
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
@@ -91,15 +92,16 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     const since = cache?.mark(key), under = cache?.begin()
     // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
-    const read = ++detailReads.current
+    // Ordered with every other read of the channel: a refusal of one older than a read that answered changes nothing.
+    const read = channelRead(groupId, channelId)
     const refused = () => {
       forgetSavedChannel(cache, groupId, channelId, under)
-      // What the person wrote there stays, to copy or remove; posting stops.
-      if (answeredRead.current < read) loseChannel(groupId, channelId)
+      // What the person wrote there stays, to copy or remove; posting stops. Also a late refusal shows at once.
+      if (loseChannelAfter(groupId, channelId, read) && live.current) lost(n => n + 1)
     }
     void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
-      answeredRead.current = Math.max(answeredRead.current, read)
+      channelAnswered(groupId, channelId, read)
       staleReads.current = 0
       settled.current = true
       setData(result)
