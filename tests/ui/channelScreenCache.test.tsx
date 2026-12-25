@@ -446,3 +446,43 @@ it('a channel shown from what was saved while its Group is out of reach goes whe
   await act(async () => forgetSavedChannel(scope, 'g1', 'general'))
   await waitFor(() => expect(screen.queryByText('m1')).toBeNull())
 })
+
+it('a late refusal of an old info page read keeps what is typed in the channel opened again since', async () => {
+  const { GroupSheet } = await import('../../src/ui/groups/GroupSheet')
+  const { request, scope, answer } = computer()
+  const directory: Directory = {
+    session: { profileId: 'me', sessionId: 's', writable: true, request },
+    sessionVersion: 1, version: 1, groups: [summary], status: 'ready',
+    current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
+  }
+  const sheet = render(<GroupSheet directory={directory} summary={summary} target={{ groupId: 'g1', channelId: 'general' }} show={() => {}} reload={vi.fn()} create={vi.fn()} />)
+  await waitFor(() => expect(answer('groups.info')).toBeDefined())
+  sheet.unmount()
+  const chat = screenFor(request)
+  await act(async () => {
+    answer('groups.info', 1)!.resolve(info)
+    answer('groups.channels.info', 1)!.resolve(channel)
+  })
+  await waitFor(() => expect(scope.peek(details)).toBeDefined())
+  typed()
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  chat.unmount()
+  screenFor(request)
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
+})
+
+it('a late refusal of an old chat read keeps what is typed in the channel opened again since', async () => {
+  const { request, scope, answer } = computer()
+  screenFor(request).unmount()
+  const chat = screenFor(request)
+  await act(async () => {
+    answer('groups.info', 1)!.resolve(info)
+    answer('groups.channels.info', 1)!.resolve(channel)
+  })
+  await waitFor(() => expect(scope.peek(details)).toBeDefined())
+  typed()
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'not_found' }))
+  chat.unmount()
+  screenFor(request)
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
+})

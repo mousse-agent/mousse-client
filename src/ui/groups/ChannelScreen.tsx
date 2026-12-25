@@ -66,9 +66,10 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
     const refused = () => {
-      // Nor what was being typed or sent there.
-      forgetChannel(groupId, channelId)
       forgetSavedChannel(cache, groupId, channelId, under)
+      // Nor what was being typed or sent there, unless a later read of the channel answered: that copy survived above,
+      // and what is typed now belongs to it.
+      if (!cache?.peek(detailsKey(groupId, channelId))) forgetChannel(groupId, channelId)
     }
     void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return

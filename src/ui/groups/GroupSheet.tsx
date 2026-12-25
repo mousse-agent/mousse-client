@@ -11,7 +11,7 @@ import { Roster, roster, Switch, totals } from './Roster'
 import { YourDevices } from './YourDevices'
 import { canCreate, operationId, type ChannelInfo, type GroupInfo, type GroupSummary, type Input, type Reply, type Request } from './contract'
 import { codeOf, isRefusal, whyFailed } from './problems'
-import { forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
+import { detailsKey, forgetSavedChannel, groupsScopeOf, isOfGroup } from '../../connection/groupsCache'
 import type { Directory } from './useGroups'
 
 export type Target = { groupId: string; channelId?: string; create?: boolean; fallbackFor?: string }
@@ -167,8 +167,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     const saved = target.channelId ? groupsScopeOf(request) : undefined
     const under = saved?.begin()
     const forget = target.channelId ? () => {
-      forgetChannel(target.groupId, target.channelId)
       forgetSavedChannel(saved, target.groupId, target.channelId!, under)
+      // What is typed there now belongs to a later read that answered, if one did (its copy survived above).
+      if (!saved?.peek(detailsKey(target.groupId, target.channelId!))) forgetChannel(target.groupId, target.channelId)
     } : undefined
     void details(request, summary, target, forget).then(result => {
       if (!active || !current()) return
