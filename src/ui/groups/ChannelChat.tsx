@@ -12,8 +12,20 @@ const refused = (code: string) => isRefusal(code) || code === 'signed_out' || co
 // Unconfirmed sends by Group and channel. Module scope keeps the client
 // message ID across sheet remounts, so a retry can never post twice.
 const unconfirmed = new Map<string, Send>()
-/** Forget every unconfirmed send, on sign-out and between tests. */
-export function forgetUnconfirmedSends() { unconfirmed.clear() }
+// Unsent text by Group and channel, so leaving for the channel's info or the list and coming back keeps it.
+const drafts = new Map<string, string>()
+/** Forget every unconfirmed send and draft, on sign-out and between tests. */
+export function forgetUnconfirmedSends() {
+  unconfirmed.clear()
+  drafts.clear()
+}
+/** Forget what was typed or unconfirmed in a channel, or in every channel of a Group, once access to it is refused. */
+export function forgetChannel(groupId: string, channelId?: string) {
+  const slot = groupId + '/' + (channelId ?? '')
+  for (const map of [drafts, unconfirmed]) {
+    for (const key of [...map.keys()]) if (channelId ? key === slot : key.startsWith(slot)) map.delete(key)
+  }
+}
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
@@ -24,8 +36,15 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   // The messages saved on this phone show at once; the read below replaces them.
   const [messages, setMessages] = useState<Message[] | undefined>(() => cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
   const [loadFailed, setLoadFailed] = useState(false)
-  const [text, setText] = useState('')
+  // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
+  const [refusedNow, setRefusedNow] = useState(false)
   const slot = groupId + '/' + channelId
+  const [text, setTextState] = useState(() => drafts.get(slot) ?? '')
+  function setText(next: string) {
+    if (next) drafts.set(slot, next)
+    else drafts.delete(slot)
+    setTextState(next)
+  }
   const [pending, setPendingState] = useState<{ input: Send; busy: boolean } | undefined>(() => {
     const input = unconfirmed.get(slot)
     return input && { input, busy: false }
@@ -37,6 +56,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   }
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
+  // The newest message stays in sight, as in any chat.
+  const timeline = useRef<HTMLDivElement>(null)
 
   // A read counts unless a later one was shown before it ended. Waiting for the newest would show nothing for as long
   // as messages keep coming.
@@ -53,14 +74,19 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       shown.current = read
       setMessages(page.messages)
+      setRefusedNow(false)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
       // The return to the app opens everything anew.
       if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
       if (refused(codeOf(reason))) {
-        // Nothing read before it stays or comes back.
+        // Nothing read or typed before it stays or comes back, also from a send still on its way.
         shown.current = read
         setMessages(undefined)
+        forgetChannel(groupId, channelId)
+        setTextState('')
+        setPendingState(undefined)
+        setRefusedNow(true)
         cache?.remove(key)
       }
       if (read === reads.current) setLoadFailed(true)
@@ -105,7 +131,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     setPending({ input, busy: true })
     try {
       const receipt = await request('groups.send', input)
-      if (!live.current) return
+      // Forgotten meanwhile (access refused, sign-out, discarded): its end changes nothing.
+      if (!live.current || unconfirmed.get(slot) !== input) return
       if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
         || typeof receipt.messageId !== 'string' || !receipt.messageId
         || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
@@ -113,32 +140,56 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       setText('')
       void load()
     } catch {
-      if (live.current) setPending({ input, busy: false })
+      if (live.current && unconfirmed.get(slot) === input) setPending({ input, busy: false })
     }
   }
 
   const names = new Map(group.members.map(m => [m.memberId, m.name]))
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const draft = pending?.input.text ?? text
+  const newest = messages?.at(-1)?.messageId
+  // Pinned to the newest while the person has not scrolled up, also when the keyboard or the sheet changes its height.
+  const pinned = useRef(true)
+  useEffect(() => {
+    const box = timeline.current
+    if (!box) return
+    const follow = () => { pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24 }
+    box.addEventListener('scroll', follow, { passive: true })
+    const resized = typeof ResizeObserver === 'undefined' ? undefined
+      : new ResizeObserver(() => { if (pinned.current) box.scrollTop = box.scrollHeight })
+    resized?.observe(box)
+    return () => {
+      box.removeEventListener('scroll', follow)
+      resized?.disconnect()
+    }
+  }, [])
+  useEffect(() => {
+    const box = timeline.current
+    if (box) box.scrollTop = box.scrollHeight
+    pinned.current = true
+  }, [newest])
   return (
-    <div className="mg-stack">
-      {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
-      {!messages && !loadFailed && <p role="status">Loading messages…</p>}
-      {messages && (
-        <ol className="mg-card mg-messages" aria-label="Messages">
-          {messages.length === 0 && <li>No messages yet.</li>}
-          {messages.map(m => (
-            <li key={m.messageId}><strong>{names.get(m.memberId) ?? 'Someone'}</strong><p>{m.text}</p></li>
-          ))}
-        </ol>
-      )}
-      {!canPost ? <p>Only admins can post in this channel.</p> : (
-        <form className="mg-stack" onSubmit={event => {
+    <>
+      <div className="mg-chat__timeline" ref={timeline}>
+        {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
+        {!messages && !loadFailed && <p role="status">Loading messages…</p>}
+        {messages && (
+          <ol className="mg-messages" aria-label="Messages">
+            {messages.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
+            {messages.map(m => (
+              <li key={m.messageId}><strong>{names.get(m.memberId) ?? 'Someone'}</strong><p>{m.text}</p></li>
+            ))}
+          </ol>
+        )}
+      </div>
+      {refusedNow ? <p className="mg-chat__composer">You can’t post here right now.</p>
+        : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
+        <form className="mg-chat__composer" onSubmit={event => {
           event.preventDefault()
           if (!writable || pending || !messageText(text)) return
           void send({ groupId, channelId, clientMessageId: operationId(), text, mentions: mentionedBots(text, group, channel) })
         }}>
-          <textarea aria-label="Message" value={draft} readOnly={!!pending} onChange={e => setText(e.target.value)} />
+          <textarea aria-label="Message" placeholder={`Message #${channel.name}`} rows={1} value={draft} readOnly={!!pending} onChange={e => setText(e.target.value)} />
           {pending && !pending.busy ? (
             <>
               <Notice>Not sent yet.</Notice>
@@ -150,6 +201,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           )}
         </form>
       )}
-    </div>
+    </>
   )
 }

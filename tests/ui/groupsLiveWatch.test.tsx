@@ -123,9 +123,11 @@ it('asks for the channel on screen first, and says which ones an older server le
   expect(screen.queryByText(here)).toBeNull()
   await tell({ reason: 'message' })
   fireEvent.click(screen.getByLabelText('Close'))
+  // Group info says so for the Group, without a chat or a watch of its own.
   fireEvent.click(screen.getByLabelText('Group info for Atlas'))
   const some = 'New messages in 2 of the channels do not show by themselves. This Group’s server needs an update.'
   expect(await screen.findByText(some)).toBeVisible()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
   // The server is updated.
   await tell({ reason: 'coverage', notLive: [] })
   expect(screen.queryByText(some)).toBeNull()
