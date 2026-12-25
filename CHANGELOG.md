@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - New messages in an open Group show in about a second, and keep coming after the connection drops or you were away.
 - A new message no longer closes what you have open in a Group, or loses what you were typing.
 - A Group you make or join on another device shows on the phone by itself, within a few seconds.
+- Such a Group now shows its real name by itself, instead of a code until you open it.
 - Groups with more than 256 people or bots open on the phone.
 - When a Group's server needs an update to show all new messages by itself, the phone says so.
 - In voice chat, ask for a faster voice, a longer pause or no fillers, or to end it, and the phone does so and keeps it.

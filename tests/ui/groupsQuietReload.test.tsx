@@ -2,7 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Changed, GroupsSource, Request } from '../../src/ui/groups/contract'
 import { GroupsTree } from '../../src/ui/groups/GroupsTree'
-import { useGroups } from '../../src/ui/groups/useGroups'
+import { UNNAMED, useGroups } from '../../src/ui/groups/useGroups'
 import { atlas } from './atlas'
 
 let visibility: DocumentVisibilityState
@@ -13,6 +13,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); vi.useRealTimers() })
 
+// A Group of the account this phone has not opened: it shows in plain words, whatever its listed name.
 const found = { groupId: 'found', name: 'Found', discovered: true, channels: [] }
 const works = async () => ({ groups: [atlas()] })
 const finds = async () => ({ groups: [atlas(), found] })
@@ -58,9 +59,9 @@ it('owes a quiet reload that failed until Plus can be reached again, and asks on
   expect(row('Atlas')).toBeVisible()
   await after(3600)
   expect(list).toHaveBeenCalledTimes(2)
-  expect(row('Found')).toBeNull()
+  expect(row(UNNAMED)).toBeNull()
   await connected()
-  expect(row('Found')).toBeVisible()
+  expect(row(UNNAMED)).toBeVisible()
   // Paid: the next connection asks for nothing.
   await connected()
   await after(3600)
@@ -71,7 +72,7 @@ it('pays with the next change just as well', async () => {
   const { list, discovered, connected } = await mount(works, fails, finds)
   await discovered()
   await discovered()
-  expect(row('Found')).toBeVisible()
+  expect(row(UNNAMED)).toBeVisible()
   await connected()
   expect(list).toHaveBeenCalledTimes(3)
 })
@@ -83,9 +84,9 @@ it('still owes a reload that failed right after one that worked', async () => {
   await discovered()
   await discovered()
   await act(async () => answer(await works()))
-  expect(row('Found')).toBeNull()
+  expect(row(UNNAMED)).toBeNull()
   await connected()
-  expect(row('Found')).toBeVisible()
+  expect(row(UNNAMED)).toBeVisible()
 })
 
 it('keeps owing while it fails, once for each connection', async () => {
@@ -106,7 +107,7 @@ it('asks for nothing in the background, and reads again on the way back', async 
   expect(list).toHaveBeenCalledTimes(2)
   visibility = 'visible'
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
-  expect(row('Found')).toBeVisible()
+  expect(row(UNNAMED)).toBeVisible()
 })
 
 it('owes nothing to another account, nor once the list is closed', async () => {
@@ -142,10 +143,10 @@ it('runs one quiet reload at a time, and one more for all that came during it', 
   expect(list).toHaveBeenCalledTimes(2)
   await act(async () => answers.shift()!(await finds()))
   // What the first one found is shown, and the rest is read once.
-  expect(row('Found')).toBeVisible()
+  expect(row(UNNAMED)).toBeVisible()
   expect(list).toHaveBeenCalledTimes(3)
   await act(async () => answers.shift()!(await works()))
-  expect(row('Found')).toBeNull()
+  expect(row(UNNAMED)).toBeNull()
   await after(3600)
   expect(list).toHaveBeenCalledTimes(3)
 
