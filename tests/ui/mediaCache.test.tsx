@@ -204,7 +204,17 @@ describe('a computer whose access ended', () => {
     const keys = (node: string) => [sentFileMediaKey(`${node}.t1`, '/a.png'), botFileMediaKey(node, 'b', 'm', 0, 'a.png')]
     for (const key of [...keys('desk'), ...keys('desk2')]) await keepMedia(key, 'a.png', new Blob(['x']), 'image/png')
     for (const node of ['desk', 'desk2']) keepMediaThumb(botMediaKey(node, 'b', 'a.mp4', 1), { durationMs: 1 })
+    // A file another computer is still sending goes on.
+    let finish!: () => void
+    const other = fetchReplyFile('files\ndesk2\nt1\na.zip\n1', { name: 'a.zip', size: 1 }, async (sink) => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      await sink({ offset: 0, size: 1, data: 'eA==', bytes: 1, mimeType: 'application/zip' })
+      return { size: 1, mimeType: 'application/zip' }
+    })
+    await waitFor(() => expect(finish).toBeDefined())
     ended('desk', 'ended')
+    finish()
+    expect(await other).toMatchObject({ step: 'ready', size: 1 })
     await waitFor(async () => expect(await Promise.all(keys('desk').map(hasCachedMedia))).toEqual([false, false]))
     expect(await Promise.all(keys('desk2').map(hasCachedMedia))).toEqual([true, true])
     expect([mediaThumb(botMediaKey('desk', 'b', 'a.mp4', 1)), mediaThumb(botMediaKey('desk2', 'b', 'a.mp4', 1))]).toEqual([undefined, { durationMs: 1 }])

@@ -389,6 +389,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
   const [highlight, setHighlight] = useState(0)
   const [dismissedFor, setDismissedFor] = useState<string>()
   const field = useRef<HTMLTextAreaElement>(null)
+  /** Words that came back while the saved draft holds a message with files on its way: saved with it once that ends. */
+  const returned = useRef<string[]>([])
   const here = useRef(true)
   useEffect(() => {
     here.current = true
@@ -551,7 +553,8 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
       event.preventDefault()
       setText((current) => appendSharedText(current, words))
       // Saved now too: words come back as access ends, which takes the box off the screen before it saves them itself.
-      if (!pausedSaves.current) saveDraft(key, appendSharedText(loadDraft(key), words))
+      if (pausedSaves.current) returned.current.push(words)
+      else saveDraft(key, appendSharedText(loadDraft(key), words))
     }
     window.addEventListener(COMPOSER_RETURN_EVENT, take)
     return () => window.removeEventListener(COMPOSER_RETURN_EVENT, take)
@@ -708,16 +711,21 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     } finally {
       if (draftKey && held) releaseUnsent(draftKey, held)
     }
+    if (sent !== true && draftKey && isUncertain(sent)) {
+      saveDraftSending(draftKey, true)
+      setNote(UNCERTAIN_NOTE)
+    }
     if (sent !== true && !here.current && draftKey) {
       // The box went meanwhile, as it does when this phone may only read now: the message is its draft.
       returnToComposer(draftKey, typed)
-      if (isUncertain(sent)) saveDraftSending(draftKey, true)
       if (sentImages.length || sentFiles.length) void saveDraftAttachments(draftKey, { images: sentImages, files: sentFiles })
     } else if (sent !== true) {
       // The words come back unless new ones were written meanwhile; the picked bots come back with them.
       if (!latestText.current) {
         setText(typed)
         setBotTokens({ text: typed, tokens: sentTokens })
+        // Now too: the box may be about to go.
+        if (draftKey) saveDraft(draftKey, typed)
       }
       restoreQuotes()
       setImages((current) => current.length ? current : sentImages)
@@ -762,6 +770,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
           sentDraft.files.forEach(releaseFile)
           if (sendingDrafts.get(key)?.outcome === outcome) sendingDrafts.delete(key)
         } else if (!isUncertain(result)) saveDraftSending(key, false)
+        if (returned.current.length) saveDraft(key, returned.current.splice(0).reduce(appendSharedText, loadDraft(key)))
         return result
       })
     const entry = { draft: sentDraft, outcome }

@@ -3,10 +3,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import recording from '../fixtures/readerView.json'
 import { RealComputerSession } from '../../src/connection/computerSession'
-import { ComputerStore, storageListsCache } from '../../src/connection/computerStore'
+import { ComputerStore, storageListsCache, THREAD_SEND } from '../../src/connection/computerStore'
+import { NetError } from '../../src/net/errors'
 import { ENGINE_CACHE_ACCOUNT, EngineMousseConnection } from '../../src/connection/engineConnection'
 import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
-import type { ChatItem, ComputerLists, ThreadDisplayState } from '../../src/connection/types'
+import type { ChatItem, ComputerLists, ComputerSession, ThreadDisplayState } from '../../src/connection/types'
 import type { Access } from '../../src/net/accessByPerson'
 import type { LiveChange } from '../../src/net/live'
 import type { SessionLink } from '../../src/net/session'
@@ -168,5 +169,34 @@ describe('when the owner changes the level', () => {
     expect([first.bots === undefined, second.bots === undefined]).toEqual([false, true])
     expect(connection.accessTo('desk')).toEqual(READ.access)
     vi.unstubAllGlobals()
+  })
+})
+
+describe('a message that had failed when access ends', () => {
+  it('hands its words over, whether it is left failed or on its way again', async () => {
+    const back: string[][] = []
+    const session = { nodeId: 'desk', state: () => 'open', onStateChange: () => () => undefined, watchLists: () => () => undefined, close: () => undefined } as unknown as ComputerSession
+    const store = new ComputerStore({
+      nodeId: 'desk', accountId: '', cache: storageListsCache(), open: async () => session, drop: () => undefined,
+      unsent: (threadId, text) => back.push([threadId, text]),
+    })
+    store.subscribe(() => undefined)
+    await until(() => store.view().link === 'open')
+    const fail = async (key: string, threadId: string) => {
+      const sent = store.outbox.enqueue(THREAD_SEND, key, { threadId, text: `words of ${key}` }, async () => { throw new NetError('forbidden') })
+      await expect(sent).rejects.toBeInstanceOf(NetError)
+    }
+    await fail('a', 't1')
+    await fail('b', 't2')
+    await fail('c', 't2')
+    store.withdrawThread('t1')
+    expect(back).toEqual([['t1', 'words of a']])
+    // Tried again, and still waiting as access ends.
+    const waiting = store.outbox.enqueue(THREAD_SEND, 'first', { threadId: 't2', text: 'the composer’s own' }, () => new Promise(() => undefined))
+    waiting.catch(() => undefined)
+    store.retryThreadText('b', () => undefined)
+    store.endAccess()
+    await until(() => back.length === 3)
+    expect(back.slice(1).sort()).toEqual([['t2', 'words of b'], ['t2', 'words of c']])
   })
 })

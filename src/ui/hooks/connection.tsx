@@ -6,6 +6,7 @@ import type { ComputerSpeech } from '../../connection/speech'
 import type { Computer, ComputerSession, MousseConnection } from '../../connection/types'
 import { speechComputer, subscribeVoicePrefs } from '../lib/voicePrefs'
 import { dropMedia, mediaNotIn, mediaOf } from '../lib/mediaCache'
+import { returnToComposer } from '../lib/composerPrefs'
 import { dropMediaThumbs } from '../lib/mediaThumbs'
 import { dropReplyFiles } from '../lib/replyFiles'
 import { dropAppletSources } from '../timeline/AppletCard'
@@ -90,8 +91,7 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
       void dropMedia(mediaOf(nodeId))
       dropMediaThumbs(mediaOf(nodeId))
       dropAppletSources(threadIn(nodeId))
-      // Every file but those of another computer's threads.
-      dropReplyFiles((key) => threadIn(nodeId)(key) || !stores.current.has(key.split('\n', 1)[0]!))
+      dropReplyFiles()
     }
     const store = stores.current.get(nodeId)
     if (state === 'available') store?.paired()
@@ -149,7 +149,7 @@ export function ConnectionProvider({ connection, listsCache, children }: Connect
         let store = stores.current.get(nodeId)
         if (!store) {
           // Coming back to the app or to a network reconnects a dropped computer at once instead of waiting for a retry.
-          store = new ComputerStore({ nodeId, accountId: '', cache, network: deviceNetworkSignals, open: () => session(nodeId), access: () => connection.accessTo?.(nodeId), drop: () => dropSession(nodeId) })
+          store = new ComputerStore({ nodeId, accountId: '', cache, network: deviceNetworkSignals, open: () => session(nodeId), access: () => connection.accessTo?.(nodeId), drop: () => dropSession(nodeId), unsent: (threadId, text) => returnToComposer(`${nodeId}.${threadId}`, text) })
           stores.current.set(nodeId, store)
         }
         return store
