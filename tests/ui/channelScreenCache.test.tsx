@@ -158,3 +158,25 @@ it('never shows saved details for a Group out of reach or only discovered', () =
     view.unmount()
   }
 })
+
+it('keeps saved history on screen, read-only, when the details cannot be read offline', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  screenFor(request)
+  await act(async () => answer('groups.info')!.reject({ code: 'offline' }))
+  await waitFor(() => expect(screen.getByText('Could not load this channel.')).toBeTruthy())
+  expect(screen.getByText('m1')).toBeTruthy()
+  typed()
+  expect(send().disabled).toBe(true)
+  expect(scope.peek(details)).toBeDefined()
+})
+
+it('a refused read of the messages also takes away the saved details', async () => {
+  const { request, scope, answer } = computer()
+  seed(scope)
+  screenFor(request)
+  await waitFor(() => expect(answer('groups.open')).toBeDefined())
+  await act(async () => answer('groups.open')!.reject({ code: 'access_denied' }))
+  await waitFor(() => expect(scope.peek(chat)).toBeUndefined())
+  expect(scope.peek(details)).toBeUndefined()
+})
