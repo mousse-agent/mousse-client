@@ -368,3 +368,13 @@ it('takes history away from a reopened chat already showing it when the earlier 
   expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
   expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('sent then refused')
 })
+
+it('holds a refusal over a newer read that has only begun or failed, until a newer one answers', async () => {
+  const { channelRead, channelAnswered, loseChannelAfter } = await import('../../src/ui/groups/ChannelChat')
+  const older = channelRead('atlas', 'w')
+  const newer = channelRead('atlas', 'w')
+  // The newer read has begun and then fails offline: it answers nothing, so the older refusal still counts.
+  expect(loseChannelAfter('atlas', 'w', older)).toBe(true)
+  // Only a newer answer allows the channel again.
+  expect(channelAnswered('atlas', 'w', newer)).toBe(true)
+})

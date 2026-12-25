@@ -17,11 +17,11 @@ const drafts = new Map<string, string>()
 // Channels this person may no longer read. What they wrote there stays, for them to copy or remove; nothing else does.
 const lost = new Set<string>()
 const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
-// Open chats are told at once when their channel is lost, wherever the refusal came from.
-const lostListeners = new Set<(slot: string) => void>()
+// Open chats are told at once when their channel is lost, or allowed again, wherever that came from.
+const lostListeners = new Set<(slot: string, lostNow: boolean) => void>()
 function markLost(slot: string) {
   lost.add(slot)
-  for (const listener of [...lostListeners]) listener(slot)
+  for (const listener of [...lostListeners]) listener(slot, true)
 }
 // Reads of channels in order, by any screen, numbered across sign-ins so a late answer from before one never counts.
 // Each channel keeps the newest read that answered or was refused: an older one changes nothing.
@@ -29,12 +29,9 @@ let readCount = 0
 // Reads begun before the last sign-out or change of person are of no one now.
 let readFloor = 0
 const answered = new Map<string, number>()
-// The newest read begun of each channel: a refusal of an older one waits for that newer read to say.
-const begun = new Map<string, number>()
 /** A read of a channel begins; its number orders it against every other. */
-export function channelRead(groupId: string, channelId: string) {
-  begun.set(slotOf(groupId, channelId), ++readCount)
-  return readCount
+export function channelRead(_groupId: string, _channelId: string) {
+  return ++readCount
 }
 /** Whether a read is newer than any that answered or was refused for the channel, and of this sign-in. */
 function newest(slot: string, read: number) {
@@ -45,13 +42,16 @@ export function channelAnswered(groupId: string, channelId: string, read: number
   const slot = slotOf(groupId, channelId)
   if (!newest(slot, read)) return false
   answered.set(slot, read)
-  lost.delete(slot)
+  if (lost.delete(slot)) for (const listener of [...lostListeners]) listener(slot, false)
   return true
 }
-/** A read of a channel was refused: the channel is lost, unless a newer read began, answered or was refused. */
+/**
+ * A read of a channel was refused: the channel is lost, unless a newer read already answered or was refused. A newer read
+ * that has only begun, or failed, proves nothing: the refusal holds until a newer answer allows the channel again.
+ */
 export function loseChannelAfter(groupId: string, channelId: string, read: number) {
   const slot = slotOf(groupId, channelId)
-  if (!newest(slot, read) || read < (begun.get(slot) ?? 0)) return false
+  if (!newest(slot, read)) return false
   answered.set(slot, read)
   markLost(slot)
   return true
@@ -62,7 +62,6 @@ export function forgetUnconfirmedSends() {
   drafts.clear()
   lost.clear()
   answered.clear()
-  begun.clear()
   readFloor = readCount
 }
 /**
@@ -201,8 +200,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   // Lost from anywhere (a send refused in an earlier chat, another screen, the list): the history goes now, and no read
   // already on its way brings it back.
   useEffect(() => {
-    const listener = (gone: string) => {
+    const listener = (gone: string, lostNow: boolean) => {
       if (gone !== slot || !live.current) return
+      // Allowed again by a newer answer elsewhere: read the channel anew, as only a read of it shows its history.
+      if (!lostNow) return void latest.current()
       cut.current = ownReads.current
       setMessages(undefined)
       setRefusedNow(true)
