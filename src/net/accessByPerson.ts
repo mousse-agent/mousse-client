@@ -71,5 +71,5 @@ export function refusalText(access: Access | undefined): string {
 /** The refusal of a call or view the phone doesn't send; undefined for one it may. Not known may write nothing. */
 export function refusalOf(access: Access | undefined, name: string): NetError | undefined {
   if (mayWrite(access) || ALWAYS.has(name) || (access?.level !== 'off' && READS.has(name))) return undefined
-  return new NetError('forbidden', refusalText(access), { reason: access?.level ?? 'unknown' })
+  return new NetError('forbidden', refusalText(access), { reason: access?.level === 'read' ? 'read_only' : access?.level ?? 'unknown' })
 }

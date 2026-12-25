@@ -654,8 +654,9 @@ export interface QueuedMessage {
   /** The key of the send that queued it (`SendOptions.clientRequestId`), so the phone that sent it knows its message. */
   clientRequestId?: string
   enqueuedAt: number
-  /** Another thread's agent (or a bot) queued it: who, and its words without the header Mousse wrote around them. */
+  /** Another thread's agent (or a bot) queued it. */
   agent?: import('./mousseNotices').ChatAgentOrigin
+  /** Its words without what Mousse wrote around them: an agent's message, or the question of a review a person started. */
   agentWords?: string
   /** "steer" items join the running turn instead of starting a new one. */
   intent: string

@@ -9,6 +9,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A computer's owner now gives you Full, Read-only or no access. With Read-only you can read threads, not change them.
 - When someone lowers your access to their computer, what the phone kept of it goes too.
 - New bots no longer ask which devices may use them.
+- Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
+- A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
+- Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.
+- A message you swipe while its text changes goes back to its place. Before, it could stay pushed to the left.
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.
 - A Group deleted or left on another device no longer stays on the phone as "Unnamed Group".
 - Groups show at once when you reopen the app, and channels show recent messages while new ones load.
@@ -214,6 +218,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Declining a key a bot or agent asked for now reaches it at once. Before, leaving the chat too soon undid it.
 - A card for a key no longer says the agent is waiting once it went on. You can still enter the key.
 - A key you type stays out of screenshots and recordings until its box is gone. Before, it could show for a moment.
+- The question of a review you started shows as your own message, not as one from an agent.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

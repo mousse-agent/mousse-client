@@ -43,7 +43,6 @@ function renderOverRealLink(route: { name: 'thread'; threadId: string } | { name
   const rpc = async (method: string, params: Record<string, unknown>, options: { idem?: string } = {}) => {
     calls.push({ method, params, ...(options.idem ? { idem: options.idem } : {}) })
     if (method === 'net.info') return { remote: ['secrets.keepPasted'], routed: { 'secrets.share': 1 } }
-    if (method === 'bridge.access.mine') return { work: true }
     if (method !== 'routed.secrets.share') throw new NetError('forbidden')
     const names = (params.fields as Array<{ name: string }>).map((field) => `${field.name}_2`)
     if (!shares.has(options.idem!)) shares.set(options.idem!, { shareId: `s${shares.size}`, threadId: params.threadId, names, createdAt: '2026-12-25T10:00:00.000Z', state: 'saved' })

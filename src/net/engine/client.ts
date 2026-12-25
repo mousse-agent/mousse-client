@@ -279,8 +279,8 @@ export class EngineClient {
     return () => this.closedListeners.delete(listener)
   }
 
+  /** Ends the connection's streams too: a view its reader did not let go of ends as lost, so it is asked for again. */
   close(reason = 'closed'): void {
-    for (const view of [...this.views]) view.close()
     this.connection.close(reason)
     this.markClosed(new NetError('cancelled', 'Session closed.'))
   }

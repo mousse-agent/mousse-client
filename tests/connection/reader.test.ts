@@ -75,8 +75,8 @@ describe('a computer this phone may only read', () => {
     expect(state?.phase).toBeTruthy()
     const [first, second] = step('changes', 'thread fix').filter(Array.isArray)
     view.send(...(first as unknown as LiveChange[]))
-    await until(() => items.length === 5)
-    expect(state?.phase).toBeUndefined()
+    await until(() => !state?.phase)
+    expect(items).toHaveLength(4)
     view.send(...(second as unknown as LiveChange[]))
     await until(() => items.at(-1)!.text === 'Now it works with [secret LOGIN_KEY hidden].')
 

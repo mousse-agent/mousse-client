@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { toChatItem } from '../../src/connection/timelineItems'
-import type { DesktopMessage } from '../../src/connection/threadProjection'
+import { queuedMessage, type DesktopMessage } from '../../src/connection/threadProjection'
 import { agentMessageWords, noticeOf, parseAgentMessage } from '../../src/connection/mousseNotices'
 import { foldRepeats, isNoticeText, noticeRows, parseNotices } from '../../src/ui/timeline/mousseContent'
 import { NoticeMessage } from '../../src/ui/timeline/NoticeMessage'
@@ -133,6 +133,25 @@ describe('agent messages', () => {
     expect(remote.agent).toEqual({ threadId: 'nod_n:t2', title: 'There' })
     const legacy = toChatItem(message({ content }))!
     expect(legacy).toMatchObject({ text: 'Hi — please look.', agent: { threadId: '036aad55-9d41-49c7-bc72-e8b1f3386a59', title: 'QUIC' } })
+  })
+
+  // What Mousse writes before a first task (mousse/src/mms/run/delegation/guidance.ts).
+  const REVIEW = ", started by the user with a copy of that thread's conversation. Your final message is your result, which the user reads: keep it self-contained and bounded. A later follow-up task assigned by that agent reports back to it.\n\n"
+  it.each([
+    ['review', `You are a subagent of "Cache user "lookups""${REVIEW}`, undefined],
+    ['review of an untitled thread', `You are a subagent${REVIEW}`, undefined],
+    ['later task of an agent', '', 'Cache'],
+    ["agent's own subagent", 'You are a subagent of "Cache". Your final message is your result: keep it self-contained and bounded.\n\n', 'Cache'],
+    ["agent's subagent of a thread named like a review", `You are a subagent of "x${REVIEW.trim()}". Your final message is your result: keep it self-contained and bounded.\n\n`, 'Cache'],
+  ])("shows the first message of a %s as the one's who wrote it, with only their words", (_, guidance, sender) => {
+    const origin = { kind: 'agent', threadId: 'parent', runId: 'r1', title: 'Cache', body: { head: guidance.length, tail: 0 } }
+    const item = toChatItem(message({ content: `${guidance}Check the cache key`, origin }))!
+    expect(item.text).toBe('Check the cache key')
+    expect(item.agent?.title).toBe(sender)
+    // The same while it waits in the queue.
+    const queued = queuedMessage({ id: 'q1', content: `${guidance}Check the cache key`, origin })!
+    expect(queued.agentWords).toBe('Check the cache key')
+    expect(queued.agent?.title).toBe(sender)
   })
 })
 

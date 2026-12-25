@@ -428,7 +428,7 @@ export function QueueItemSheet({ item, onClose, canSteer, canEdit, isFirst, isLa
   onRemove(item: QueuedMessage): void
 }) {
   const run = (action: (item: QueuedMessage) => void) => () => { if (item) action(item); onClose() }
-  const words = item && wordsBesideImages(withoutAttachedFiles(item.content).text, item.images)
+  const words = item && wordsBesideImages(withoutAttachedFiles(item.agentWords ?? item.content).text, item.images)
   return (
     <Sheet open={!!item} title="Queued message" onClose={onClose}>
       {item && (
