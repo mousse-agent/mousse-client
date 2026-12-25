@@ -368,3 +368,44 @@ it('the tree shows the failure above the saved Groups, which still open', async 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Try loading Groups again' })).toBeTruthy())
   expect(screen.getAllByText('Group g1').length).toBeGreaterThan(0)
 })
+
+it('a list refused as a whole takes what was saved away, so a retry offline shows none of it', async () => {
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1')])).unmount()
+  phone(me, () => Promise.reject({ code: 'access_denied' }))
+  const refused = renderHook(() => useGroups(true))
+  await waitFor(() => expect(refused.result.current?.status).toBe('failed'))
+  refused.unmount()
+  phone(me, () => Promise.reject({ code: 'offline' }))
+  const offline = renderHook(() => useGroups(true))
+  await waitFor(() => expect(offline.result.current?.status).toBe('failed'))
+  expect(names(offline.result.current)).toEqual([])
+})
+
+it('a Group refused on one page of the list stays out of what was saved when a later page fails', async () => {
+  const me = `p${profile}`
+  ;(await opened(me, [group('g1'), group('g2')])).unmount()
+  const pages = (input: { cursor?: string }) => input.cursor
+    ? Promise.reject({ code: 'offline' })
+    : Promise.resolve({ groups: [{ ...group('g1'), unreachable: 'access_denied' }], next: 'page-2' })
+  phone(me, never, async () => ({
+    profileId: me, sessionId: `s-${me}`, writable: true,
+    request: ((method: string, input: { cursor?: string }) => method === 'groups.list' ? pages(input) : never()) as Session['request'],
+  }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('failed'))
+  expect(names(result.current)).toEqual(['g2'])
+})
+
+it('a channel taken away by the live watch tells open screens, also of a Group out of reach', async () => {
+  const { onSavedChannelGone } = await import('../../src/connection/groupsCache')
+  const me = `p${profile}`
+  const live = phone(me, async () => ({ groups: [{ ...group('g1', ['general', 'side']) }] }))
+  const { result } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  const heard: string[] = []
+  const stop = onSavedChannelGone((groupId, channelId) => heard.push(`${groupId}/${channelId}`))
+  live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
+  stop()
+  expect(heard).toEqual(['g1/side'])
+})

@@ -399,3 +399,14 @@ it('a Group out of reach opens its channel from what was saved, read-only; a ref
   screenFor(request, { ...away, unreachable: 'access_denied' })
   expect(screen.queryByText('m1')).toBeNull()
 })
+
+it('a channel shown from what was saved while its Group is out of reach goes when it is taken away', async () => {
+  const { forgetSavedChannel } = await import('../../src/connection/groupsCache')
+  const { request, scope } = computer()
+  seed(scope)
+  const away: GroupSummary = { ...summary, unreachable: 'timeout', channels: [], myMemberId: '', revision: '0' }
+  screenFor(request, away)
+  expect(screen.getByText('m1')).toBeTruthy()
+  await act(async () => forgetSavedChannel(scope, 'g1', 'general'))
+  await waitFor(() => expect(screen.queryByText('m1')).toBeNull())
+})
