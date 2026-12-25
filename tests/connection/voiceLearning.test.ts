@@ -66,6 +66,11 @@ describe('voice learning client', () => {
     expect(error.code).toBe('unsupported')
   })
 
+  it('says a computer that keeps it for its owner’s own devices refuses this phone, apart from an older computer', async () => {
+    const error = await refusal(readVoiceLearning(fakeRpc(() => { throw new NetError('forbidden', undefined, { reason: 'owner_only' }) }).rpc))
+    expect(error.code).toBe('notOwner')
+  })
+
   it('leaves a link that is down to the connection notice', async () => {
     const down = new LinkDownError('Not connected')
     await expect(readVoiceLearning(fakeRpc(() => { throw down }).rpc)).rejects.toBe(down)

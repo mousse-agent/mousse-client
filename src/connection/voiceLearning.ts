@@ -32,10 +32,11 @@ export interface VoiceLearningChange {
 }
 
 /**
- * `unsupported`: an older Mousse on the computer. `forbidden`: this phone may read but not change it. `stale`: someone
+ * `unsupported`: an older Mousse on the computer. `notOwner`: only the owner's own devices may see it, and this phone
+ * is not one of them. `forbidden`: this phone may read but not change it. `stale`: someone
  * changed it since this phone read it (`state` is what it is now). `invalid`: the model is not offered.
  */
-export type VoiceLearningErrorCode = 'unsupported' | 'forbidden' | 'stale' | 'invalid' | 'failed'
+export type VoiceLearningErrorCode = 'unsupported' | 'notOwner' | 'forbidden' | 'stale' | 'invalid' | 'failed'
 
 export class VoiceLearningError extends Error {
   constructor(readonly code: VoiceLearningErrorCode, message: string, readonly state?: VoiceLearning) {
@@ -91,13 +92,19 @@ function answer(value: unknown, method: string): VoiceLearning {
   return state
 }
 
-/** Reads the setting. An older computer, which does not know the method, fails with `unsupported`. */
+/**
+ * Reads the setting. An older computer, which does not know the method, fails with `unsupported`; a computer whose
+ * owner this phone does not belong to refuses it as `owner_only`, which fails with `notOwner`.
+ */
 export async function readVoiceLearning(rpc: SpeechRpc): Promise<VoiceLearning> {
   let value: unknown
   try {
     value = await rpc(VOICE_LEARNING_READ, {})
   } catch (error) {
-    if (error instanceof NetError && error.code === 'forbidden') throw new VoiceLearningError('unsupported', 'Update Mousse on this computer to use Voice Learning.')
+    if (error instanceof NetError && error.code === 'forbidden') {
+      if (error.reason === 'owner_only') throw new VoiceLearningError('notOwner', 'Only the owner’s own devices can see Voice Learning on this computer.')
+      throw new VoiceLearningError('unsupported', 'Update Mousse on this computer to use Voice Learning.')
+    }
     throw error
   }
   return answer(value, VOICE_LEARNING_READ)
