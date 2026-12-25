@@ -194,6 +194,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The phone tries again on its own to reach your computer directly while the app is open.
 - Try direct now has moved under Advanced in a computer's connection page.
 - Your computers can see which app version this phone runs.
+- Going back from a bot's chat no longer ends in "Something went wrong in Mousse".
 
 ## 0.4.9-rc.2 (2026-12-13)
 
