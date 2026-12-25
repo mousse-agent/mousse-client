@@ -356,9 +356,16 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (event?.reason === 'ended' && isRefusal(event.error ?? '')) refuse(event.groupId)
       // Nothing is read while the person is elsewhere, or a message counts as read that nobody saw. The return to the
       // app reads everything anew.
-      // Lost access leaves what is saved also while the person is elsewhere; only reading waits for their return.
+      // A channel this device may no longer read goes at once, from the screen, from any list still being read, and from
+      // what is saved, also while the person is elsewhere; only reading waits for their return.
       if ((event?.reason === 'revision' || event?.reason === 'reset') && event.channelsRemoved?.length) {
         const { groupId, channelsRemoved: gone } = event
+        // Nothing typed in a channel taken away stays for when it comes back.
+        for (const channelId of gone) forgetChannel(groupId, channelId)
+        const before = removed.get(groupId)
+        const revision = event.revision && /^\d+$/.test(event.revision) ? event.revision : undefined
+        removed.set(groupId, { ids: new Set([...before?.ids ?? [], ...gone]), revision: revision ?? before?.revision, at: started })
+        setDirectory(shown => shown && { ...shown, groups: shown.groups.map(group => withoutRemoved(group, 0)) })
         evict(scope => unsaveChannels(scope, groupId, gone))
       }
       if (event?.reason && event.reason !== 'coverage' && document.visibilityState !== 'visible') return
@@ -389,16 +396,6 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       // gone): it is read behind what is on screen, so the open channel and what is being written stay. A channel
       // this device may no longer read goes at once; losing the Group itself ends the watch (`ended`).
       if (event?.reason === 'revision' || event?.reason === 'reset') {
-        const gone = event.channelsRemoved ?? []
-        if (gone.length) {
-          // Nothing typed in a channel taken away stays for when it comes back.
-          for (const channelId of gone) forgetChannel(event.groupId, channelId)
-          const before = removed.get(event.groupId)
-          const revision = event.revision && /^\d+$/.test(event.revision) ? event.revision : undefined
-          removed.set(event.groupId, { ids: new Set([...before?.ids ?? [], ...gone]), revision: revision ?? before?.revision, at: started })
-          // Also out of a list that began before this and ends after it.
-          setDirectory(shown => shown && { ...shown, groups: shown.groups.map(group => withoutRemoved(group, 0)) })
-        }
         return silentRefresh()
       }
       // A change that says nothing of what it was may have taken access away: what was read goes at once.

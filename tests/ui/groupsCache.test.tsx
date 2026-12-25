@@ -315,3 +315,23 @@ it('a channel taken away while the app is in the background leaves what is saved
   first.unmount()
   expect(await reopenedChannels(me)).toEqual(['general'])
 })
+
+it('a list read before a channel was taken away in the background does not save it back', async () => {
+  const me = `p${profile}`
+  const answers: Array<(page: { groups: GroupSummary[] }) => void> = []
+  const live = phone(me, () => answers.length ? new Promise(resolve => { answers.push(resolve) }) : (answers.push(() => {}), Promise.resolve({ groups: [group('g1', ['general', 'side'])] })))
+  const { result, unmount } = renderHook(() => useGroups(true))
+  await waitFor(() => expect(result.current?.status).toBe('ready'))
+  await act(async () => { result.current!.refresh() })
+  await waitFor(() => expect(answers.length).toBe(2))
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  try {
+    live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
+    await act(async () => answers[1]!({ groups: [group('g1', ['general', 'side'])] }))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+  } finally {
+    delete (document as unknown as Record<string, unknown>).visibilityState
+  }
+  unmount()
+  expect(await reopenedChannels(me)).toEqual(['general'])
+})
