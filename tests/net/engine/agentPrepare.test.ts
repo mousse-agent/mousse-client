@@ -1,30 +1,45 @@
 // Voice chat asks the computer to get the agent ready (`thread.prepare`, `bots.chat.prepare`) only where `net.info`
 // lists the call: `remote` for a thread, `bots` for a bot. It changes nothing, so it goes without a key, and an older
 // computer is never asked.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { RealComputerSession } from '../../../src/connection/computerSession'
 import { EngineClient } from '../../../src/net/engine/client'
 import { RoutedSessionLink } from '../../../src/net/engine/routedSession'
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
+import type { Access } from '../../../src/net/accessByPerson'
+import { FULL, READ } from '../../access'
 
 const OFFERS = { remote: ['thread.prepare'], routed: {}, bots: { 'bots.chat.prepare': 1 } }
 
 type Answer = { result: unknown } | { error: { code: string; reason?: string } }
 
-function open(info: () => Answer, answer: (method: string) => Answer = (method) => ({ result: method.startsWith('routed.') ? { ok: true, result: { ok: true } } : { ok: true } })) {
+function open(
+  info: () => Answer,
+  answer: (method: string) => Answer = (method) => ({ result: method.startsWith('routed.') ? { ok: true, result: { ok: true } } : { ok: true } }),
+  hello: { access: Access } = FULL,
+) {
   const calls: Array<{ method: string; params: unknown; idem: unknown }> = []
+  let watch: ServerStream | undefined
   const connection = new FakeConnection((stream: ServerStream, message: EngineMessage) => {
     const { header } = message
+    if (header.t === 'access.watch') watch = stream
     if (header.t !== 'call') return
     const method = header.method as string
     calls.push({ method, params: header.params, idem: header.idem })
     const reply = method === 'net.info' ? info() : answer(method)
     return stream.send('error' in reply ? { t: 'error', error: reply.error } : { t: 'result', result: reply.result })
   })
-  const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)) })
+  const leaf = new RoutedSessionLink(new EngineClient(connection), hello)
+  const session = new RealComputerSession({ nodeId: 'node-1', leaf })
+  // As the engine connection does: the computer's access changes reach the link.
+  leaf.onAccessChange(() => undefined)
   return {
     session,
+    /** The computer says this phone's access changed (`access.changed`). */
+    changeAccess: (access: Access) => watch!.send({ t: 'access.changed', ...access }),
+    access: () => leaf.access,
+    watching: () => watch !== undefined,
     prepares: () => calls.filter((call) => /prepare/.test(call.method)),
     infos: () => calls.filter((call) => call.method === 'net.info').length,
   }
@@ -101,6 +116,32 @@ describe('getting the agent ready for voice chat', () => {
     await after.session.bots!.prepare!('b1')
     expect(after.prepares().map((call) => call.method)).toEqual(['routed.thread.prepare', 'bots.chat.prepare'])
     after.session.close()
+  })
+
+  it('sends no prepare from a phone that may only read, whose session offers no voice chat or bots', async () => {
+    const { session, prepares } = open(() => ({ result: OFFERS }), undefined, READ)
+    expect(session.speech).toBeUndefined()
+    expect(session.bots).toBeUndefined()
+    // Refused on the phone, as any call that writes: nothing leaves it.
+    await expect(session.prepare('t1')).rejects.toMatchObject({ code: 'forbidden', reason: 'read_only' })
+    expect(prepares()).toEqual([])
+    session.close()
+  })
+
+  it('sends no prepare once the owner lowers this phone to read while voice chat is open', async () => {
+    const { session, prepares, changeAccess, watching, access } = open(() => ({ result: OFFERS }))
+    const bots = session.bots!
+    await session.prepare('t1')
+    await bots.prepare!('b1')
+    expect(prepares()).toHaveLength(2)
+    await vi.waitFor(() => expect(watching()).toBe(true))
+    changeAccess(READ.access)
+    await vi.waitFor(() => expect(access()).toEqual(READ.access))
+    // A forbidden, as from the computer: voice chat asks no more in this voice chat.
+    await expect(session.prepare('t1')).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(bots.prepare!('b1')).rejects.toMatchObject({ code: 'forbidden' })
+    expect(prepares()).toHaveLength(2)
+    session.close()
   })
 
   it('takes an answer that is not ok as nothing to act on', async () => {

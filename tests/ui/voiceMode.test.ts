@@ -922,7 +922,7 @@ describe('voice chat', () => {
           ? (routed ? { t: 'result', result: { ok: false, error: { code: 'forbidden', message: 'No.' } } } : { t: 'error', error: { code: 'forbidden' } })
           : { t: 'result', result: routed ? { ok: true, result: { ok: true } } : { ok: true } }))
       })
-      const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)) })
+      const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection), FULL) })
       return {
         session,
         prepares: () => calls.filter((method) => /prepare/.test(method)),
