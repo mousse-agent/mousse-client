@@ -90,7 +90,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {error && (
           <div className="mg-stack">
             <Notice>{error}</Notice>
-            {!unreachable && <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>}
+            <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>
           </div>
         )}
         {!data && !error && <p role="status">Loading…</p>}
