@@ -41,37 +41,83 @@ describe('computer speech client', () => {
     expect(options.local[0].state).toEqual({ status: 'downloading', receivedBytes: 5, totalBytes: 10 })
   })
 
+  /** Options as a computer answers them; `warmKeepsListening` as it says, or not at all. */
+  const optionsAnswer = (warmKeepsListening?: boolean) => ({
+    ok: true,
+    selection: { source: 'local', modelId: 'm', label: 'M' },
+    providers: [],
+    local: [],
+    ...(warmKeepsListening === undefined ? {} : { warmKeepsListening }),
+  })
+
   it('asks the computer once to warm each model, and ignores a refusal or an older computer', async () => {
     const { rpc, calls } = fakeRpc((call) => {
+      if (call.method === 'speech.options') return optionsAnswer(true)
       if (call.params.kind === 'dictation') throw new NetError('forbidden')
       return { ok: false, code: 'unavailable', error: 'No window is open.' }
     })
+    const speech = new LeafComputerSpeech(rpc)
+    expect((await speech.options('dictation')).warmKeepsListening).toBe(true)
+    await speech.options('readAloud')
     const unhandled = vi.fn()
     process.on('unhandledRejection', unhandled)
     try {
-      new LeafComputerSpeech(rpc).warm()
+      speech.warm()
       await new Promise((resolve) => setImmediate(resolve))
     } finally {
       process.off('unhandledRejection', unhandled)
     }
-    expect(calls.map((call) => [call.method, call.params])).toEqual([['speech.warm', { kind: 'dictation' }], ['speech.warm', { kind: 'readAloud' }]])
+    const warms = calls.filter((call) => call.method === 'speech.warm')
+    expect(warms.map((call) => call.params)).toEqual([{ kind: 'dictation' }, { kind: 'readAloud' }])
     expect(unhandled).not.toHaveBeenCalled()
   })
 
   it('warms with a fresh idempotency key on every request, which the computer needs to accept it', async () => {
     const { rpc, calls } = fakeRpc((call) => {
+      if (call.method === 'speech.options') return optionsAnswer(true)
       // As the computer's durable dispatcher answers a change without a key.
       if (!call.options.idem) throw new NetError('bad_request', 'Mutations need durable idempotency.')
       return { ok: true }
     })
     const speech = new LeafComputerSpeech(rpc)
+    await Promise.all([speech.options('dictation'), speech.options('readAloud')])
     speech.warm()
     speech.warm()
-    await vi.waitFor(() => expect(calls).toHaveLength(4))
-    await expect(Promise.all(rpc.mock.results.map((result) => result.value))).resolves.toHaveLength(4)
-    const keys = calls.map((call) => call.options.idem)
+    const warms = () => calls.filter((call) => call.method === 'speech.warm')
+    await vi.waitFor(() => expect(warms()).toHaveLength(4))
+    await expect(Promise.all(rpc.mock.results.map((result) => result.value))).resolves.toHaveLength(6)
+    const keys = warms().map((call) => call.options.idem)
     expect(keys.every((key) => typeof key === 'string' && key.length > 0)).toBe(true)
     expect(new Set(keys).size).toBe(4)
+  })
+
+  it('warms dictation only on a computer that says a warm leaves a running recording alone, and read aloud always', async () => {
+    // An older computer stops a recording on another model to load the dictation model warmed.
+    let says: boolean | undefined
+    const { rpc, calls } = fakeRpc((call) => (call.method === 'speech.options' ? optionsAnswer(call.params.kind === 'dictation' ? says : undefined) : { ok: true }))
+    const speech = new LeafComputerSpeech(rpc)
+    const warmed = async () => {
+      const before = calls.length
+      speech.warm()
+      await new Promise((resolve) => setImmediate(resolve))
+      return calls.slice(before).filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)
+    }
+    // Before any options are read, nothing is known of dictation.
+    expect(await warmed()).toEqual(['readAloud'])
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['readAloud'])
+    says = false
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['readAloud'])
+    says = true
+    expect((await speech.options('dictation')).warmKeepsListening).toBe(true)
+    expect(await warmed()).toEqual(['dictation', 'readAloud'])
+    // Read aloud options never change it; a computer that stops saying it (Mousse there went back) is not warmed again.
+    await speech.options('readAloud')
+    expect(await warmed()).toEqual(['dictation', 'readAloud'])
+    says = undefined
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['readAloud'])
   })
 
   it('turns refusals into errors with their code, and an older computer into an update hint', async () => {
