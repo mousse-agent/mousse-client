@@ -707,12 +707,6 @@ export class ComputerStore {
    * With `retry`, a link already shown as failed gets one fresh attempt first: a send or an action is the person asking
    * for it. Work that was already waiting (the outbox's own retries) passes false and sees the failure as it is.
    */
-  /** Whether the computer keeps keys pasted in a composer (`secrets.keepPasted`): undefined while it can't be read. */
-  async keepsPastedKeys(): Promise<boolean | undefined> {
-    const session = await this.whenOpen(false)
-    return (await session.secretRequests?.support())?.keepPasted
-  }
-
   whenOpen(retry = true, signal?: AbortSignal): Promise<ComputerSession> {
     // A disposed store no longer follows its session, so a view that still says open may hold a closed one.
     if (this.disposed || signal?.aborted) return Promise.reject(this.downError())

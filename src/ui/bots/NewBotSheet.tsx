@@ -6,11 +6,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BotModelGoneError,
+  SAME_AS_TALK,
   type BotModelEntry,
   type BotModelOption,
-  type BotModelPick,
   type BotModelRows,
-  type BotModelSlotKey,
   type BotSandboxNetworkKind,
   type ComputerBots,
   type ListBot,
@@ -25,7 +24,7 @@ import { SettingRow } from '../components/ThreadTitleBar'
 import { BotLookPicker } from './face/BotLookPicker'
 import { BotFace } from './face/BotFace'
 import { PermissionSwitch } from './BotAboutSections'
-import { BotEffortOptions, BotModelOptions, pickText, runsOnRows } from './BotRunsOn'
+import { BotEffortOptions, BotModelOptions, pickText, RUNS_ON_ROWS, type RunsOnRow } from './BotRunsOn'
 import { BOT_SANDBOX_NETWORK_KINDS, BOT_SANDBOX_NETWORK_NAMES, BOT_SANDBOX_NETWORK_TIPS, BOT_SANDBOX_OFF_TIP, BOT_SANDBOX_SWITCH } from './botSandbox'
 import { pickDistinctLook, type KnownBotLook } from './look'
 import {
@@ -73,7 +72,7 @@ const SANDBOX_DEFAULT: NewBotSandbox = { sandbox: 'off', network: { kind: 'publi
 type ChoicesRead = { nodeId: string; choices: NewBotChoices | null } | { nodeId: string; error: string } | { nodeId: string; loading: true }
 
 /** A Models row being picked: its model, then (when it has them) its level. */
-type Picking = { label: string; slots: BotModelSlotKey[]; entry?: BotModelEntry; model?: BotModelOption }
+type Picking = { row: RunsOnRow; entry?: BotModelEntry; model?: BotModelOption }
 
 export function NewBotSheet({ open, computers, existing, preferred = [], onClose, onCreated }: NewBotSheetProps) {
   const [look, setLookState] = useState<KnownBotLook>(() => pickDistinctLook(existing.map((bot) => bot.look)))
@@ -207,7 +206,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
 
   const goTo = (next: NewBotStep) => { if (!busy) { setPicking(undefined); setCurrent(next) } }
   const back = () => {
-    if (picking) { setPicking(picking.model ? { label: picking.label, slots: picking.slots } : undefined); return }
+    if (picking) { setPicking(picking.model ? { row: picking.row } : undefined); return }
     if (index > 0) goTo(steps[index - 1]!)
   }
 
@@ -301,8 +300,8 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     setNodeId(next)
   }
 
-  const pickRow = (slots: BotModelSlotKey[], pick: BotModelPick) => {
-    setRows((before) => before && { ...before, ...Object.fromEntries(slots.map((slot) => [slot, pick])) })
+  const pickRow = (change: Partial<BotModelRows>) => {
+    setRows((before) => before && { ...before, ...change })
     setPicking(undefined)
     setModelError(undefined)
     setEdited(true)
@@ -465,14 +464,14 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   )
 }
 
-/** Models: Talk and Work (each work level apart when they differ), each opening its models, then its levels. */
+/** Models: Talk and Work, each opening its models, then its levels. */
 function NewBotModels({ choices, error, rows, picking, onPicking, onPick, onRetry, computerName }: {
   choices: NewBotChoices | null | undefined
   error?: string
   rows: BotModelRows | undefined
   picking: Picking | undefined
   onPicking(picking: Picking | undefined): void
-  onPick(slots: BotModelSlotKey[], pick: BotModelPick): void
+  onPick(change: Partial<BotModelRows>): void
   onRetry(): void
   computerName?: string
 }) {
@@ -483,28 +482,28 @@ function NewBotModels({ choices, error, rows, picking, onPicking, onPick, onRetr
   if (!choices || !rows) return <p className="bot-new__hint">Mousse picks its models on {computerName ?? 'the computer'}.</p>
   const entries = choices.entries
   if (picking) {
-    const now = rows[picking.slots[0]!]
+    const now = rows[picking.row.key]
     if (picking.entry && picking.model) {
       return <BotEffortOptions entry={picking.entry} model={picking.model} current={now}
-        onPick={(level) => onPick(picking.slots, { instanceId: picking.entry!.instanceId, model: picking.model!.id, effort: level })} />
+        onPick={(level) => onPick({ [picking.row.key]: { instanceId: picking.entry!.instanceId, model: picking.model!.id, effort: level } })} />
     }
-    return <BotModelOptions label={`${picking.label} model`} entries={entries} current={now} onPick={(entry, model) => {
+    return <BotModelOptions label={`${picking.row.label} model`} entries={entries} current={now} onSame={picking.row.key === 'work' ? () => onPick({ work: null }) : undefined} onPick={(entry, model) => {
       if (model.efforts.length) onPicking({ ...picking, entry, model })
-      else onPick(picking.slots, { instanceId: entry.instanceId, model: model.id })
+      else onPick({ [picking.row.key]: { instanceId: entry.instanceId, model: model.id } })
     }} />
   }
   return <>
     <p className="bot-new__hint">The models on {computerName ?? 'its computer'}. Talk answers you; Work does its tasks.</p>
     <div className="m-thread-settings bot-runs-on">
-      {runsOnRows(rows).map((row) => {
-        const pick = rows[row.slots[0]!]
-        const entry = entries.find((item) => item.instanceId === pick.instanceId)
+      {RUNS_ON_ROWS.map((row) => {
+        const pick = rows[row.key]
+        const entry = pick && entries.find((item) => item.instanceId === pick.instanceId)
         return <SettingRow
           key={row.key}
           label={row.label}
-          value={pickText(entries, pick)}
+          value={pick ? pickText(entries, pick) : SAME_AS_TALK}
           icon={entry?.providerId ? <ProviderIcon providerId={entry.providerId} size={24} /> : <Sparkles size={24} />}
-          onClick={() => onPicking({ label: row.label, slots: row.slots })}
+          onClick={() => onPicking({ row })}
         />
       })}
     </div>
@@ -529,7 +528,7 @@ function NewBotReview({ look, name, description, computerName, choices, rows, sa
     { step: 'about', term: 'Name', value: name || 'It names itself' },
     { step: 'about', term: 'What it does', value: description || 'Not written yet' },
     { step: 'computer', term: 'Computer', value: computerName ?? 'None picked' },
-    ...(rows && entries.length ? runsOnRows(rows).map((row) => ({ step: 'models' as const, term: row.label, value: pickText(entries, rows[row.slots[0]!]) })) : []),
+    ...(rows && entries.length ? RUNS_ON_ROWS.map((row) => ({ step: 'models' as const, term: row.label, value: rows[row.key] ? pickText(entries, rows[row.key]) : SAME_AS_TALK })) : []),
     ...(choices?.sandbox ? [{ step: 'sandbox' as const, term: 'Sandbox', value: sandbox.sandbox === 'on' ? `On · ${BOT_SANDBOX_NETWORK_NAMES[sandbox.network.kind]}` : 'Off' }] : []),
     ...(choices?.devices.length ? [{ step: 'devices' as const, term: 'Devices', value: ['This phone', ...named].join(', ') }] : []),
   ]
