@@ -781,9 +781,12 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
       .filter((bot) => !needle || bot.name.toLowerCase().includes(needle) || bot.stateText.toLowerCase().includes(needle))
       .sort((a, b) => botActivityAt(b).localeCompare(botActivityAt(a)))
     : []
-  // The Groups tab has a search once it lists something; reading the list again leaves it in place.
+  // The Groups tab has a search once it lists something; reading the list again leaves it in place. Groups shown from
+  // what was saved, while the list is read or when it could not be, count too: the search is above them from the first
+  // frame, so the live list does not push the rows down under a finger on its way to a channel.
   const listsGroups = useRef(false)
-  if (!directory || directory.status === 'ready') listsGroups.current = !!directory?.groups.length || lists.chats.some((chat) => chat.kind === 'group')
+  if (!directory || directory.status === 'ready' || directory.groups.length)
+    listsGroups.current = !!directory?.groups.length || lists.chats.some((chat) => chat.kind === 'group')
   // Recent: direct chats, the latest first.
   const recent = model.direct
     .map((chat) => ({ at: chat.updatedAt, key: chat.id, row: () => <ChatRow key={chat.id} chat={chat} active={!!chat.threadId && chat.threadId === selectedId} computer={computerOf?.(chat.id)} onOpen={() => onOpenChat(chat)} /> }))
