@@ -55,7 +55,7 @@ export const CUE_FADE_MS = 120
 
 export interface VoiceCuesDeps {
   speak(text: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void>
-  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number }): VoicePlayer
+  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number; cue?: boolean }): VoicePlayer
   /** False while the wait is not for the agent (it waits for the person): no cue then. */
   genuine?: () => boolean
   timing?: CueTiming
@@ -288,7 +288,7 @@ export class VoiceCues {
       this.release(playing)
       if (this.waiting) then()
     }
-    const player = this.deps.createPlayer({ playing: () => undefined, done: ended, failed: ended }, volume === 1 ? undefined : { volume })
+    const player = this.deps.createPlayer({ playing: () => undefined, done: ended, failed: ended }, volume === 1 ? { cue: true } : { volume, cue: true })
     playing = { player, quiet: [], hold: null, fading: null }
     this.playing = playing
     for (const clip of clips) player.push(clip)
