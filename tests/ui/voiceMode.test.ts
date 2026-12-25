@@ -533,6 +533,16 @@ describe('voice chat', () => {
     expect(ctx.speech.warmed).toBe(1)
     ctx.voice.exit()
 
+    // Only once the options say whether the computer can warm without cutting off a recording.
+    const ordered = setup()
+    const asked: string[] = []
+    const options = ordered.speech.options.bind(ordered.speech)
+    ordered.speech.options = async (kind) => { const value = await options(kind); asked.push(`options:${kind}`); return value }
+    ordered.speech.warm = () => { asked.push('warm') }
+    await ordered.voice.start()
+    expect(asked).toEqual(['options:dictation', 'options:readAloud', 'warm'])
+    ordered.voice.exit()
+
     const failing = setup()
     failing.speech.warm = () => { throw new Error('older computer') }
     await failing.voice.start()

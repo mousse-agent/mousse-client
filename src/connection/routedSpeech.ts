@@ -209,9 +209,13 @@ export class RoutedSpeech implements ComputerSpeech {
     }
   }
 
-  /** Warms the computer that serves speech now: the picked one, or the thread's when the picked one cannot be reached. */
+  /**
+   * Warms the computer that serves speech now: the picked one, or the thread's when the picked one cannot be reached.
+   * Its dictation only when it is the computer whose dictation options were read last: what another one said about
+   * warming safely says nothing of this one.
+   */
   warm(): void {
-    void this.run(async (target) => target.warm?.()).catch(() => undefined)
+    void this.run(async (target) => target.warm?.(target === this.chooser.dictation)).catch(() => undefined)
   }
 
   startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {

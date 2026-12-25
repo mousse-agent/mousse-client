@@ -80,6 +80,26 @@ describe('speech on the computer picked in Settings', () => {
     new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')) }).warm()
   })
 
+  it('warms dictation only on the computer whose dictation options were read, never on one it falls back to', async () => {
+    const a = fakeSpeech('A')
+    const b = fakeSpeech('B')
+    let picked: Promise<ComputerSpeech> = Promise.resolve(a)
+    const speech = new RoutedSpeech({ preferred: () => picked, fallback: b })
+    // Before any options, no computer has said anything.
+    speech.warm()
+    await vi.waitFor(() => expect(a.warm).toHaveBeenCalledTimes(1))
+    expect(a.warm).toHaveBeenLastCalledWith(false)
+    await speech.options('dictation')
+    speech.warm()
+    await vi.waitFor(() => expect(a.warm).toHaveBeenCalledTimes(2))
+    expect(a.warm).toHaveBeenLastCalledWith(true)
+    // A cannot be reached by the time it warms: B serves, and B said nothing about warming safely.
+    picked = Promise.reject(new NetError('peer_offline'))
+    speech.warm()
+    await vi.waitFor(() => expect(b.warm).toHaveBeenCalledTimes(1))
+    expect(b.warm).toHaveBeenLastCalledWith(false)
+  })
+
   it('falls back to the thread\'s computer when the picked one is offline', async () => {
     const a = fakeSpeech('A')
     const speech = new RoutedSpeech({ preferred: () => Promise.reject(new NetError('peer_offline')), fallback: a })

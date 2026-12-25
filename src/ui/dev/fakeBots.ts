@@ -33,6 +33,7 @@ import type {
   BotDetail,
   BotLook,
   BotOutgoingFile,
+  BotSendOptions,
   BotMemoryItem,
   BotModelPick,
   BotModelsRead,
@@ -263,7 +264,7 @@ export class FakeBots implements ComputerBots {
   // Past the demo replies' messages (`?replies`), so a message sent now comes after them.
   private seq = replyDemoOn() ? 1000 : 100
   /** Every message sent, for tests. */
-  readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[] }> = []
+  readonly sent: Array<{ botId: string; text: string; replyTo?: string; files?: string[]; spoken?: true }> = []
   /** What voice chat told was not heard of a bot's replies, for tests. */
   readonly heardNotes: Array<{ botId: string; parts: readonly HeardPart[] }> = []
 
@@ -341,7 +342,7 @@ export class FakeBots implements ComputerBots {
     return { messages: before.slice(-(page.limit ?? 50)), ...(entry.bot.chat && entry.bot.activity ? { live: { activationId: entry.bot.chat.activationId, chip: entry.bot.activity, ...(entry.bot.status ? { status: entry.bot.status } : {}) } } : {}) }
   }
 
-  async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = []): Promise<BotChatMessage> {
+  async send(botId: string, text: string, replyTo?: string, clientRequestId?: string, files: readonly BotOutgoingFile[] = [], options: BotSendOptions = {}): Promise<BotChatMessage> {
     const entry = this.find(botId)
     if (this.sendMs) await new Promise((resolve) => setTimeout(resolve, this.sendMs))
     if (this.downMs) {
@@ -353,7 +354,7 @@ export class FakeBots implements ComputerBots {
     const names = files.map((file) => file.name || 'file')
     if (files.length && clientRequestId) await fakeUpload(this.uploadMs, (sent, total) => reportUpload(clientRequestId, sent, total))
     if (files.length && clientRequestId) endUpload(clientRequestId)
-    this.sent.push({ botId, text, ...(replyTo ? { replyTo } : {}), ...(names.length ? { files: names } : {}) })
+    this.sent.push({ botId, text, ...(replyTo ? { replyTo } : {}), ...(names.length ? { files: names } : {}), ...(options.spoken ? { spoken: true as const } : {}) })
     const quoted = replyTo ? entry.messages.find((message) => message.id === replyTo) : undefined
     const message = this.push(entry, { author: 'owner', kind: 'text', text, chips: [], ...(names.length ? { attachments: names.map((name) => ({ name, ...(/\.(png|jpe?g|gif|webp)$/i.test(name) ? { image: true as const } : {}) })) } : {}), ...(quoted ? { replyTo: { id: quoted.id, author: quoted.author, text: quoted.text.split('\n')[0] } } : {}), ...(clientRequestId ? { clientRequestId } : {}) })
     entry.bot = { ...entry.bot, state: 'working', stateText: 'Working…', chat: { activationId: `chat-${this.seq}` }, activity: { icon: 'think', text: 'Thinking' }, status: 'Reading the last nightly build log for the failing test' }
