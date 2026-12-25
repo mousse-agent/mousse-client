@@ -77,8 +77,12 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       setRefusedNow(false)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
-      // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.
-      if (refused(codeOf(reason))) forgetSavedChannel(cache, groupId, channelId, under)
+      // Refused: nothing saved of the channel stays, nor what was typed or sent there, also when the chat closed
+      // meanwhile; unless a later read of it answered, whose copy survives and to which what is typed now belongs.
+      if (refused(codeOf(reason))) {
+        forgetSavedChannel(cache, groupId, channelId, under)
+        if (!cache?.peek(chatKey(groupId, channelId))) forgetChannel(groupId, channelId)
+      }
       // The return to the app opens everything anew.
       if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
       if (refused(codeOf(reason))) {

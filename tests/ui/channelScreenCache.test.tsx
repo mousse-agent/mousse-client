@@ -486,3 +486,17 @@ it('a late refusal of an old chat read keeps what is typed in the channel opened
   screenFor(request)
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
 })
+
+it('a refused read of the messages that comes after the chat closed forgets what was typed there', async () => {
+  const { request, scope, answer, asked } = computer()
+  seed(scope)
+  const { unmount } = screenFor(request)
+  await waitFor(() => expect(asked.get('groups.open')?.length).toBeGreaterThan(0))
+  typed()
+  unmount()
+  await act(async () => answer('groups.open')!.reject({ code: 'not_found' }))
+  const again = computer()
+  again.scope.write(details, { kind: 'details', group: info, channel, savedAt: 3 })
+  screenFor(again.request)
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('')
+})
