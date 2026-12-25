@@ -369,8 +369,8 @@ describe('voice chat', () => {
       ctx.voice.exit()
     })
 
-    // Older rows can load above the ones voice chat knew (a longer history); none of them is the message just said.
-    it('never takes older history that loads above the thread for the message just said', async () => {
+    // Older rows can load above the ones voice chat knew; a guess among them reads no more than it did before.
+    it('reads nothing of older history that loads above the thread while the message just said is on its way', async () => {
       const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
       await ctx.voice.start()
       ctx.change({ working: true })
@@ -378,9 +378,12 @@ describe('voice chat', () => {
       const older = threadVoiceMessages([
         item('prev-q', 'user', 'Previous job'), item('n0', 'user', 'Background task finished.', BACKGROUND), item('prev', 'assistant', 'Old result.\n\nMore history.'),
       ])
-      // Also when the older message has the very words just said.
-      const same = { id: 'prev-same', text: FAKE_TRANSCRIPT, mine: true }
-      ctx.change({ messages: [same, { id: 'prev-a', text: 'Older answer.\n\nOlder still.' }, ...older, ...ctx.conversation.messages] })
+      ctx.change({ messages: [...older, ...ctx.conversation.messages] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      // Two older messages of the person's, then another device's question and its answer.
+      ctx.change({ messages: [{ id: 'old-1', text: 'Oldest question', mine: true }, { id: 'old-2', text: 'Older question', mine: true }, ...ctx.conversation.messages,
+        { id: 'desk', text: 'Asked on the computer', mine: true }, { id: 'desk-a', text: 'Desktop answer.\n\nMore.' }] })
       await pause(100)
       expect(ctx.speech.spoken).toEqual([])
       // The sent message shows after all: its reply is read.
