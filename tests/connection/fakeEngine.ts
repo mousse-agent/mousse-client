@@ -22,6 +22,9 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
   /** The name the phone gave of itself in each hello. */
   const phoneNames: unknown[] = []
   const answering = new Set<string>()
+  /** The streams that follow a computer's lists now, by the connection they opened on. */
+  const views = new Map<number, { socket: Socket; generation: string }>()
+  let seq = 0
 
   class Socket implements PipeSocket {
     binaryType = 'blob'
@@ -31,7 +34,7 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
     onclose: PipeSocket['onclose'] = null
     onerror: PipeSocket['onerror'] = null
     watches = false
-    private readonly streams = new Map<number, { peer: string; label: string; reader: MessageReader }>()
+    private readonly streams = new Map<number, { peer: string; label: string; reader: MessageReader; generation: string }>()
     constructor(readonly url: string) {
       sockets.add(this)
       queueMicrotask(() => {
@@ -66,16 +69,26 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
         const { op, request } = JSON.parse(frame.command) as { op: string; request: number }
         if (op === 'descriptors') this.push({ op: PIPE_OP.CONTROL_RESULT, request, ok: true, data: new TextEncoder().encode('[]') })
       } else if (frame.op === PIPE_OP.OPEN_STREAM || frame.op === PIPE_OP.OPEN_STREAM_AT) {
-        this.streams.set(frame.streamId, { peer: frame.peer, label: frame.label, reader: new MessageReader() })
+        this.streams.set(frame.streamId, {
+          peer: frame.peer, label: frame.label, reader: new MessageReader(), generation: frame.op === PIPE_OP.OPEN_STREAM_AT ? frame.generation : '',
+        })
         this.push({ op: PIPE_OP.STREAM_OPENED, streamId: frame.streamId, ok: true, error: '' })
       } else if (frame.op === PIPE_OP.STREAM_DATA) {
         const stream = this.streams.get(frame.streamId)
+        if (stream?.label === 'mousse.sub') for (const { header } of stream.reader.push(frame.data)) if (header.t === 'view' && header.kind === 'lists') {
+          views.set(frame.streamId, { socket: this, generation: stream.generation })
+          this.batch(frame.streamId, { full: true }, { projects: [], threads: [], bots: [] })
+        }
         if (stream?.label !== 'mousse.hello') return
         for (const { header } of stream.reader.push(frame.data)) if (header.t === 'hello') {
           phoneNames.push(header.name)
           this.hello(frame.streamId, stream.peer)
         }
-      }
+      } else if (frame.op === PIPE_OP.STREAM_FIN || frame.op === PIPE_OP.STREAM_RESET) views.delete(frame.streamId)
+    }
+    batch(streamId: number, header: object, value: unknown): void {
+      const parts = [new TextEncoder().encode(JSON.stringify(value))]
+      this.push({ op: PIPE_OP.STREAM_DATA, streamId, data: encodeMessage({ t: 'batch', run: 'r', seq, ...header }, parts) })
     }
     private hello(streamId: number, computer: string): void {
       const answer = (header: { t: string; [key: string]: unknown }) =>
@@ -99,6 +112,20 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
     list(next: PeerConnectionState[]): void {
       peers = next
       for (const socket of sockets) if (socket.watches) socket.list()
+    },
+    /** What one thread does now, told to whoever follows the lists on connection `generation`. */
+    status(generation: string, threadId: string, state: string): void {
+      seq += 1
+      const thread = { id: threadId, name: threadId, startedAt: '2026-01-01T00:00:00Z', status: { state } }
+      for (const [streamId, view] of views)
+        if (view.generation === generation) view.socket.batch(streamId, {}, [{ type: 'lists.thread', data: { id: threadId, thread } }])
+    },
+    /** Ends the streams of a connection that is gone, as the native side does: before or after the list that says so. */
+    endStreams(generation: string): void {
+      for (const [streamId, view] of [...views]) if (view.generation === generation) {
+        views.delete(streamId)
+        view.socket.push({ op: PIPE_OP.STREAM_RESET, streamId, reason: 'PathReplaced' })
+      }
     },
     /** Closes the pipe from the engine's side; the next one hears of `next`. */
     drop(next: PeerConnectionState[] = peers): void {
