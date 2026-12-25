@@ -19,6 +19,7 @@
 // same key only when the computer can't say.
 import { answerDelay } from './answerSender'
 import type { ThreadNotes } from './backgroundWork'
+import { DEFAULT_SECFORM_EXPIRY, parseSecretShare } from './botSecrets'
 import { VIEW_LIVE } from './liveViews'
 // The key is also the call's id, so it must be a wire rpc id (`rpc_…`): a computer refuses any other as bad_request.
 import { newId } from '../net/canonical'
@@ -60,11 +61,8 @@ export const SECRET_REQUEST_METHODS = {
   useSaved: 'secrets.requests.useSaved',
 } as const
 
-/**
- * Keeps a key pasted into a thread's composer as a secret of that thread (the desktop's key plan):
- * `{ threadId, value, keep }` or `{ botId, value, keep }` → `{ ok: true, name }`, or `{ ok: false, code: 'invalid' | 'not_found' | 'forbidden', error }`.
- */
-export const KEEP_PASTED_METHOD = 'secrets.keepPasted'
+/** Shares a key pasted into a thread's composer with that thread: `{ threadId, fields, values, expiry }` → `{ share }`. */
+export const SHARE_SECRET_METHOD = 'secrets.share'
 
 /** What a request is bound to: a service the secret may only be read from, or a site it signs in to. */
 export interface SecretBindingView {
@@ -102,11 +100,11 @@ export interface SecretRequestElsewhere {
   label: string
 }
 
-/** What the person answered on a card, or a key pasted in the composer kept (`pasted`). Only `value` and `pasted` carry a secret. */
-export type SecretChoice = { kind: 'value'; value: string; keep: SecretKeep } | { kind: 'pasted'; value: string; keep: SecretKeep; botId?: string } | { kind: 'use_saved' } | { kind: 'decline' }
+/** What the person answered on a card, or a key pasted in the composer shared with the thread (`share`). Only `value` and `share` carry a secret. */
+export type SecretChoice = { kind: 'value'; value: string; keep: SecretKeep } | { kind: 'share'; name: string; value: string } | { kind: 'use_saved' } | { kind: 'decline' }
 
 /** The secret a choice carries, if any. */
-export const secretOfChoice = (choice: SecretChoice): string | undefined => (choice.kind === 'value' || choice.kind === 'pasted' ? choice.value : undefined)
+export const secretOfChoice = (choice: SecretChoice): string | undefined => ('value' in choice ? choice.value : undefined)
 
 export interface SecretAnswer {
   threadId: string
@@ -143,8 +141,8 @@ export interface SecretAnswerStatus {
 export interface SecretRequestSupport {
   offered: boolean
   useSaved: boolean
-  /** Whether a key pasted in the composer can be kept as a secret of the thread (`secrets.keepPasted`). */
-  keepPasted?: boolean
+  /** Whether this phone may share a key pasted in the composer with the thread (`secrets.share`). */
+  share?: boolean
 }
 
 /** The words a refusal says when its own words would repeat the value, or say nothing. */
@@ -245,6 +243,12 @@ export function secretReplyOf(reply: unknown): SecretReply | undefined {
   return undefined
 }
 
+/** The answer to a shared key: the name it is kept under. */
+function shareReplyOf(reply: unknown): SecretReply | undefined {
+  const name = isObject(reply) ? parseSecretShare(reply.share)?.names[0] : undefined
+  return name ? { ok: true, name } : undefined
+}
+
 /**
  * Words safe to show for an error or refusal: any whose words would repeat the value (or a part of it four characters
  * or longer) say `SECRET_NOT_SAVED` instead.
@@ -340,7 +344,7 @@ export interface SecretRequestsApi {
 export const SECRET_REQUESTS_CHANGED = 'secrets.requests.changed'
 
 const methodOf = (choice: SecretChoice): string =>
-  choice.kind === 'pasted' ? KEEP_PASTED_METHOD : choice.kind === 'value' ? SECRET_REQUEST_METHODS.answer : choice.kind === 'use_saved' ? SECRET_REQUEST_METHODS.useSaved : SECRET_REQUEST_METHODS.decline
+  choice.kind === 'share' ? SHARE_SECRET_METHOD : choice.kind === 'value' ? SECRET_REQUEST_METHODS.answer : choice.kind === 'use_saved' ? SECRET_REQUEST_METHODS.useSaved : SECRET_REQUEST_METHODS.decline
 
 /** `secrets.requests.*` over a computer session. */
 export class SessionSecretRequests implements SecretRequestsApi {
@@ -357,16 +361,20 @@ export class SessionSecretRequests implements SecretRequestsApi {
   }
 
   support(): Promise<SecretRequestSupport | undefined> {
+    // `net.info` lists the calls whether or not this phone may work on threads there, which sharing a secret needs. A
+    // computer that does not say lets the phone try, and says why if not.
+    const mine = this.supported ? undefined : this.rpc('bridge.access.mine', {}).catch(() => undefined)
     this.supported ??= this.rpc('net.info', {}).then(
-      (info) => {
+      async (info) => {
         if (!isObject(info) || !Array.isArray(info.remote)) {
           // A reply without its method list says nothing either way: read it again next time.
           if (!isObject(info)) this.supported = undefined
           return isObject(info) ? { offered: false, useSaved: false } : undefined
         }
+        const access = await mine
         const methods = new Set(info.remote.filter((entry): entry is string => typeof entry === 'string'))
         const offered = methods.has(SECRET_REQUEST_METHODS.list) && methods.has(SECRET_REQUEST_METHODS.answer) && methods.has(SECRET_REQUEST_METHODS.decline)
-        return { offered, useSaved: offered && methods.has(SECRET_REQUEST_METHODS.useSaved), keepPasted: methods.has(KEEP_PASTED_METHOD) }
+        return { offered, useSaved: offered && methods.has(SECRET_REQUEST_METHODS.useSaved), share: isObject(info.routed) && SHARE_SECRET_METHOD in info.routed && !(isObject(access) && access.work === false) }
       },
       (error: unknown) => {
         // A computer from before net.info refuses it: an older one, without these calls. Anything else is asked again.
@@ -378,27 +386,33 @@ export class SessionSecretRequests implements SecretRequestsApi {
     return this.supported
   }
 
+  /** What this phone may do there changed: asked again. */
+  invalidateAccess(): void {
+    this.supported = undefined
+  }
+
   async list(threadId: string): Promise<SecretRequestView[]> {
     return secretRequestsOf(await this.rpc(SECRET_REQUEST_METHODS.list, { threadId }), threadId)
   }
 
   async send(answer: SecretAnswer, attempt: SecretTry): Promise<SecretReply> {
     const method = methodOf(answer.choice)
+    const replyOf = answer.choice.kind === 'share' ? shareReplyOf : secretReplyOf
     if (attempt.sentBefore && this.rpcResult) {
       // The first try may have been taken: its result, by its key, without the value. A computer that can't say
       // (no result kept yet, or none at all) is sent the answer again under the same key.
       try {
-        const found = secretReplyOf(await this.rpcResult(attempt.key, method))
+        const found = replyOf(await this.rpcResult(attempt.key, method))
         if (found) return found
       } catch (error) {
         if (isLinkDown(error)) throw error
       }
     }
-    // A pasted key belongs to the thread or the bot, not to a request: its call names no request.
-    const params: Record<string, unknown> = answer.choice.kind === 'pasted'
-      ? (answer.choice.botId ? { botId: answer.choice.botId } : { threadId: answer.threadId })
+    // A pasted key belongs to the thread, not to a request: its call names no request.
+    const params: Record<string, unknown> = answer.choice.kind === 'share'
+      ? { threadId: answer.threadId, fields: [{ name: answer.choice.name }], values: [answer.choice.value], expiry: DEFAULT_SECFORM_EXPIRY }
       : { threadId: answer.threadId, requestId: answer.requestId }
-    if (answer.choice.kind === 'value' || answer.choice.kind === 'pasted') {
+    if (answer.choice.kind === 'value') {
       params.value = answer.choice.value
       params.keep = answer.choice.keep
     }
@@ -417,7 +431,7 @@ export class SessionSecretRequests implements SecretRequestsApi {
       if (refusal) return refusal
       throw error
     }
-    const parsed = secretReplyOf(reply)
+    const parsed = replyOf(reply)
     // An answer this phone can't read may still mean it was kept: the next try asks for it by its key.
     if (!parsed) throw Object.assign(new Error('The computer sent an unexpected answer.'), { code: 'outcome_uncertain' })
     return parsed
