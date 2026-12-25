@@ -294,6 +294,8 @@ it('does not treat a Group out of reach for now as a refusal: the draft comes ba
   fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'waiting for the server' } })
   await discovered()
   expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
+  // Out of reach for now is no refusal: nothing is kept apart, and the chat stays as it was, read-only.
+  expect(screen.queryByRole('textbox', { name: 'What you wrote' })).toBeNull()
   await discovered()
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('waiting for the server')
 })

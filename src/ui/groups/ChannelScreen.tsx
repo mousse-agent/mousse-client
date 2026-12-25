@@ -219,7 +219,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
       <div className="mg-sheet mg-chat">
         {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
-        {error && (
+        {/* Access is gone for sure and what the person wrote is kept below: that one calm line says it, with no second
+            notice or Try again over it. A failure for now keeps its notice and Try again. */}
+        {error && !(kept && !data) && (
           <div className="mg-stack">
             <Notice>{error}</Notice>
             <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>
