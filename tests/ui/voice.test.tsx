@@ -363,6 +363,8 @@ describe('dictation on the phone', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', '> The relay retries now.\n\nThanks, that fixed it']]))
+    // Dictated words go as typed text: only voice chat's messages carry the voice tag.
+    expect(session.sent[0]).not.toHaveProperty('options.spoken')
     expect(screen.queryByRole('list', { name: 'Replying to' })).not.toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Voice input' })).toBeEnabled()
   })
@@ -402,6 +404,7 @@ describe('dictation on the phone', () => {
     expect(screen.getByRole('status', { name: /^Replying to / })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session.bots.sent.at(-1)).toMatchObject({ text: FAKE_TRANSCRIPT, replyTo: target }))
+    expect(session.bots.sent.at(-1)).not.toHaveProperty('spoken')
     expect(screen.queryByRole('status', { name: /^Replying to / })).not.toBeInTheDocument()
   })
 
@@ -431,6 +434,8 @@ describe('dictation on the phone', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Steer message' }))
     await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toContainEqual(['steer', FAKE_TRANSCRIPT]))
     expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
+    // Neither the queued nor the steered dictation carries the voice tag.
+    expect(session.sent.filter((entry) => entry.text === FAKE_TRANSCRIPT && entry.options && 'spoken' in entry.options)).toEqual([])
   })
 
   it('never transcribes a recording thrown away while its last audio was still queued', async () => {
@@ -1079,7 +1084,7 @@ describe('voice chat on the phone', () => {
   it.each([
     ['a thread', thread('t-voice-chat')],
     ['a bot chat', [{ name: 'home' as const }, { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }]],
-  ])('leaves chat-only text of a reply out of voice chat in %s, and Read aloud still reads it', async (_, routes) => {
+  ])('leaves chat-only text of a reply out of voice chat in %s, and Read aloud still reads it', async (where, routes) => {
     vi.stubGlobal('AudioContext', FakeAudioContext)
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
       queueMicrotask(() => this.dispatchEvent(new Event('ended')))
@@ -1106,6 +1111,9 @@ describe('voice chat on the phone', () => {
     expect(document.body.textContent).not.toMatch(/chat-only|```/)
     await screen.findByText('Voice chat: Listening', undefined, { timeout: 8000 })
     expect(readOut(session.speech).join(' ')).toBe('I’ve put the email in chat. Want me to send it?')
+    // What voice chat sends carries the voice tag, in a bot chat as in a thread.
+    if (where === 'a bot chat') expect(session.bots.sent.at(-1)).toMatchObject({ spoken: true })
+    else expect(session.sent.at(-1)).toMatchObject({ options: { spoken: true } })
 
     // Read aloud is asked for that message, so it reads all of it.
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
