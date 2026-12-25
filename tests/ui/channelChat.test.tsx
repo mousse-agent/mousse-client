@@ -109,3 +109,26 @@ it.each([
   await screen.findByRole('button', { name: 'Try again' })
   expect(request.mock.calls[1]).toEqual(['groups.send', expect.objectContaining({ text, mentions })])
 })
+
+it('keeps an unsent draft when the chat is closed and opened again, and when posting becomes admins only', async () => {
+  const request = vi.fn().mockResolvedValue(page([]))
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'half done' } })
+  cleanup()
+  open(request, true, true, 'member')
+  expect(await screen.findByText('Only admins can post in this channel.')).toBeInTheDocument()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  cleanup()
+  open(request)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('half done')
+})
+
+it('forgets drafts on sign-out', async () => {
+  const request = vi.fn().mockResolvedValue(page([]))
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'secret' } })
+  cleanup()
+  forgetUnconfirmedSends()
+  open(request)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
+})

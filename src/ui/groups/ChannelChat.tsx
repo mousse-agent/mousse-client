@@ -11,8 +11,13 @@ const refused = (code: string) => isRefusal(code) || code === 'signed_out' || co
 // Unconfirmed sends by Group and channel. Module scope keeps the client
 // message ID across sheet remounts, so a retry can never post twice.
 const unconfirmed = new Map<string, Send>()
-/** Forget every unconfirmed send, on sign-out and between tests. */
-export function forgetUnconfirmedSends() { unconfirmed.clear() }
+// Unsent text by Group and channel, so leaving for the channel's info or the list and coming back keeps it.
+const drafts = new Map<string, string>()
+/** Forget every unconfirmed send and draft, on sign-out and between tests. */
+export function forgetUnconfirmedSends() {
+  unconfirmed.clear()
+  drafts.clear()
+}
 
 // Channel history and composer. A send keeps its client message ID until it
 // succeeds or is discarded, so a retry after a timeout cannot post twice.
@@ -22,8 +27,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const { groupId } = group, { channelId } = channel
   const [messages, setMessages] = useState<Message[]>()
   const [loadFailed, setLoadFailed] = useState(false)
-  const [text, setText] = useState('')
   const slot = groupId + '/' + channelId
+  const [text, setTextState] = useState(() => drafts.get(slot) ?? '')
+  function setText(next: string) {
+    if (next) drafts.set(slot, next)
+    else drafts.delete(slot)
+    setTextState(next)
+  }
   const [pending, setPendingState] = useState<{ input: Send; busy: boolean } | undefined>(() => {
     const input = unconfirmed.get(slot)
     return input && { input, busy: false }
@@ -35,6 +45,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   }
   const live = useRef(true)
   useEffect(() => () => { live.current = false }, [])
+  // The newest message stays in sight, as in any chat.
+  const end = useRef<HTMLLIElement>(null)
 
   // A read counts unless a later one was shown before it ended. Waiting for the newest would show nothing for as long
   // as messages keep coming.
@@ -105,25 +117,29 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const names = new Map(group.members.map(m => [m.memberId, m.name]))
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const draft = pending?.input.text ?? text
+  const newest = messages?.at(-1)?.messageId
+  useEffect(() => { end.current?.scrollIntoView?.({ block: 'end' }) }, [newest])
   return (
-    <div className="mg-stack">
-      {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
-      {!messages && !loadFailed && <p role="status">Loading messages…</p>}
-      {messages && (
-        <ol className="mg-card mg-messages" aria-label="Messages">
-          {messages.length === 0 && <li>No messages yet.</li>}
-          {messages.map(m => (
-            <li key={m.messageId}><strong>{names.get(m.memberId) ?? 'Someone'}</strong><p>{m.text}</p></li>
-          ))}
-        </ol>
-      )}
-      {!canPost ? <p>Only admins can post in this channel.</p> : (
-        <form className="mg-stack" onSubmit={event => {
+    <>
+      <div className="mg-chat__timeline">
+        {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
+        {!messages && !loadFailed && <p role="status">Loading messages…</p>}
+        {messages && (
+          <ol className="mg-messages" aria-label="Messages">
+            {messages.length === 0 && <li className="mg-messages__empty">No messages yet.</li>}
+            {messages.map(m => (
+              <li key={m.messageId} ref={m.messageId === newest ? end : undefined}><strong>{names.get(m.memberId) ?? 'Someone'}</strong><p>{m.text}</p></li>
+            ))}
+          </ol>
+        )}
+      </div>
+      {!canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
+        <form className="mg-chat__composer" onSubmit={event => {
           event.preventDefault()
           if (!writable || pending || !messageText(text)) return
           void send({ groupId, channelId, clientMessageId: operationId(), text, mentions: mentionedBots(text, group, channel) })
         }}>
-          <textarea aria-label="Message" value={draft} readOnly={!!pending} onChange={e => setText(e.target.value)} />
+          <textarea aria-label="Message" placeholder={`Message #${channel.name}`} rows={1} value={draft} readOnly={!!pending} onChange={e => setText(e.target.value)} />
           {pending && !pending.busy ? (
             <>
               <Notice>Not sent yet.</Notice>
@@ -135,6 +151,6 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           )}
         </form>
       )}
-    </div>
+    </>
   )
 }
