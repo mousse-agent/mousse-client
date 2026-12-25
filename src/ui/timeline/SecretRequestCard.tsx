@@ -141,7 +141,7 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
         <Lock size={16} className="m-secret-row__lock" aria-hidden />
         <span className="m-secret-row__text">
           <span className="m-secret-row__label">{request.label}</span>
-          <span className={`m-secret-row__sub${note?.tone === 'alert' ? ' m-secret-row__sub--alert' : ''}`}>{note ? note.text : 'The agent is waiting for it'}</span>
+          <span className={`m-secret-row__sub${note?.tone === 'alert' ? ' m-secret-row__sub--alert' : ''}`}>{note ? note.text : request.detached ? 'You can still enter it' : 'The agent is waiting for it'}</span>
         </span>
         <span className="m-secret-row__enter">Enter</span>
       </button>
