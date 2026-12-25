@@ -20,6 +20,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const { groupId, channelId } = target
   const [loaded, setData] = useState<{ group: GroupInfo; channel?: ChannelInfo }>()
   const [failed, setError] = useState('')
+  // Try again reads the channel anew also when the list it reads again has not changed.
+  const [attempt, setAttempt] = useState(0)
   const live = useRef(false)
   const current = () => live.current && directory.current()
   useLayoutEffect(() => {
@@ -50,12 +52,15 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       if (code === 'access_denied') {
         // Do not carry the denied ID or an old general ID into the next authorized list.
         reload(listed && !listed.isGeneral ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
-      } else if (code === 'stale_revision') reload({ groupId, channelId })
-      else setError('Could not load this channel.')
+      } else if (code === 'stale_revision') {
+        // Read again with the newer list. Should that list be no newer, the person can still try again.
+        setError('This channel changed.')
+        reload({ groupId, channelId })
+      } else setError('Could not load this channel.')
     })
     return () => { active = false }
     // New unread counts change nothing here.
-  }, [directory.current, facts, groupId, channelId])
+  }, [directory.current, facts, groupId, channelId, attempt])
 
   // One live watch of all its channels for as long as the chat is open, the one on screen first: an older server
   // watches only the first few. The engine keeps it up and goes on where it was.
@@ -85,7 +90,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {error && (
           <div className="mg-stack">
             <Notice>{error}</Notice>
-            {!unreachable && <Button onClick={() => reload(target)}>Try again</Button>}
+            {!unreachable && <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>}
           </div>
         )}
         {!data && !error && <p role="status">Loading…</p>}

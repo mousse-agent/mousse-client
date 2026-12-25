@@ -475,3 +475,19 @@ it('opens Channel info from the list without the chat, and leaves the list on cl
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
+
+it('reads the chat again with the newer list after a stale answer', async () => {
+  const { next } = await mount()
+  next['groups.info'] = [() => Promise.resolve({ ...atlas(), revision: '1' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByText('one')).toBeInTheDocument()
+  expect(screen.queryByText('This channel changed.')).toBeNull()
+})
+
+it('leaves the chat for the list when the channel is refused', async () => {
+  const { next } = await mount()
+  next['groups.info'] = [() => Promise.reject({ code: 'access_denied' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByText('You no longer have access.')).toBeInTheDocument()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+})
