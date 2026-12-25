@@ -289,6 +289,19 @@ describe('secret request reads', () => {
       expect(await screen.findByTestId('secret-request-card')).toBeTruthy()
     })
 
+    it('stops saying the agent waits once it went on, and keeps the open sheet and what was typed', async () => {
+      const computer = live()
+      computer.set([request()])
+      computer.change(THREAD)
+      await openSheet()
+      fireEvent.change(box(), { target: { value: VALUE } })
+      computer.set([request({ detached: true })])
+      computer.change(THREAD)
+      await waitFor(() => expect(screen.getByTestId('secret-request-card').textContent).toContain('You can still enter it'))
+      expect(screen.getByTestId('secret-request-card').textContent).not.toContain('waiting')
+      expect(box().value).toBe(VALUE)
+    })
+
     it('removes the card once the request was answered on another device', async () => {
       const computer = live()
       computer.set([request()])

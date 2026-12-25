@@ -1340,8 +1340,8 @@ export function BotChat({
   const secretRequests = useSecretRequests(session, secretPlace, NO_ITEMS, secrets)
   const secretAnswer = secretRequests.answer
   const answerSecret = useCallback((request: SecretRequestView, choice: SecretChoice) => { void secretAnswer(request, choice) }, [secretAnswer])
-  const secretWaiting = secretRequests.requests.length > 0
-  // While it waits for one, the bubble says so in the chip's words, whatever the bot last said it was doing.
+  const secretWaiting = secretRequests.requests.some((request) => !request.detached)
+  // While it waits for one (not one it went on without), the bubble says so in the chip's words, whatever the bot last said it was doing.
   const asking = secretWaiting && row?.activity?.icon === 'ask' ? row.activity.text : undefined
   const turnStatus = useTurnStatus(working ? row!.chat?.activationId ?? 'legacy' : undefined, row?.status)
   const work = bot.work ?? NO_WORK
@@ -2125,11 +2125,9 @@ export function BotChat({
               />
             )}
             {/* A settled one leaves its line until the turn that asked ends. */}
-            {(secretWaiting || working) && (
-              <ThreadSecretRequests requests={secretRequests.requests} status={secretRequests.status} support={secretRequests.support} elsewhere={secretRequests.elsewhere}
-                computerName={computerName} scope={`${nodeId}:${secretPlace}`} threadId={secretPlace} onAnswer={answerSecret}
-              />
-            )}
+            <ThreadSecretRequests requests={secretRequests.requests} status={secretRequests.status} support={secretRequests.support} elsewhere={secretRequests.elsewhere}
+              computerName={computerName} scope={`${nodeId}:${secretPlace}`} threadId={secretPlace} idle={!working} onAnswer={answerSecret}
+            />
             {error && (
               <div className="bot-notice" role="alert">
                 <CircleAlert size={15} aria-hidden /><span>{error}</span>
