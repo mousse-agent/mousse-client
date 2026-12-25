@@ -321,6 +321,8 @@ export class VoiceModeController {
   private takeAt = 0
   /** When something last went on: a reply was made or spoken, or the person tapped a control. */
   private activeAt = 0
+  /** When the person last stopped speaking (or tapped Send now): cues count their first pause from here. */
+  private inputEndedAt = 0
   private readonly cues: VoiceCues | null
   /** The voice the computer reads with, once voice chat started. */
   private voice: readonly string[] = []
@@ -350,7 +352,14 @@ export class VoiceModeController {
     this.state = OFF
     this.cues = deps.cues === false
       ? null
-      : new VoiceCues({ speak: this.speak, createPlayer: deps.createPlayer, timing: deps.cues, now: this.now })
+      : new VoiceCues({
+        speak: this.speak,
+        createPlayer: deps.createPlayer,
+        // A reply that waits for the person (an approval, a question, a missing voice) is not a wait to fill.
+        genuine: () => !this.conversation?.waiting && !this.state.chooser,
+        timing: deps.cues,
+        now: this.now,
+      })
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -463,13 +472,15 @@ export class VoiceModeController {
     const { speed, endOfTurnMs, processingCues = true } = voiceValues()
     this.endpointer.silenceEndMs = endOfTurnMs ?? this.deps.endpointer?.silenceEndMs ?? END_OF_TURN_MS
     this.cues?.setVoice(JSON.stringify([...this.voice, speed ?? '']))
-    if (!processingCues) this.cues?.stop()
-    else if (this.state.phase === 'thinking' && this.turn && !this.turn.waiting) this.awaitReply(this.turn)
+    if (!processingCues) {
+      this.cues?.stop()
+      this.cues?.stopPreparing()
+    } else if (this.state.phase === 'thinking' && this.turn && !this.turn.waiting) this.awaitReply(this.turn)
   }
 
   /** Spoken updates fill the wait for `turn`'s reply. A reply already being voiced (it came before the send was confirmed) needs none. */
   private awaitReply(turn: ReplyTurn): void {
-    if (!turn.player && !this.endAfterReply && (voiceValues().processingCues ?? true)) this.cues?.wait()
+    if (!turn.player && !this.endAfterReply && (voiceValues().processingCues ?? true)) this.cues?.wait(this.inputEndedAt)
   }
 
   /**
@@ -492,6 +503,7 @@ export class VoiceModeController {
   private requestEnd(): void {
     this.endAfterReply = true
     this.cues?.stop()
+    this.cues?.stopPreparing()
     if (this.state.phase === 'listening') {
       if (this.state.heard) void this.endTurn()
       else this.exit()
@@ -538,6 +550,8 @@ export class VoiceModeController {
     this.spokenOver = null
     this.verifying = false
     this.cues?.stop()
+    // Nothing is being voiced while voice chat listens: the computer voices the cues the next wait may need.
+    if (voiceValues().processingCues ?? true) this.cues?.prepare()
     this.releaseWords()
     this.stopReplyVoice()
     this.tellUnheard()
@@ -630,6 +644,8 @@ export class VoiceModeController {
     if (this.state.phase === 'listening') {
       const event = this.endpointer.push(level, now)
       if (event === 'speech-start') {
+        // The computer hears these words next: no cue is voiced alongside them.
+        this.cues?.stopPreparing()
         mic.commit()
         this.set({ heard: true })
       }
@@ -653,6 +669,7 @@ export class VoiceModeController {
     const verifying = this.verifying
     // What the reply was saying, so its own voice at the start of the recording is not taken for the person's.
     const replyText = verifying && this.held ? [...this.held.taken.values()].join(' ') : ''
+    this.inputEndedAt = this.now()
     const controller = new AbortController()
     this.transcription = controller
     const mine = () => id === this.session && this.transcription === controller && !controller.signal.aborted
@@ -938,22 +955,9 @@ export class VoiceModeController {
       }
       return
     }
-    const player = turn.player ?? (turn.player = this.deps.createPlayer({
-      playing: () => {
-        if (this.turn !== turn || this.held === turn || this.state.phase === 'speaking') return
-        this.cues?.stop()
-        this.set({ phase: 'speaking' })
-        this.armBargeIn()
-      },
-      done: () => this.replyVoiceEnded(turn),
-      failed: (error) => {
-        if (this.turn !== turn) return
-        this.showNotice(errorMessage(error), 'Read aloud failed')
-        this.replyVoiceEnded(turn)
-      },
-    }))
+    const player = turn.player ?? this.replyPlayer(turn)
     turn.inFlight = true
-    // The reply is being voiced: a cue never holds the computer's voice ahead of it.
+    // The reply is ready: no new cue starts.
     this.cues?.replyComing()
     const { signal } = turn.controller
     this.speak(piece.text, {
@@ -986,6 +990,30 @@ export class VoiceModeController {
         this.replyVoiceEnded(turn)
       },
     )
+  }
+
+  /** The player for `turn`'s voice. A cue that has begun ends first: the reply is never spoken over it, nor cuts it mid-word. */
+  private replyPlayer(turn: ReplyTurn): VoicePlayer {
+    const player = turn.player = this.deps.createPlayer({
+      playing: () => {
+        if (this.turn !== turn || this.held === turn || this.state.phase === 'speaking') return
+        this.cues?.stop()
+        this.set({ phase: 'speaking' })
+        this.armBargeIn()
+      },
+      done: () => this.replyVoiceEnded(turn),
+      failed: (error) => {
+        if (this.turn !== turn) return
+        this.showNotice(errorMessage(error), 'Read aloud failed')
+        this.replyVoiceEnded(turn)
+      },
+    })
+    const cues = this.cues
+    if (cues?.audible) {
+      player.pause()
+      cues.whenQuiet(() => { if (this.turn === turn && this.held !== turn) player.resume() })
+    }
+    return player
   }
 
   /** Stops reading the reply; the reply itself goes on in the conversation. */
@@ -1078,6 +1106,7 @@ export class VoiceModeController {
     this.verifying = false
     this.endAfterReply = false
     this.cues?.stop()
+    this.cues?.stopPreparing()
     // Words still waiting for their note go before anything here ends.
     this.releaseWords()
     this.stopReplyVoice()
