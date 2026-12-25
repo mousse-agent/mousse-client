@@ -53,7 +53,12 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       if (!active || !current()) return
       const code = (reason as { code?: string } | null)?.code
       // A settings change elsewhere: the chat stays while the list is read again behind it, once.
-      if (code === 'stale_revision' && staleReads.current++ < 1) return reload({ groupId, channelId }, undefined, true)
+      if (code === 'stale_revision' && staleReads.current++ < 1) {
+        if (loaded) return reload({ groupId, channelId }, undefined, true)
+        // Nothing shown yet: an ordinary read of the list, whose failure the list says with its own Try again.
+        setError('This channel changed.')
+        return reload({ groupId, channelId })
+      }
       // What was read before may no longer hold, posting rights included.
       setData(undefined)
       if (code === 'access_denied') {

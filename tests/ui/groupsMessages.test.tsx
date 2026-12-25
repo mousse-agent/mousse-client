@@ -561,3 +561,15 @@ it('keeps the chat and its draft when a settings change elsewhere moves the Grou
   expect(box).toHaveValue('still here')
   expect(screen.getByText('one')).toBeInTheDocument()
 })
+
+it('offers a way back when the list read after a stale first answer fails', async () => {
+  const { next } = await mount()
+  next['groups.info'] = [() => Promise.resolve({ ...atlas(), revision: '1' })]
+  next['groups.list'] = [() => Promise.reject({ code: 'offline' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  const retry = await screen.findByRole('button', { name: /Try (again|loading Groups again)/ })
+  fireEvent.click(retry)
+  await screen.findAllByLabelText('Open #general')
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByText('one')).toBeInTheDocument()
+})
