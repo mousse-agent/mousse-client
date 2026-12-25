@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
@@ -43,6 +43,9 @@ async function details(request: Request, summary: GroupSummary, { groupId, chann
   return { group, channel }
 }
 
+const typing = (element: Element | null) => element instanceof HTMLTextAreaElement
+  || (element instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'submit'].includes(element.type))
+
 export function GroupSheet({ directory, summary, target, show, reload, create, retryCreate }: {
   directory: Directory
   summary: GroupSummary
@@ -62,6 +65,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const [deniedTerminal, setDeniedTerminal] = useState(false)
   const [retry, setRetry] = useState<() => void>()
   const pending = useRef(false)
+  const caughtUp = useRef<string>()
   const live = useRef(false)
   const errorBox = useRef<HTMLDivElement>(null)
   const groupId = target.groupId
@@ -82,7 +86,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     live.current = true
     return () => { live.current = false }
   }, [])
-  useEffect(() => { if (error) errorBox.current?.focus() }, [error])
+  // Not away from what the person is writing: the notice is an alert, and is heard all the same.
+  useEffect(() => { if (error && !typing(document.activeElement)) errorBox.current?.focus() }, [error])
 
   function failure(reason: unknown) {
     const code = (reason as { code?: string } | null)?.code
@@ -126,6 +131,12 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       setData(result)
     }, reason => {
       if (!active || !current()) return
+      // The Group changed again while what is on screen was read again behind it: keep that and read the list once
+      // more, which reads this again. Once for each list, so two answers that disagree cannot go on for ever.
+      if (reason?.code === 'stale_revision' && data && caughtUp.current !== facts) {
+        caughtUp.current = facts
+        return directory.refresh()
+      }
       if (reason?.code === 'stale_revision' || reason?.code === 'access_denied') failure(reason)
       else setError('Could not load these details.')
     })
@@ -168,6 +179,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
           || ('revision' in result && (typeof result.revision !== 'string' || !/^\d+$/.test(result.revision)))) {
           return failure({ code: 'access_denied' })
         }
+        // Saved: back from the editor, and the list is read again behind what is on screen.
+        setEditing(false)
         reload({ groupId, channelId: saved ?? channelId })
       } catch (reason) {
         // A replacement sheet delegates the retry state to the tree.
@@ -189,20 +202,24 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     ? editing ? 'Manage access' : 'Channel info'
     : editing ? 'Manage Group' : 'Group info'
 
+  // An edit on its way holds the other edits, never the channel's messages and what the person is writing.
+  const locked = busy || !!retry || (!writable && (editing || target.create))
+  const lock = (children: ReactNode) => <fieldset className="mg-lock" disabled={locked}>{children}</fieldset>
+
   function contents({ group, channel }: Details) {
     if (retryCreate) {
-      return (
+      return lock(
         <>
           <p>No confirmation yet for #{retryCreate.name} in {group.name}.</p>
           <Button disabled={!writable} onClick={() => write(() => create(retryCreate))}>Try again</Button>
-        </>
+        </>,
       )
     }
     if (target.create || (channel && editing && !channel.isGeneral && channel.canManage)) {
-      return (
+      return lock(
         <ChannelEditor group={group} channel={channel} busy={busy} writable={writable} save={draft => write(edit => channel
           ? request('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
-          : create({ ...edit, ...draft }))} />
+          : create({ ...edit, ...draft }))} />,
       )
     }
     const all = roster(group)
@@ -211,7 +228,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     const bots = limited ? all.bots.filter(b => channel.botIds.includes(b.id)) : all.bots
     return (
       <>
-        <div className="mg-hero">
+        {lock(<div className="mg-hero">
           <Portrait name={group.name} group>{limited ? <Lock /> : '#'}</Portrait>
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
@@ -223,10 +240,11 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
               <Button onClick={() => show({ groupId })}>Group info</Button>
             </>
           )}
-        </div>
+        </div>)}
         {channel && directory.session.chat && (
           <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
         )}
+        {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
         {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
@@ -249,6 +267,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {!channel && !editing && directory.session.manage && (
           <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
         )}
+        </>)}
       </>
     )
   }
@@ -267,9 +286,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         )}
         {!data && !error && <p role="status">Loading…</p>}
         {data && (
-          <fieldset disabled={busy || !!retry || (!writable && (editing || target.create))} className="mg-stack" key={String(editing)}>
+          <fieldset className="mg-stack" key={String(editing)}>
             {contents(data)}
-            {(editing || target.create) && <Button variant="ghost" onClick={back}>Cancel</Button>}
+            {(editing || target.create) && lock(<Button variant="ghost" onClick={back}>Cancel</Button>)}
           </fieldset>
         )}
       </div>
