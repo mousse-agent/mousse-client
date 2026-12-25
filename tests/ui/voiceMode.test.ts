@@ -6,7 +6,8 @@ import type { VoiceMic } from '../../src/ui/speech/voiceMic'
 import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
 import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SentWords, SpeechClip } from '../../src/connection/speech'
-import { LinkDownError } from '../../src/connection/types'
+import { LinkDownError, type ChatItem } from '../../src/connection/types'
+import { threadVoiceMessages } from '../../src/ui/speech/voiceTurn'
 import type { HeardPart } from '../../src/connection/heardReply'
 import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
 import { RealComputerSession } from '../../src/connection/computerSession'
@@ -317,6 +318,72 @@ describe('voice chat', () => {
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Let me look.']))
     ctx.reply('r2', 'Found it: the token expired.', false)
     await waitFor(() => expect(ctx.speech.spoken).toEqual(['Let me look.', 'Found it: the token expired.']))
+  })
+
+  describe('a notice from Mousse inside the reply', () => {
+    const item = (id: string, role: ChatItem['role'], text: string, extra: Partial<ChatItem> = {}): ChatItem => ({ id, role, text, createdAt: 0, ...extra })
+    const BACKGROUND = { notice: { background: [{ taskId: 'b1' }] } }
+    /** The thread's rows as voice chat gets them: the earlier exchange and the turn just spoken, then `rest`. */
+    const thread = (rest: ChatItem[]) => threadVoiceMessages([
+      item('old-q', 'user', 'Earlier question'), item('old', 'assistant', 'An earlier reply.'), item('u1', 'user', FAKE_TRANSCRIPT), ...rest,
+    ])
+
+    // Work that finished in the background tells the agent while it writes; what it writes then is the same reply.
+    it.each([
+      ['carried structured', BACKGROUND],
+      ['carried only as text', { text: '<mousse_notice kind="subagent_result">Subagent finished.</mousse_notice>' }],
+    ])('reads the reply to its last paragraph past a notice %s', async (_how, notice) => {
+      const ctx = setup()
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      const first = item('a1', 'assistant', 'First paragraph.\n\nSecond paragraph.')
+      ctx.change({ working: true, messages: thread([first]) })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['First paragraph.']))
+      const noticeRow = item('n1', 'user', 'Background task finished.', notice)
+      ctx.change({ messages: thread([first, noticeRow, item('a2', 'assistant', 'Final paragraph.')]) })
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['First paragraph.', 'Second paragraph.', 'Final paragraph.']))
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(ctx.speech.spoken.join(' ')).not.toContain('Background task')
+      ctx.voice.exit()
+    })
+
+    it('never takes a notice for the message just said, even one that shows first', async () => {
+      const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      // The notice shows before the sent message does: nothing is read for it.
+      ctx.change({ working: true, messages: threadVoiceMessages([
+        item('old-q', 'user', 'Earlier question'), item('old', 'assistant', 'An earlier reply.'),
+        item('n1', 'user', 'Background task finished.', BACKGROUND), item('a0', 'assistant', 'The earlier job is done.\n\nIt took'),
+      ]) })
+      await pause(40)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.change({ working: false, messages: thread([item('a1', 'assistant', 'Here is your answer.')]) })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is your answer.']))
+      ctx.voice.exit()
+    })
+
+    it('reads on past the notice when Mute is tapped while the reply plays, and records nothing while muted', async () => {
+      const ctx = setup({ lasting: true })
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      const first = item('a1', 'assistant', 'First paragraph.\n\nMore')
+      ctx.change({ working: true, messages: thread([first]) })
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      ctx.voice.toggleMute()
+      expect(ctx.mic.recording).toBe(false)
+      ctx.change({ working: false, messages: thread([{ ...first, text: 'First paragraph.\n\nMore to say.' }, item('n1', 'user', 'Done.', BACKGROUND), item('a2', 'assistant', 'Final paragraph.')]) })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['First paragraph.', 'More to say.', 'Final paragraph.']))
+      expect(ctx.mic.recording).toBe(false)
+      expect(ctx.mic.uploads).toBe(1)
+      // Unmuted halfway, it listens for speech over the reply again; the reply plays on.
+      ctx.voice.toggleMute()
+      expect(ctx.mic.recording).toBe(true)
+      expect(ctx.voice.get().phase).toBe('speaking')
+      expect(ctx.players[0].stopped).toBe(false)
+      ctx.voice.exit()
+    })
   })
 
   // Voice chat is the app's only sound that follows a live view; a first load or a catch-up must not set it off.
