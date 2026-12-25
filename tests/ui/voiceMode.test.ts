@@ -13,6 +13,7 @@ import { RealComputerSession } from '../../src/connection/computerSession'
 import { EngineClient } from '../../src/net/engine/client'
 import { RoutedSessionLink } from '../../src/net/engine/routedSession'
 import { FakeConnection } from '../net/engine/harness'
+import { FULL } from '../access'
 
 describe('end of speech', () => {
   it('starts after sustained speech, ends after the pause, and reports each event once', () => {
@@ -1278,7 +1279,7 @@ describe('what was not heard of a reply', () => {
       const value = method === 'net.info' ? info : method === 'bots.chat.send' ? { message } : { ok: true }
       setTimeout(() => stream.send({ t: 'result', result: String(header.method).startsWith('routed.') ? { ok: true, result: value } : value }), 10)
     })
-    const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)) })
+    const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection), FULL) })
     const ctx = computer()
     await ctx.hearReply(IN_SECOND)
     ctx.change({

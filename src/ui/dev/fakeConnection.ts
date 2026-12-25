@@ -1091,6 +1091,10 @@ export class FakeMousseConnection implements MousseConnection {
     this.setOnline(nodeId, true)
   }
 
+  accessTo(nodeId: string): Access {
+    return { level: nodeId === 'node-studio' ? this.opts.access : 'full', isMe: this.opts.access === 'full' }
+  }
+
   async openComputer(nodeId: string): Promise<ComputerSession> {
     await sleep(this.opts.latencyMs)
     const computer = this.computers.find((entry) => entry.nodeId === nodeId)

@@ -265,7 +265,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     return new Promise((resolve) => setTimeout(resolve, this.latencyMs))
   }
 
-  async offer(_kind: 'changes' | 'pullRequest' | 'browser', _threadId: string): Promise<boolean> {
+  async offer(_kind: 'changes' | 'pullRequest' | 'browser'): Promise<boolean> {
     await this.wait()
     return true
   }

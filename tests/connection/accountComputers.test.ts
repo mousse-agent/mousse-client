@@ -1,3 +1,4 @@
+import { FULL } from '../access'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ACCOUNT_COMPUTERS_KEY,
@@ -295,7 +296,7 @@ describe('the hello to an account computer', () => {
       await conn.accounts.connect(DESK, 'Mac')
       expect(conn.isAccountComputer(DESK)).toBe(true)
       const proof = conn['proofFor'](DESK)
-      const link = Object.assign(new FakeConnection((stream) => stream.send({ t: 'hello', name: 'Mac' })), { peer: DESK, markAppReady: vi.fn() })
+      const link = Object.assign(new FakeConnection((stream) => stream.send({ t: 'hello', name: 'Mac', ...FULL })), { peer: DESK, markAppReady: vi.fn() })
       await expect(new EngineClient(link).hello('Phone', undefined, undefined, proof)).rejects.toMatchObject({ code: 'route_unreachable' })
       expect(link.opened).toHaveLength(0)
       expect(link.markAppReady).not.toHaveBeenCalled()
@@ -305,7 +306,7 @@ describe('the hello to an account computer', () => {
       await expect(proof.prepare(DESK)).rejects.toThrow('not found')
       for (const code of ['NotFound', 'not_found']) {
         p.proofContext = async () => { throw Object.assign(new Error(), { code }) }
-        const account = Object.assign(new FakeConnection((stream) => stream.send({ t: 'hello', name: 'Mac' })), { peer: DESK })
+        const account = Object.assign(new FakeConnection((stream) => stream.send({ t: 'hello', name: 'Mac', ...FULL })), { peer: DESK })
         await expect(new EngineClient(account).hello('Phone', undefined, undefined, proof)).resolves.toMatchObject({ name: 'Mac' })
         expect(account.opened[0]!.server.received[0]!.header.computer).toBeUndefined()
       }

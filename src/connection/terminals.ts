@@ -92,10 +92,9 @@ export interface TerminalAttachment {
 
 export interface ThreadTerminals {
   /**
-   * Whether this phone can use the thread's terminals on this computer: the computer has the routed terminal rows,
-   * and lets this phone call them (they need the computer grant, which phones are not given by default).
+   * Whether this computer has the routed terminal rows.
    */
-  supported(threadId: string): Promise<boolean>
+  supported(): Promise<boolean>
   list(threadId: string): Promise<TerminalRow[]>
   /** Opens a shell in the thread's folder; resolves with its id. */
   create(threadId: string): Promise<string>
@@ -202,12 +201,9 @@ export class SessionTerminals implements ThreadTerminals {
     return this.routes
   }
 
-  async supported(threadId: string): Promise<boolean> {
+  async supported(): Promise<boolean> {
     const routed = await this.routed()
-    if (!routed || !['pty.list', 'pty.create', 'pty.kill', 'pty.lookup', 'pty.write', 'pty.resize'].every((row) => row in routed)) return false
-    // Asked once: a thread the computer has no terminals for is not offered them.
-    await this.list(threadId)
-    return true
+    return ['pty.list', 'pty.create', 'pty.kill', 'pty.lookup', 'pty.write', 'pty.resize'].every((row) => row in (routed ?? {}))
   }
 
   async list(threadId: string): Promise<TerminalRow[]> {

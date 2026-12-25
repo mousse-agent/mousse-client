@@ -164,7 +164,6 @@ describe('New project', () => {
 
   it.each([
     ['its own words', new NetError('project_refused', 'That folder holds credentials or settings.'), 'That folder holds credentials or settings.'],
-    ['view access', new NetError('forbidden', 'forbidden', { reason: 'work_off' }), 'mini lets this phone view threads only.'],
     ['no answer', new NetError('peer_offline'), 'mini didn’t answer.'],
     ['a bare code', new NetError('internal'), 'The folder was not added.'],
   ])('keeps the sheet open with why a folder was not added: %s', async (_what, refusal, words) => {
@@ -198,14 +197,6 @@ describe('New project', () => {
     answerCode(MAC['/Users/me/code'] as FolderList)
     await wait()
     expect(rows()).toEqual(['..', 'src'])
-  })
-
-  it('says so, and adds nothing, on a phone that may only view', async () => {
-    await open(answersOf({ ...MAC, '/Users/me/code': new NetError('forbidden', 'work_off', { reason: 'work_off' }) }))
-    type('/Users/me/code/')
-    await wait()
-    expect(said()).toBe('mini lets this phone view threads only.')
-    expect(add()).toBeDisabled()
   })
 
   it('keeps the last list when the computer does not answer, and asks again on the next tap', async () => {

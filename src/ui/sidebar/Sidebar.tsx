@@ -1016,11 +1016,9 @@ export function Sidebar({ lists: given, directory, tab, selectedId, onOpenThread
                     ) : (
                       <div className="bot-empty-page">
                         <Mascot size={88} />
-                        {/* A computer lists only the bots this phone reaches: its bot access on and each bot's Devices including it. */}
-                        <p className="bot-empty-page__title">No bots shared with this phone</p>
+                        <p className="bot-empty-page__title">No bots yet</p>
                         <p className="bot-empty-page__body">
-                          A bot shows here once the computer allows this phone to use bots in Settings → Devices and the phone is turned on in that bot’s About → Devices.
-                          {canMakeBots ? ' Or make a new bot from here.' : ''}
+                          {canMakeBots ? 'The bots on your computers show here.' : 'Bots show here from the computers where you have Full.'}
                         </p>
                         {canMakeBots && onNewBot && (
                           <Button variant="primary" onClick={onNewBot}>New bot</Button>

@@ -4,7 +4,7 @@ import { NetError } from '../../src/net/errors'
 import type { LiveBatch, LiveChange, LivePosition } from '../../src/net/live'
 import type { SessionLink } from '../../src/net/session'
 import { LiveViews } from '../../src/connection/liveViews'
-import { INPUT_LIMIT, needsComputerGrant, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, terminalMessage, type TerminalEvent, type TerminalSize } from '../../src/connection/terminals'
+import { INPUT_LIMIT, PROJECT_SHELL_AGENT_ID, SessionTerminals, splitInput, terminalMessage, type TerminalEvent, type TerminalSize } from '../../src/connection/terminals'
 
 const PTY = 'pty-1'
 const ROWS = { 'pty.list': 1, 'pty.create': 3, 'pty.kill': 1, 'pty.lookup': 1, 'pty.write': 1, 'pty.resize': 1 }
@@ -111,7 +111,7 @@ describe('a thread’s terminals', () => {
       'routed.pty.kill': () => ok({}),
     })
     const terminals = new SessionTerminals(link, new LiveViews())
-    expect(await terminals.supported('t1')).toBe(true)
+    expect(await terminals.supported()).toBe(true)
     expect(await terminals.list('t1')).toEqual([
       { id: 'a', label: 'Terminal 1' },
       { id: 'b', label: 'dev server', program: 'npm run dev', busy: true, detail: 'dev server' },
@@ -120,21 +120,9 @@ describe('a thread’s terminals', () => {
     ])
     expect(await terminals.create('t1')).toBe('c')
     await terminals.kill('t1', 'c')
-    expect(calls.map((call) => call.method)).toEqual(['net.info', 'routed.pty.list', 'routed.pty.list', 'routed.pty.create', 'routed.pty.kill'])
-    expect(calls[3].params).toEqual({ threadId: 't1', agentId: PROJECT_SHELL_AGENT_ID })
-    expect(calls[4].params).toEqual({ threadId: 't1', ptyId: 'c' })
-  })
-
-  it('is not offered to a phone without the computer grant, which every routed row needs', async () => {
-    // The desktop advertises the rows in `net.info`, then refuses a phone's call: forbidden, reason `capability`.
-    const refusing = (error: NetError) => new SessionTerminals(fakeLink({ 'net.info': () => ({ routed: ROWS }), 'routed.pty.list': () => { throw error } }).link, new LiveViews())
-    const terminals = refusing(new NetError('forbidden', 'forbidden', { reason: 'capability' }))
-    expect(await terminals.supported('t1')).toBe(false)
-    const refusal = await terminals.list('t1').catch((error: unknown) => error)
-    expect(needsComputerGrant(refusal)).toBe(true)
-    expect(terminalMessage(refusal)).toMatch(/Phones don’t have it/)
-    // Any other refusal is still reported, not taken as "no terminals".
-    await expect(refusing(new NetError('deadline_exceeded')).supported('t1')).rejects.toMatchObject({ code: 'deadline_exceeded' })
+    expect(calls.map((call) => call.method)).toEqual(['net.info', 'routed.pty.list', 'routed.pty.create', 'routed.pty.kill'])
+    expect(calls[2].params).toEqual({ threadId: 't1', agentId: PROJECT_SHELL_AGENT_ID })
+    expect(calls[3].params).toEqual({ threadId: 't1', ptyId: 'c' })
   })
 
   it('is not offered by a computer without terminal rows, and reports refusals', async () => {
@@ -143,7 +131,7 @@ describe('a thread’s terminals', () => {
       'routed.pty.list': () => ({ ok: false, error: { code: 'forbidden', message: 'Terminal is off for this device.' } }),
     })
     const terminals = new SessionTerminals(link, new LiveViews())
-    expect(await terminals.supported('t1')).toBe(false)
+    expect(await terminals.supported()).toBe(false)
     await expect(terminals.list('t1')).rejects.toMatchObject({ code: 'forbidden', message: 'Terminal is off for this device.' })
   })
 })
@@ -473,10 +461,10 @@ describe('an attached terminal', () => {
     expect(await line(new NetError('conflict', 'The terminal is busy.'))).toBe('The terminal is busy.')
   })
 
-  it('stops for good, with that reason, when the computer refuses for the grant', async () => {
-    const { view, events } = attach({ 'routed.pty.lookup': () => { throw new NetError('forbidden', 'forbidden', { reason: 'capability' }) } })
+  it('stops for good, with that reason, when the computer refuses', async () => {
+    const { view, events } = attach({ 'routed.pty.lookup': () => { throw new NetError('forbidden', 'Not here.') } })
     ;(await view()).batch(full(0, '$ '))
-    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'paused', final: true, message: expect.stringMatching(/Phones don’t have it/) }))
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'paused', final: true, message: 'Not here.' }))
     const refused = attach()
     ;(await refused.view()).ended(new NetError('forbidden'))
     expect(refused.events.at(-1)).toMatchObject({ type: 'paused', final: true })

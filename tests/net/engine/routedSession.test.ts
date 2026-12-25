@@ -1,16 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { b64url } from '../../../src/net/bytes'
 import { sha256 } from '../../../src/net/crypto'
-import { ACCESS_CHANGES_FEATURE, EngineClient } from '../../../src/net/engine/client'
+import { EngineClient } from '../../../src/net/engine/client'
 import { PAGE_CONCURRENCY, PAGES_IN_FLIGHT, routedCall, RoutedSessionLink } from '../../../src/net/engine/routedSession'
-import { RealComputerSession } from '../../../src/connection/computerSession'
 import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { FakeConnection, flush, type Handler, type ServerStream } from './harness'
+import { FULL, READ } from '../../access'
+import type { Access } from '../../../src/net/accessByPerson'
 
 const make = (handler: Handler) => {
   const connection = new FakeConnection(handler)
   const client = new EngineClient(connection)
-  return { connection, client, link: new RoutedSessionLink(client) }
+  return { connection, client, link: new RoutedSessionLink(client, FULL) }
 }
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 const toB64 = (bytes: Uint8Array) => b64url(bytes).replace(/-/g, '+').replace(/_/g, '/')
@@ -27,120 +28,74 @@ describe('routedCall', () => {
     expect(routedCall('orchestrator.send', { threadId: 't', content: 'hi' }, { id: 'rq' }).params).toEqual({ threadId: 't', content: 'hi', clientRequestId: 'rq' })
     for (const method of ['queue.list', 'composer.options', 'pty.create', 'files.read', 'applets.get'])
       expect(routedCall(method, {}).method).toBe(`routed.${method}`)
-    for (const method of ['bots.chat.send', 'speech.status', 'net.info', 'bridge.access.mine'])
+    for (const method of ['bots.chat.send', 'speech.status', 'net.info'])
       expect(routedCall(method, { a: 1 })).toEqual({ method, params: { a: 1 }, routed: false })
   })
 })
 
 describe('RoutedSessionLink', () => {
-  it.each([true, false])('follows negotiated access changes (advertised: %s)', async (advertised) => {
-    let watch: ServerStream | undefined
-    let bots = 'off'
-    const readAccess = vi.fn()
+  it('knows what this phone may do from the hello, and each change from the computer', async () => {
+    let watch!: ServerStream
     const connection = new FakeConnection((stream, { header }) => {
-      if (header.t === 'hello') stream.send({ t: 'hello', name: 'Desktop', features: advertised ? ['access-changes'] : [] })
-      if (header.t === 'access.watch') {
-        watch = stream
-        stream.send({ t: 'access.changed' })
-      }
-      if (header.method === 'bridge.access.mine') {
-        readAccess()
-        stream.send({ t: 'result', result: { bots, work: bots === 'full' } })
-      }
-      if (header.method === 'net.info') stream.send({ t: 'result', result: { bots: { 'bots.create': 1 } } })
+      if (header.t === 'hello') stream.send({ t: 'hello', name: 'Desktop', features: [], access: { level: 'read', isMe: false } })
+      if (header.t === 'access.watch') watch = stream
     })
     const client = new EngineClient(connection)
-    const hello = await client.hello('Phone')
-    const link = new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE) })
-    const session = new RealComputerSession({ nodeId: 'desktop', leaf: link })
-    try {
-      await flush()
-      expect(readAccess).toHaveBeenCalledTimes(advertised ? 1 : 0)
-      expect(watch?.received.map(({ header }) => header)).toEqual(advertised ? [{ t: 'access.watch' }] : undefined)
-      expect(await session.bots.newBotHost!()).toBe('off')
-      expect(readAccess).toHaveBeenCalledTimes(1)
-      if (!watch) return
-      expect(watch.ended).toBe(false)
-      expect(await session.panels.browserAccess()).toBe('view')
-
-      bots = 'full'
-      watch.send({ t: 'access.changed' })
-      await flush()
-      expect(readAccess).toHaveBeenCalledTimes(2)
-      expect(await session.bots.newBotHost!()).toBe('ready')
-      expect(await session.panels.browserAccess()).toBe('use')
-      expect(readAccess).toHaveBeenCalledTimes(2)
-    } finally {
-      session.close()
-    }
-    expect(watch?.ended).toBe(true)
+    const link = new RoutedSessionLink(client, await client.hello('Phone'))
+    expect(link.access).toEqual({ level: 'read', isMe: false })
+    const heard: unknown[] = []
+    const stop = link.onAccessChange((access) => heard.push(access))
+    watch.send({ t: 'access.changed', level: 'full', isMe: true })
+    await flush()
+    expect(link.access).toEqual({ level: 'full', isMe: true })
+    // What can't be read allows nothing.
+    watch.send({ t: 'access.changed', level: 'everything' })
+    await flush()
+    expect(link.access).toBeUndefined()
+    expect(heard).toEqual([{ level: 'full', isMe: true }, undefined])
+    stop()
+    expect(watch.ended).toBe(true)
   })
 
-  it.each([
-    ['', true],
-    [', also when what it may do now cannot be read', false],
-  ])('goes on with a thread left open once the computer turned this phone off and on again%s', async (_, readable) => {
-    let watch!: ServerStream
-    let blocked = false
-    let readAccess = 0
-    const views: ServerStream[] = []
-    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
-    const say = (seq: number, id: string) => bytes([{ type: 'thread.message', data: { message: { id, role: 'assistant', content: `Text of ${id}`, timestamp: '2026-12-22T10:00:00.000Z' } } }])
-    const connection = new FakeConnection((stream, { header }) => {
-      if (header.t === 'hello') stream.send({ t: 'hello', name: 'Desktop', features: ['access-changes'] })
-      if (header.t === 'access.watch') {
-        watch = stream
-        stream.send({ t: 'access.changed' })
-      }
-      if (header.method === 'bridge.access.mine') {
-        readAccess += 1
-        if (blocked || readable) stream.send({ t: 'result', result: { blocked } })
-        else stream.send({ t: 'error', error: { code: 'internal' } })
-      }
-      if (header.t === 'view') {
-        views.push(stream)
-        if (blocked) stream.send({ t: 'end', error: { code: 'forbidden' } })
-        else stream.send({ t: 'batch', run: 'r1', seq: 1, full: true }, [bytes({ messages: [] })])
-      }
-    })
-    const client = new EngineClient(connection)
-    const hello = await client.hello('Phone')
-    const session = new RealComputerSession({ nodeId: 'desktop', leaf: new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE) }) })
-    const shown: string[] = []
-    const errors: Array<string | undefined> = []
-    const stop = session.openThread('t1', (items, state) => {
-      shown.splice(0, shown.length, ...items.map((item) => JSON.stringify(item)))
-      errors.push(state?.accessError)
-    })
-    try {
-      await flush()
-      expect(views).toHaveLength(1)
+  describe('below Full', () => {
+    /** Every call the phone's code names, so one added later is asked about too. */
+    const METHODS = [...new Set(Object.values(import.meta.glob<string>('../../../src/connection/**/*.ts', { query: '?raw', import: 'default', eager: true }))
+      .flatMap((text) => [...text.matchAll(/'([a-z][A-Za-z]*(?:\.[a-z][A-Za-z]*)+)'/g)].map((match) => match[1]!)))]
 
-      blocked = true
-      views[0]!.send({ t: 'end', error: { code: 'forbidden' } })
-      watch.send({ t: 'access.changed' })
-      await flush()
-      expect(errors.at(-1)).toBeTruthy()
-      expect(readAccess).toBeGreaterThan(0)
-      // Asked once more, since the refusal may be from before a change; while it is off, no more than that.
-      expect(views).toHaveLength(2)
-      watch.send({ t: 'access.changed' })
-      await flush()
-      expect(views).toHaveLength(2)
+    it.each([
+      ['read', READ.access, ['net.info', 'reads.lists', 'reads.thread', 'result.get id-net.info', 'routed.thread.handedFile', 'routed.thread.messages']],
+      ['off', { level: 'off' as const, isMe: false }, ['net.info', 'result.get id-net.info']],
+      ['a level the computer didn’t say', undefined, ['net.info', 'reads.lists', 'reads.thread', 'result.get id-net.info', 'routed.thread.handedFile', 'routed.thread.messages']],
+    ])('sends nothing that writes: %s', async (_, access, allowed) => {
+      expect(METHODS).toEqual(expect.arrayContaining(['orchestrator.send', 'orchestrator.abort', 'orchestrator.answerQuestions', 'queue.enqueue', 'bots.chat.send', 'pty.write', 'net.info']))
+      const sent = new Set<string>()
+      const connection = new FakeConnection((stream, { header }) => {
+        sent.add(header.t === 'view' ? `reads.${String(header.kind)}` : String(header.method ?? `${header.t} ${String(header.id)}`))
+        if (header.t !== 'view') stream.send({ t: 'result', result: String(header.method).startsWith('routed.') ? { ok: true, result: {} } : {} })
+      })
+      const link = new RoutedSessionLink(new EngineClient(connection), { access })
+      const nothing = { after: () => undefined, batch: () => undefined, notice: () => undefined, ended: () => undefined }
+      const value = { size: 1, blob: 'blb_1', chunks: async function* () { yield new Uint8Array(1) } } as never
+      await Promise.allSettled([
+        ...METHODS.map((method) => link.rpc(method, {}, { id: `id-${method}`, idem: 'i' })),
+        ...METHODS.map((method) => link.rpcResult(`id-${method}`, method)),
+        ...METHODS.map((method) => link.sendValues(method, { a: 1 }, [value], 'i')),
+        ...METHODS.map((method) => link.stageValues(method, { a: 1 }, 'i')),
+        link.sendStaged([value], () => link.rpc('bots.send.open', {}), 'file'),
+        link.readBotFile('b', 'p', 1),
+        ...(['lists', 'thread', 'bot', 'terminal'] as const).map(async (kind) => link.view({ kind, threadId: 't', botId: 'b', terminalId: 'x' } as never, nothing)),
+        (async () => link.openThreadView('t', 'w', {} as never))(),
+        (async () => link.openBotView('b', 'w', {} as never))(),
+      ])
+      expect([...sent].sort()).toEqual(allowed)
+    })
 
-      blocked = false
-      watch.send({ t: 'access.changed' })
-      await flush()
-      expect(views).toHaveLength(3)
-      expect(views[2]!.received[0]!.header).toEqual({ t: 'view', kind: 'thread', threadId: 't1' })
-      expect(errors.at(-1)).toBeUndefined()
-      views[2]!.send({ t: 'batch', run: 'r1', seq: 2 }, [say(2, 'after')])
-      await flush()
-      expect(shown.join()).toContain('Text of after')
-    } finally {
-      stop()
-      session.close()
-    }
+    it('refuses with whose choice it was and what to do', async () => {
+      const said = (access: Access | undefined) => new RoutedSessionLink(new EngineClient(new FakeConnection(() => undefined)), { access }).rpc('orchestrator.send', {}).catch((error: Error) => error.message)
+      expect(await said(READ.access)).toBe('The owner lets you read on this computer. Ask them for Full.')
+      expect(await said({ level: 'off', isMe: false })).toBe('The owner doesn’t let you in on this computer. Ask them for access.')
+      expect(await said(undefined)).toBe('Update Mousse on this computer to use it from this phone.')
+    })
   })
 
   it('unwraps ok replies and passes bot replies through', async () => {

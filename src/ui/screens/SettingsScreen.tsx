@@ -336,7 +336,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
     // Why this phone couldn't open a computer that is there, with a way to try again: the lists only mark its rows.
     const view = device.online ? views.get(device.nodeId) : undefined
     const lost = view && connectionProblem(device.name, view)
-    const access = views.get(device.nodeId)?.access
+    const access = connection.accessTo?.(device.nodeId)
     return (
       <div key={device.nodeId}>
         <SettingsRow

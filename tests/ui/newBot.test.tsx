@@ -51,16 +51,12 @@ describe('New bot on a computer (SessionBots)', () => {
   it('says whether this phone can make a bot there', async () => {
     const info = { bots: { 'bots.create': 4, 'bots.model.choices': 1 } }
     expect(await session({ 'net.info': {} }).newBotHost()).toBe<NewBotHost>('older')
-    expect(await session({ 'net.info': info, 'bridge.access.mine': { bots: 'off' } }).newBotHost()).toBe('off')
-    expect(await session({ 'net.info': info, 'bridge.access.mine': { bots: 'use' } }).newBotHost()).toBe('needsFull')
-    expect(await session({ 'net.info': info, 'bridge.access.mine': { bots: 'full' } }).newBotHost()).toBe('ready')
-    // A computer that doesn't say lets the phone try.
-    expect(await session({ 'net.info': info, 'bridge.access.mine': new NetError('forbidden', 'no') }).newBotHost()).toBe('ready')
+    expect(await session({ 'net.info': info }).newBotHost()).toBe('ready')
     // One that can't be asked is not called older.
     await expect(session({ 'net.info': new NetError('peer_offline', 'gone') }).newBotHost()).rejects.toBeTruthy()
   })
 
-  it('reads its models, the last bot’s picks still offered and the other devices', async () => {
+  it('reads its models and the last bot’s picks still offered', async () => {
     const calls: Array<{ method: string; params: unknown }> = []
     const choices = await session({ 'net.info': { bots: { 'bots.create': 4, 'bots.model.choices': 1 } }, 'bots.model.choices': CHOICES_ANSWER }, calls).newBotChoices()
     expect(calls.at(-1)).toEqual({ method: 'bots.model.choices', params: {} })
@@ -70,8 +66,6 @@ describe('New bot on a computer (SessionBots)', () => {
         { instanceId: 'cx', providerId: 'openai', label: 'Codex', models: [{ id: 'gpt', label: 'GPT 6', efforts: [] }] },
       ],
       last: { talk: { instanceId: 'cc', model: 'opus', effort: 'low' }, work: { instanceId: 'cc', model: 'haiku' } },
-      // This phone (the caller) always reaches the bot, so it has no switch.
-      devices: [{ node: 'laptop', name: 'Laptop', kind: 'computer' }, { node: 'tablet', name: 'Tablet', kind: 'phone', botsOff: true }],
       sandbox: true,
     })
     // A computer without `bots.model.choices` offers no Models step.
@@ -79,9 +73,9 @@ describe('New bot on a computer (SessionBots)', () => {
   })
 
   it('offers only what that computer’s bots.create takes from a phone', () => {
-    expect(parseNewBotChoices(CHOICES_ANSWER, 3)).toMatchObject({ sandbox: false, devices: [{ node: 'laptop' }, { node: 'tablet' }] })
-    expect(parseNewBotChoices(CHOICES_ANSWER, 2)).toEqual({ entries: [], last: {}, devices: [], sandbox: false })
-    expect(parseNewBotChoices({ ...CHOICES_ANSWER, reachOnCreate: undefined, sandboxOnCreate: undefined }, 4)).toMatchObject({ devices: [], sandbox: false })
+    expect(parseNewBotChoices(CHOICES_ANSWER, 3)).toMatchObject({ sandbox: false })
+    expect(parseNewBotChoices(CHOICES_ANSWER, 2)).toEqual({ entries: [], last: {}, sandbox: false })
+    expect(parseNewBotChoices({ ...CHOICES_ANSWER, sandboxOnCreate: undefined }, 4)).toMatchObject({ sandbox: false })
     expect(parseNewBotChoices('nope', 4)).toBeUndefined()
   })
 
@@ -102,19 +96,18 @@ describe('New bot on a computer (SessionBots)', () => {
     description: ' Watch the builds ',
     name: 'Nova',
     slots: { talk: { instanceId: 'cc', model: 'opus', effort: 'high' }, work: { instanceId: 'cc', model: 'haiku' } },
-    access: { mode: 'chosen', nodes: ['laptop'] },
     sandbox: { sandbox: 'on', network: { kind: 'blocked' } },
   }
   const made = { bot: { id: 'b9', name: 'Nova', look: {}, state: 'idle', unread: 0, createdAt: 'now' } }
 
-  it('sends the models, devices and sandbox only where bots.create takes them', async () => {
+  it('sends the models and sandbox only where bots.create takes them', async () => {
     const sent = async (version: number) => {
       const calls: Array<{ method: string; params: unknown }> = []
       await session({ 'net.info': { bots: { 'bots.create': version } }, 'bots.create': made }, calls).create(input)
       return calls.find((call) => call.method === 'bots.create')!.params as Record<string, unknown>
     }
     const four = await sent(4)
-    expect(four).toMatchObject({ look: input.look, description: 'Watch the builds', name: 'Nova', slots: input.slots, access: input.access, sandbox: input.sandbox })
+    expect(four).toMatchObject({ look: input.look, description: 'Watch the builds', name: 'Nova', slots: input.slots, sandbox: input.sandbox })
     expect(typeof four.clientRequestId).toBe('string')
     const three = await sent(3)
     expect(three).toHaveProperty('slots')
@@ -132,11 +125,11 @@ describe('New bot on a computer (SessionBots)', () => {
 describe('New bot steps', () => {
   const choices = parseNewBotChoices(CHOICES_ANSWER, 4)!
 
-  it('shows Models while read and where offered, Sandbox and Devices where taken, and always Review', () => {
+  it('shows Models while read and where offered, Sandbox where taken, and always Review', () => {
     expect(newBotSteps(undefined)).toEqual(['look', 'about', 'computer', 'models', 'review'])
     expect(newBotSteps(null)).toEqual(['look', 'about', 'computer', 'review'])
-    expect(newBotSteps(choices)).toEqual(['look', 'about', 'computer', 'models', 'sandbox', 'devices', 'review'])
-    expect(newBotSteps({ ...choices, entries: [], sandbox: false, devices: [] })).toEqual(['look', 'about', 'computer', 'review'])
+    expect(newBotSteps(choices)).toEqual(['look', 'about', 'computer', 'models', 'sandbox', 'review'])
+    expect(newBotSteps({ ...choices, entries: [], sandbox: false })).toEqual(['look', 'about', 'computer', 'review'])
   })
 
   it('starts from the last bot’s picks, else the first model at its default level with Work on it too', () => {
@@ -154,9 +147,8 @@ describe('New bot steps', () => {
     { nodeId: 'b', name: 'B', offline: false, host: 'ready', knownHost: true },
     { nodeId: 'c', name: 'C', offline: true, host: undefined, knownHost: true },
     { nodeId: 'd', name: 'D', offline: false, host: 'older', knownHost: true },
-    { nodeId: 'e', name: 'E', offline: false, host: 'needsFull', knownHost: false },
+    { nodeId: 'e', name: 'E', offline: false, host: 'checking', knownHost: false },
     { nodeId: 'f', name: 'F', offline: true, host: undefined, knownHost: false },
-    { nodeId: 'g', name: 'G', offline: false, host: 'off', knownHost: false },
   ]
 
   it('lists the computers that make bots for this phone, offline ones it knew too', () => {
@@ -199,22 +191,21 @@ describe('NewBotSheet', () => {
     fireEvent.click(button)
   }
 
-  it('walks Look, What it does, Computer, Models, Sandbox and Devices to Review, and makes the bot there', async () => {
+  it('walks Look, What it does, Computer, Models and Sandbox to Review, and makes the bot there', async () => {
     const studio = fakeBots('ready')
     const laptop = fakeBots('ready')
     const computers: NewBotComputer[] = [
       { nodeId: 'studio', name: 'Studio', offline: false, bots: studio },
       { nodeId: 'laptop', name: 'Laptop', offline: false, bots: laptop },
       { nodeId: 'old', name: 'Old', offline: false, bots: fakeBots('older') },
-      { nodeId: 'work', name: 'Work PC', offline: false, bots: fakeBots('needsFull') },
       { nodeId: 'nas', name: 'NAS', offline: true, hasBots: true },
       { nodeId: 'tv', name: 'TV', offline: true },
     ]
     const onCreated = vi.fn()
     render(<NewBotSheet open computers={computers} existing={[]} preferred={['laptop']} onClose={vi.fn()} onCreated={onCreated} />)
 
-    // Once the computer picked has said what it takes, all seven steps show.
-    expect(await screen.findByRole('list', { name: 'Step 1 of 7: Look' })).toBeInTheDocument()
+    // Once the computer picked has said what it takes, all six steps show.
+    expect(await screen.findByRole('list', { name: 'Step 1 of 6: Look' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
     await next()
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
@@ -228,13 +219,10 @@ describe('NewBotSheet', () => {
     expect(within(list).getAllByRole('radio').map((row) => row.textContent)).toEqual([
       expect.stringContaining('Studio'),
       expect.stringContaining('Laptop'),
-      expect.stringContaining('Work PC'),
       expect.stringContaining('NAS'),
     ])
     expect(within(list).getByRole('radio', { name: /NAS/ })).toBeDisabled()
     expect(within(list).getByRole('radio', { name: /NAS/ })).toHaveTextContent('Offline')
-    expect(within(list).getByRole('radio', { name: /Work PC/ })).toBeDisabled()
-    expect(within(list).getByRole('radio', { name: /Work PC/ })).toHaveTextContent('Full control')
     // Picking another computer reads its models.
     fireEvent.click(within(list).getByRole('radio', { name: /Studio/ }))
     expect(within(list).getByRole('radio', { name: /Studio/ })).toHaveAttribute('aria-checked', 'true')
@@ -254,15 +242,9 @@ describe('NewBotSheet', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Blocked' }))
     await next()
 
-    // Devices: this phone always; Laptop turned on.
-    expect(screen.getByRole('switch', { name: 'This phone' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('switch', { name: 'Laptop' }))
-    await next()
-
     // Review, then Create bot.
     expect(screen.getByRole('button', { name: 'Computer: Studio. Change' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sandbox: On · Blocked. Change' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Devices: This phone, Laptop. Change' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'made' }), 'studio'))
     const opus = { instanceId: 'cc', model: 'opus', effort: 'low' }
@@ -270,7 +252,6 @@ describe('NewBotSheet', () => {
       description: 'Watch the builds.',
       name: 'Nova',
       slots: { talk: opus, work: opus },
-      access: { mode: 'chosen', nodes: ['laptop'] },
       sandbox: { sandbox: 'on', network: { kind: 'blocked' } },
     }))
     expect(laptop.create).not.toHaveBeenCalled()
@@ -284,7 +265,7 @@ describe('NewBotSheet', () => {
     render(<NewBotSheet open computers={[{ nodeId: 'studio', name: 'Studio', offline: false, bots: studio }]} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
     await next()
     fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
-    for (let step = 0; step < 5; step += 1) await next()
+    for (let step = 0; step < 4; step += 1) await next()
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     expect(await screen.findByText(/no longer offered/)).toBeInTheDocument()
     expect(screen.getByRole('list', { name: /: Models$/ })).toBeInTheDocument()
@@ -327,7 +308,7 @@ describe('NewBotSheet', () => {
     // The preferred computer answers now: the one moved on with stays.
     answer('ready')
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
-    for (let step = 0; step < 3; step += 1) await next()
+    for (let step = 0; step < 2; step += 1) await next()
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(expect.anything(), 'quick'))
     expect(slow.create).not.toHaveBeenCalled()
@@ -338,7 +319,7 @@ describe('NewBotSheet', () => {
     render(<NewBotSheet open computers={[{ nodeId: 'studio', name: 'Studio', offline: false, bots: studio }]} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
     await next()
     fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
-    for (let step = 0; step < 5; step += 1) await next()
+    for (let step = 0; step < 4; step += 1) await next()
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
     await waitFor(() => expect(studio.create).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(studio.newBotChoices).toHaveBeenCalledTimes(2))
@@ -370,7 +351,6 @@ describe('NewBotSheet', () => {
     await next()
     await next()
     fireEvent.click(screen.getByRole('switch', { name: 'Limit commands' }))
-    await next()
     await next()
     expect(screen.getByRole('button', { name: 'Sandbox: On · Public web. Change' })).toBeInTheDocument()
 
@@ -532,7 +512,7 @@ describe('NewBotSheet', () => {
   })
 
   it('says so when no computer makes bots for this phone', async () => {
-    render(<NewBotSheet open computers={[{ nodeId: 'old', name: 'Old', offline: false, bots: fakeBots('off') }]} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
+    render(<NewBotSheet open computers={[{ nodeId: 'old', name: 'Old', offline: false, bots: fakeBots('older') }]} existing={[]} onClose={vi.fn()} onCreated={vi.fn()} />)
     await next()
     fireEvent.change(screen.getByLabelText('What should it do?'), { target: { value: 'Watch the builds.' } })
     await next()

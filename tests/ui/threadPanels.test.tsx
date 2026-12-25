@@ -799,12 +799,11 @@ describe('a thread’s page', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Try a bottom tab bar' })).toBeInTheDocument()
   })
 
-  it('leaves out panels the computer does not offer, and shows a refused one disabled with why', async () => {
-    vi.spyOn(FakeThreadPanels.prototype, 'offer').mockImplementation(async (kind: string) => (kind === 'browser' ? undefined : kind === 'changes' ? 'This computer lets this phone view threads only' : true))
+  it('leaves out panels the computer does not offer', async () => {
+    vi.spyOn(FakeThreadPanels.prototype, 'offer').mockImplementation(async (kind: string) => kind !== 'browser')
     renderApp({ signedIn: true, routes: pageAt('choose') })
     const list = await screen.findByRole('list', { name: 'Panels' })
-    await waitFor(() => expect(within(list).getByRole('button', { name: /Changes/ })).toBeDisabled())
-    expect(within(list).getByText('This computer lets this phone view threads only')).toBeInTheDocument()
+    await waitFor(() => expect(within(list).getByRole('button', { name: /Changes/ })).toBeEnabled())
     expect(within(list).queryByRole('button', { name: /Browser/ })).not.toBeInTheDocument()
     expect(within(list).getByRole('button', { name: 'Pull request' })).toBeEnabled()
   })

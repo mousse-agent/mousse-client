@@ -1,3 +1,4 @@
+import { FULL } from '../access'
 import { vi } from 'vitest'
 import { PIPE_OP, PIPE_CONN_STATE, PIPE_PATH_KIND, type PeerConnectionState } from '../../src/net/engine/contract'
 import { encodeMessage, MessageReader } from '../../src/net/engine/frame'
@@ -86,7 +87,7 @@ export function fakeEngine(peers: PeerConnectionState[], { listAfterMs = 0, hell
       answering.add(computer)
       setTimeout(() => {
         answering.delete(computer)
-        answer({ t: 'hello', name: computer, features: [] })
+        answer({ t: 'hello', name: computer, features: [], ...FULL })
       }, helloMs)
     }
   }

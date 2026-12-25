@@ -8,6 +8,7 @@ import type { LiveSubject } from '../../../src/net/live'
 import { EngineClient } from '../../../src/net/engine/client'
 import { RoutedSessionLink } from '../../../src/net/engine/routedSession'
 import { FakeConnection, type ServerStream } from './harness'
+import { FULL } from '../../access'
 
 const VALUES = { speed: 1.5, processingCues: false, endOfTurnMs: 1200 }
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
@@ -27,7 +28,7 @@ async function open() {
     stream.send({ t: 'result', result: method.startsWith('routed.') ? { ok: true, result: { taken: true } } : { taken: true } })
   })
   const views = new LiveViews()
-  const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)), views })
+  const session = new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection), FULL), views })
   for (const subject of [{ kind: 'thread', threadId: 't1' }, { kind: 'bot', botId: 'b1' }] as LiveSubject[])
     views.follow(subject, () => ({ after: undefined, apply: () => undefined, state: () => undefined, ended: () => undefined }) as never)
   await vi.waitFor(() => expect(viewed.size).toBe(2))

@@ -31,7 +31,7 @@ export class FakeQuickActions implements QuickActionsApi {
     return new Promise((resolve) => setTimeout(resolve, this.latencyMs))
   }
 
-  async offer(_thread: { threadId: string; projectId?: string }): Promise<boolean> {
+  async offer(): Promise<boolean> {
     await this.wait()
     return true
   }

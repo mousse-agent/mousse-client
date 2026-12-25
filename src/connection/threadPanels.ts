@@ -370,8 +370,8 @@ export const BROWSER_LIVE_ELSEWHERE = 'The live picture of the page shows in Mou
 export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts' | 'browserResume' | 'resumeBrowser'>
 
 export interface ThreadPanelsApi {
-  /** Whether this computer offers the panel to this phone, asked once per thread. */
-  offer(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<boolean>
+  /** Whether this computer has the panel. */
+  offer(kind: 'changes' | 'pullRequest' | 'browser'): Promise<boolean>
   changedFiles(threadId: string, scope: ReviewScopeKind): Promise<ChangedFiles>
   changedFile(threadId: string, scope: ReviewScopeKind, file: Pick<ChangedFile, 'path' | 'oldPath'>): Promise<ChangedFileSides>
   pullRequest(threadId: string, force?: boolean): Promise<PullRequestLookup>
@@ -537,7 +537,6 @@ function pullRequestDetail(result: Record<string, unknown>, what: string): PullR
 
 export class SessionThreadPanels implements ThreadPanelsApi {
   private routes?: Promise<Record<string, unknown> | undefined>
-  private readonly offers = new Map<string, Promise<boolean>>()
 
   constructor(private readonly link: Link) {}
 
@@ -553,27 +552,9 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     return this.routes
   }
 
-  offer(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<boolean> {
-    const key = `${kind}:${threadId}`
-    let offered = this.offers.get(key)
-    if (!offered) {
-      offered = this.ask(kind, threadId)
-      // A failure (the computer didn't answer) is asked again next time.
-      offered.catch(() => this.offers.delete(key))
-      this.offers.set(key, offered)
-    }
-    return offered
-  }
-
-  private async ask(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<boolean> {
+  async offer(kind: 'changes' | 'pullRequest' | 'browser'): Promise<boolean> {
     const routed = await this.routed()
-    if (!routed || !PANEL_ROWS[kind].every((row) => row in routed)) return false
-    // A pull request read asks GitHub, so it is not made just to ask: its panel says why it was refused, if it is.
-    if (kind === 'pullRequest') return true
-    // Asked once: a thread the computer has none for is not offered it.
-    if (kind === 'changes') await this.changedFiles(threadId, 'thread')
-    else await this.browser(threadId)
-    return true
+    return PANEL_ROWS[kind].every((row) => row in (routed ?? {}))
   }
 
   async changedFiles(threadId: string, scope: ReviewScopeKind): Promise<ChangedFiles> {

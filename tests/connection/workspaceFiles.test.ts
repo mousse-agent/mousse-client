@@ -33,7 +33,7 @@ describe('a thread’s files', () => {
       'routed.files.list': () => ({ entries: [{ name: 'a.ts', path: 'a.ts', kind: 'file' }] }),
       'routed.files.read': () => ({ path: 'a.ts', content: 'x' }),
     }).link)
-    expect(await files.supported('t1')).toBe(true)
+    expect(await files.supported()).toBe(true)
     expect(await files.list('t1', '')).toEqual([{ name: 'a.ts', path: 'a.ts', directory: false }])
     expect(await files.preview('t1', 'a.ts')).toEqual({ kind: 'text', content: 'x' })
   })
@@ -121,25 +121,19 @@ describe('a thread’s files', () => {
     await expect(tampered.preview('t1', 'big.txt')).rejects.toMatchObject({ code: 'bad_request' })
   })
 
-  it('is offered only when the computer has the rows and lets this phone call them', async () => {
+  it('is offered only when the computer has the rows', async () => {
     const list = () => ok({ entries: [] })
     const offered = new SessionFiles(fakeLink({ 'net.info': () => ({ routed: ROWS }), 'routed.files.list': list }).link)
-    expect(await offered.supported('t1')).toBe(true)
+    expect(await offered.supported()).toBe(true)
     const old = new SessionFiles(fakeLink({ 'net.info': () => ({ routed: { 'files.list': 1 } }), 'routed.files.list': list }).link)
-    expect(await old.supported('t1')).toBe(false)
+    expect(await old.supported()).toBe(false)
     const silent = new SessionFiles(fakeLink({ 'net.info': () => ({}) }).link)
-    expect(await silent.supported('t1')).toBe(false)
-    const ungranted = new SessionFiles(fakeLink({
-      'net.info': () => ({ routed: ROWS }),
-      'routed.files.list': () => ({ ok: false, error: { code: 'forbidden', message: 'forbidden', reason: 'capability' } }),
-    }).link)
-    expect(await ungranted.supported('t1')).toBe(false)
+    expect(await silent.supported()).toBe(false)
   })
 
   it('says why a call failed in plain words', () => {
     expect(filesMessage(new NetError('peer_offline'), 'fallback')).toBe('The computer didn’t answer.')
     expect(filesMessage(new NetError('upgrade_required'), 'fallback')).toBe('Update Mousse on this computer to see its files from the phone.')
-    expect(filesMessage(new NetError('forbidden', 'forbidden', { reason: 'work_off' }), 'fallback')).toBe('This computer lets this phone view threads only.')
     expect(filesMessage(new Error('boom'), 'Couldn’t open this file.')).toBe('Couldn’t open this file.')
   })
 })

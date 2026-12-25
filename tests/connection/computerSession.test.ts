@@ -323,7 +323,7 @@ describe('computer session', () => {
     const views = new LiveViews()
     const { session, remote, view } = await openThread({ messages: [message('m1', 'user', 'Hi')] }, { views })
     const seen: string[][] = []
-    session.background.watch('t1', (jobs) => seen.push(jobs.map((job) => job.key)))
+    session.background!.watch('t1', (jobs) => seen.push(jobs.map((job) => job.key)))
     const job = (id: string) => ({ id, kind: 'background', description: 'npm test', startedAt: '2026-12-08T10:00:00Z', until: '2026-12-08T11:00:00Z' })
     const work = (...items: unknown[]) => ({ threadId: 't1', providerWork: false, items })
     await remote.answer('routed.threads.backgroundWork', work())
@@ -334,7 +334,7 @@ describe('computer session', () => {
 
     // A notice is not sent again: a job that started while the link was down shows from the read after it.
     const second = setup({ views })
-    const stop = second.session.background.watch('t1', (jobs) => seen.push(jobs.map((entry) => entry.key)))
+    const stop = second.session.background!.watch('t1', (jobs) => seen.push(jobs.map((entry) => entry.key)))
     await second.remote.answer('routed.threads.backgroundWork', work(job('b1')))
     await second.remote.answer('routed.subagents.list', { threadId: 't1', subagents: [] })
     ;(await second.remote.view('thread')).send()

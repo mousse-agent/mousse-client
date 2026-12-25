@@ -287,7 +287,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         onNewBot={() => setNewBotOpen(true)}
         canMakeBots={!!createComputer}
         {...(selectedBot ? { selectedBotId: mergedKey(selectedBot.nodeId, selectedBot.botId) } : {})}
-        onArchived={loadArchived}
+        {...(full.length ? { onArchived: loadArchived } : {})}
         order="recent"
         {...(labelled ? { computerOf } : {})}
         threadComputerOf={computerOf}
@@ -489,10 +489,10 @@ function RetryButton({ nodeId }: { nodeId: string }) {
 }
 
 /**
- * Whether a thread's panel (its files, its terminals) is offered to this phone. A check that could not reach the
+ * Whether the computer has a thread's panel (its files, its terminals). A check that could not reach the
  * computer is asked again once the connection is back.
  */
-function useOffered(panel: { supported(threadId: string): Promise<boolean> } | undefined, session: ComputerSession | undefined, threadId: string): boolean {
+function useOffered(panel: { supported(): Promise<boolean> } | undefined, session: ComputerSession | undefined): boolean {
   const [offered, setOffered] = useState(false)
   useEffect(() => {
     setOffered(false)
@@ -500,7 +500,7 @@ function useOffered(panel: { supported(threadId: string): Promise<boolean> } | u
     let live = true
     let settled = false
     const check = () => {
-      panel.supported(threadId).then((yes) => {
+      panel.supported().then((yes) => {
         settled = true
         if (live) setOffered(yes)
       }, () => undefined)
@@ -511,7 +511,7 @@ function useOffered(panel: { supported(threadId: string): Promise<boolean> } | u
       live = false
       off?.()
     }
-  }, [panel, threadId, session])
+  }, [panel, session])
   return offered
 }
 
@@ -524,7 +524,7 @@ function usePanelOffers(session: ComputerSession | undefined, threadId: string, 
     if (!api || !active) return undefined
     let live = true
     for (const kind of ['browser', 'changes', 'pullRequest'] as const) {
-      api.offer(kind, threadId).then((offer) => {
+      api.offer(kind).then((offer) => {
         if (live && offer) setOffers((current) => (current[kind] ? current : { ...current, [kind]: true }))
       }, () => undefined)
     }
@@ -533,20 +533,17 @@ function usePanelOffers(session: ComputerSession | undefined, threadId: string, 
   return offers
 }
 
-/**
- * Whether the computer offers the Actions panel (the quick actions the thread's side card shows there) once the thread's
- * page shows: asked once the lists tell the thread's project (`known`).
- */
-function useActionsOffer(session: ComputerSession | undefined, threadId: string, known: boolean, projectId: string | undefined, active: boolean): PanelOffers['actions'] {
+/** Whether the computer offers the Actions panel (the quick actions the thread's side card shows there) once the thread's page shows. */
+function useActionsOffer(session: ComputerSession | undefined, active: boolean): PanelOffers['actions'] {
   const [offer, setOffer] = useState<PanelOffers['actions']>()
   const api = session?.quickActions
-  useEffect(() => { setOffer(undefined) }, [api, threadId, projectId])
+  useEffect(() => { setOffer(undefined) }, [api])
   useEffect(() => {
-    if (!api || !active || !known) return undefined
+    if (!api || !active) return undefined
     let live = true
-    api.offer({ threadId, ...(projectId ? { projectId } : {}) }).then((answer) => { if (live) setOffer(answer) }, () => undefined)
+    api.offer().then((answer) => { if (live) setOffer(answer) }, () => undefined)
     return () => { live = false }
-  }, [api, threadId, known, projectId, active])
+  }, [api, active])
   return offer
 }
 
@@ -619,8 +616,8 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   }, [pullRequest, router, pageOf])
 
   // The panels this computer offers this phone, as the desktop's panels beside a thread.
-  const filesOffered = useOffered(session?.files, session, threadId)
-  const terminalsOffered = useOffered(session?.terminals, session, threadId)
+  const filesOffered = useOffered(session?.files, session)
+  const terminalsOffered = useOffered(session?.terminals, session)
   const screen = useRef<HTMLElement>(null)
   // A terminal goes on over the next connection, so it stays through a drop as the thread does.
   const pageReady = Boolean(panel === 'terminal' ? threadSession : session) && link !== 'removed' && mayWrite((session ?? threadSession)?.access)
@@ -632,7 +629,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   // The rest are asked about only while the list of panels shows, not on every thread or panel opened: asking reads
   // the thread's changed files and its browser's tabs, and a pull request's lookup asks GitHub.
   const asked = usePanelOffers(session, threadId, swipePage.present && shownView === 'choose')
-  const actionsOffer = useActionsOffer(session, threadId, Boolean(lists), thread?.projectId, swipePage.present && shownView === 'choose')
+  const actionsOffer = useActionsOffer(session, swipePage.present && shownView === 'choose')
   const offers = useMemo((): PanelOffers => ({
     ...asked,
     ...(terminalsOffered ? { terminal: true } : {}),

@@ -21,8 +21,8 @@ export type WorkspacePreview =
   | { kind: 'image'; mimeType: string; bytes: Uint8Array }
 
 export interface ThreadFiles {
-  /** Whether this phone can browse the thread's files: the computer has the rows and lets this phone call them. */
-  supported(threadId: string): Promise<boolean>
+  /** Whether the computer has the rows the thread's files are read with. */
+  supported(): Promise<boolean>
   /** The folder at `path` ('' for the thread's folder), in the computer's order. */
   list(threadId: string, path: string): Promise<WorkspaceEntry[]>
   /** A file as text, or as a picture when its name says it is one. */
@@ -161,12 +161,9 @@ export class SessionFiles implements ThreadFiles {
     return this.routes
   }
 
-  async supported(threadId: string): Promise<boolean> {
+  async supported(): Promise<boolean> {
     const routed = await this.routed()
-    if (!routed || !FILES_ROWS.every((row) => row in routed)) return false
-    // Asked once: a thread the computer has no folder for is not offered them.
-    await this.list(threadId, '')
-    return true
+    return FILES_ROWS.every((row) => row in (routed ?? {}))
   }
 
   async list(threadId: string, path: string): Promise<WorkspaceEntry[]> {

@@ -788,7 +788,7 @@ export const isBotsUnsupported = (error: unknown): boolean => error instanceof B
 /** The computer lets this phone use none of its bots (it turned the phone off): every bot call is refused. */
 export class BotsNotSharedError extends Error {
   constructor() {
-    super('This computer doesn’t let this phone use its bots now. Turn this phone on in Mousse there (Settings, Devices).')
+    super('This computer doesn’t let this phone use its bots now. Ask its owner for Full.')
     this.name = 'BotsNotSharedError'
   }
 }

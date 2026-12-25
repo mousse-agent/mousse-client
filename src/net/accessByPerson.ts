@@ -56,8 +56,6 @@ const ALWAYS: ReadonlySet<string> = new Set(['net.info'])
 const READS: ReadonlySet<string> = new Set([
   'view:lists',
   'view:thread',
-  'projects.list',
-  'threads.list',
   'thread.messages',
   'thread.handedFile',
 ])
