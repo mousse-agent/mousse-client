@@ -72,6 +72,10 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   // An edit that ends after the list was read again behind it answers to the list now shown.
   const latest = useRef(directory)
   latest.current = directory
+  const reloadNow = useRef(reload)
+  reloadNow.current = reload
+  // Edits, also one tried again, go through the list now shown: one read before refuses them.
+  const send: Request = (method, input) => latest.current.session.request(method, input)
   const live = useRef(false)
   const errorBox = useRef<HTMLDivElement>(null)
   const groupId = target.groupId
@@ -100,8 +104,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     if (code === 'access_denied') {
       // Do not carry the denied ID or an old general ID into the next authorized list.
       const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
-      reload(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
-    } else if (code === 'stale_revision') reload(undefined, 'This Group changed. Review the updated list before saving again.')
+      reloadNow.current(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
+    } else if (code === 'stale_revision') reloadNow.current(undefined, 'This Group changed. Review the updated list before saving again.')
     else if (code === 'name_unavailable') setError('Choose a different name.')
     else setError('Could not complete that change. Check your connection and try again.')
   }
@@ -193,7 +197,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         }
         // Saved: back from the editor, and the list is read again behind what is on screen.
         setEditing(false)
-        reload({ groupId, channelId: saved ?? channelId }, undefined, true)
+        reloadNow.current({ groupId, channelId: saved ?? channelId }, undefined, true)
       } catch (reason) {
         // A replacement sheet delegates the retry state to the tree.
         if (retryCreate || !shown()) return
@@ -230,7 +234,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     if (target.create || (channel && editing && !channel.isGeneral && channel.canManage)) {
       return lock(
         <ChannelEditor group={group} channel={channel} busy={busy} writable={writable} save={draft => write(edit => channel
-          ? request('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
+          ? send('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
           : create({ ...edit, ...draft }))} />,
       )
     }
@@ -259,15 +263,15 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
-        {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
+        {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={send} /> : (
           <>
             <div className="mg-card">
               <Switch label="Mute notifications" disabled={!writable} checked={channel.muted}
-                toggle={() => write(({ opId }) => request('groups.channels.mute', {
+                toggle={() => write(({ opId }) => send('groups.channels.mute', {
                   groupId, opId, channelId: channel.channelId, muted: !channel.muted,
                 }))} />
               <Switch label="Only admins can post" checked={channel.adminsOnly} disabled={!writable || group.role === 'member'}
-                toggle={() => write(edit => request('groups.channels.posting', {
+                toggle={() => write(edit => send('groups.channels.posting', {
                   ...edit, channelId: channel.channelId, adminsOnly: !channel.adminsOnly,
                 }))} />
             </div>
