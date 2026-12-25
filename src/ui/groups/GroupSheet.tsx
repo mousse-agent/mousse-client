@@ -221,6 +221,9 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             {limited && channel.canManage && <Button disabled={!writable} onClick={() => setEditing(true)}>Manage access</Button>}
             {channel?.isGeneral && <Button onClick={() => show({ groupId })}>Group info</Button>}
           </div>
+          {!channel && !editing && directory.session.manage && (
+            <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
+          )}
         </div>
         {channel && directory.session.chat && (
           <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
@@ -243,9 +246,6 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
             <Roster title="Bots" entries={bots} />
             {limited && <p>Only these people and bots have access.</p>}
           </>
-        )}
-        {!channel && !editing && directory.session.manage && (
-          <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
         )}
       </>
     )
