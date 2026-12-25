@@ -189,8 +189,22 @@ it('takes a channel away at once when the live watch says it is gone, before the
   await revised(['d'])
   const tree = screen.getAllByRole('region', { name: 'Atlas' })[0]
   expect(within(tree).queryByLabelText('Open #Design')).toBeNull()
-  expect(screen.queryByText('#Design')).toBeNull()
   await act(async () => release())
+  // What the person wrote there stays, to copy or remove; the history and the message box go.
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('half a thought')
+  expect(screen.getByRole('dialog', { name: '#Design' })).toBeInTheDocument()
+  expect(screen.queryByRole('list', { name: 'Messages' })).toBeNull()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+})
+
+it('goes to general when the live watch takes away a channel where nothing was written', async () => {
+  const { group, channels, revised } = mount()
+  fireEvent.click((await screen.findAllByLabelText('Open #Design'))[0])
+  await screen.findByRole('textbox', { name: 'Message' })
+  channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!.memberIds = ['jo']
+  group.channels = group.channels.filter(c => c.channelId !== 'd')
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised(['d'])
   expect(await screen.findByRole('dialog', { name: /#general/ })).toBeInTheDocument()
 })
 
@@ -327,7 +341,7 @@ it('lets a member make the edits still theirs after a retried admin edit and a r
   expect(writes).toHaveLength(3)
 })
 
-it('forgets the draft of a channel the live watch takes away, so it is not there when access comes back', async () => {
+it('keeps the draft of a channel the live watch takes away, and posting comes back with it when access does', async () => {
   const { group, channels, revised } = mount()
   await openChannel('Design')
   const design = channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!
@@ -337,7 +351,7 @@ it('forgets the draft of a channel the live watch takes away, so it is not there
   group.channels = group.channels.filter(c => c.channelId !== 'd')
   group.revision = String(BigInt(group.revision) + 1n)
   await revised(['d'])
-  expect(await screen.findByRole('dialog', { name: /#general/ })).toBeInTheDocument()
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('half a thought')
   // Access comes back.
   design.memberIds = members
   group.channels.push(row)
@@ -345,5 +359,6 @@ it('forgets the draft of a channel the live watch takes away, so it is not there
   await revised()
   fireEvent.click(screen.getByRole('button', { name: 'Back' }))
   fireEvent.click((await screen.findAllByLabelText('Open #Design'))[0])
-  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('half a thought')
+  expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
 })

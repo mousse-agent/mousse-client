@@ -7,6 +7,7 @@ import { useHeldFor } from '../hooks/useHeldFor'
 import { JoinGroupSheet } from './JoinGroupSheet'
 import { UnfinishedDepartures } from './LeaveGroup'
 import { CreateGroupSheet } from './CreateGroupSheet'
+import { keptText } from './ChannelChat'
 import { ChannelScreen } from './ChannelScreen'
 import { GroupSheet, type Target } from './GroupSheet'
 
@@ -224,6 +225,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
     }
     if (!active) instead()
     else if (active.unreachable) return
+    // A channel no longer listed where the person wrote something: its chat stays, to copy or remove what they wrote.
+    else if (target?.channelId && !target.info && keptText(active.groupId, target.channelId)) return
     else if (target?.channelId && !active.channels.some(c => c.channelId === target.channelId)) {
       instead({ groupId: active.groupId, channelId: active.channels.find(c => c.isGeneral)!.channelId })
     } else if (target?.create && !canCreate(active)) instead()
@@ -360,7 +363,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
         <Sheet open title="Create channel" onClose={() => show()}>
           <p role="status">Creating channel…</p>
         </Sheet>
-      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || active.unreachable || !target.channelId || active.channels.some(c => c.channelId === target.channelId)) && (
+      ) : target && !lostAccess && !target.fallbackFor && active && (active.discovered || active.unreachable || !target.channelId || active.channels.some(c => c.channelId === target.channelId)
+        || (!target.info && !!keptText(active.groupId, target.channelId))) && (
         target.channelId && !target.info && !target.create && !active.discovered && session.chat ? (
           <ChannelScreen key={JSON.stringify([directory.sessionVersion, target])}
             summary={active} directory={directory} target={{ ...target, channelId: target.channelId }} show={show} reload={reload} />

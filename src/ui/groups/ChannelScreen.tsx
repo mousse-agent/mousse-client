@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { ChannelPage } from './ChannelPage'
-import { ChannelChat, forgetChannel } from './ChannelChat'
+import { ChannelChat, KeptText, keptText, loseChannel } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
@@ -41,6 +41,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const [attempt, setAttempt] = useState(0)
   // A stale answer reads the list again once by itself. Should list and channel keep disagreeing, Try again is there.
   const staleReads = useRef(0)
+  // Details reads in order, and the newest that answered: a refusal of an older read than that changes nothing.
+  const detailReads = useRef(0)
+  const answeredRead = useRef(0)
   const live = useRef(false)
   const current = () => live.current && directory.current()
   useLayoutEffect(() => {
@@ -80,9 +83,15 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     const since = cache?.mark(key), under = cache?.begin()
     // Refused: nothing saved of the channel shows again, neither its details nor its messages, also when this screen
     // closed meanwhile or another failure came first. Only a copy saved from a later answer stays.
-    const refused = () => forgetSavedChannel(cache, groupId, channelId, under)
+    const read = ++detailReads.current
+    const refused = () => {
+      forgetSavedChannel(cache, groupId, channelId, under)
+      // What the person wrote there stays, to copy or remove; posting stops.
+      if (answeredRead.current < read) loseChannel(groupId, channelId)
+    }
     void details(request, summary, target, refused).then(result => {
       if (!active || !current()) return
+      answeredRead.current = Math.max(answeredRead.current, read)
       staleReads.current = 0
       settled.current = true
       setData(result)
@@ -102,10 +111,11 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       // What was read before may no longer hold, posting rights included: on a refusal or a change it goes. While the
       // computer cannot be reached, what is shown stays, read-only like saved details, with what is being typed.
       setData(held => held && !isRefusal(code ?? '') && code !== 'stale_revision' ? { ...held, cached: true } : undefined)
-      if (code === 'access_denied') {
-        forgetChannel(groupId, channelId)
+      if (isRefusal(code ?? '')) {
         settled.current = true
         setData(undefined)
+        // What the person wrote there stays on screen, to copy or remove, until they leave.
+        if (keptText(groupId, channelId)) return setError('You no longer have access to this channel.')
         // Do not carry the denied ID or an old general ID into the next authorized list.
         reload(listed && !listed.isGeneral ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
       } else if (code === 'stale_revision') {
@@ -179,9 +189,14 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   stop.current = unwatch
   useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
 
-  const name = data?.channel?.name ?? listed?.name ?? ''
+  // Its name stays in the title once it is no longer listed, while the person still has what they wrote there.
+  const named = useRef('')
+  const name = data?.channel?.name ?? listed?.name ?? named.current
+  named.current = name
   // Never more than the list says the person may do; while it says out of reach, what it last said.
   const role = away && back && known.current ? known.current.role : summary.role
+  // The channel can no longer be read, and the person wrote something there.
+  const kept = keptText(groupId, channelId)
   return (
     <ChannelPage title={`#${name}`} subtitle={summary.name} onBack={() => show()}
       actions={<IconButton label={`Channel info for #${name}`} onClick={() => show({ groupId, channelId, info: true, fromChat: true })}><Info size={20} /></IconButton>}>
@@ -193,7 +208,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
             <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>
           </div>
         )}
-        {!data && !error && <p role="status">Loading…</p>}
+        {!data && !error && !kept && <p role="status">Loading…</p>}
+        {!data && kept && <KeptText groupId={groupId} channelId={channelId} removed={() => show()} />}
         {/* The same chat stays when live details replace saved ones: its messages are not read twice. */}
         {data?.channel && (
           // Never more than the list says the person may do, while a newer read is on its way. Saved details only read.
