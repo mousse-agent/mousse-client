@@ -1,15 +1,24 @@
-// Short spoken updates while voice chat waits for a reply ("One moment."), so a long wait does not
-// sound like a crash; phrases and timing as on the desktop (renderer/voice/processingCues). Each
-// phrase is voiced by the computer the first time it plays and kept on the phone after that, for the
-// voice and speed it was made with. Nothing is made ahead of time, and only one cue at a time.
+// Short spoken updates while voice chat waits for a reply, so a long wait does not sound like a crash.
+// A wait still going 3 s after the person stopped speaking gets a soft "Hmm.", then a short phrase
+// ("Let me think about that.") unless the reply is ready by then; a long wait gets later phrases.
+// Cues play only from the phone. The computer voices each phrase ahead of time, while voice chat listens and
+// nobody speaks, so a cue never holds the computer's voice while a reply waits for it. A phrase not kept yet is
+// skipped. A cue that has begun plays to its end and the reply waits for it (`whenQuiet`), so nothing is cut
+// mid-word or spoken over; only the person (or leaving voice chat) cuts one short.
 import type { SpeechClip } from '../../connection/speech'
 import type { VoicePlayer } from './voiceMode'
 
 type CueContext = 'thinking' | 'working' | 'long'
 
+/** The soft first sound of a wait. */
+export const HUM = 'Hmm.'
+
+/** How loud the hum plays, of the reply's volume (phones that let the page set it). */
+export const HUM_VOLUME = 0.6
+
 export const CUE_PHRASES: Readonly<Record<CueContext, readonly string[]>> = {
-  /** The first cue of a wait. */
-  thinking: ['Let me think about that.', 'One moment.', 'Hmm, let me think.', 'Give me a second.', 'Let me check that for you.'],
+  /** After the hum, when the reply is not ready yet. */
+  thinking: ['Let me think about that.', 'One moment.', 'Let me see.', 'Give me a second.', 'Let me check that for you.'],
   /** Later cues. */
   working: ['Still working on it.', "I'm still on it.", 'Still going, thanks for waiting.', 'Working on it.', 'Still at it.'],
   /** Later cues once the wait has run long. */
@@ -21,20 +30,29 @@ export const CUE_PHRASES: Readonly<Record<CueContext, readonly string[]>> = {
   ],
 }
 
+const CONTEXTS: readonly CueContext[] = ['thinking', 'working', 'long']
+
 export interface CueTiming {
-  /** Quiet before the first cue; replies that start sooner get none. */
+  /** From the end of what the person said to the hum; replies that start sooner get none. */
   initialDelayMs: number
-  /** Quiet after each cue before the next one; the last entry repeats. */
+  /** Quiet between the hum and the phrase after it. */
+  humGapMs: number
+  /** Quiet after each phrase before the next one; the last entry repeats. */
   followUpMs: readonly number[]
-  /** From the start of the wait, after which later cues say it is taking a while. */
+  /** From the end of what the person said, after which later cues say it is taking a while. */
   longAfterMs: number
 }
 
-export const CUE_TIMING: CueTiming = { initialDelayMs: 2_500, followUpMs: [9_000, 14_000, 20_000, 25_000], longAfterMs: 35_000 }
+export const CUE_TIMING: CueTiming = { initialDelayMs: 3_000, humGapMs: 400, followUpMs: [9_000, 14_000, 20_000, 25_000], longAfterMs: 35_000 }
+
+/** A reply waits at most this long for a cue to end; then the cue stops and the reply plays. */
+export const CUE_HOLD_MS = 8_000
 
 export interface VoiceCuesDeps {
   speak(text: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void>
-  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }): VoicePlayer
+  createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number }): VoicePlayer
+  /** False while the wait is not for the agent (it waits for the person): no cue then. */
+  genuine?: () => boolean
   timing?: CueTiming
   random?: () => number
   now?: () => number
@@ -42,8 +60,9 @@ export interface VoiceCuesDeps {
 
 interface Playing {
   player: VoicePlayer
-  /** Set while the computer still voices the phrase; null when it plays from the phone. */
-  making: AbortController | null
+  /** Run once the cue is quiet: the reply that waits for it. */
+  quiet: (() => void)[]
+  hold: ReturnType<typeof setTimeout> | null
 }
 
 export class VoiceCues {
@@ -51,14 +70,21 @@ export class VoiceCues {
   private readonly random: () => number
   private readonly now: () => number
   private readonly cache = new Map<string, SpeechClip[]>()
+  /** The phrase each context says next, chosen ahead so it can be voiced ahead. */
+  private readonly upcoming = new Map<CueContext, string>()
   private voice: string | null = null
   private rate: number | null = null
   private waiting = false
   private waitStarted = 0
+  /** The hum of this wait is still to come. */
+  private humNext = false
   private spoken = 0
   private last: string | undefined
   private timer: ReturnType<typeof setTimeout> | null = null
   private playing: Playing | null = null
+  private preparing: AbortController | null = null
+  /** Bumped each time kept phrases are let go: a phrase voiced before that is not kept. */
+  private generation = 0
 
   constructor(private readonly deps: VoiceCuesDeps) {
     this.timing = deps.timing ?? CUE_TIMING
@@ -71,39 +97,82 @@ export class VoiceCues {
     return this.cache.size
   }
 
+  /** A cue is playing: a reply that starts now waits for it (`whenQuiet`). */
+  get audible(): boolean {
+    return this.playing !== null
+  }
+
   /** The voice the computer reads with, and the speed asked of it: phrases kept for another are let go. */
   setVoice(key: string): void {
-    if (key !== this.voice) this.cache.clear()
+    if (key !== this.voice) this.forget()
     this.voice = key
+  }
+
+  /** Lets every kept phrase go, and any being voiced: the voice changed in a way the phone cannot see in the key. */
+  forget(): void {
+    this.cache.clear()
+    this.generation++
   }
 
   /** A clip came at this speed: phrases kept at another speed are let go. */
   noteRate(rate: number): void {
-    if (this.rate !== null && rate !== this.rate) this.cache.clear()
+    if (this.rate !== null && rate !== this.rate) this.forget()
     this.rate = rate
   }
 
-  /** A spoken message waits for its reply: the first cue comes after a pause. Repeating it does nothing. */
-  wait(): void {
-    if (this.waiting) return
-    this.stop()
-    this.waiting = true
-    this.waitStarted = this.now()
-    this.spoken = 0
-    this.schedule(this.timing.initialDelayMs)
+  /**
+   * Voices the phrases the next wait may need, one at a time, while the computer has nothing else to say. Calling it
+   * again while it runs does nothing; `stopPreparing` ends it.
+   */
+  prepare(): void {
+    if (this.preparing || this.voice === null) return
+    const controller = new AbortController()
+    this.preparing = controller
+    void this.fill(controller.signal).finally(() => { if (this.preparing === controller) this.preparing = null })
+  }
+
+  /** Someone speaks, or voice chat ends: no more phrases are asked of the computer for now. */
+  stopPreparing(): void {
+    this.preparing?.abort()
+    this.preparing = null
   }
 
   /**
-   * The reply is being voiced: no new cue, and a cue the computer is still voicing stops, so it never
-   * holds the computer's voice while the reply waits. A cue playing from the phone plays on until `stop`.
+   * A spoken message waits for its reply: the hum comes once the person has been quiet for the first pause, counted
+   * from `endedAt`, when they stopped speaking. Repeating it does nothing.
    */
+  wait(endedAt = this.now()): void {
+    if (this.waiting) return
+    this.stop()
+    this.stopPreparing()
+    this.waiting = true
+    this.waitStarted = endedAt
+    this.humNext = true
+    this.spoken = 0
+    this.schedule(Math.max(0, endedAt + this.timing.initialDelayMs - this.now()))
+  }
+
+  /** The reply is ready: no new cue. One playing ends by itself, and the reply waits for it (`whenQuiet`). */
   replyComing(): void {
     this.waiting = false
     this.clearTimer()
-    if (this.playing?.making) this.stopPlaying()
   }
 
-  /** Stops the wait and any cue at once (the reply plays, the person speaks, voice chat ends). */
+  /**
+   * Runs `go` once no cue plays: now, when its sound ends, or after `CUE_HOLD_MS` at most, when the cue is cut short
+   * so the reply never waits on a cue that does not end.
+   */
+  whenQuiet(go: () => void): void {
+    const { playing } = this
+    if (!playing) return go()
+    playing.quiet.push(go)
+    playing.hold ??= setTimeout(() => {
+      playing.hold = null
+      if (this.playing === playing) this.stopPlaying()
+    }, CUE_HOLD_MS)
+  }
+
+  /** Stops the wait and any cue at once (the person speaks or taps, voice chat ends, cues are turned off). */
   stop(): void {
     this.waiting = false
     this.clearTimer()
@@ -119,8 +188,19 @@ export class VoiceCues {
     const playing = this.playing
     this.playing = null
     if (!playing) return
-    playing.making?.abort()
     playing.player.stop()
+    this.release(playing)
+  }
+
+  /**
+   * What waited for the cue goes on. A cue stopped along with everything else (voice chat listens again or ends)
+   * releases it only after that is done, so a reply already let go never starts.
+   */
+  private release(playing: Playing): void {
+    if (playing.hold) clearTimeout(playing.hold)
+    playing.hold = null
+    const quiet = playing.quiet.splice(0)
+    if (quiet.length) queueMicrotask(() => { for (const go of quiet) go() })
   }
 
   private schedule(delay: number): void {
@@ -130,59 +210,90 @@ export class VoiceCues {
     }, delay)
   }
 
-  private pick(): string {
-    const context: CueContext = !this.spoken ? 'thinking' : this.now() - this.waitStarted >= this.timing.longAfterMs ? 'long' : 'working'
-    const pool = CUE_PHRASES[context].filter((phrase) => phrase !== this.last)
-    const phrase = pool[Math.min(pool.length - 1, Math.floor(this.random() * pool.length))]
-    this.last = phrase
+  private followUp(): void {
+    const { followUpMs } = this.timing
+    this.schedule(followUpMs[Math.min(Math.max(this.spoken - 1, 0), followUpMs.length - 1)])
+  }
+
+  private context(): CueContext {
+    return !this.spoken ? 'thinking' : this.now() - this.waitStarted >= this.timing.longAfterMs ? 'long' : 'working'
+  }
+
+  /** The phrase `context` says next. */
+  private next(context: CueContext): string {
+    let phrase = this.upcoming.get(context)
+    if (phrase === undefined) {
+      const pool = CUE_PHRASES[context].filter((candidate) => candidate !== this.last)
+      phrase = pool[Math.min(pool.length - 1, Math.floor(this.random() * pool.length))]
+      this.upcoming.set(context, phrase)
+    }
     return phrase
   }
 
   private cue(): void {
     if (!this.waiting) return
-    const phrase = this.pick()
-    const kept = this.cache.get(phrase)
+    // The agent waits for the person (an approval, a question): the wait is not for the reply yet.
+    if (this.deps.genuine && !this.deps.genuine()) return this.schedule(this.timing.initialDelayMs)
+    if (this.humNext) {
+      this.humNext = false
+      const hum = this.cache.get(HUM)
+      if (!hum) return this.cue()
+      return this.play(hum, HUM_VOLUME, () => this.schedule(this.timing.humGapMs))
+    }
+    const context = this.context()
+    const phrase = this.next(context)
+    const clips = this.cache.get(phrase)
+    this.spoken++
+    // Not voiced yet: this cue is skipped, and the next wait's quiet is spent preparing it.
+    if (!clips) return this.followUp()
+    // The next one differs, and is voiced while voice chat next listens.
+    this.last = phrase
+    this.upcoming.delete(context)
+    this.next(context)
+    this.play(clips, 1, () => this.followUp())
+  }
+
+  private play(clips: readonly SpeechClip[], volume: number, then: () => void): void {
     let playing: Playing
     const ended = () => {
       if (this.playing !== playing) return
       this.playing = null
-      if (!this.waiting) return
-      const { followUpMs } = this.timing
-      this.schedule(followUpMs[Math.min(this.spoken - 1, followUpMs.length - 1)])
+      this.release(playing)
+      if (this.waiting) then()
     }
-    const player = this.deps.createPlayer({ playing: () => undefined, done: ended, failed: ended })
-    playing = { player, making: kept ? null : new AbortController() }
+    const player = this.deps.createPlayer({ playing: () => undefined, done: ended, failed: ended }, volume === 1 ? undefined : { volume })
+    playing = { player, quiet: [], hold: null }
     this.playing = playing
-    this.spoken++
-    if (kept) {
-      for (const clip of kept) player.push(clip)
-      player.end()
-      return
+    for (const clip of clips) player.push(clip)
+    player.end()
+  }
+
+  /** The hum first, then the phrase each context says next; each is asked of the computer once. */
+  private async fill(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      const phrase = [HUM, ...CONTEXTS.map((context) => this.next(context))].find((wanted) => !this.cache.has(wanted))
+      if (phrase === undefined || signal.aborted) return
+      let generation = this.generation
+      const clips: SpeechClip[] = []
+      try {
+        await this.deps.speak(phrase, {
+          signal,
+          onClip: (clip) => {
+            if (signal.aborted) return
+            const before = this.generation
+            this.noteRate(clip.rate)
+            // Its own first clip told of a new speed: the phrases let go were the old ones, and this one is new.
+            if (!clips.length && before === generation) generation = this.generation
+            clips.push(clip)
+          },
+        })
+      } catch {
+        // No voice could say it: try again the next time voice chat listens.
+        return
+      }
+      if (signal.aborted) return
+      if (!clips.length) return
+      if (this.generation === generation) this.cache.set(phrase, clips)
     }
-    const voice = this.voice
-    const making = playing.making!
-    const clips: SpeechClip[] = []
-    this.deps.speak(phrase, {
-      signal: making.signal,
-      onClip: (clip) => {
-        if (making.signal.aborted) return
-        this.noteRate(clip.rate)
-        clips.push(clip)
-        player.push(clip)
-      },
-    }).then(
-      () => {
-        if (making.signal.aborted) return
-        if (this.voice === voice && clips.length) this.cache.set(phrase, clips)
-        if (this.playing === playing) playing.making = null
-        player.end()
-      },
-      () => {
-        // No voice could say it: stay quiet for the rest of this wait.
-        if (this.playing !== playing) return
-        this.waiting = false
-        this.stopPlaying()
-      },
-    )
   }
 }

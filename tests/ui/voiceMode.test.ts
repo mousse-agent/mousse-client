@@ -3,7 +3,7 @@ import { waitFor } from '@testing-library/react'
 import { FakeComputerSpeech, FAKE_TRANSCRIPT } from '../../src/ui/dev/fakeSpeech'
 import { Endpointer, frameLevel } from '../../src/ui/speech/voiceActivity'
 import type { VoiceMic } from '../../src/ui/speech/voiceMic'
-import { CUE_PHRASES, type CueTiming } from '../../src/ui/speech/voiceCues'
+import { CUE_PHRASES, HUM, type CueTiming } from '../../src/ui/speech/voiceCues'
 import { MAX_PIECE_BYTES, PAUSE_MS, NOTE_HEARD_WAIT_MS, QUIET_END_MS, STOP_WAIT_MS, speakableEnd, wholeLine, VoiceModeController, type VoiceConversation, type VoiceMessage, type VoicePlayer } from '../../src/ui/speech/voiceMode'
 import type { SentWords, SpeechClip } from '../../src/connection/speech'
 import { LinkDownError, type ChatItem } from '../../src/connection/types'
@@ -666,19 +666,154 @@ describe('voice chat', () => {
     ctx.voice.exit()
   })
 
-  it('plays a cue while the reply is awaited and stops it the moment the reply speaks', async () => {
-    const ctx = setup({ cues: { initialDelayMs: 5, followUpMs: [10_000], longAfterMs: 60_000 }, lasting: true })
-    await ctx.voice.start()
-    await speakTurn(ctx)
-    await waitFor(() => expect(ctx.speech.spoken).toHaveLength(1))
-    expect(CUE_PHRASES.thinking).toContain(ctx.speech.spoken[0])
-    const cue = ctx.players[0]
-    expect(cue.stopped).toBe(false)
-    ctx.reply('r1', 'Here it is.', false)
-    await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
-    expect(cue.stopped).toBe(true)
-    expect(ctx.players).toHaveLength(2)
-    ctx.voice.exit()
+  describe('cues while a reply is awaited', () => {
+    const CUES: CueTiming = { initialDelayMs: 5, humGapMs: 5, followUpMs: [10_000], longAfterMs: 60_000 }
+    /** Voice chat with cues, once it voiced the ones a wait needs while listening. */
+    const ready = async (options: Parameters<typeof setup>[0] = {}) => {
+      const ctx = setup({ cues: CUES, lasting: true, ...options })
+      await ctx.voice.start()
+      await waitFor(() => expect(ctx.speech.spoken).toHaveLength(4))
+      expect(ctx.speech.spoken[0]).toBe(HUM)
+      expect(CUE_PHRASES.thinking).toContain(ctx.speech.spoken[1])
+      return ctx
+    }
+
+    it('voices its cues while listening, and stops as soon as the person speaks', async () => {
+      const ctx = setup({ cues: CUES })
+      const signals: AbortSignal[] = []
+      // The computer takes its time: the first cue is still being voiced when the person speaks.
+      ctx.speech.speak = (_text, options) => new Promise<void>((_resolve, reject) => {
+        signals.push(options.signal!)
+        options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+      })
+      await ctx.voice.start()
+      await waitFor(() => expect(signals).toHaveLength(1))
+      expect(signals[0].aborted).toBe(false)
+      await speakTurn(ctx)
+      expect(signals[0].aborted).toBe(true)
+      // Nothing was kept, so the wait stays quiet and asks nothing more of the computer's voice.
+      await pause(60)
+      expect(ctx.players).toHaveLength(0)
+      expect(signals).toHaveLength(1)
+      ctx.voice.exit()
+    })
+
+    it('hums, holds the reply until the hum ends, then reads it, never over the hum or cutting it short', async () => {
+      const ctx = await ready()
+      const voiced = ctx.speech.spoken.length
+      await speakTurn(ctx)
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      const hum = ctx.players[0]
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.speech.spoken.slice(voiced)).toEqual(['Here it is.']))
+      await pause(30)
+      // The reply is ready: it waits, and no phrase follows the hum.
+      expect(ctx.voice.get().phase).toBe('thinking')
+      expect(ctx.players).toHaveLength(2)
+      expect(ctx.players[1].paused).toBe(true)
+      expect(hum.stopped).toBe(false)
+      hum.lasting = false
+      hum.end()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
+      expect(hum.stopped).toBe(false)
+      expect(ctx.players[1].paused).toBe(false)
+      expect(ctx.players).toHaveLength(2)
+      ctx.voice.exit()
+    })
+
+    it('never plays a reply held for a cue once voice chat has ended', async () => {
+      const ctx = await ready()
+      await speakTurn(ctx)
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.players).toHaveLength(2))
+      ctx.voice.exit()
+      await pause(20)
+      expect(ctx.players[0].stopped).toBe(true)
+      expect(ctx.players[1]).toMatchObject({ stopped: true, paused: true })
+      expect(ctx.voice.get().phase).toBe('off')
+    })
+
+    it('lets a cue end before listening again when the reply cannot be voiced', async () => {
+      const ctx = await ready()
+      await speakTurn(ctx)
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      const hum = ctx.players[0]
+      ctx.speech.speak = async () => { throw new Error('The voice failed') }
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.voice.get().notice).toMatch(/Read aloud failed/))
+      await pause(30)
+      expect(hum.stopped).toBe(false)
+      expect(ctx.voice.get().phase).toBe('thinking')
+      hum.lasting = false
+      hum.end()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      expect(hum.stopped).toBe(false)
+      ctx.voice.exit()
+    })
+
+    it('lets a cue end before listening again when the reply had nothing to read', async () => {
+      const ctx = await ready()
+      await speakTurn(ctx)
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      const hum = ctx.players[0]
+      await waitFor(() => expect(ctx.voice.get().notice).toBe('The reply had nothing to read aloud.'), { timeout: 2000 })
+      expect(hum.stopped).toBe(false)
+      expect(ctx.voice.get().phase).toBe('thinking')
+      hum.lasting = false
+      hum.end()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+      ctx.voice.exit()
+    })
+
+    it('voices its cues again once another read aloud voice is chosen during the conversation', async () => {
+      const ctx = await ready({ lasting: false })
+      const hums = () => ctx.speech.spoken.filter((text) => text === HUM).length
+      expect(hums()).toBe(1)
+      await speakTurn(ctx)
+      const readAloud = ctx.speech.selections.readAloud
+      ctx.speech.selections.readAloud = null
+      ctx.reply('r1', 'Here it is.', false)
+      await waitFor(() => expect(ctx.voice.get().chooser).toBe('readAloud'))
+      ctx.speech.selections.readAloud = { ...readAloud!, modelId: 'another-voice', label: 'Another voice' }
+      ctx.voice.chosen()
+      await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'), { timeout: 2000 })
+      await waitFor(() => expect(hums()).toBe(2))
+      ctx.voice.exit()
+    })
+
+    it("voices its cues afresh in each voice chat, as the computer's voice or speed may have changed since", async () => {
+      const ctx = await ready()
+      const hums = () => ctx.speech.spoken.filter((text) => text === HUM).length
+      ctx.voice.exit()
+      const options = ctx.speech.options.bind(ctx.speech)
+      ctx.speech.options = async (kind) => ({ ...(await options(kind)), ...(kind === 'readAloud' ? { speed: 1.25 } : {}) })
+      await ctx.voice.start()
+      await waitFor(() => expect(hums()).toBe(2))
+      ctx.voice.exit()
+
+      // The first speed back on the computer: the cues kept at the other speed are not used.
+      ctx.speech.options = options
+      await ctx.voice.start()
+      await waitFor(() => expect(hums()).toBe(3))
+      ctx.voice.exit()
+    })
+
+    it('says nothing while the agent waits for the person, and fills the wait once it goes on', async () => {
+      const ctx = await ready()
+      ctx.conversation.send = vi.fn(async (text: string) => {
+        ctx.sent.push(text)
+        ctx.change({ working: true, waiting: true, messages: [...ctx.conversation.messages, { id: 'u1', text, mine: true }] })
+        return true
+      })
+      ctx.voice.update(ctx.conversation)
+      await speakTurn(ctx)
+      await pause(60)
+      expect(ctx.players).toHaveLength(0)
+      ctx.change({ waiting: false })
+      await waitFor(() => expect(ctx.players).toHaveLength(1))
+      ctx.voice.exit()
+    })
   })
 
   describe('what the agent asks', () => {
@@ -686,7 +821,7 @@ describe('voice chat', () => {
       localStorage.clear()
       resetVoicePrefs()
     })
-    const CUES: CueTiming = { initialDelayMs: 5, followUpMs: [10], longAfterMs: 60_000 }
+    const CUES: CueTiming = { initialDelayMs: 5, humGapMs: 5, followUpMs: [10], longAfterMs: 60_000 }
     /** Voice chat with an agent that asks, and what it was answered. */
     const asked = async (options: Parameters<typeof setup>[0] = {}) => {
       const ctx = setup(options)
@@ -730,14 +865,17 @@ describe('voice chat', () => {
     })
 
     it('turns its spoken updates off and on while a reply is awaited', async () => {
-      const ctx = await asked({ cues: CUES })
+      const ctx = await asked({ cues: CUES, lasting: true })
+      // The cues a wait needs are voiced while listening.
+      await waitFor(() => expect(ctx.speech.spoken).toHaveLength(4))
       await speakTurn(ctx)
       await ctx.voice.takeAsk({ askId: 'a1', set: { processingCues: false } })
-      const said = ctx.speech.spoken.length
+      const played = ctx.players.length
       await pause(60)
-      expect(ctx.speech.spoken).toHaveLength(said)
+      expect(ctx.players).toHaveLength(played)
       await ctx.voice.takeAsk({ askId: 'a2', set: { processingCues: true } })
-      await waitFor(() => expect(ctx.speech.spoken.length).toBeGreaterThan(said))
+      await waitFor(() => expect(ctx.players.length).toBeGreaterThan(played))
+      expect(ctx.speech.spoken).toHaveLength(4)
       ctx.voice.exit()
     })
 
@@ -854,7 +992,7 @@ describe('voice chat', () => {
   })
 
   it('plays no cue over a reply that is already speaking when the send is confirmed', async () => {
-    const ctx = setup({ cues: { initialDelayMs: 5, followUpMs: [10], longAfterMs: 60_000 }, lasting: true })
+    const ctx = setup({ cues: { initialDelayMs: 5, humGapMs: 5, followUpMs: [10], longAfterMs: 60_000 }, lasting: true })
     // The computer takes the message and its reply starts before the send says it is done.
     ctx.conversation.send = vi.fn(async (text: string) => {
       ctx.sent.push(text)
@@ -867,7 +1005,9 @@ describe('voice chat', () => {
     await speakTurn(ctx).catch(() => undefined)
     await waitFor(() => expect(ctx.voice.get().phase).toBe('speaking'))
     await pause(60)
-    expect(ctx.speech.spoken).toEqual(['Here it is.'])
+    // Only the reply plays, read once.
+    expect(ctx.players).toHaveLength(1)
+    expect(ctx.speech.spoken.filter((text) => text === 'Here it is.')).toHaveLength(1)
     ctx.voice.exit()
   })
 
