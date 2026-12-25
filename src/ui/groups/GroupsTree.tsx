@@ -351,10 +351,11 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
         <GroupSheet key={JSON.stringify([directory.sessionVersion, target])}
           retryCreate={creation?.retry && creation.version !== directory.version ? creation.input : undefined}
           create={create} summary={active} directory={directory} target={target} show={show}
-          reload={(next, notice) => {
+          reload={(next, notice, quiet) => {
             show(next)
             setMessage(notice ?? '')
-            directory.refresh()
+            if (quiet && directory.reread) directory.reread()
+            else directory.refresh()
           }} />
       )}
     </>
