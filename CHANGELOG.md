@@ -8,6 +8,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - New messages in an open Group show in about a second, and keep coming after the connection drops or you were away.
 - A new message no longer closes what you have open in a Group, or loses what you were typing.
+- Changing a Group's settings, or adding a bot elsewhere, no longer closes your channel or loses what you typed.
+- Group info no longer calls a bot Offline when that is not known, as with a bot that answers its mentions.
 - A Group you make or join on another device shows on the phone by itself, within a few seconds.
 - Such a Group now shows its real name by itself, instead of a code until you open it.
 - Groups with more than 256 people or bots open on the phone.
@@ -193,9 +195,13 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - After an update, the app shows what changed since the version you used before.
 - Settings lists what changed in every version.
 - The phone tries again on its own to reach your computer directly while the app is open.
+- Save as secret now works for a key you paste in a thread or a bot's chat.
 - Try direct now has moved under Advanced in a computer's connection page.
 - Your computers can see which app version this phone runs.
+- When a bot asks for a key or a password, its chat shows the card to type it in. Before, it only said "Working…".
+- You can change a bot's Work model from the phone again, and make a new bot with the models you pick.
 - Going back from a bot's chat no longer ends in "Something went wrong in Mousse".
+- Declining a key a bot or agent asked for now reaches it at once. Before, leaving the chat too soon undid it.
 
 ## 0.4.9-rc.2 (2026-12-13)
 

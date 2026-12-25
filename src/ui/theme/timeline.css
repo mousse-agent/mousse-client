@@ -1001,7 +1001,6 @@ html[data-theme='light'] .m-link-chip[data-bot] { color: color-mix(in srgb, var(
 .m-secret-row--done { min-height: 0; margin: 0; padding: 2px 2px; border: 0; background: transparent; color: var(--an-foreground-muted); font-size: 13px; gap: 6px; }
 .m-secret-row__done-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-secret-row__check { color: var(--success); flex: none; }
-.m-secret-row__undo { flex: none; margin-left: 4px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--accent); font: inherit; font-size: 13px; font-weight: 500; }
 .m-secret-sheet__title { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .m-secret-sheet { display: flex; flex-direction: column; gap: 12px; }
 .m-secret-sheet__reason { margin: 0; color: var(--text-primary); font-size: 15px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }

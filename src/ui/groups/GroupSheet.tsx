@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Lock } from '../components/icons'
 import { Button, Notice } from '../components/primitives'
 import { Sheet } from '../components/Sheet'
@@ -43,6 +43,11 @@ async function details(request: Request, summary: GroupSummary, { groupId, chann
   return { group, channel }
 }
 
+const RANK = { member: 0, admin: 1, owner: 2 }
+
+const typing = (element: Element | null) => element instanceof HTMLTextAreaElement
+  || (element instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'submit'].includes(element.type))
+
 export function GroupSheet({ directory, summary, target, show, reload, create, retryCreate }: {
   directory: Directory
   summary: GroupSummary
@@ -50,7 +55,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   retryCreate?: Readonly<Input<'groups.channels.create'>>
   create(input: Input<'groups.channels.create'>): Promise<Reply<'groups.channels.create'>>
   show(target?: Target): void
-  reload(target?: Target, message?: string): void
+  /** `quiet`: what is on screen stays while the list is read again. */
+  reload(target?: Target, message?: string, quiet?: boolean): void
 }) {
   const { request } = directory.session
   const hosted = directory.session.creation?.port.kind === 'hosted'
@@ -61,7 +67,17 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   const [failed, setError] = useState('')
   const [deniedTerminal, setDeniedTerminal] = useState(false)
   const [retry, setRetry] = useState<() => void>()
+  /** Who the edit to try again was made as: it goes once this device is someone else in the Group. */
+  const retryAs = useRef<string>()
   const pending = useRef(false)
+  const caughtUp = useRef<string>()
+  // An edit that ends after the list was read again behind it answers to the list now shown.
+  const latest = useRef(directory)
+  latest.current = directory
+  const reloadNow = useRef(reload)
+  reloadNow.current = reload
+  // Edits, also one tried again, go through the list now shown: one read before refuses them.
+  const send: Request = (method, input) => latest.current.session.request(method, input)
   const live = useRef(false)
   const errorBox = useRef<HTMLDivElement>(null)
   const groupId = target.groupId
@@ -82,19 +98,35 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     live.current = true
     return () => { live.current = false }
   }, [])
-  useEffect(() => { if (error) errorBox.current?.focus() }, [error])
+  // Not away from what the person is writing: the notice is an alert, and is heard all the same.
+  useEffect(() => { if (error && !typing(document.activeElement)) errorBox.current?.focus() }, [error])
 
   function failure(reason: unknown) {
     const code = (reason as { code?: string } | null)?.code
     if (code === 'access_denied') {
       // Do not carry the denied ID or an old general ID into the next authorized list.
       const limited = summary.channels.some(c => c.channelId === channelId && !c.isGeneral)
-      reload(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
-    } else if (code === 'stale_revision') reload(undefined, 'This Group changed. Review the updated list before saving again.')
+      reloadNow.current(limited ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
+    } else if (code === 'stale_revision') reloadNow.current(undefined, 'This Group changed. Review the updated list before saving again.')
     else if (code === 'name_unavailable') setError('Choose a different name.')
     else setError('Could not complete that change. Check your connection and try again.')
   }
 
+  // What is shown was read before the list now shown: no edits until it is read again, and no more than the list
+  // allows meanwhile (a role taken away applies at once).
+  const behind = !!data && (data.group.revision !== summary.revision || data.group.myMemberId !== summary.myMemberId
+    || data.group.role !== summary.role)
+  const who = JSON.stringify([summary.myMemberId, summary.role])
+  const whoNow = useRef(who)
+  whoNow.current = who
+  const behindNow = useRef(behind)
+  behindNow.current = behind
+  useEffect(() => {
+    if (retry && retryAs.current !== who) {
+      retryAs.current = undefined
+      setRetry(undefined)
+    }
+  }, [who, retry])
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
   const facts = JSON.stringify([summary.revision, summary.myMemberId, summary.role, summary.unreachable, summary.discovered, channelIds])
   useEffect(() => {
@@ -126,6 +158,13 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
       setData(result)
     }, reason => {
       if (!active || !current()) return
+      // The Group changed again while what is on screen was read again behind it: keep that and read the list once
+      // more, which reads this again. Once for each list, so two answers that disagree cannot go on for ever.
+      if (reason?.code === 'stale_revision' && data) {
+        if (caughtUp.current === facts) return
+        caughtUp.current = facts
+        return directory.reread ? directory.reread() : directory.refresh()
+      }
       if (reason?.code === 'stale_revision' || reason?.code === 'access_denied') failure(reason)
       else setError('Could not load these details.')
     })
@@ -151,29 +190,36 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
   stop.current = unwatch
   useEffect(() => () => { void stop.current?.(groupId).catch(() => {}) }, [groupId])
 
+  const shown = () => live.current && latest.current.current()
   const write: Write = action => {
-    if (!live.current || !directory.canWrite() || pending.current || !data) return
+    if (!live.current || !latest.current.canWrite() || pending.current || !data || behind) return
     const edit = retryCreate ?? { groupId, opId: operationId(), expectedRevision: data.group.revision }
     async function submit() {
-      if (!live.current || !directory.canWrite() || pending.current) return
+      if (!live.current || !latest.current.canWrite() || pending.current || behindNow.current) return
+      if (retryAs.current !== undefined && retryAs.current !== whoNow.current) return
+      // Used up: only a new timeout makes it a retry again.
+      retryAs.current = undefined
       pending.current = true
       setBusy(true)
       setError('')
       setRetry(undefined)
       try {
         const result = await action(edit)
-        if (target.create || !current()) return
+        if (target.create || !shown()) return
         const saved = 'channelId' in result ? result.channelId : undefined
         if ((channelId && saved && saved !== channelId)
           || ('revision' in result && (typeof result.revision !== 'string' || !/^\d+$/.test(result.revision)))) {
           return failure({ code: 'access_denied' })
         }
-        reload({ groupId, channelId: saved ?? channelId })
+        // Saved: back from the editor, and the list is read again behind what is on screen.
+        setEditing(false)
+        reloadNow.current({ groupId, channelId: saved ?? channelId }, undefined, true)
       } catch (reason) {
         // A replacement sheet delegates the retry state to the tree.
-        if (retryCreate || !current()) return
+        if (retryCreate || !shown()) return
         if ((reason as { code?: string } | null)?.code === 'timeout') {
           setError('No confirmation yet. Check this change again before making another.')
+          retryAs.current = who
           setRetry(() => submit)
         } else failure(reason)
       } finally {
@@ -182,6 +228,8 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         if (live.current) setBusy(false)
       }
     }
+    // A new edit is no retry, whoever an older one was made as.
+    retryAs.current = undefined
     void submit()
   }
 
@@ -189,20 +237,24 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     ? editing ? 'Manage access' : 'Channel info'
     : editing ? 'Manage Group' : 'Group info'
 
+  // An edit on its way holds the other edits, never the channel's messages and what the person is writing.
+  const locked = busy || !!retry || behind || (!writable && (editing || target.create))
+  const lock = (children: ReactNode) => <fieldset className="mg-lock" disabled={locked}>{children}</fieldset>
+
   function contents({ group, channel }: Details) {
     if (retryCreate) {
-      return (
+      return lock(
         <>
           <p>No confirmation yet for #{retryCreate.name} in {group.name}.</p>
           <Button disabled={!writable} onClick={() => write(() => create(retryCreate))}>Try again</Button>
-        </>
+        </>,
       )
     }
     if (target.create || (channel && editing && !channel.isGeneral && channel.canManage)) {
-      return (
+      return lock(
         <ChannelEditor group={group} channel={channel} busy={busy} writable={writable} save={draft => write(edit => channel
-          ? request('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
-          : create({ ...edit, ...draft }))} />
+          ? send('groups.channels.update', { ...edit, ...draft, channelId: channel.channelId })
+          : create({ ...edit, ...draft }))} />,
       )
     }
     const all = roster(group)
@@ -211,7 +263,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     const bots = limited ? all.bots.filter(b => channel.botIds.includes(b.id)) : all.bots
     return (
       <>
-        <div className="mg-hero">
+        {lock(<div className="mg-hero">
           <Portrait name={group.name} group>{limited ? <Lock /> : '#'}</Portrait>
           <strong>{channel ? '#' + channel.name : group.name}</strong>
           <p>{channel ? group.name : `${group.channels.length} ${group.channels.length === 1 ? 'channel' : 'channels'}`} · {totals(people.length, bots.length)}</p>
@@ -223,21 +275,22 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
               <Button onClick={() => show({ groupId })}>Group info</Button>
             </>
           )}
-        </div>
+        </div>)}
         {channel && directory.session.chat && (
-          <ChannelChat group={group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
+          <ChannelChat group={RANK[summary.role] < RANK[group.role] ? { ...group, role: summary.role } : group} channel={channel} request={request} hear={directory.hear} recount={directory.recount} writable={directory.status === 'ready'} />
         )}
+        {lock(<>
         {!channel && !editing && directory.session.manage && <JoinRequests profileId={directory.session.profileId} group={group} request={request} />}
         {!channel && !editing && hosted && directory.session.manage && <YourDevices profileId={directory.session.profileId} group={group} request={request} />}
-        {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={request} /> : (
+        {!channel ? <GroupSettings group={group} writable={writable} manage={editing} write={write} request={send} /> : (
           <>
             <div className="mg-card">
               <Switch label="Mute notifications" disabled={!writable} checked={channel.muted}
-                toggle={() => write(({ opId }) => request('groups.channels.mute', {
+                toggle={() => write(({ opId }) => send('groups.channels.mute', {
                   groupId, opId, channelId: channel.channelId, muted: !channel.muted,
                 }))} />
               <Switch label="Only admins can post" checked={channel.adminsOnly} disabled={!writable || group.role === 'member'}
-                toggle={() => write(edit => request('groups.channels.posting', {
+                toggle={() => write(edit => send('groups.channels.posting', {
                   ...edit, channelId: channel.channelId, adminsOnly: !channel.adminsOnly,
                 }))} />
             </div>
@@ -249,6 +302,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {!channel && !editing && directory.session.manage && (
           <LeaveGroup profileId={directory.session.profileId} group={group} request={request} gone={() => { close(); directory.refresh() }} />
         )}
+        </>)}
       </>
     )
   }
@@ -261,15 +315,15 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
-            {retry && <Button disabled={!writable} onClick={retry}>Try again</Button>}
+            {retry && <Button disabled={!writable || behind} onClick={retry}>Try again</Button>}
             {!data && !deniedTerminal && <Button onClick={() => retryCreate ? directory.refresh() : reload(target)}>Try again</Button>}
           </div>
         )}
         {!data && !error && <p role="status">Loading…</p>}
         {data && (
-          <fieldset disabled={busy || !!retry || (!writable && (editing || target.create))} className="mg-stack" key={String(editing)}>
+          <fieldset className="mg-stack" key={String(editing)}>
             {contents(data)}
-            {(editing || target.create) && <Button variant="ghost" onClick={back}>Cancel</Button>}
+            {(editing || target.create) && lock(<Button variant="ghost" onClick={back}>Cancel</Button>)}
           </fieldset>
         )}
       </div>
