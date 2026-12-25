@@ -12,6 +12,7 @@ import { RoutedSessionLink, sendIdOf } from '../../../src/net/engine/routedSessi
 import { FILE_PIECE_BYTES } from '../../../src/net/engine/stagedFiles'
 import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
+import { FULL } from '../../access'
 
 const MB = 1024 * 1024
 
@@ -169,7 +170,7 @@ function computer(options: { info: Record<string, unknown>; dropAfter?: number; 
 function session(remote: ReturnType<typeof computer>) {
   const connection = new FakeConnection(remote.handler)
   remote.attach(connection)
-  return new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection)) })
+  return new RealComputerSession({ nodeId: 'node-1', leaf: new RoutedSessionLink(new EngineClient(connection), FULL) })
 }
 
 /**
@@ -225,7 +226,7 @@ describe('large videos from the phone', () => {
         const now = uploadsNow().get('bot-big')
         if (now) progress.push([now.sent, now.total])
       })
-      await phone.bots.send('bot-1', '', undefined, 'bot-big', [video.asFile()])
+      await phone.bots!.send('bot-1', '', undefined, 'bot-big', [video.asFile()])
       off()
 
       const opened = remote.calls.find((call) => call.method === 'bots.send.open')!
@@ -324,7 +325,7 @@ describe('large videos from the phone', () => {
     // A refusal, not a dropped link: the outbox shows it with Retry and Delete instead of trying again by itself.
     expect(isUnreachable(thread)).toBe(false)
     expect(isUncertainSend(thread)).toBe(false)
-    const bot = await phone.bots.send('bot-1', '', undefined, 'bot-full', [new DiskVideo('clip.mp4', 100 * MB).asFile()]).catch((error: unknown) => error)
+    const bot = await phone.bots!.send('bot-1', '', undefined, 'bot-full', [new DiskVideo('clip.mp4', 100 * MB).asFile()]).catch((error: unknown) => error)
     expect(bot).toMatchObject({ message: 'The computer doesn’t have enough free space for this. Free up some space there, then send it again.' })
     expect(isUnreachable(bot)).toBe(false)
     expect(remote.puts).toEqual([])
@@ -363,7 +364,7 @@ describe('large videos from the phone', () => {
     const limitOf = async (info: Record<string, unknown>) => {
       const phone = session(computer({ info }))
       try {
-        return await phone.bots.fileLimit!()
+        return await phone.bots!.fileLimit!()
       } finally {
         phone.close()
       }
@@ -379,7 +380,7 @@ describe('large videos from the phone', () => {
     const remote = computer({ info: { bots: { 'bots.send.open': 2, 'bots.chat.send': 5, 'bots.stage': 2 } } })
     const phone = session(remote)
     const video = new DiskVideo('clip.mp4', 100 * MB)
-    await expect(phone.bots.send('bot-1', '', undefined, 'bot-old', [video.asFile()])).rejects.toThrow('clip.mp4 is larger than 50 MB, the most this computer takes in one file.')
+    await expect(phone.bots!.send('bot-1', '', undefined, 'bot-old', [video.asFile()])).rejects.toThrow('clip.mp4 is larger than 50 MB, the most this computer takes in one file.')
     expect(remote.calls.map((call) => call.method)).toEqual(['net.info'])
     expect(video.bytesRead).toBe(0)
     phone.close()

@@ -46,7 +46,7 @@ import type {
   ComputerBots,
   ListBot,
 } from '../../connection/bots'
-import { botFolderListingOf, BotsFullNeededError, BotStaleError, type BotFolderEntry, type BotFolderListing, parseModels, parseNewBotChoices, parseTalkUsage, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../connection/bots'
+import { botFolderListingOf, BotStaleError, type BotFolderEntry, type BotFolderListing, parseModels, parseNewBotChoices, parseTalkUsage, type NewBotChoices, type NewBotHost, type NewBotInput } from '../../connection/bots'
 import type {
   BotFileAccessChange,
   BotFileAccessEntry,
@@ -168,7 +168,7 @@ function demoBots(): FakeBot[] {
         { id: 'p2', title: 'run commands', note: 'Commands start in its files folder and can reach other files on this computer. Deleting, moving or overwriting outside its folders, force-pushing, system and registry changes, running as administrator, uninstalling and stopping processes each ask you first.', grantedAt: minutesAgo(60 * 24 * 9), enabled: true },
         { id: 'p3', title: 'run full commands', note: 'Any command without asking you, destructive ones too.', grantedAt: minutesAgo(60 * 24 * 2), enabled: true },
         { id: 'p4', title: 'use the browser', note: 'A browser it shares with you: the tabs you open there are its tabs too, until you take one back. It can open pages, click and type. Sites you sign in to there stay signed in for it.', grantedAt: minutesAgo(60 * 24 * 2), enabled: true },
-        { id: 'p5', title: 'use your threads', note: 'It can read your threads, their queues and their Git status and diffs, here and on your other computers that let agents work there. When you ask it in its chat, or in work you gave it, it can start new threads, message, steer or stop them, change what waits in their queues, fork one and hand a fork\'s work back, and archive or unarchive them. A thread it starts runs commands and changes files without asking; a message it sends runs in that thread\'s own mode. It answers the questions and approvals of the threads it starts, and of your other threads it reaches; its answers are labelled as its own.', grantedAt: minutesAgo(60 * 24), enabled: true, needsFullAccess: true },
+        { id: 'p5', title: 'use your threads', note: 'It can read your threads, their queues and their Git status and diffs, here and on your other computers that let agents work there. When you ask it in its chat, or in work you gave it, it can start new threads, message, steer or stop them, change what waits in their queues, fork one and hand a fork\'s work back, and archive or unarchive them. A thread it starts runs commands and changes files without asking; a message it sends runs in that thread\'s own mode. It answers the questions and approvals of the threads it starts, and of your other threads it reaches; its answers are labelled as its own.', grantedAt: minutesAgo(60 * 24), enabled: true },
       ],
       reminders: demoReminders((minutes) => minutesAgo(-minutes)),
       memory: [],
@@ -231,8 +231,6 @@ function limitedBot(): FakeBot {
   }
 }
 
-/** The bot shown at Use on its computer: its sandbox, files and system instructions need Full control there. */
-const USE_ONLY = 'bot-inbox'
 const DEMO_SYSTEM_TEXT = 'You are a personal bot in Mousse. Reply in plain words, keep to what your owner allows, and ask before you reach for anything new.'
 
 /** Juno's sandbox on Studio Mac: on with the public web; Mousse's own runner can't start there until it is checked again. */
@@ -516,7 +514,6 @@ export class FakeBots implements ComputerBots {
 
   async sandbox(botId: string, recheck = false): Promise<BotSandboxView> {
     this.find(botId)
-    if (botId === USE_ONLY) throw new BotsFullNeededError()
     // Checked again, Mousse's runner starts on the demo computer.
     if (recheck) this.demoSandbox = { ...this.demoSandbox, runnerStarts: true }
     return this.sandboxView()
@@ -524,7 +521,6 @@ export class FakeBots implements ComputerBots {
 
   async setSandbox(botId: string, change: BotSandboxChange, expectedRevision?: number): Promise<BotSandboxView> {
     this.find(botId)
-    if (botId === USE_ONLY) throw new BotsFullNeededError()
     if (expectedRevision !== undefined && expectedRevision !== this.demoSandbox.revision) throw new BotStaleError()
     this.settings.push({ method: 'bots.sandbox.set', change, ...(expectedRevision !== undefined ? { revision: expectedRevision } : {}) })
     const box = this.demoSandbox
@@ -571,13 +567,11 @@ export class FakeBots implements ComputerBots {
 
   async fileAccess(botId: string): Promise<BotFileAccessView> {
     this.find(botId)
-    if (botId === USE_ONLY) throw new BotsFullNeededError()
     return this.fileAccessView()
   }
 
   async setFileAccess(botId: string, change: BotFileAccessChange, expectedRevision: number): Promise<BotFileAccessView> {
     this.find(botId)
-    if (botId === USE_ONLY) throw new BotsFullNeededError()
     if (expectedRevision !== this.files.revision) throw new BotStaleError()
     this.settings.push({ method: 'bots.fileAccess.set', change, revision: expectedRevision })
     const files = this.files
@@ -596,13 +590,11 @@ export class FakeBots implements ComputerBots {
 
   async systemInstructions(botId: string): Promise<BotSystemInstructions> {
     this.find(botId)
-    if (botId === USE_ONLY) throw new BotsFullNeededError()
     return { text: this.system.text ?? DEMO_SYSTEM_TEXT, edited: this.system.text !== undefined, behind: false, maxBytes: 40_000, revision: `rev-${this.system.revision}` }
   }
 
   async setSystemInstructions(botId: string, text: string | null, expectedRevision?: string): Promise<BotSystemInstructions> {
     const entry = this.find(botId)
-    if (botId === USE_ONLY) throw new BotsFullNeededError()
     if (expectedRevision !== undefined && expectedRevision !== `rev-${this.system.revision}`) throw new BotStaleError()
     this.system = text === null ? { revision: this.system.revision + 1 } : { text, revision: this.system.revision + 1 }
     const { systemEdited: _edited, ...rest } = entry.bot
@@ -835,9 +827,7 @@ export class FakeBots implements ComputerBots {
       ...DEMO_MODEL_ANSWER,
       // The newest bot's picks: one made here, else the demo's.
       last: this.lastSlots ?? DEMO_MODEL_ANSWER.slots,
-      reachOnCreate: true,
       sandboxOnCreate: true,
-      devices: [{ node: 'phone', name: 'This phone', kind: 'phone', caller: true }, { node: 'laptop', name: 'Laptop', kind: 'computer' }],
     }, 4)
   }
 
@@ -858,19 +848,16 @@ export class FakeBots implements ComputerBots {
     return { ...entry.bot }
   }
 
-  /** Pip's computer lets this phone use bots, not set them up: `bots.model.get` is refused as the desktop does. */
   /** Each bot's rows as Runs on changed them here. */
   private readonly slots = new Map<string, Record<string, unknown>>()
 
   async models(botId: string): Promise<BotModelsRead> {
     this.find(botId)
-    if (botId === 'bot-inbox') return { needsFull: true }
     return parseModels({ ...DEMO_MODEL_ANSWER, slots: { ...DEMO_MODEL_ANSWER.slots, ...this.slots.get(botId) } })!
   }
 
   async setModelSlots(botId: string, slots: Partial<BotModelRows>): Promise<ListBot> {
     const entry = this.find(botId)
-    if (botId === 'bot-inbox') throw new Error('Give this phone Full control on the computer to change this.')
     this.slots.set(botId, { ...this.slots.get(botId), ...slots })
     this.changed()
     return { ...entry.bot }

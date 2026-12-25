@@ -179,6 +179,7 @@ const PersonMessage = memo(function PersonMessage({ item, grouped = false }: { i
           )}
         </div>
       )}
+      {item.handedFiles && <ReplyFiles files={item.handedFiles} messageId={item.id} />}
       {!grouped && <UserToolbar items={[item]} />}
     </div>
   )

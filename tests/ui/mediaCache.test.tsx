@@ -7,19 +7,20 @@ import { formatAttachedFilesMarker } from '../../src/connection/attachedFilesMar
 import { fakeFollow } from '../../src/ui/dev/fakeFollow'
 import { Timeline } from '../../src/ui/timeline/Timeline'
 import { ThreadPicturesContext, type ThreadPictureSource } from '../../src/ui/timeline/replyImageSources'
-import { keepSentAttachments, resetSentAttachments } from '../../src/ui/lib/sentAttachments'
-import { resetReplyFiles } from '../../src/ui/lib/replyFiles'
+import { keepSentAttachments, resetSentAttachments, sentFileMediaKey } from '../../src/ui/lib/sentAttachments'
+import { fetchReplyFile, replyFileState, resetReplyFiles } from '../../src/ui/lib/replyFiles'
 import { MEDIA_CACHE_LIMIT, cachedMedia, clearMediaCache, hasCachedMedia, keepMedia, mediaCacheBytes, resetMediaCacheMemory } from '../../src/ui/lib/mediaCache'
 import { BotFilesComputer, BotImageFiles, BotOtherFiles } from '../../src/ui/bots/BotImages'
-import { forgetSentBotFiles, keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
+import { botFileMediaKey, forgetSentBotFiles, keepSentBotFiles, resetBotFiles } from '../../src/ui/bots/saveBotFile'
 import { Outbox } from '../../src/connection/outbox'
 import { LinkDownError } from '../../src/connection/types'
 import type { ListBot } from '../../src/connection/bots'
 import { BotChat } from '../../src/ui/bots/BotChat'
 import { fakeIndexedDb } from './fakeIndexedDb'
-import { keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
+import { botMediaKey, keepMediaThumb, mediaThumb, resetMediaThumbs } from '../../src/ui/lib/mediaThumbs'
 import { refreshBotFileInfo, resetBotFileInfo } from '../../src/ui/bots/botFiles'
 import { installMatchMedia, renderApp } from './helpers'
+import { ConnectionProvider } from '../../src/ui/hooks/connection'
 
 const FOLDER = '/tmp/mousse-attachments/t1'
 const VIDEO = `${FOLDER}/1a-site-walkthrough.mp4`
@@ -190,6 +191,62 @@ describe('Clear media cache', () => {
     db.rows.set('blob\nleft-behind', new Blob([new Uint8Array(16)]))
     await clearMediaCache()
     expect([...db.rows.keys()].filter((key) => key.startsWith('blob\n'))).toEqual([])
+  })
+})
+
+describe('a computer whose access ended', () => {
+  it('leaves none of its files on the phone, and keeps the others’', async () => {
+    const { connection } = renderApp({ signedIn: true })
+    let ended!: (nodeId: string, state: 'ended' | 'available') => void
+    cleanup()
+    connection.onComputerAccessChange = (listener) => { ended = listener; return () => undefined }
+    render(<ConnectionProvider connection={connection}>{null}</ConnectionProvider>)
+    const keys = (node: string) => [sentFileMediaKey(`${node}.t1`, '/a.png'), botFileMediaKey(node, 'b', 'm', 0, 'a.png')]
+    for (const key of [...keys('desk'), ...keys('desk2')]) await keepMedia(key, 'a.png', new Blob(['x']), 'image/png')
+    for (const node of ['desk', 'desk2']) keepMediaThumb(botMediaKey(node, 'b', 'a.mp4', 1), { durationMs: 1 })
+    // A file another computer is still sending goes on.
+    let finish!: () => void
+    const other = fetchReplyFile('files\ndesk2\nt1\na.zip\n1', { name: 'a.zip', size: 1 }, async (sink) => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      await sink({ offset: 0, size: 1, data: 'eA==', bytes: 1, mimeType: 'application/zip' })
+      return { size: 1, mimeType: 'application/zip' }
+    })
+    await waitFor(() => expect(finish).toBeDefined())
+    ended('desk', 'ended')
+    finish()
+    expect(await other).toMatchObject({ step: 'ready', size: 1 })
+    await waitFor(async () => expect(await Promise.all(keys('desk').map(hasCachedMedia))).toEqual([false, false]))
+    expect(await Promise.all(keys('desk2').map(hasCachedMedia))).toEqual([true, true])
+    expect([mediaThumb(botMediaKey('desk', 'b', 'a.mp4', 1)), mediaThumb(botMediaKey('desk2', 'b', 'a.mp4', 1))]).toEqual([undefined, { durationMs: 1 }])
+    // One that was got stays while its own computer shares it.
+    const got = () => replyFileState('files\ndesk2\nt1\na.zip\n1').step
+    ended('desk', 'ended')
+    expect(got()).toBe('ready')
+    ended('desk2', 'ended')
+    expect(got()).toBe('idle')
+  })
+})
+
+describe('a computer that stops sharing a project', () => {
+  it('takes the files of its threads with it, also one still coming, and nothing else', async () => {
+    const { connection } = renderApp({ signedIn: true })
+    cleanup()
+    let shared!: (nodeId: string, threadIds: ReadonlySet<string>) => void
+    connection.onSharedThreads = (listener) => { shared = listener; return () => undefined }
+    render(<ConnectionProvider connection={connection}>{null}</ConnectionProvider>)
+    const media = ['desk.t1', 'desk.t2', 'desk2.t2'].map((scope) => sentFileMediaKey(scope, '/a.png'))
+    for (const key of media) await keepMedia(key, 'a.png', new Blob(['x']), 'image/png')
+    let finish!: () => void
+    const coming = fetchReplyFile('desk\nt2\nfile\nm\n1', { name: 'a.zip', size: 1 }, async (sink) => {
+      await new Promise<void>((resolve) => { finish = resolve })
+      await sink({ offset: 0, size: 1, data: 'eA==', bytes: 1, mimeType: 'application/zip' })
+      return { size: 1, mimeType: 'application/zip' }
+    })
+    await waitFor(() => expect(finish).toBeDefined())
+    shared('desk', new Set(['t1']))
+    finish()
+    expect(await coming).toEqual({ step: 'failed', reason: 'cancelled' })
+    await waitFor(async () => expect(await Promise.all(media.map(hasCachedMedia))).toEqual([true, false, true]))
   })
 })
 

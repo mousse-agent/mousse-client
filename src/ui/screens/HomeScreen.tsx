@@ -50,6 +50,7 @@ import { openLink } from '../timeline/actions'
 import { parseGitHubPullRequestUrl } from '../lib/pullRequestLinks'
 import { plusLinked } from '../../net/engine/contract'
 import { plusErrorText } from '../../plus/plusApi'
+import { isLimited, mayWrite, refusalText } from '../../net/accessByPerson'
 
 // Bot chat and its heavy sheets load on demand, keeping initial phone startup fast.
 const BotChat = lazy(() => import('../bots/BotChat').then((module) => ({ default: module.BotChat })))
@@ -65,6 +66,7 @@ const emptyLists = mergeLists([])
 
 /** Why the link to a computer is down, as the per-computer screen said it. */
 function lostMessage(name: string, view: ComputerView): string {
+  if (view.link === 'open' && view.access?.level === 'off') return `${name}: ${refusalText(view.access)}`
   if (view.link === 'error') return view.error ?? `Could not connect to ${name}.`
   if (view.link === 'open' && view.listsError) return `Could not load threads from ${name}: ${view.listsError}`
   return view.error ? `Lost the connection to ${name}: ${view.error}` : `Lost the connection to ${name}.`
@@ -165,7 +167,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     const nodeId = splitKey(key)?.nodeId
     const computer = nodeId ? byNode.get(nodeId) : undefined
     if (!computer) return undefined
-    return { name: computer.name, offline: isOffline(computer, views.get(computer.nodeId)) }
+    const view = views.get(computer.nodeId)
+    return { name: computer.name, offline: isOffline(computer, view), ...(isLimited(view?.access) ? { reads: true } : {}) }
   }, [byNode, views])
 
   const listHidden = !wide && !!(selected || selectedBot)
@@ -213,7 +216,8 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     else router.push(route)
   }, [open, wide, router])
   // New bot and new project are made on the computer last used, or the first one online.
-  const online = enrolled.filter((computer) => !isOffline(computer, views.get(computer.nodeId)))
+  const full = enrolled.filter((computer) => !isLimited(views.get(computer.nodeId)?.access))
+  const online = full.filter((computer) => !isOffline(computer, views.get(computer.nodeId)))
   const last = loadLastComputer()
   const createComputer = online.find((computer) => computer.nodeId === last) ?? online[0]
   const projectCreated = useCallback((_project: Project) => {
@@ -228,7 +232,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
     else router.push(route)
   }, [open, wide, router])
   // New bot's Computer step: every computer, with its bots while connected and whether it lists any.
-  const botComputers = useMemo((): NewBotComputer[] => enrolled.map((computer) => {
+  const botComputers = useMemo((): NewBotComputer[] => enrolled.filter((computer) => !isLimited(views.get(computer.nodeId)?.access)).map((computer) => {
     const view = views.get(computer.nodeId)
     const offline = isOffline(computer, view)
     const bots = !offline && view?.link === 'open' ? view.session?.bots : undefined
@@ -264,7 +268,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
   // nothing it can make, so the tabs never shift under a thumb.
   const actions: Record<typeof tab, DockAction> = {
     projects: { label: 'New project', icon: FolderPlus, disabled: !createComputer, onClick: () => createComputer && setNewProject({ open: true, nodeId: createComputer.nodeId }) },
-    threads: { label: 'New thread', icon: Plus, disabled: !enrolled.length, onClick: () => router.push({ name: 'new' }) },
+    threads: { label: 'New thread', icon: Plus, disabled: !full.length, onClick: () => router.push({ name: 'new' }) },
     chats: { label: 'New bot', icon: Plus, disabled: !createComputer, onClick: () => setNewBotOpen(true) },
     groups: { label: 'Add a Group', icon: Plus, disabled: directory?.status !== 'ready' || !waysIn(directory.session).length, onClick: () => setAddGroup((taps) => taps + 1) },
   }
@@ -284,7 +288,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
         onNewBot={() => setNewBotOpen(true)}
         canMakeBots={!!createComputer}
         {...(selectedBot ? { selectedBotId: mergedKey(selectedBot.nodeId, selectedBot.botId) } : {})}
-        onArchived={loadArchived}
+        {...(full.length ? { onArchived: loadArchived } : {})}
         order="recent"
         {...(labelled ? { computerOf } : {})}
         threadComputerOf={computerOf}
@@ -354,7 +358,7 @@ export function HomeScreen({ selected, selectedBot }: { selected?: SelectedThrea
           {failed.map(({ computer, view }) => (
           <div key={computer.nodeId} className="m-form">
             <Notice>{lostMessage(computer.name, view)}</Notice>
-            <RetryButton nodeId={computer.nodeId} />
+            {view.access?.level !== 'off' && <RetryButton nodeId={computer.nodeId} />}
           </div>
         ))}
         {shutOut.length < enrolled.length && shutOut.map((computer) => (
@@ -486,10 +490,10 @@ function RetryButton({ nodeId }: { nodeId: string }) {
 }
 
 /**
- * Whether a thread's panel (its files, its terminals) is offered to this phone. A check that could not reach the
+ * Whether the computer has a thread's panel (its files, its terminals). A check that could not reach the
  * computer is asked again once the connection is back.
  */
-function useOffered(panel: { supported(threadId: string): Promise<boolean> } | undefined, session: ComputerSession | undefined, threadId: string): boolean {
+function useOffered(panel: { supported(): Promise<boolean> } | undefined, session: ComputerSession | undefined): boolean {
   const [offered, setOffered] = useState(false)
   useEffect(() => {
     setOffered(false)
@@ -497,7 +501,7 @@ function useOffered(panel: { supported(threadId: string): Promise<boolean> } | u
     let live = true
     let settled = false
     const check = () => {
-      panel.supported(threadId).then((yes) => {
+      panel.supported().then((yes) => {
         settled = true
         if (live) setOffered(yes)
       }, () => undefined)
@@ -508,7 +512,7 @@ function useOffered(panel: { supported(threadId: string): Promise<boolean> } | u
       live = false
       off?.()
     }
-  }, [panel, threadId, session])
+  }, [panel, session])
   return offered
 }
 
@@ -521,8 +525,8 @@ function usePanelOffers(session: ComputerSession | undefined, threadId: string, 
     if (!api || !active) return undefined
     let live = true
     for (const kind of ['browser', 'changes', 'pullRequest'] as const) {
-      api.offer(kind, threadId).then((offer) => {
-        if (live && offer !== undefined) setOffers((current) => (current[kind] === offer ? current : { ...current, [kind]: offer }))
+      api.offer(kind).then((offer) => {
+        if (live && offer) setOffers((current) => (current[kind] ? current : { ...current, [kind]: true }))
       }, () => undefined)
     }
     return () => { live = false }
@@ -530,20 +534,17 @@ function usePanelOffers(session: ComputerSession | undefined, threadId: string, 
   return offers
 }
 
-/**
- * Whether the computer offers the Actions panel (the quick actions the thread's side card shows there) once the thread's
- * page shows: asked once the lists tell the thread's project (`known`), so a refusal says why.
- */
-function useActionsOffer(session: ComputerSession | undefined, threadId: string, known: boolean, projectId: string | undefined, active: boolean): PanelOffers['actions'] {
+/** Whether the computer offers the Actions panel (the quick actions the thread's side card shows there) once the thread's page shows. */
+function useActionsOffer(session: ComputerSession | undefined, active: boolean): PanelOffers['actions'] {
   const [offer, setOffer] = useState<PanelOffers['actions']>()
   const api = session?.quickActions
-  useEffect(() => { setOffer(undefined) }, [api, threadId, projectId])
+  useEffect(() => { setOffer(undefined) }, [api])
   useEffect(() => {
-    if (!api || !active || !known) return undefined
+    if (!api || !active) return undefined
     let live = true
-    api.offer({ threadId, ...(projectId ? { projectId } : {}) }).then((answer) => { if (live) setOffer(answer) }, () => undefined)
+    api.offer().then((answer) => { if (live) setOffer(answer) }, () => undefined)
     return () => { live = false }
-  }, [api, threadId, known, projectId, active])
+  }, [api, active])
   return offer
 }
 
@@ -618,11 +619,11 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   }, [pullRequest, router, pageOf])
 
   // The panels this computer offers this phone, as the desktop's panels beside a thread.
-  const filesOffered = useOffered(session?.files, session, threadId)
-  const terminalsOffered = useOffered(session?.terminals, session, threadId)
+  const filesOffered = useOffered(session?.files, session)
+  const terminalsOffered = useOffered(session?.terminals, session)
   const screen = useRef<HTMLElement>(null)
   // A terminal goes on over the next connection, so it stays through a drop as the thread does.
-  const pageReady = Boolean(panel === 'terminal' ? threadSession : session) && link !== 'removed'
+  const pageReady = Boolean(panel === 'terminal' ? threadSession : session) && link !== 'removed' && mayWrite((session ?? threadSession)?.access)
   const open = useMemo(() => (panel ? { view: panel, path, file, pullRequest } : undefined), [panel, path, file, pullRequest])
   const swipePage = useSwipePage(screen, open, pageReady, () => showPanel('choose'))
   // Swipe right on the thread (useSwipePage above): the page follows the finger in from the left, and opens on the
@@ -631,7 +632,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
   // The rest are asked about only while the list of panels shows, not on every thread or panel opened: asking reads
   // the thread's changed files and its browser's tabs, and a pull request's lookup asks GitHub.
   const asked = usePanelOffers(session, threadId, swipePage.present && shownView === 'choose')
-  const actionsOffer = useActionsOffer(session, threadId, Boolean(lists), thread?.projectId, swipePage.present && shownView === 'choose')
+  const actionsOffer = useActionsOffer(session, swipePage.present && shownView === 'choose')
   const offers = useMemo((): PanelOffers => ({
     ...asked,
     ...(terminalsOffered ? { terminal: true } : {}),

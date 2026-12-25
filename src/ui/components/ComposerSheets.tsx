@@ -257,21 +257,17 @@ export interface PermissionView {
   computer?: string
 }
 
-const PERMISSION_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
-
 /**
- * The mode a turn from this phone runs in: the thread's own, else the computer's default, never more
- * than the computer lets this phone have. Undefined when the computer does not say (an older Mousse).
+ * The mode a turn from this phone runs in: the thread's own, else the computer's default. Undefined when the computer
+ * does not say (an older Mousse).
  */
 export function shownPermission(
-  options: { defaultMode: PermissionMode; limit?: PermissionMode } | undefined,
+  options: { defaultMode: PermissionMode } | undefined,
   threadMode: PermissionMode | undefined,
   computer?: string,
 ): PermissionView | undefined {
   if (!options) return undefined
-  const wanted = threadMode ?? options.defaultMode
-  const mode = options.limit && PERMISSION_ORDER.indexOf(options.limit) < PERMISSION_ORDER.indexOf(wanted) ? options.limit : wanted
-  return { mode, ...(computer ? { computer } : {}) }
+  return { mode: threadMode ?? options.defaultMode, ...(computer ? { computer } : {}) }
 }
 
 /**

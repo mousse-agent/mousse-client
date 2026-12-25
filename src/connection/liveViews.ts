@@ -30,6 +30,7 @@ export const VIEW_LIVE = 'view.live'
 const KEPT_VIEWS = 4
 
 interface View {
+  subject: LiveSubject
   reader: LiveReader
   model: LiveModel
   followers: number
@@ -75,7 +76,13 @@ export class LiveViews {
     }
   }
 
-  /** What this phone may do on the computer changed: what was refused is asked for again, and what waits goes on now. */
+  /** Lets go of the threads nobody follows that left the lists: nothing of one stays in memory. */
+  retainThreads(kept: ReadonlySet<string>): void {
+    for (const [key, view] of [...this.views])
+      if (!view.followers && view.subject.kind === 'thread' && !kept.has(view.subject.threadId!)) this.drop(key, view)
+  }
+
+  /** What this phone may read on the computer changed: what was refused is asked for again, and what waits goes on now. */
   accessChanged(): void {
     for (const view of [...this.views.values()]) view.reader.statusChanged()
   }
@@ -148,7 +155,7 @@ export class LiveViews {
         if (state === 'live') tell({ type: VIEW_LIVE, data: undefined })
       },
     })
-    const view: View = { reader, model, followers: 1 }
+    const view: View = { subject, reader, model, followers: 1 }
     this.views.set(key, view)
     reader.start()
     return view

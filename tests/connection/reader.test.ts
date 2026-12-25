@@ -1,0 +1,202 @@
+// What the phone shows and keeps on a computer whose owner lets this person only read. The computer's messages are its
+// own recording (tests/fixtures/readerView.json, from the desktop's reader view).
+import { describe, expect, it, vi } from 'vitest'
+import recording from '../fixtures/readerView.json'
+import { RealComputerSession } from '../../src/connection/computerSession'
+import { ComputerStore, storageListsCache, THREAD_SEND } from '../../src/connection/computerStore'
+import { NetError } from '../../src/net/errors'
+import { ENGINE_CACHE_ACCOUNT, EngineMousseConnection } from '../../src/connection/engineConnection'
+import { memoryThreadCacheBackend, ThreadCache } from '../../src/connection/threadCache'
+import type { ChatItem, ComputerLists, ComputerSession, ThreadDisplayState } from '../../src/connection/types'
+import type { Access } from '../../src/net/accessByPerson'
+import type { LiveChange } from '../../src/net/live'
+import type { SessionLink } from '../../src/net/session'
+import { FULL, READ } from '../access'
+import { fakeEngine, peer } from './fakeEngine'
+import { fakeComputer, message, until } from './helpers'
+
+const step = (name: string, view: string) => recording.filter((entry) => entry.step === name && entry.view === view).map((entry) => entry.data)
+
+function reader() {
+  const remote = fakeComputer(READ)
+  return { remote, session: new RealComputerSession({ nodeId: 'desk', leaf: remote.link }) }
+}
+
+describe('a computer this phone may only read', () => {
+  it('has nothing on the session that writes', () => {
+    const { session } = reader()
+    expect([session.bots, session.speech, session.threadMenu, session.secretRequests, session.terminals, session.files, session.panels, session.quickActions, session.usageLimits, session.background]).toEqual(Array(10).fill(undefined))
+  })
+
+  it('lists the threads it is given, follows their changes, and takes the whole state after a project is unticked', async () => {
+    const remote = fakeComputer(READ)
+    const shared: string[][] = []
+    const session = new RealComputerSession({ nodeId: 'desk', leaf: remote.link, onShared: (threadIds) => shared.push([...threadIds].sort()) })
+    let lists!: ComputerLists
+    session.watchLists({ lists: (value) => { lists = value } })
+    const view = await remote.view('lists')
+    const names = () => lists.threads.map((thread) => thread.title).sort()
+    view.full(step('first state', 'lists')[0])
+    await until(() => !!lists)
+    expect(lists.projects.map((project) => project.name)).toEqual(['Shared'])
+    expect(names()).toEqual(['Fix the login', 'Release notes'])
+    expect(lists.threads.every((thread) => thread.started && !thread.settled)).toBe(true)
+    expect(lists.status).toEqual({ fix: { state: 'processing' } })
+    for (const changes of step('changes', 'lists')) view.send(...(changes as LiveChange[]))
+    await until(() => lists.threads.length === 3)
+    expect(lists.projects.map((project) => project.name)).toEqual(['Shared by us'])
+    expect(names()).toEqual(['A new one', 'Fix the login', 'Release notes 1.2'])
+    expect(lists.status).toEqual({})
+    // Unticked: the computer ends the view, and the one asked for again is whole.
+    view.end({ code: 'cancelled' })
+    const again = await remote.view('lists')
+    again.full(step('a project is unticked', 'lists')[1], 'run-2')
+    await until(() => lists.threads.length === 1)
+    expect(names()).toEqual(['A later one'])
+    // What was read of the others goes.
+    expect(shared[0]).toHaveLength(2)
+    expect(shared.at(-1)).toEqual(lists.threads.map((thread) => thread.id))
+  })
+
+  it('shows a thread: its words, pictures, files and applet, and that it works', async () => {
+    const { remote, session } = reader()
+    let items: ChatItem[] = []
+    let state: ThreadDisplayState | undefined
+    session.openThread('fix', (next, display) => { items = next; state = display })
+    const view = await remote.view('thread')
+    view.full(step('first state', 'thread fix')[0])
+    await until(() => items.length === 4)
+    expect(items.map((item) => [item.role, item.text])).toEqual([
+      ['user', 'The login fails, one word is wrong.'],
+      ['assistant', 'The word was spelled wrong. The report is attached, the key is [secret LOGIN_KEY hidden].'],
+      ['user', 'Is the word right now?'],
+      ['user', 'It says:\n\n```\nwrong word'],
+    ])
+    expect(items.map((item) => item.handedFiles?.map(({ id, type }) => [id, type]))).toEqual([
+      [['image:0', 'image'], ['file:0', 'pdf']],
+      [['hf_1', 'text'], ['applet:chart:rev_1', 'applet']],
+      undefined,
+      [['file:0', 'text']],
+    ])
+    expect(state?.phase).toBeTruthy()
+    const [first, second] = step('changes', 'thread fix').filter(Array.isArray)
+    view.send(...(first as unknown as LiveChange[]))
+    await until(() => !state?.phase)
+    expect(items).toHaveLength(4)
+    view.send(...(second as unknown as LiveChange[]))
+    await until(() => items.at(-1)!.text === 'Now it works with [secret LOGIN_KEY hidden].')
+
+    const applet = session.readerApplet('fix', 'm3', 'applet:chart:rev_1')
+    const asked = await remote.next()
+    expect([asked.method, asked.params]).toEqual(['thread.handedFile', { threadId: 'fix', messageId: 'm3', fileId: 'applet:chart:rev_1' }])
+    await remote.send({ t: 'rpc.result', id: asked.id, result: step('reads', 'applet')[0] })
+    expect(await applet).toMatchObject({ title: 'Logins per day', html: '<p>3</p>', data: { logins: 3 } })
+  })
+
+  it('reads on past an older page that holds nothing for a reader', async () => {
+    const { remote, session } = reader()
+    let items: ChatItem[] = []
+    session.openThread('fix', (next) => { items = next })
+    const view = await remote.view('thread')
+    view.full({ ...(step('first state', 'thread fix')[0] as object), earlier: { before: 'c1' } })
+    await until(() => items.length === 5)
+    expect(items[0]!.text).toBe('Earlier messages')
+    const loading = session.loadEarlier('fix')
+    const first = await remote.answer('thread.messages', { messages: [], earlier: { before: 'c2' } })
+    expect(first.params).toMatchObject({ before: 'c1' })
+    const second = await remote.answer('thread.messages', { messages: [message('m0', 'user', 'The oldest', 1)] })
+    expect(second.params).toMatchObject({ before: 'c2' })
+    await loading
+    expect(items[0]!.text).toBe('The oldest')
+  })
+
+  it('shows nothing of a thread that moved out of what it may read', async () => {
+    const { remote, session } = reader()
+    let items: ChatItem[] = []
+    let state: ThreadDisplayState | undefined
+    session.openThread('fix', (next, display) => { items = next; state = display })
+    const view = await remote.view('thread')
+    view.full(step('first state', 'thread fix')[0])
+    await until(() => items.length === 4)
+    view.end({ code: 'stream_unknown' })
+    await until(() => !!state?.accessError)
+    expect(items).toEqual([])
+  })
+})
+
+describe('when the owner changes the level', () => {
+  it('keeps no list of a computer that is off, and says why', async () => {
+    const remote = fakeComputer({ access: { level: 'off', isMe: false } })
+    const session = new RealComputerSession({ nodeId: 'attic', leaf: remote.link })
+    const store = new ComputerStore({ nodeId: 'attic', accountId: '', cache: storageListsCache(), open: async () => session, access: () => remote.link.access, drop: () => undefined })
+    store.subscribe(() => undefined)
+    await until(() => !!store.view().listsError)
+    expect(store.view()).toMatchObject({ access: { level: 'off' }, listsError: 'The owner doesn’t let you in on this computer. Ask them for access.' })
+    expect(store.view().lists).toBeUndefined()
+    expect(remote.viewed()).toBe(false)
+  })
+
+  it('drops the session, the lists and the saved threads, and opens again with the new level', async () => {
+    void fakeEngine([peer('desk')])
+    const cache = new ThreadCache(memoryThreadCacheBackend())
+    const saved = { state: { messages: [message('m0', 'user', 'Secret', 1)] }, savedAt: 1 }
+    let access: Access = FULL.access
+    let changed!: (access: Access | undefined) => void
+    const openSessionLink = async () => ({
+      access, state: 'open', onStateChange: () => () => undefined, onClose: () => () => undefined, close: () => undefined,
+      rpc: async () => ({}), view: () => ({ close: () => undefined }), onAccessChange: (fn: typeof changed) => { changed = fn; return () => undefined },
+    }) as unknown as SessionLink
+    const plugin = {
+      start: async () => ({ bytePath: { url: 'ws://127.0.0.1:1/bytes', token: 't', port: 1 } }), stop: async () => undefined, forgetComputer: async () => undefined,
+      listComputers: async () => ({ revision: 1, computers: [{ identity: 'desk', name: 'Desk', kind: 'connected' }] }), addListener: async () => ({ remove: async () => undefined }),
+    }
+    const connection = new EngineMousseConnection({ plugin: plugin as never, openSessionLink, threadCache: cache })
+    await connection.start()
+    const heard: string[] = []
+    connection.onComputerAccessChange((_, state) => heard.push(state))
+    const first = await connection.openComputer('desk')
+    cache.scope(ENGINE_CACHE_ACCOUNT, 'desk').write('fix', saved)
+    // A tick that changed keeps the session: only what was refused is asked for again.
+    changed(FULL.access)
+    expect(heard).toEqual([])
+    access = READ.access
+    changed(access)
+    expect(heard).toEqual(['ended', 'available'])
+    await cache.settle()
+    expect(await cache.scope(ENGINE_CACHE_ACCOUNT, 'desk').read('fix')).toBeUndefined()
+    const second = await connection.openComputer('desk')
+    expect(second).not.toBe(first)
+    expect([first.bots === undefined, second.bots === undefined]).toEqual([false, true])
+    expect(connection.accessTo('desk')).toEqual(READ.access)
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('a message that had failed when access ends', () => {
+  it('hands its words over, whether it is left failed or on its way again', async () => {
+    const back: Array<[string, string, boolean]> = []
+    const session = { nodeId: 'desk', state: () => 'open', onStateChange: () => () => undefined, watchLists: () => () => undefined, close: () => undefined } as unknown as ComputerSession
+    const store = new ComputerStore({
+      nodeId: 'desk', accountId: '', cache: storageListsCache(), open: async () => session, drop: () => undefined,
+      unsent: (threadId, text, maybeSent) => back.push([threadId, text, maybeSent]),
+    })
+    store.subscribe(() => undefined)
+    await until(() => store.view().link === 'open')
+    const fail = async (key: string, threadId: string) => {
+      const sent = store.outbox.enqueue(THREAD_SEND, key, { threadId, text: `words of ${key}` }, async () => { throw new NetError('forbidden') })
+      await expect(sent).rejects.toBeInstanceOf(NetError)
+    }
+    await fail('a', 't1')
+    await fail('b', 't2')
+    await fail('c', 't2')
+    store.withdrawThread('t1')
+    expect(back).toEqual([['t1', 'words of a', false]])
+    // Tried again, and still waiting as access ends.
+    const waiting = store.outbox.enqueue(THREAD_SEND, 'first', { threadId: 't2', text: 'the composer’s own' }, () => new Promise(() => undefined))
+    waiting.catch(() => undefined)
+    store.retryThreadText('b', () => undefined)
+    store.endAccess()
+    await until(() => back.length === 3)
+    expect(back.slice(1).sort()).toEqual([['t2', 'words of b', true], ['t2', 'words of c', false]])
+  })
+})

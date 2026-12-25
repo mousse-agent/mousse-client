@@ -6,7 +6,7 @@
 // where its Stop is, and no sheet opens.
 import { useCallback, useContext, useEffect, useState } from 'react'
 import type { ComputerSession } from '../../connection/types'
-import { backgroundMessage, type BackgroundAccess, type BackgroundJob, type BackgroundJobKind, type SubagentIdentity } from '../../connection/backgroundWork'
+import { backgroundMessage, type BackgroundJob, type BackgroundJobKind, type SubagentIdentity } from '../../connection/backgroundWork'
 import { Activity, Bell, ChevronRight, Clock, Globe, Pause, Repeat, Stop, Subagent, Terminal, X, type IconComponent } from './icons'
 import { NEEDS_YOU_ACTION, type NeedsYou, type NeedsYouKind } from './needsYou'
 import { IconButton, Notice } from './primitives'
@@ -31,12 +31,11 @@ function useNow(enabled: boolean): number {
 const NO_SUBAGENTS: SubagentIdentity[] = []
 
 /**
- * The thread's background work as the computer tells it, and what this phone may do with it; none while it offers none.
+ * The thread's background work as the computer tells it; none while it offers none.
  * With it, every subagent of the thread (finished ones too).
  */
-export function useBackgroundJobs(session: ComputerSession, threadId: string): { jobs: BackgroundJob[]; subagents: SubagentIdentity[]; access?: BackgroundAccess } {
+export function useBackgroundJobs(session: ComputerSession, threadId: string): { jobs: BackgroundJob[]; subagents: SubagentIdentity[] } {
   const api = session.background
-  const [access, setAccess] = useState<BackgroundAccess>()
   const [jobs, setJobs] = useState<BackgroundJob[]>([])
   const [subagents, setSubagents] = useState<SubagentIdentity[]>(NO_SUBAGENTS)
   useEffect(() => {
@@ -45,10 +44,9 @@ export function useBackgroundJobs(session: ComputerSession, threadId: string): {
     if (!api) return undefined
     let live = true
     let unwatch: (() => void) | undefined
-    api.access().then(
-      (granted) => {
-        if (!live || !granted) return
-        setAccess(granted)
+    api.offered().then(
+      (offered) => {
+        if (!live || !offered) return
         // The watch gives the same list of subagents again while none of them changes.
         unwatch = api.watch(threadId, (next, all) => {
           if (!live) return
@@ -63,7 +61,7 @@ export function useBackgroundJobs(session: ComputerSession, threadId: string): {
       unwatch?.()
     }
   }, [api, threadId])
-  return { jobs, subagents, ...(access ? { access } : {}) }
+  return { jobs, subagents }
 }
 
 // ------------------------------------------------------------------------------------------------ Words and times
@@ -194,11 +192,10 @@ function Ring({ job, now, size, icon }: { job: BackgroundJob; now: number; size:
  */
 const NEEDS_ICON: Record<NeedsYouKind, IconComponent> = { page: Globe }
 
-export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, onOpen, needs = [] }: {
+export function BackgroundRail({ jobs, threadId, onStop, onOpenThread, onOpen, needs = [] }: {
   jobs: readonly BackgroundJob[]
   /** What waits on the person: chips of their own, first, most urgent first (`needsYou.ts`). */
   needs?: readonly NeedsYou[]
-  access?: BackgroundAccess
   threadId: string
   /** Stop or Cancel in the sheet; none without one (with `onOpen`, the sheet never opens). */
   onStop?(job: BackgroundJob): Promise<void>
@@ -284,17 +281,16 @@ export function BackgroundRail({ jobs, access, threadId, onStop, onOpenThread, o
           </ul>
         </section>
       )}
-      {!onOpen && onStop && <BackgroundSheet open={open} jobs={shown} access={access} now={now} onClose={() => setOpen(false)} onStop={onStop} {...(onOpenThread ? { onOpenThread } : {})} />}
+      {!onOpen && onStop && <BackgroundSheet open={open} jobs={shown} now={now} onClose={() => setOpen(false)} onStop={onStop} {...(onOpenThread ? { onOpenThread } : {})} />}
     </>
   )
 }
 
 // ------------------------------------------------------------------------------------------------ Sheet
 
-function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThread }: {
+function BackgroundSheet({ open, jobs, now, onClose, onStop, onOpenThread }: {
   open: boolean
   jobs: readonly BackgroundJob[]
-  access?: BackgroundAccess
   now: number
   onClose(): void
   onStop(job: BackgroundJob): Promise<void>
@@ -306,7 +302,6 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
   // else a note says why it can't open here.
   const links = useContext(LinksContext)
   useEffect(() => { if (!open) setError(undefined) }, [open])
-  const act = access?.act === true
   const stop = useCallback((job: BackgroundJob) => {
     setBusy(job.key)
     setError(undefined)
@@ -328,7 +323,7 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
           // A wake-up on an event says what it waits for under its title already: not twice.
           const meta = time === detail ? '' : time
           const gone = waited(job, now)
-          const canStop = act && (job.childThreadId ? job.kind === 'subagent' : job.stopId !== undefined)
+          const canStop = job.childThreadId ? job.kind === 'subagent' : job.stopId !== undefined
           const verb = job.kind === 'wake' ? 'Cancel' : 'Stop'
           const far = job.computer
           // Its thread there (`<node>:<id>`), once that computer has made it; until then there is nothing to open.
@@ -377,9 +372,6 @@ function BackgroundSheet({ open, jobs, access, now, onClose, onStop, onOpenThrea
           )
         })}
       </ul>
-      {!act && access && jobs.some((job) => job.stopId || job.childThreadId) && (
-        <p className="m-bg-note">This computer lets this phone view its threads only, so stop work on the computer.</p>
-      )}
     </Sheet>
   )
 }

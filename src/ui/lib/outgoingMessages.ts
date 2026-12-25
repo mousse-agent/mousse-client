@@ -1,5 +1,6 @@
 import type { ChatItem, ComputerSession, SendOptions } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
+import { returnToComposer } from './composerPrefs'
 
 /**
  * A thread's message with pictures, videos or files that this phone is sending, or a new thread's first message: shown
@@ -37,6 +38,8 @@ export interface OutgoingMessage {
    * message in it is its copy, whatever run the computer gives it.
    */
   first?: boolean
+  /** It failed once, so no message box holds its words any more. */
+  failed?: boolean
   /** Sends it again, the same way. */
   retry?: () => void
 }
@@ -101,7 +104,12 @@ export function outgoingMessages(scope: string): readonly OutgoingMessage[] {
 export function addOutgoing(scope: string, message: OutgoingMessage, signal?: AbortSignal): void {
   if (signal?.aborted) return
   if (signal) {
-    const discard = () => removeOutgoing(scope, message.id)
+    // One no message box holds goes back to the thread's draft, which waits until this phone may write there again.
+    const discard = () => {
+      const now = outgoingMessages(scope).find((entry) => entry.id === message.id)
+      removeOutgoing(scope, message.id)
+      if (now && now.state !== 'sent' && (now.first || now.failed)) returnToComposer(scope, now.text, now.state === 'sending')
+    }
     signal.addEventListener('abort', discard, { once: true })
     removeGrantListeners.set(message.id, () => signal.removeEventListener('abort', discard))
   }
@@ -112,7 +120,7 @@ export function updateOutgoing(scope: string, id: string, patch: Partial<Omit<Ou
   const now = outgoingMessages(scope)
   const at = now.findIndex((entry) => entry.id === id)
   if (at < 0) return
-  const entry = { ...now[at]!, ...patch }
+  const entry = { ...now[at]!, ...patch, ...(patch.state === 'failed' ? { failed: true } : {}) }
   if (entry.state !== 'failed') delete entry.error
   set(scope, now.map((current, index) => (index === at ? entry : current)))
   clearTimeout(timers.get(id))

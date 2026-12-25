@@ -763,12 +763,12 @@ describe('what the lists leave out, and lists taken away', () => {
     store.dispose()
   })
 
-  it('forgets the lists of a computer that stops sharing them, saved ones too, and says what to do', async () => {
+  it('forgets the lists of a computer that stops sharing them, saved ones too, and says why', async () => {
     const { cache, session, store } = await open()
     session.push(parseLists(desktopLists())!)
     store.flushSave()
     session.refuse('forbidden')
-    expect(store.view()).toMatchObject({ link: 'open', listsState: 'refused', listsError: expect.stringContaining('doesn’t let this phone see them') })
+    expect(store.view()).toMatchObject({ link: 'open', listsState: 'refused', listsError: 'That isn’t allowed from this device.' })
     expect(store.view().lists).toBeUndefined()
     expect(cache.read('acct', 'node')).toBeUndefined()
     store.dispose()

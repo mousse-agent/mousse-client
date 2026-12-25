@@ -29,7 +29,6 @@ function computer(refuses?: string) {
   const rpc = async (method: string, params: Record<string, unknown>) => {
     calls.push({ method, params })
     if (method === 'net.info') return { remote: [], bots: { 'bots.secrets.requests.list': 1 } }
-    if (method === 'bridge.access.mine') return { work: false }
     if (refuses) throw new NetError(refuses as 'bad_request')
     if (method === 'bots.secrets.requests.list') return { requests: [...open] }
     if (!open.length) return { ok: false, code: 'not_found', error: 'This request has ended.' }

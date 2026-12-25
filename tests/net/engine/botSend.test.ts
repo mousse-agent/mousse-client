@@ -11,6 +11,7 @@ import { FakeConnection, type ServerStream } from './harness'
 import type { EngineMessage } from '../../../src/net/engine/frame'
 import { jpegWithGps, jpegWithGpsAfter } from '../../fixtures/jpegWithGps'
 import { resetUploads, subscribeUploads, uploadProgress } from '../../../src/connection/uploadProgress'
+import { FULL } from '../../access'
 
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
 const STAGE = `stg_${'5'.repeat(32)}`
@@ -56,7 +57,7 @@ function owner(bots: Record<string, number>, options: { held?: number; loseStage
 }
 
 function open(handler: (stream: ServerStream, message: EngineMessage) => void) {
-  const link = new RoutedSessionLink(new EngineClient(new FakeConnection(handler)))
+  const link = new RoutedSessionLink(new EngineClient(new FakeConnection(handler)), FULL)
   return new RealComputerSession({ nodeId: 'node-1', leaf: link })
 }
 
@@ -73,7 +74,7 @@ describe('bot files over an engine pairing', () => {
     const remote = owner(NEW_DESKTOP)
     const session = open(remote.handler)
     const { bytes, file } = photo(600_000)
-    const sent = await session.bots.send('bot-1', 'Look', undefined, 'req-1', [file])
+    const sent = await session.bots!.send('bot-1', 'Look', undefined, 'req-1', [file])
 
     expect(sent.id).toBe('bm_1')
     expect(remote.calls.map((call) => call.method)).toEqual(['net.info', 'bots.send.open', 'bots.chat.send'])
@@ -92,7 +93,7 @@ describe('bot files over an engine pairing', () => {
     const remote = owner(NEW_DESKTOP)
     const session = open(remote.handler)
     const { bytes, latitudeAt } = jpegWithGps()
-    await session.bots.send('bot-1', 'Here', undefined, 'req-gps', [new File([bytes], 'trip.jpg', { type: 'image/jpeg' })])
+    await session.bots!.send('bot-1', 'Here', undefined, 'req-gps', [new File([bytes], 'trip.jpg', { type: 'image/jpeg' })])
     const sent = remote.puts[0]!.data.reduce((all, part) => new Uint8Array([...all, ...part]), new Uint8Array())
     expect(sent.length).toBe(bytes.length)
     expect(sent[latitudeAt]).toBe(0)
@@ -107,7 +108,7 @@ describe('bot files over an engine pairing', () => {
     expect(latitudeAt + 24).toBeGreaterThan(3 * 512 * 1024)
     const remote = owner(NEW_DESKTOP)
     const session = open(remote.handler)
-    await session.bots.send('bot-1', 'Here', undefined, 'req-late-gps', [new File([bytes], 'trip.jpg', { type: 'image/jpeg' })])
+    await session.bots!.send('bot-1', 'Here', undefined, 'req-late-gps', [new File([bytes], 'trip.jpg', { type: 'image/jpeg' })])
     const sent = new Uint8Array(Buffer.concat(remote.puts[0]!.data))
     expect(sent.length).toBe(bytes.length)
     expect([...sent.subarray(latitudeAt, latitudeAt + 24)].every((byte) => byte === 0)).toBe(true)
@@ -121,7 +122,7 @@ describe('bot files over an engine pairing', () => {
   it('goes on from the bytes the computer already holds', async () => {
     const remote = owner(NEW_DESKTOP, { held: 200_000 })
     const session = open(remote.handler)
-    await session.bots.send('bot-1', 'Look', undefined, 'req-2', [photo(300_000).file])
+    await session.bots!.send('bot-1', 'Look', undefined, 'req-2', [photo(300_000).file])
     expect(remote.puts).toEqual([expect.objectContaining({ offset: 200_000, bytes: 100_000 })])
   })
 
@@ -133,11 +134,11 @@ describe('bot files over an engine pairing', () => {
       if (now) seen.push(now.sent)
     })
     const file = photo(300_000).file
-    await open(owner(NEW_DESKTOP).handler).bots.send('bot-1', 'Look', undefined, 'req-again', [file])
+    await open(owner(NEW_DESKTOP).handler).bots!.send('bot-1', 'Look', undefined, 'req-again', [file])
     expect(seen[0]).toBe(0)
     // The same message tried again (its answer was lost): the computer already holds 200,000 bytes of it.
     seen.length = 0
-    await open(owner(NEW_DESKTOP, { held: 200_000 }).handler).bots.send('bot-1', 'Look', undefined, 'req-again', [file])
+    await open(owner(NEW_DESKTOP, { held: 200_000 }).handler).bots!.send('bot-1', 'Look', undefined, 'req-again', [file])
     stop()
     expect(seen[0]).toBe(200_000)
     expect(seen).not.toContain(0)
@@ -146,14 +147,14 @@ describe('bot files over an engine pairing', () => {
   it('sends the files again when the computer let go of them before the message', async () => {
     const remote = owner(NEW_DESKTOP, { loseStageOnce: true })
     const session = open(remote.handler)
-    await session.bots.send('bot-1', 'Look', undefined, 'req-3', [photo(50_000).file])
+    await session.bots!.send('bot-1', 'Look', undefined, 'req-3', [photo(50_000).file])
     expect(remote.calls.map((call) => call.method)).toEqual(['net.info', 'bots.send.open', 'bots.chat.send', 'bots.send.open', 'bots.chat.send'])
   })
 
   it('uses the older parts for a computer without bots.send.open', async () => {
     const remote = owner({ 'bots.chat.send': 1, 'bots.stage': 1 })
     const session = open(remote.handler)
-    await session.bots.send('bot-1', 'Look', undefined, 'req-4', [photo(70_000).file])
+    await session.bots!.send('bot-1', 'Look', undefined, 'req-4', [photo(70_000).file])
     expect(remote.calls.map((call) => call.method)).toEqual(['net.info', 'bots.stage', 'bots.stage', 'bots.stage', 'bots.chat.send'])
     expect(remote.puts).toHaveLength(0)
   })

@@ -5,6 +5,7 @@ import { PIPE_PRIORITY } from '../../../src/net/engine/contract'
 import { RoutedSessionLink } from '../../../src/net/engine/routedSession'
 import { ThreadViewStream, type ThreadViewPicture } from '../../../src/net/engine/threadView'
 import { FakeConnection, flush, type Handler, type ServerStream } from './harness'
+import { FULL } from '../../access'
 
 const BROWSER = { open: true, control: 'bot', tabs: [], loading: false }
 
@@ -140,7 +141,7 @@ describe('ThreadViewStream', () => {
 
   it('is opened by an engine link, and not once the link closed', async () => {
     const connection = new FakeConnection(answering)
-    const link = new RoutedSessionLink(new EngineClient(connection))
+    const link = new RoutedSessionLink(new EngineClient(connection), FULL)
     const view = link.openThreadView('t1', 'w1', { answer: () => undefined, update: () => undefined, ended: () => undefined })
     expect(await view.watch({ width: 320, fps: 5 })).toEqual(BROWSER)
     connection.drop('closed')

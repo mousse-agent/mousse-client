@@ -3,7 +3,7 @@
 // a link in the thread names: its state, checks, reviews and comments, and the size of the change), Browser (the
 // thread agent's browser, watched live: a picture of its page with its address, title and tabs; view only) and Side
 // chats (the thread's side chats, each opened as a thread).
-import { useBrowserAccess, useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
+import { useBrowserUse, useBrowserControl as useTakeControl } from '../browser/BrowserControlBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { BrowserPicture, BrowserState, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, ReviewScopeKind, ThreadPanelsApi, BrowserSource } from '../../connection/threadPanels'
 import { panelMessage } from '../../connection/threadPanels'
@@ -12,7 +12,6 @@ import { StatusBar } from '@capacitor/status-bar'
 import { useAutoPip, usePipSupported } from '../browser/BrowserPip'
 import { enterPip, setImmersive, useInPictureInPicture, useShownInPictureInPicture } from '../lib/pictureInPicture'
 import { OpenTabButton, useTabOps, useTabRow } from '../browser/BrowserTabs'
-import { CONTROL_VIEW_ONLY_TEXT } from '../../connection/browserControl'
 import { BrowserView, useLiveBrowser, type BrowserLayout } from '../browser/BrowserView'
 import { useBackLayer } from '../state/backLayers'
 import { useComputer } from '../hooks/connection'
@@ -445,10 +444,9 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
   const [sizedView, setSizedView] = useState<string>()
   const { live, restart, boxChanged, viewId, adopt, mark } = useLiveBrowser(panels, threadId, box, shown, layout, pip, { always: tabRow === false, ...(sizedView ? { viewId: sizedView } : {}) })
   // Control follows the page's shown signal: the app in the background hands it back (Android PiP counts as shown).
-  // The one access decision for this session: control is made only where it says so.
-  const control = useBrowserAccess(panels)
+  const control = useBrowserUse(panels)
   const takeControl = useTakeControl(panels, threadId, viewId, live, shown, control === true)
-  const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control === undefined ? undefined : control === true, mark)
+  const tabOps = useTabOps(panels, threadId, viewId, live, tabRow, takeControl, adopt, control, mark)
   const holding = takeControl.state.phase === 'held' && takeControl.viewId === viewId
   const resume = useResume(panels, threadId, viewId, live, takeControl, adopt, mark, control === true)
   // Only this watch's own answer counts: a state carried over from the watch before is not this computer's word.
@@ -485,7 +483,7 @@ export function BrowserPanel({ panels, threadId, threadTitle, computerName, bar 
       <OpenTabButton ops={tabOps} />
     </div>
   )
-  const viewOnly = control === 'update' ? `Update Mousse on ${computerName || 'the computer'} to use the page from the phone.` : control === 'view' ? CONTROL_VIEW_ONLY_TEXT : undefined
+  const viewOnly = control === false ? `Update Mousse on ${computerName || 'the computer'} to use the page from the phone.` : undefined
   const liveOpen = !reading && live?.state?.open === true
   // Leaving the app while a live page shows shrinks it into picture-in-picture (Android), at the page's shape.
   const pageShape = live?.picture ? { width: live.picture.width, height: live.picture.height } : undefined

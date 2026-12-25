@@ -4,6 +4,7 @@ import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net
 // lists (projects, threads, chats, run status). Lists come from memory first, then from what the
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
 import type { LiveState } from '../net/liveReader'
+import type { Access } from '../net/accessByPerson'
 import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
 import { isComputerAccessLoss, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
@@ -12,7 +13,7 @@ import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
 import { ThreadBrowserWatch } from './threadPanels'
 import { NetError } from '../net/errors'
 import { newId } from '../net/canonical'
-import { Outbox } from './outbox'
+import { Outbox, type OutboxItem } from './outbox'
 import { holdUpload } from './uploadKeepAlive'
 import { AnswerSender, answerRefusal } from './answerSender'
 import { SecretAnswerSender } from './secretRequests'
@@ -32,6 +33,8 @@ export interface ComputerView {
   error?: string
   /** The computer is out of reach. Saved thread content can still be shown during and after retries. */
   unreachable?: true
+  /** What the computer's owner gave this phone, as last heard; unknown means this phone writes nothing there. */
+  access?: Access
   /** Changes when the previous grant ends, even if a new one is ready before the screen next draws. */
   grant?: number
   lists?: ComputerLists
@@ -305,8 +308,15 @@ export interface ComputerStoreOptions {
   cache: ListsCache
   /** Opens or reuses the session to the computer. */
   open(): Promise<ComputerSession>
+  /** What the computer last said this phone may do there. */
+  access?(): Access | undefined
   /** Closes and forgets the shared session, so the next open starts a new one. */
   drop(): void
+  /**
+   * Takes the words of a message that had failed in a thread this phone lost access to: no message box holds them.
+   * `maybeSent`: it was being sent again, and may have arrived.
+   */
+  unsent?(threadId: string, text: string, maybeSent: boolean): void
   reconnectDelaysMs?: number[]
   quietReconnectMs?: number
   stableOpenMs?: number
@@ -435,7 +445,7 @@ export class ComputerStore {
       taken: (threadId, change) => void this.updateThread(threadId, change),
       changed: () => this.set({}),
     })
-    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', ...(saved ? { lists: saved } : {}) }
+    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', access: options.access?.(), ...(saved ? { lists: saved } : {}) }
     this.shown = saved ? { ...this.current, lists: this.threadChanges.over(saved) } : this.current
     this.offPeer = followPeerState(options.nodeId, (peer, supervised) => this.nativeState(peer, supervised))
   }
@@ -521,7 +531,7 @@ export class ComputerStore {
     this.quietUntil = undefined
     this.quietRenewed = false
     this.notBefore = 0
-    this.set({ link: 'idle', error: undefined })
+    this.set({ link: 'idle', error: undefined, access: this.options.access?.() })
     if (this.listeners.size) this.connect()
   }
 
@@ -776,8 +786,13 @@ export class ComputerStore {
   withdrawThread(threadId: string): void {
     if (this.threadSendSignal(threadId).aborted) return
     this.threadSendGrants.get(threadId)?.abort()
-    this.outbox.clear(new LinkDownError('This phone lost access to the thread.'),
-      (item) => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+    this.clearOutbox('This phone lost access to the thread.', (item) => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
+  }
+
+  private clearOutbox(why: string, matches?: (item: OutboxItem) => boolean): void {
+    const failed = this.outbox.items().filter((item) => item.kind === THREAD_SEND && item.state === 'failed' && (!matches || matches(item)))
+    this.outbox.clear(new LinkDownError(why), matches)
+    for (const { meta } of failed) this.options.unsent?.((meta as ThreadSendMeta).threadId, (meta as ThreadSendMeta).text, false)
   }
 
   private abortThreadSends(): void {
@@ -788,8 +803,13 @@ export class ComputerStore {
 
   retryThreadText(key: string, sent: () => void): void {
     const keep = this.subscribe(() => undefined)
+    const held = () => this.outbox.items().find((item) => item.kind === THREAD_SEND && item.key === key)
+    const meta = held()?.meta as ThreadSendMeta | undefined
     const sending = this.outbox.retry(THREAD_SEND, key)
-    if (sending) void sending.then(() => { keep(); sent() }, keep)
+    if (sending) void sending.then(() => { keep(); sent() }, () => {
+      keep()
+      if (meta && !held()) this.options.unsent?.(meta.threadId, meta.text, true)
+    })
     else keep()
   }
 
@@ -958,7 +978,7 @@ export class ComputerStore {
       this.quietRenewed = false
       this.notBefore = 0
     }, this.options.stableOpenMs ?? STABLE_OPEN_MS)
-    this.set({ link: 'open', session, error: undefined, unreachable: undefined })
+    this.set({ link: 'open', session, access: session.access, error: undefined, unreachable: undefined })
     // Before the last session lets go of them: the lists' view goes on over this one.
     const before = this.stopLists
     this.stopLists = session.watchLists(this.listsHandlers)
@@ -978,9 +998,7 @@ export class ComputerStore {
       if (gone) this.forgetLists()
       this.set({
         listsState: state,
-        listsError: gone
-          ? 'it doesn’t let this phone see them. Allow it in Mousse there (Settings, Devices).'
-          : state === 'refused' ? 'update Mousse on it.' : viewFailed(error) ? 'it could not read them.' : undefined,
+        listsError: gone ? error?.message : state === 'refused' ? 'update Mousse on it.' : viewFailed(error) ? 'it could not read them.' : undefined,
         ...(gone ? { lists: undefined } : {}),
       })
       // Only over lists the computer gave just now, which say what became of the threads meanwhile.
@@ -1071,7 +1089,7 @@ export class ComputerStore {
     this.unfollowLists()
     this.forgetLists()
     this.lastSession = undefined
-    this.outbox.clear(new LinkDownError('This computer removed this phone.'))
+    this.clearOutbox('This computer removed this phone.')
     this.answers.cancelAll()
     this.secrets.cancelAll()
     this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'loading', listsError: undefined, unreachable: undefined, grant: this.grant })

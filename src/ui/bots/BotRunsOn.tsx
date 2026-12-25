@@ -50,7 +50,7 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
   /** A pick was saved: read the rows again, as the computer has them now. */
   onSaved?(): void
 }) {
-  const choicesRead = read && !('needsFull' in read) ? read.choices : undefined
+  const choicesRead = read?.choices
   const [choices, setChoices] = useState(choicesRead)
   const [picking, setPicking] = useState<Picking>()
   const [saving, setSaving] = useState(false)
@@ -60,13 +60,6 @@ export function BotRunsOn({ bot, bots, read, onSaved }: {
   useEffect(() => { if (!savingRef.current) setChoices(choicesRead) }, [choicesRead])
 
   if (!read) return null
-  if ('needsFull' in read) {
-    return (
-      <PageSection icon={Cpu} title="Runs on" summary="Full control">
-        <p className="bot-about__empty">Give this phone Full control on the computer to see and change its models.</p>
-      </PageSection>
-    )
-  }
   const images = read.images
   const imageRow = images && (
     <div className="bot-about-stat-row">

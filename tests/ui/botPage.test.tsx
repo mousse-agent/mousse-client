@@ -148,7 +148,6 @@ describe('a bot’s page', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Checklist' })).toBeInTheDocument()
     fireEvent.click(screen.getByRole('tab', { name: 'Models and usage' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Models and usage' })).toBeInTheDocument()
-    expect(await screen.findByText(/Full control on the computer/)).toBeInTheDocument()
   })
 })
 

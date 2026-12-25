@@ -391,23 +391,19 @@ export class SessionSecretRequests implements SecretRequestsApi {
 
   private readSupport(): NonNullable<typeof this.supported> {
     const none = { thread: { offered: false, useSaved: false }, bot: { offered: false, useSaved: false } }
-    // `net.info` lists the calls whether or not this phone may work on threads there, which sharing a secret needs. A
-    // computer that does not say lets the phone try, and says why if not.
-    const mine = this.supported ? undefined : this.rpc('bridge.access.mine', {}).catch(() => undefined)
     this.supported ??= this.rpc('net.info', {}).then(
-      async (info) => {
+      (info) => {
         if (!isObject(info) || !Array.isArray(info.remote)) {
           // A reply without its method list says nothing either way: read it again next time.
           if (!isObject(info)) this.supported = undefined
           return isObject(info) ? none : undefined
         }
-        const access = await mine
         const methods = new Set(info.remote.filter((entry): entry is string => typeof entry === 'string'))
         const offered = methods.has(SECRET_REQUEST_METHODS.list) && methods.has(SECRET_REQUEST_METHODS.answer) && methods.has(SECRET_REQUEST_METHODS.decline)
         // The bot calls come together, and are listed with the computer's other bot calls.
         const bots = isObject(info.bots) && `bots.${SECRET_REQUEST_METHODS.list}` in info.bots
         const bot = { offered: bots, useSaved: bots }
-        return { bot, thread: { offered, useSaved: offered && methods.has(SECRET_REQUEST_METHODS.useSaved), share: isObject(info.routed) && SHARE_SECRET_METHOD in info.routed && !(isObject(access) && access.work === false) } }
+        return { bot, thread: { offered, useSaved: offered && methods.has(SECRET_REQUEST_METHODS.useSaved), share: isObject(info.routed) && SHARE_SECRET_METHOD in info.routed } }
       },
       (error: unknown) => {
         // A computer from before net.info refuses it: an older one, without these calls. Anything else is asked again.
@@ -417,11 +413,6 @@ export class SessionSecretRequests implements SecretRequestsApi {
       },
     )
     return this.supported
-  }
-
-  /** What this phone may do there changed: asked again. */
-  invalidateAccess(): void {
-    this.supported = undefined
   }
 
   async list(threadId: string): Promise<SecretRequestView[]> {

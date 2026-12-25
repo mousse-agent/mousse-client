@@ -1,7 +1,7 @@
 // New bot on the phone, in the desktop NewBotDialog's steps: Look (one the owner's other bots don't wear, already
 // picked), What it does (an optional name and one sentence, which Next waits for), Computer (the computers that make
 // bots for this phone, online or offline, the last one used picked), Models (its Talk and Work picks on that computer's
-// models, starting from the owner's last bot there), Sandbox and Devices where that computer takes them, then Review,
+// models, starting from the owner's last bot there), Sandbox where that computer takes it, then Review,
 // whose Create bot opens the new bot's chat. Back and Next move between steps; the dots show where you are.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -18,7 +18,7 @@ import {
 } from '../../connection/bots'
 import { Sheet } from '../components/Sheet'
 import { Button, ListRow, Notice, Segmented, Spinner, StatusDot } from '../components/primitives'
-import { Check, Monitor, Smartphone, Sparkles } from '../components/icons'
+import { Check, Monitor, Sparkles } from '../components/icons'
 import { ProviderIcon } from '../components/providerIcons'
 import { SettingRow } from '../components/ThreadTitleBar'
 import { BotLookPicker } from './face/BotLookPicker'
@@ -76,7 +76,7 @@ type Picking = { row: RunsOnRow; entry?: BotModelEntry; model?: BotModelOption }
 
 export function NewBotSheet({ open, computers, existing, preferred = [], onClose, onCreated }: NewBotSheetProps) {
   const [look, setLookState] = useState<KnownBotLook>(() => pickDistinctLook(existing.map((bot) => bot.look)))
-  // Anything the owner changed beyond typing (a look, a computer, a model, the sandbox, a device): Close asks first then.
+  // Anything the owner changed beyond typing (a look, a computer, a model, the sandbox): Close asks first then.
   const [edited, setEdited] = useState(false)
   const [discarding, setDiscarding] = useState(false)
   const setLook = (next: KnownBotLook) => { setLookState(next); setEdited(true) }
@@ -90,7 +90,6 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   const [rows, setRows] = useState<BotModelRows>()
   const [picking, setPicking] = useState<Picking>()
   const [sandbox, setSandbox] = useState<NewBotSandbox>(SANDBOX_DEFAULT)
-  const [devices, setDevices] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   // A model refused on create: said until another is picked.
@@ -107,7 +106,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     asked.current.add(bots)
     setHosts((before) => new Map(before).set(nodeId, again ? 'checking' : before.get(nodeId) ?? 'checking'))
     bots.newBotHost!().then((host) => {
-      if (host === 'ready' || host === 'needsFull') rememberBotHost(nodeId)
+      if (host === 'ready') rememberBotHost(nodeId)
       setHosts((before) => new Map(before).set(nodeId, host))
     }, () => {
       setHosts((before) => new Map(before).set(nodeId, 'unknown'))
@@ -142,7 +141,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
   const ready = !!row && canPickHost(row)
   const bots = ready ? computer?.bots : undefined
 
-  // The computer's choices, read once it can be picked; picking another starts its rows, devices and sandbox again.
+  // The computer's choices, read once it can be picked; picking another starts its rows and sandbox again.
   const reads = useRef(0)
   const loadChoices = useCallback(() => {
     if (!bots || !nodeId) return
@@ -159,13 +158,12 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
       setRead({ nodeId, error: failure instanceof Error ? failure.message : 'Its models couldn’t be read.' })
     })
   }, [bots, nodeId])
-  // Another computer starts the rows, devices and sandbox again; the same one reconnecting keeps them.
+  // Another computer starts the rows and sandbox again; the same one reconnecting keeps them.
   const draftOf = useRef(nodeId)
   useEffect(() => {
     if (draftOf.current === nodeId) return
     draftOf.current = nodeId
     setRows(undefined)
-    setDevices([])
     setSandbox(SANDBOX_DEFAULT)
     setPicking(undefined)
     setModelError(undefined)
@@ -176,7 +174,7 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     return () => { reads.current += 1 }
   }, [loadChoices])
 
-  // Opened again: what the computer offers now (its devices, its newest bot's picks); the rows picked stay. A computer
+  // Opened again: what the computer offers now (its newest bot's picks); the rows picked stay. A computer
   // picked before that can't take a bot now gives way to the default again.
   const wasOpen = useRef(open)
   useEffect(() => {
@@ -216,14 +214,11 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     setError(undefined)
     try {
       const trimmed = name.trim()
-      const offered = new Set(choices?.devices.map((device) => device.node) ?? [])
-      const chosen = devices.filter((device) => offered.has(device))
       const bot = await bots.create({
         look,
         description: description.trim(),
         ...(trimmed ? { name: trimmed } : {}),
         ...(choices?.entries.length && rows ? { slots: rows } : {}),
-        ...(choices?.devices.length ? { access: chosen.length ? { mode: 'chosen' as const, nodes: chosen } : { mode: 'this_computer' as const } } : {}),
         ...(choices?.sandbox ? { sandbox } : {}),
       })
       saveLastBotComputer(nodeId)
@@ -234,7 +229,6 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
       setCurrent('look')
       setLookState(pickDistinctLook([...existing.map((entry) => entry.look), bot.look]))
       setEdited(false)
-      setDevices([])
       setSandbox(SANDBOX_DEFAULT)
       // The next bot starts from this one's picks, as the computer has them now.
       setRows(undefined)
@@ -276,7 +270,6 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
     setLookState(pickDistinctLook(existing.map((entry) => entry.look)))
     setEdited(false)
     setPinned(false)
-    setDevices([])
     setSandbox(SANDBOX_DEFAULT)
     setPicking(undefined)
     setModelError(undefined)
@@ -370,9 +363,8 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
               ))}
             </div>
           ) : (
-            <Notice tone="info">None of your computers makes bots for this phone now. In Mousse on a computer, give this phone Full control (Settings, Devices).</Notice>
+            <Notice tone="info">None of your computers makes bots for this phone now.</Notice>
           )}
-          {row && !ready && !row.offline && row.host === 'needsFull' && <Notice tone="info">Give this phone Full control on {row.name} to make a bot there.</Notice>}
         </>}
 
         {step === 'models' && <NewBotModels
@@ -404,31 +396,6 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
           <p className="bot-new__hint">{sandbox.sandbox === 'off' ? 'Applies when the sandbox is on.' : BOT_SANDBOX_NETWORK_TIPS[sandbox.network.kind]}</p>
         </>}
 
-        {step === 'devices' && <>
-          <p className="bot-new__hint">{computer?.name} and this phone always reach it. Change it later in About.</p>
-          <div className="bot-new__setting is-locked">
-            <span><Smartphone size={16} aria-hidden /> This phone</span>
-            <PermissionSwitch label="This phone" checked disabled onChange={() => undefined} />
-          </div>
-          {choices?.devices.map((device) => (
-            <div key={device.node} className="bot-new__setting">
-              <span>
-                {device.kind === 'phone' ? <Smartphone size={16} aria-hidden /> : <Monitor size={16} aria-hidden />} {device.name}
-                {device.botsOff && <small>Bots are off for it on {computer?.name}, so it reaches none of them.</small>}
-              </span>
-              <PermissionSwitch
-                label={device.name}
-                checked={devices.includes(device.node)}
-                disabled={busy}
-                onChange={(on) => {
-                  setEdited(true)
-                  setDevices((before) => (on ? [...before.filter((id) => id !== device.node), device.node] : before.filter((id) => id !== device.node)))
-                }}
-              />
-            </div>
-          ))}
-        </>}
-
         {step === 'review' && <NewBotReview
           look={look}
           name={name.trim()}
@@ -437,7 +404,6 @@ export function NewBotSheet({ open, computers, existing, preferred = [], onClose
           choices={choices}
           rows={rows}
           sandbox={sandbox}
-          devices={devices}
           onStep={goTo}
         />}
 
@@ -511,7 +477,7 @@ function NewBotModels({ choices, error, rows, picking, onPicking, onPick, onRetr
 }
 
 /** Review: everything Create bot sends, each line opening its step. */
-function NewBotReview({ look, name, description, computerName, choices, rows, sandbox, devices, onStep }: {
+function NewBotReview({ look, name, description, computerName, choices, rows, sandbox, onStep }: {
   look: KnownBotLook
   name: string
   description: string
@@ -519,18 +485,15 @@ function NewBotReview({ look, name, description, computerName, choices, rows, sa
   choices: NewBotChoices | null | undefined
   rows: BotModelRows | undefined
   sandbox: NewBotSandbox
-  devices: readonly string[]
   onStep(step: NewBotStep): void
 }) {
   const entries = choices?.entries ?? []
-  const named = choices?.devices.filter((device) => devices.includes(device.node)).map((device) => device.name) ?? []
   const lines: Array<{ step: NewBotStep; term: string; value: string }> = [
     { step: 'about', term: 'Name', value: name || 'It names itself' },
     { step: 'about', term: 'What it does', value: description || 'Not written yet' },
     { step: 'computer', term: 'Computer', value: computerName ?? 'None picked' },
     ...(rows && entries.length ? RUNS_ON_ROWS.map((row) => ({ step: 'models' as const, term: row.label, value: rows[row.key] ? pickText(entries, rows[row.key]) : SAME_AS_TALK })) : []),
     ...(choices?.sandbox ? [{ step: 'sandbox' as const, term: 'Sandbox', value: sandbox.sandbox === 'on' ? `On · ${BOT_SANDBOX_NETWORK_NAMES[sandbox.network.kind]}` : 'Off' }] : []),
-    ...(choices?.devices.length ? [{ step: 'devices' as const, term: 'Devices', value: ['This phone', ...named].join(', ') }] : []),
   ]
   return <>
     <div className="bot-new__review-face"><BotFace look={look} state="idle" size={72} view="head" still /></div>

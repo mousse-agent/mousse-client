@@ -37,12 +37,13 @@ export interface ReturnedWords { draftKey: string; text: string }
 
 /**
  * Puts words that were not sent after whatever the message box holds: the one on screen, else its saved draft, which it
- * opens with. The person sends them again, never the app.
+ * opens with. The person sends them again, never the app; `maybeSent` warns that they may have arrived.
  */
-export function returnToComposer(draftKey: string, text: string): void {
+export function returnToComposer(draftKey: string, text: string, maybeSent = false): void {
   const event = new CustomEvent<ReturnedWords>(COMPOSER_RETURN_EVENT, { detail: { draftKey, text }, cancelable: true })
   globalThis.dispatchEvent?.(event)
   if (!event.defaultPrevented) saveDraft(draftKey, appendSharedText(loadDraft(draftKey), text))
+  if (maybeSent) saveDraftSending(draftKey, true)
 }
 
 const UNSENT = 'mousse.composer.unsent.'

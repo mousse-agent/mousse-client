@@ -100,8 +100,6 @@ function routedVersion(info: Record<string, unknown>, method: string): number {
 export function plainThreadError(error: unknown): Error {
   const code = (error as { code?: unknown } | undefined)?.code
   switch (code) {
-    case 'forbidden':
-      return new Error('This phone may not change threads on the computer. Check its devices in Mousse there (Settings, Devices).')
     case 'stream_unknown':
       return new Error('This thread is gone from the computer.')
     case 'bad_request':
