@@ -573,3 +573,20 @@ it('offers a way back when the list read after a stale first answer fails', asyn
   fireEvent.click(screen.getAllByLabelText('Open #general')[0])
   expect(await screen.findByText('one')).toBeInTheDocument()
 })
+
+it('takes posting away when the chat’s own read is refused, also when details read before that end after it', async () => {
+  const { openGeneral, next, state, tell, message } = await mount()
+  await openGeneral()
+  const info = held()
+  next['groups.info'] = [info.asked]
+  for (const group of state.groups) group.revision = String(BigInt(group.revision) + 1n)
+  await tell({ reason: 'revision', revision: state.groups[0].revision })
+  next['groups.open'] = [() => Promise.reject({ code: 'access_denied' })]
+  await message()
+  expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
+  await info.answer(structuredClone(state.groups[0]))
+  await act(async () => {})
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  expect(screen.getByText('You can’t post here right now.')).toBeInTheDocument()
+})

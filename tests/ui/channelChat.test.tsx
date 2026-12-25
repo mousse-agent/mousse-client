@@ -141,7 +141,7 @@ it('drops the draft and an unconfirmed send when the channel is refused, so neit
   request.mockRejectedValueOnce({ code: 'access_denied' })
   open(request)
   expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
-  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
   cleanup()
   request.mockResolvedValue(page([]))
   open(request)
@@ -162,7 +162,13 @@ it('keeps a send that ends after the channel was refused from bringing its text 
   heard()
   expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
   await act(async () => fail({ code: 'timeout' }))
-  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(screen.queryByText('Not sent yet.')).toBeNull()
+  expect(screen.getByText('You can’t post here right now.')).toBeInTheDocument()
+  // Nothing of it waits for when the channel can be read again.
+  cleanup()
+  render(<ChannelChat group={group} channel={design(group)} request={vi.fn().mockResolvedValue(page([])) as unknown as Request} writable />)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
   expect(screen.queryByText('Not sent yet.')).toBeNull()
 })
 

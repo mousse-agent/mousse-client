@@ -36,6 +36,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   // The messages saved on this phone show at once; the read below replaces them.
   const [messages, setMessages] = useState<Message[] | undefined>(() => cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
   const [loadFailed, setLoadFailed] = useState(false)
+  // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
+  const [refusedNow, setRefusedNow] = useState(false)
   const slot = groupId + '/' + channelId
   const [text, setTextState] = useState(() => drafts.get(slot) ?? '')
   function setText(next: string) {
@@ -72,6 +74,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       shown.current = read
       setMessages(page.messages)
+      setRefusedNow(false)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
       // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.
@@ -85,6 +88,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         forgetChannel(groupId, channelId)
         setTextState('')
         setPendingState(undefined)
+        setRefusedNow(true)
       }
       if (read === reads.current) setLoadFailed(true)
     }
@@ -179,7 +183,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           </ol>
         )}
       </div>
-      {!canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
+      {refusedNow ? <p className="mg-chat__composer">You can’t post here right now.</p>
+        : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <form className="mg-chat__composer" onSubmit={event => {
           event.preventDefault()
           if (!writable || pending || !messageText(text)) return
