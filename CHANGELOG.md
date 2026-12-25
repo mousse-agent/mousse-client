@@ -195,6 +195,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Save as secret now works for a key you paste in a thread or a bot's chat.
 - Try direct now has moved under Advanced in a computer's connection page.
 - Your computers can see which app version this phone runs.
+- When a bot asks for a key or a password, its chat shows the card to type it in. Before, it only said "Working…".
 
 ## 0.4.9-rc.2 (2026-12-13)
 

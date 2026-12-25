@@ -33,7 +33,8 @@ const noStatus: Readonly<Record<string, SecretAnswerStatus>> = Object.freeze({})
 const noSubscribe = () => () => undefined
 const noSnapshot = () => noStatus
 
-export function useSecretRequests(session: ComputerSession | undefined, threadId: string, items: readonly ChatItem[], sender?: SecretAnswerSender): SecretRequestsState {
+/** `threadId`: the thread, or a bot by its `botSecretPlace`. */
+export function useSecretRequests(session: Pick<ComputerSession, 'nodeId' | 'secretRequests'> | undefined, threadId: string, items: readonly ChatItem[], sender?: SecretAnswerSender): SecretRequestsState {
   const api = session?.secretRequests
   const [support, setSupport] = useState<SecretRequestSupport | undefined>()
   const [requests, setRequests] = useState<SecretRequestView[]>([])
@@ -72,7 +73,7 @@ export function useSecretRequests(session: ComputerSession | undefined, threadId
     void (async () => {
       let found = supportRef.current.api === api ? supportRef.current.found : undefined
       if (!found) {
-        found = await api.support().catch(() => undefined)
+        found = await api.support(threadId).catch(() => undefined)
         if (!live) return
         if (!found) return failed()
         supportRef.current = { api, found }
@@ -97,7 +98,12 @@ export function useSecretRequests(session: ComputerSession | undefined, threadId
     }
   }, [api, threadId, calls, reads, tick])
 
-  useEffect(() => { setRequests([]) }, [threadId, api])
+  // Another thread or another computer starts empty. The same computer's next session does not: a reconnect reads the
+  // list again, and the cards (with what is being typed) stay meanwhile.
+  const computer = useRef(session?.nodeId)
+  if (session) computer.current = session.nodeId
+  const nodeId = computer.current
+  useEffect(() => { setRequests([]) }, [threadId, nodeId])
 
   // The computer says the thread's requests changed (opened, or answered on any device): read them again.
   useEffect(() => api?.watch?.(threadId, () => setReads((count) => count + 1)), [api, threadId])

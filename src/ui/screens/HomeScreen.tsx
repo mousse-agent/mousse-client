@@ -879,6 +879,8 @@ function BotPane({ nodeId, botId, panel, name, wide }: { nodeId: string; botId: 
             computerName={name}
             nodeId={nodeId}
             onOpenBrowser={() => openPage('browser')}
+            session={session}
+            secrets={store.secrets}
             findSignal={findSignal}
             prefill={prefill}
             onOpenMemory={openMemory}

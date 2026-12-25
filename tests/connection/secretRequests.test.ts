@@ -1,9 +1,10 @@
 // The secret answer sender's timing and the list parser.
-import { VIEW_LIVE } from '../../src/connection/liveViews'
+import { RealComputerSession } from '../../src/connection/computerSession'
+import { LiveViews, VIEW_LIVE } from '../../src/connection/liveViews'
 import type { LiveChange } from '../../src/net/live'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError } from '../../src/net/errors'
-import { SecretAnswerSender, SessionSecretRequests, parseSecretRequest, type SecretAnswer } from '../../src/connection/secretRequests'
+import { SecretAnswerSender, SessionSecretRequests, botSecretPlace, parseSecretRequest, type SecretAnswer } from '../../src/connection/secretRequests'
 
 const ANSWER: SecretAnswer = { threadId: 't1', requestId: 'r1', choice: { kind: 'value', value: 'dummy-value', keep: 'day' } }
 
@@ -121,16 +122,16 @@ describe('sharing a pasted key with a thread', () => {
       if (access) return access
       throw new NetError('forbidden')
     })
-    expect(await api.support()).toMatchObject({ offered: true, share })
+    expect(await api.support('t1')).toMatchObject({ offered: true, share })
   })
 
   it('asks again once what the phone may do there changed', async () => {
     let work = false
     const api = new SessionSecretRequests(async (method) => (method === 'net.info' ? { remote: REMOTE, routed: { 'secrets.share': 1 } } : { work }))
-    expect(await api.support()).toMatchObject({ share: false })
+    expect(await api.support('t1')).toMatchObject({ share: false })
     work = true
     api.invalidateAccess()
-    expect(await api.support()).toMatchObject({ share: true })
+    expect(await api.support('t1')).toMatchObject({ share: true })
   })
 })
 
@@ -140,5 +141,45 @@ describe('keepDurationText', () => {
     expect(keepDurationText(SECRET_DAY_MS)).toBe('24 hours')
     expect(keepDurationText(3_600_000)).toBe('1 hour')
     expect(keepDurationText(7 * SECRET_DAY_MS)).toBe('7 days')
+  })
+})
+
+// A bot's requests go by the bot, whatever thread the computer files them under, and its chat's live view tells of them.
+describe('the secrets a bot asks for', () => {
+  const request = { requestId: 'r1', threadId: 'home-thread', label: 'Weather API key', reason: '', name: 'WEATHER_API_KEY', savedExists: false }
+
+  it('are listed and answered by the bot', async () => {
+    const rpc = vi.fn(async (method: string) => (method.endsWith('secrets.requests.list') ? { requests: [request] } : { ok: true, name: 'WEATHER_API_KEY' }))
+    const api = new SessionSecretRequests(rpc as never)
+    const place = botSecretPlace('bot-1')
+    const [listed] = await api.list(place)
+    expect(listed).toMatchObject({ requestId: 'r1', threadId: place })
+    for (const choice of [{ kind: 'value', value: 'made-up-key', keep: 'day' }, { kind: 'use_saved' }, { kind: 'decline' }] as const)
+      await api.send({ threadId: listed!.threadId, requestId: 'r1', choice }, { key: 'rpc_k', sentBefore: false })
+    expect(rpc.mock.calls.map(([method, params]: unknown[]) => [method, params])).toEqual([
+      ['bots.secrets.requests.list', { botId: 'bot-1', window: 'person' }],
+      ['bots.secrets.requests.answer', { botId: 'bot-1', window: 'person', requestId: 'r1', value: 'made-up-key', keep: 'day' }],
+      ['bots.secrets.requests.useSaved', { botId: 'bot-1', window: 'person', requestId: 'r1' }],
+      ['bots.secrets.requests.decline', { botId: 'bot-1', window: 'person', requestId: 'r1' }],
+    ])
+    // A thread's list still drops another thread's request.
+    expect(await api.list('t1')).toEqual([])
+  })
+
+  it('are offered by a computer that lists the bot calls, whatever it lists for threads', async () => {
+    const at = (info: unknown) => new SessionSecretRequests(async () => info)
+    expect(await at({ remote: [], bots: { 'bots.secrets.requests.list': 1 } }).support(botSecretPlace('bot-1'))).toEqual({ offered: true, useSaved: true })
+    expect(await at({ remote: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.decline'], bots: {} }).support(botSecretPlace('bot-1'))).toEqual({ offered: false, useSaved: false })
+  })
+
+  it("are heard on the bot's own live view, and the stop is a function", () => {
+    const views = new LiveViews()
+    const stop = vi.fn()
+    const hear = vi.spyOn(views, 'hear').mockReturnValue(stop)
+    const session = new RealComputerSession({ nodeId: 'n', leaf: { rpc: vi.fn(), onStateChange: () => () => undefined, onClose: () => () => undefined } as never, views })
+    session.secretRequests.watch(botSecretPlace('bot-1'), () => undefined)()
+    session.secretRequests.watch('t1', () => undefined)
+    expect(hear.mock.calls.map(([subject]) => subject)).toEqual([{ kind: 'bot', botId: 'bot-1' }, { kind: 'thread', threadId: 't1' }])
+    expect(stop).toHaveBeenCalledTimes(1)
   })
 })

@@ -30,10 +30,10 @@ import {
 } from '../../connection/bots'
 import type { BotChatShown } from '../../connection/followedBot'
 import { DEFAULT_SECFORM_EXPIRY, SecretShareUncertainError, newSecretShareRequestId, withoutValues, type SecretShareView } from '../../connection/botSecrets'
-import { withoutSecret } from '../../connection/secretRequests'
+import { botSecretPlace, withoutSecret, type SecretAnswerSender, type SecretChoice, type SecretRequestView } from '../../connection/secretRequests'
 import { botKeyChat, type KeySaveResult } from '../lib/keyHint'
 import { pastedSecretValue } from '../lib/secretShapes'
-import type { ComposerCommand } from '../../connection/types'
+import type { ChatItem, ComposerCommand, ComputerSession } from '../../connection/types'
 import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
@@ -67,6 +67,8 @@ import {
 } from '../components/icons'
 import { Button } from '../components/primitives'
 import { useHeldFor } from '../hooks/useHeldFor'
+import { useSecretRequests } from '../hooks/useSecretRequests'
+import { ThreadSecretRequests } from '../timeline/SecretRequestCard'
 import { Composer, type ComposerFiles, type ComposerKeyHint, type SendExtras } from '../components/Composer'
 import { useVoiceChat, VoiceChatBar } from '../speech/VoiceChat'
 import type { VoiceMessage } from '../speech/voiceMode'
@@ -945,10 +947,14 @@ export interface BotChatProps {
   computerName?: string
   /** The bot's computer, by node id: the chat's files are kept on this phone by it, to open again without reading them. */
   nodeId?: string
+  /** The secrets the bot asks for (`secret_request`): the computer's session, which reads them, and what sends the answers. */
+  session?: Pick<ComputerSession, 'nodeId' | 'secretRequests'>
+  secrets?: SecretAnswerSender
 }
 
 const NO_WORK: BotWorkItem[] = []
 const NO_WATCHERS: BotWatcherItem[] = []
+const NO_ITEMS: ChatItem[] = []
 
 /**
  * What the composer attaches to a bot message: any file the computer takes from a phone, up to the largest it takes
@@ -986,6 +992,8 @@ export function BotChat({
   speech,
   computerName,
   nodeId,
+  session,
+  secrets,
 }: BotChatProps) {
 
   // An applet's request ("Add to message") goes to the end of the message being written, as in a thread.
@@ -1327,6 +1335,14 @@ export function BotChat({
   const legacy = row?.chat === undefined && row?.work === undefined && row?.threads === undefined
   const working = Boolean(row?.chat) || (legacy && row?.state === 'working')
   const offline = working && (row!.chat ? Boolean(row!.chat.offline) : row!.waiting === 'internet')
+  // The secrets the bot asks for, typed into the same private card as a thread's, never into the chat.
+  const secretPlace = botSecretPlace(bot.id)
+  const secretRequests = useSecretRequests(session, secretPlace, NO_ITEMS, secrets)
+  const secretAnswer = secretRequests.answer
+  const answerSecret = useCallback((request: SecretRequestView, choice: SecretChoice) => { void secretAnswer(request, choice) }, [secretAnswer])
+  const secretWaiting = secretRequests.requests.length > 0
+  // While it waits for one, the bubble says so in the chip's words, whatever the bot last said it was doing.
+  const asking = secretWaiting && row?.activity?.icon === 'ask' ? row.activity.text : undefined
   const turnStatus = useTurnStatus(working ? row!.chat?.activationId ?? 'legacy' : undefined, row?.status)
   const work = bot.work ?? NO_WORK
   const watchers = bot.watchers ?? NO_WATCHERS
@@ -1440,7 +1456,7 @@ export function BotChat({
     else if (atEnd) element.scrollTop = element.scrollHeight
     if (!held.atEnd && fresh) setUnseen(true)
     anchor.current = { firstId, lastSeq, height: element.scrollHeight, atEnd }
-  }, [firstId, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill])
+  }, [firstId, lastSeq, messages, allPending.length, notes.length, working, bot.activity?.text, replying?.id, jobs.length, tasksPill, secretRequests.requests.length])
   useEffect(() => { anchor.current = { height: 0, atEnd: true }; setUnseen(false); setAway(false) }, [bot.id])
   // A run of other bots' messages opened or folded moves the end without a scroll: whether the reader is still at it is
   // read again, so the chat does not pull them to the end while they read what they opened there.
@@ -2074,7 +2090,7 @@ export function BotChat({
                   </Fragment>
                 )
               })}
-              {working && <TypingBubble bot={bot} offline={offline} status={turnStatus} starts={typingStarts} />}
+              {working && <TypingBubble bot={bot} offline={offline} status={asking ? asking[0]!.toUpperCase() + asking.slice(1) : turnStatus} starts={typingStarts} />}
               {bot.state === 'paused' && (
                 <p className="bot-paused-line" role="status">
                   {(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}. <button type="button" onClick={resume}>Resume</button>
@@ -2106,6 +2122,12 @@ export function BotChat({
                 botName={bot.name}
                 hold={bot.chainHold}
                 onAnswer={bots.answerChainHold ? (value) => answerChainHold(bot.chainHold!.holdId, value) : undefined}
+              />
+            )}
+            {/* A settled one leaves its line until the turn that asked ends. */}
+            {(secretWaiting || working) && (
+              <ThreadSecretRequests requests={secretRequests.requests} status={secretRequests.status} support={secretRequests.support} elsewhere={secretRequests.elsewhere}
+                computerName={computerName} scope={`${nodeId}:${secretPlace}`} threadId={secretPlace} onAnswer={answerSecret}
               />
             )}
             {error && (
