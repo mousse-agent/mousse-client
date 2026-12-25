@@ -1,7 +1,7 @@
 import { App as CapacitorApp } from '@capacitor/app'
 import { useEffect, useRef, useState } from 'react'
 import type { Availability, Changed, GroupSummary, GroupsSource, Session } from './contract'
-import { bindGroupsScope, cachedGroups, forgetGroups, GROUPS_LIST_KEY, isChatOf, keptChats, openGroupsScope, savedList, type GroupsCacheScope } from '../../connection/groupsCache'
+import { bindGroupsScope, cachedGroups, chatKey, deferRefusal, forgetGroups, GROUPS_LIST_KEY, isChatOf, keptChats, openGroupsScope, savedList, takeDeferredRefusals, type GroupsCacheScope } from '../../connection/groupsCache'
 import { nativeGroups } from './native'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 
@@ -159,12 +159,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     let session: Session | undefined
     /** The saved Groups of the session's sign-in. */
     let cache: GroupsCacheScope | undefined
-    /** Groups refused while no scope was open, to forget from the next one. */
-    const unsaved = new Set<string>()
+    /** The scope of the sign-in being checked again: the same person's saved Groups until it says otherwise. */
+    let checking: GroupsCacheScope | undefined
     /** The Groups and channels of the last whole list whose saved chats were checked. */
     let retained: string | undefined
     function forget() {
       cache = undefined
+      checking = undefined
       if (cacheAccount) void forgetGroups(cacheAccount)
     }
     let opened = !optIn
@@ -245,10 +246,11 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     function refuse(groupId: string) {
       refused.set(groupId, started)
       setDirectory(shown => shown && { ...shown, groups: withoutRefused(shown.groups, 0) })
-      // Nothing of it is saved any more, nor shown at the next start. While the sign-in is checked again there is no
-      // scope yet: the one that opens next forgets it first.
-      if (cache) unsave(cache, groupId)
-      else unsaved.add(groupId)
+      // Nothing of it is saved any more, nor shown at the next start: at once, also while the sign-in is checked again
+      // and if Groups closes before that ends. With no scope open yet, the next one for this source forgets it first.
+      const scope = cache ?? checking
+      if (scope) unsave(scope, groupId)
+      else if (cacheAccount) deferRefusal(cacheAccount, groupId)
     }
 
     function unsave(scope: GroupsCacheScope, groupId: string) {
@@ -370,6 +372,13 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
           removed.set(event.groupId, { ids: new Set([...before?.ids ?? [], ...gone]), revision: revision ?? before?.revision, at: started })
           // Also out of a list that began before this and ends after it.
           setDirectory(shown => shown && { ...shown, groups: shown.groups.map(group => withoutRemoved(group, 0)) })
+          // And out of what is saved, at once: the list read behind it may fail, and Groups may close first.
+          const scope = cache ?? checking
+          const saved = scope && cachedGroups(scope.peek(GROUPS_LIST_KEY))
+          if (scope) for (const channelId of gone) scope.remove(chatKey(event.groupId, channelId))
+          if (scope && saved) scope.write(GROUPS_LIST_KEY, savedList(saved.map(group => group.groupId !== event.groupId ? group
+            : { ...group, channels: group.channels.filter(channel => channel.isGeneral || !gone.includes(channel.channelId)) }), Date.now()))
+          else if (scope) scope.remove(GROUPS_LIST_KEY)
         }
         return silentRefresh()
       }
@@ -485,6 +494,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       refused.clear()
       // The saved Groups stay on screen while the sign-in is checked again; another sign-in clears them below.
       const kept = withoutRefused(cachedGroups(cache?.peek(GROUPS_LIST_KEY)) ?? [], 0)
+      checking = cache ?? checking
       cache = undefined
       removed.clear()
       unnamed.clear()
@@ -505,9 +515,9 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         previous.current = session ? { provider, session } : undefined
         if (session && cacheAccount) {
           cache = openGroupsScope(cacheAccount, session.profileId)
+          checking = undefined
           retained = undefined
-          for (const groupId of unsaved) unsave(cache, groupId)
-          unsaved.clear()
+          for (const groupId of takeDeferredRefusals(cacheAccount)) unsave(cache, groupId)
         }
         else if (!session) forget()
         if (optIn) offer()

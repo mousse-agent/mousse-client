@@ -216,3 +216,38 @@ it('a Group synced from another device is saved once this phone is admitted, and
   await waitFor(() => expect(third.result.current?.status).toBe('loading'))
   expect(names(third.result.current)).toEqual([])
 })
+
+it('forgets a Group refused while the sign-in was checked again, also when Groups closes before the check ends', async () => {
+  const me = `p${profile}`
+  let ready = true
+  const sessionOf = (list: () => Promise<{ groups: GroupSummary[] }>): Session => ({
+    profileId: me, sessionId: `s-${me}`, writable: true,
+    request: ((method: string) => method === 'groups.list' ? list() : never()) as Session['request'],
+  })
+  const live = phone(me, never, () => ready ? Promise.resolve(sessionOf(async () => ({ groups: [group('g1'), group('g2')] }))) : never())
+  const first = renderHook(() => useGroups(true))
+  await waitFor(() => expect(first.result.current?.status).toBe('ready'))
+  ready = false
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  live.change({ groupId: 'g1', reason: 'ended', error: 'access_denied' } as Changed)
+  first.unmount()
+  phone(me, never)
+  const second = renderHook(() => useGroups(true))
+  await waitFor(() => expect(names(second.result.current)).toEqual(['g2']))
+})
+
+it('a channel taken away by the live watch does not come back from what was saved after reopening', async () => {
+  const me = `p${profile}`
+  const live = phone(me, async () => ({ groups: [group('g1', ['general', 'side'])] }))
+  const first = renderHook(() => useGroups(true))
+  await waitFor(() => expect(first.result.current?.status).toBe('ready'))
+  const scope = groupsScopeOf(first.result.current!.session.request)!
+  scope.write(chatKey('g1', 'side'), savedChat([message(1)], 1))
+  live.change({ groupId: 'g1', reason: 'revision', revision: '2', channelsRemoved: ['side'] } as Changed)
+  expect(scope.peek(chatKey('g1', 'side'))).toBeUndefined()
+  first.unmount()
+  phone(me, never)
+  const second = renderHook(() => useGroups(true))
+  await waitFor(() => expect(names(second.result.current)).toEqual(['g1']))
+  expect(second.result.current?.groups[0].channels.map(c => c.channelId)).toEqual(['general'])
+})
