@@ -24,6 +24,8 @@ class Session {
     chat: vi.fn(async () => ({ messages: [], hasMore: false })),
     pause: vi.fn(async () => ({})),
     markRead: vi.fn(async () => undefined),
+    stopHearing: vi.fn(),
+    onVoiceAsk: vi.fn((_botId: string, _listener: () => void) => this.bots.stopHearing),
     sandbox: vi.fn(async () => ({})),
     browsers: {
       offered: vi.fn(async () => true),
@@ -329,6 +331,18 @@ describe('what screens hold across a reconnect', () => {
     expect(sessions[0]!.bots.chat).not.toHaveBeenCalled()
     expect(sessions[1]!.bots.chat).toHaveBeenCalledWith('bot-1')
     expect(store.bots()).toBe(bots)
+    store.dispose()
+  })
+
+  it('hears what a bot asks of voice chat at once, and answers a stop a screen can call when it closes', async () => {
+    const { store, sessions } = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    const heard = vi.fn()
+    const stop = store.bots()!.onVoiceAsk!('bot-1', heard)
+    expect(sessions[0]!.bots.onVoiceAsk).toHaveBeenCalledWith('bot-1', heard)
+    // React calls it as the clean-up when the chat closes: a promise here took the whole app down.
+    stop()
+    expect(sessions[0]!.bots.stopHearing).toHaveBeenCalledTimes(1)
     store.dispose()
   })
 

@@ -830,8 +830,10 @@ export class ComputerStore {
     // The bots' browsers, through the same layer: their reads wait for the link like the other bot reads. A chat that is
     // followed goes on over the next link by itself (`LiveViews`).
     const follow: ComputerBots['follow'] = (botId, onChat) => this.latestSession()!.bots!.follow(botId, onChat)
+    // Hears the same view, so it answers its stop at once like `follow`: a call through `liveApi` answers a promise.
+    const onVoiceAsk: NonNullable<ComputerBots['onVoiceAsk']> = (botId, listener) => this.latestSession()?.bots?.onVoiceAsk?.(botId, listener) ?? (() => undefined)
     this.botsView ??= new Proxy(bots, {
-      get: (target, prop) => (prop === 'follow' ? follow : prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
+      get: (target, prop) => (prop === 'follow' ? follow : prop === 'onVoiceAsk' ? onVoiceAsk : prop === 'browsers' ? (this.latestSession()?.bots?.browsers ? this.botBrowsers() : undefined) : Reflect.get(target, prop)),
     })
     return this.botsView
   }
