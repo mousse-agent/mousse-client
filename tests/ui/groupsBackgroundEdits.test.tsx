@@ -302,3 +302,23 @@ it('takes away the Try again of an admin edit once the role is taken away', asyn
   expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
   expect(writes).toHaveLength(1)
 })
+
+it('lets a member make the edits still theirs after a retried admin edit and a role taken away', async () => {
+  const { group, writes, failWrites, revised } = mount()
+  failWrites('timeout')
+  await openChannel('Design')
+  fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
+  const retry = await screen.findByRole('button', { name: 'Try again' })
+  failWrites()
+  fireEvent.click(retry)
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Only admins can post' })).toHaveAttribute('aria-checked', 'true'))
+  group.role = 'member'
+  group.members[0].role = 'member'
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled())
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('switch', { name: 'Mute notifications' }))
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Mute notifications' })).toHaveAttribute('aria-checked', 'true'))
+  expect(writes).toHaveLength(3)
+})
