@@ -161,6 +161,35 @@ describe('computer speech client', () => {
     expect(await warmed()).toEqual(['readAloud'])
   })
 
+  it('trusts what dictation options said only on the link they were asked and answered on', async () => {
+    let link: object | undefined = {}
+    const { rpc, calls } = fakeRpc((call) => (call.method === 'speech.options' ? optionsAnswer(true) : { ok: true }))
+    const speech = new LeafComputerSpeech(rpc, () => link)
+    const warmed = async () => {
+      const before = calls.length
+      speech.warm()
+      await new Promise((resolve) => setImmediate(resolve))
+      return calls.slice(before).filter((call) => call.method === 'speech.warm').map((call) => call.params.kind)
+    }
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['dictation', 'readAloud'])
+    // A reconnect: the computer may run another Mousse now.
+    link = {}
+    expect(await warmed()).toEqual(['readAloud'])
+    // No link: nothing of dictation either.
+    link = undefined
+    expect(await warmed()).toEqual(['readAloud'])
+    // Read again on the link open now: it counts again.
+    link = {}
+    await speech.options('dictation')
+    expect(await warmed()).toEqual(['dictation', 'readAloud'])
+    // A link that changed while the options were asked: their answer is not this link's.
+    const asked = speech.options('dictation')
+    link = {}
+    await asked
+    expect(await warmed()).toEqual(['readAloud'])
+  })
+
   it('turns refusals into errors with their code, and an older computer into an update hint', async () => {
     const refusing = new LeafComputerSpeech(fakeRpc(() => ({ ok: false, code: 'no_host', error: 'Mousse is not open on this computer.' })).rpc)
     await expect(refusing.options('dictation')).rejects.toMatchObject({ name: 'SpeechError', code: 'no_host', message: 'Mousse is not open on this computer.' })
