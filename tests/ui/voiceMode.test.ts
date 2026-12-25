@@ -348,19 +348,24 @@ describe('voice chat', () => {
       ctx.voice.exit()
     })
 
-    it('never takes a notice for the message just said, even one that shows first', async () => {
+    // Which message is the one just said is only guessed until its words show: a guess reads no more past a notice than before.
+    it('reads nothing for a notice and another message of the person\'s that show before the one just said', async () => {
       const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
       await ctx.voice.start()
+      ctx.change({ working: true })
       await speakTurn(ctx)
-      // The notice shows before the sent message does: nothing is read for it.
-      ctx.change({ working: true, messages: threadVoiceMessages([
-        item('old-q', 'user', 'Earlier question'), item('old', 'assistant', 'An earlier reply.'),
-        item('n1', 'user', 'Background task finished.', BACKGROUND), item('a0', 'assistant', 'The earlier job is done.\n\nIt took'),
-      ]) })
-      await pause(40)
+      const before = [...ctx.conversation.messages]
+      ctx.change({ messages: [...before, ...threadVoiceMessages([
+        item('n1', 'user', 'Background task finished.', BACKGROUND), item('other', 'user', 'Asked on the computer'), item('other-a', 'assistant', 'Earlier answer.\n\nMore.'),
+      ])] })
+      await pause(100)
       expect(ctx.speech.spoken).toEqual([])
-      ctx.change({ working: false, messages: thread([item('a1', 'assistant', 'Here is your answer.')]) })
-      await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is your answer.']))
+      // The words just said show: their reply is read, past a notice too.
+      ctx.change({ messages: [...ctx.conversation.messages, ...threadVoiceMessages([
+        item('u1', 'user', FAKE_TRANSCRIPT), item('a1', 'assistant', 'Here is your answer.'), item('n2', 'user', 'Done.', BACKGROUND), item('a2', 'assistant', 'And the rest.'),
+      ])] })
+      ctx.change({ working: false })
+      await waitFor(() => expect(ctx.speech.spoken).toEqual(['Here is your answer.', 'And the rest.']))
       ctx.voice.exit()
     })
 
