@@ -14,7 +14,11 @@ function mount() {
   const answer = sample.session.request
   let hold: Promise<void> | undefined
   let holdList: Promise<void> | undefined
+  let holdInfo: Promise<void> | undefined
+  let staleList: unknown
+  let failList: string | undefined
   let fail: string | undefined
+  let late = false
   let reads = 0
   sample.session.chat = true
   sample.session.request = (async (method: Method, input: Input<Method>) => {
@@ -23,7 +27,19 @@ function mount() {
       return { groupId, channelId, head: '0', messages: [] }
     }
     if (method === 'groups.list' && ++reads > 6) throw new Error('Too many Group list reads')
-    if (method === 'groups.list') await holdList
+    if (method === 'groups.list') {
+      const snapshot = staleList
+      const failing = failList
+      await holdList
+      if (failing) throw { code: failing }
+      if (snapshot) return structuredClone(snapshot)
+    }
+    if (method === 'groups.info' || method === 'groups.channels.info') await holdInfo
+    if ('opId' in input && late) {
+      const reply = await answer(method, input)
+      await hold
+      return reply
+    }
     if ('opId' in input) {
       await hold
       if (fail) throw { code: fail }
@@ -47,7 +63,13 @@ function mount() {
     ...sample,
     reads: () => reads,
     holdWrites(until: Promise<void>) { hold = until },
+    /** Writes are saved at once, and their answers wait. */
+    answerLate(until: Promise<void>) { late = true; hold = until },
     holdLists(until: Promise<void>) { holdList = until },
+    holdDetails(until: Promise<void>) { holdInfo = until },
+    /** The next lists answer with what the Group is now, as one that began before a change would. */
+    freezeLists() { staleList = { groups: structuredClone(sample.groups) } },
+    failLists(code?: string) { failList = code },
     failWrites(code: string) { fail = code },
     /** A change saved elsewhere, as the Group's live watch tells it. */
     revised: (channelsRemoved?: string[]) => act(async () => changed({
@@ -156,4 +178,78 @@ it('takes a channel away at once when the live watch says it is gone, before the
   expect(screen.queryByText('#Design')).toBeNull()
   await act(async () => release())
   expect(await screen.findByText('Everyone in this Group')).toBeInTheDocument()
+})
+
+it('keeps a channel the live watch took away out of a list that began before, also when the next list fails', async () => {
+  const { group, channels, revised, holdLists, freezeLists, failLists, reads } = mount()
+  await openChannel('general')
+  const before = reads()
+  let release!: () => void
+  holdLists(new Promise(resolve => { release = resolve }))
+  freezeLists()
+  // A quiet read that is on its way when the channel is taken away, and answers with it still there.
+  await revised()
+  channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!.memberIds = ['jo']
+  group.channels = group.channels.filter(c => c.channelId !== 'd')
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised(['d'])
+  failLists('offline')
+  await act(async () => release())
+  // The old list is in, and the one after it failed.
+  await waitFor(() => expect(reads()).toBe(before + 2))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+  const tree = screen.getAllByRole('region', { name: 'Atlas' })[0]
+  expect(within(tree).queryByLabelText('Open #Design')).toBeNull()
+  expect(within(tree).getByLabelText('Open #general')).toBeInTheDocument()
+})
+
+it('takes a role away from what is shown as soon as the list says so, while the Group is still read again', async () => {
+  const { group, channels, revised, holdDetails } = mount()
+  channels.find(c => c.channelId === 'd' && c.groupId === group.groupId)!.adminsOnly = true
+  const box = await openChannel('Design')
+  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeEnabled()
+  holdDetails(new Promise(() => {}))
+  group.role = 'member'
+  group.members[0].role = 'member'
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled())
+  expect(screen.getByRole('switch', { name: 'Mute notifications' })).toBeDisabled()
+  expect(screen.getByText('Only admins can post in this channel.')).toBeInTheDocument()
+  expect(box).not.toBeInTheDocument()
+  expect(screen.getByText('#Design')).toBeInTheDocument()
+})
+
+it('still says an edit failed when the list was read again while it was on its way', async () => {
+  const { group, holdWrites, failWrites, revised } = mount()
+  let release!: () => void
+  holdWrites(new Promise(resolve => { release = resolve }))
+  failWrites('offline')
+  const box = await openChannel('general')
+  fireEvent.click(screen.getByRole('switch', { name: 'Only admins can post' }))
+  group.bots.push({ botId: 'scout', name: 'Scout', ownerMemberId: 'mina', online: true })
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  expect(await screen.findByText('Scout')).toBeInTheDocument()
+  await act(async () => release())
+  expect(await screen.findByText(/Could not complete that change/)).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBe(box)
+  expect(box).toHaveValue('half a thought')
+})
+
+it('goes back from the editor when a save ends after the list was read again', async () => {
+  const { group, answerLate, revised } = mount()
+  let release!: () => void
+  answerLate(new Promise(resolve => { release = resolve }))
+  fireEvent.click((await screen.findAllByLabelText('Open #Design'))[0])
+  fireEvent.click(await screen.findByText('Manage access'))
+  fireEvent.click(screen.getByRole('switch', { name: /^Jo / }))
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  fireEvent.click(screen.getByText('Remove and save'))
+  group.bots.push({ botId: 'scout', name: 'Scout', ownerMemberId: 'mina', online: true })
+  group.revision = String(BigInt(group.revision) + 1n)
+  await revised()
+  await act(async () => release())
+  expect(await screen.findByRole('button', { name: 'Manage access' })).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
 })
