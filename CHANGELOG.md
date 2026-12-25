@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A computer's owner now gives you Full, Read-only or no access. With Read-only you can read threads, not change them.
 - When someone lowers your access to their computer, what the phone kept of it goes too.
 - New bots no longer ask which devices may use them.
+- Voice chat says a soft "Hmm" when a reply takes over 3 seconds, and never talks over or cuts off the answer.
 - Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
 - A thread's status no longer gets stuck until you reopen the app after the phone changes network or connection.
 - Drag a table in a chat sideways and only the table moves. The message no longer slides away with it.

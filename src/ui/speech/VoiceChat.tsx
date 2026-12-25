@@ -34,7 +34,7 @@ export function useVoiceChat(speech: ComputerSpeech | undefined, conversation: V
       ? new VoiceModeController({
           speech,
           openMic: (onError, onWords) => openVoiceMic(speech, { onError, onWords }),
-          createPlayer: (events) => new ClipPlayer(events),
+          createPlayer: (events, options) => new ClipPlayer(events, options?.volume),
         })
       : null,
     [speech],

@@ -90,14 +90,15 @@ interface LoadedClip {
   url: string
 }
 
-/** An audio element for `clip`, loading its audio at once. */
-function load(clip: SpeechClip): LoadedClip {
+/** An audio element for `clip`, loading its audio at once. `volume`: of the full volume; some phones (iOS) ignore it. */
+function load(clip: SpeechClip, volume = 1): LoadedClip {
   const url = URL.createObjectURL(new Blob([clip.bytes as Uint8Array<ArrayBuffer>], { type: clip.mimeType }))
   const audio = new Audio()
   audio.preload = 'auto'
   audio.src = url
   audio.preservesPitch = true
   audio.playbackRate = clip.rate
+  if (volume < 1) audio.volume = volume
   return { clip, audio, url }
 }
 
@@ -146,7 +147,7 @@ export class ClipPlayer implements Playback {
   /** Paused by the phone, which may let it go on by itself. */
   private heldByPhone = false
 
-  constructor(private readonly events: PlayerEvents) {}
+  constructor(private readonly events: PlayerEvents, private readonly volume = 1) {}
 
   push(clip: SpeechClip, gapMs = 0): void {
     if (this.stopped) return
@@ -238,7 +239,7 @@ export class ClipPlayer implements Playback {
     const head = this.queue[0]
     if (!head || this.stopped || this.prepared?.clip === head.clip) return
     if (this.prepared) unload(this.prepared)
-    this.prepared = load(head.clip)
+    this.prepared = load(head.clip, this.volume)
   }
 
   private next(): void {
@@ -264,7 +265,7 @@ export class ClipPlayer implements Playback {
     this.queue.shift()
     this.started++
     for (const wake of this.waiters) wake()
-    const loaded = this.prepared?.clip === head.clip ? this.prepared : load(head.clip)
+    const loaded = this.prepared?.clip === head.clip ? this.prepared : load(head.clip, this.volume)
     this.prepared = null
     const { audio } = loaded
     const { sound } = head
