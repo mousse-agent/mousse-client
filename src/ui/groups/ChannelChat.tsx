@@ -14,17 +14,58 @@ const refused = (code: string) => isRefusal(code) || code === 'signed_out' || co
 const unconfirmed = new Map<string, Send>()
 // Unsent text by Group and channel, so leaving for the channel's info or the list and coming back keeps it.
 const drafts = new Map<string, string>()
-/** Forget every unconfirmed send and draft, on sign-out and between tests. */
+// Channels this person may no longer read. What they wrote there stays, for them to copy or remove; nothing else does.
+const lost = new Set<string>()
+const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
+/** Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. */
 export function forgetUnconfirmedSends() {
   unconfirmed.clear()
   drafts.clear()
+  lost.clear()
 }
-/** Forget what was typed or unconfirmed in a channel, or in every channel of a Group, once access to it is refused. */
-export function forgetChannel(groupId: string, channelId?: string) {
-  const slot = groupId + '/' + (channelId ?? '')
-  for (const map of [drafts, unconfirmed]) {
-    for (const key of [...map.keys()]) if (channelId ? key === slot : key.startsWith(slot)) map.delete(key)
-  }
+/**
+ * Access to a channel, or to every channel of a Group, was refused. What the person wrote there is not thrown away:
+ * it stays, to copy or remove, while posting there stops until a read shows the channel again.
+ */
+export function loseChannel(groupId: string, channelId?: string) {
+  if (channelId) return void lost.add(slotOf(groupId, channelId))
+  for (const key of new Set([...drafts.keys(), ...unconfirmed.keys()])) if (key.startsWith(groupId + '/')) lost.add(key)
+}
+/** What the person wrote in a channel they may no longer read: their draft, or a send that may not have gone. */
+export function keptText(groupId: string, channelId: string): { text: string; uncertain: boolean } | undefined {
+  const slot = slotOf(groupId, channelId)
+  if (!lost.has(slot)) return undefined
+  const send = unconfirmed.get(slot)
+  const text = send?.text ?? drafts.get(slot)
+  return text ? { text, uncertain: !!send } : undefined
+}
+/** The person removed what they wrote in a channel they may no longer read. */
+export function removeKept(groupId: string, channelId: string) {
+  const slot = slotOf(groupId, channelId)
+  drafts.delete(slot)
+  unconfirmed.delete(slot)
+  lost.delete(slot)
+}
+
+/** What the person wrote in a channel they may no longer read, with Copy and an explicit Remove. */
+export function KeptText({ groupId, channelId, removed }: { groupId: string; channelId: string; removed?(): void }) {
+  const [kept, setKept] = useState(() => keptText(groupId, channelId))
+  const [copied, setCopied] = useState(false)
+  if (!kept) return <p className="mg-chat__composer">You can’t post here any more.</p>
+  return (
+    <div className="mg-chat__composer mg-kept">
+      <Notice>{kept.uncertain ? 'You can’t post here any more. This message may not have been sent.' : 'You can’t post here any more. What you wrote is still here.'}</Notice>
+      <textarea aria-label="What you wrote" value={kept.text} readOnly rows={2} />
+      <Button type="button" onClick={() => {
+        void navigator.clipboard?.writeText(kept.text).then(() => setCopied(true), () => setCopied(false))
+      }}>{copied ? 'Copied' : 'Copy'}</Button>
+      <Button type="button" variant="ghost" onClick={() => {
+        removeKept(groupId, channelId)
+        setKept(undefined)
+        removed?.()
+      }}>Remove</Button>
+    </div>
+  )
 }
 
 // Channel history and composer. A send keeps its client message ID until it
@@ -37,8 +78,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const [messages, setMessages] = useState<Message[] | undefined>(() => cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
   const [loadFailed, setLoadFailed] = useState(false)
   // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
-  const [refusedNow, setRefusedNow] = useState(false)
-  const slot = groupId + '/' + channelId
+  const slot = slotOf(groupId, channelId)
+  const [refusedNow, setRefusedNow] = useState(() => lost.has(slot))
   const [text, setTextState] = useState(() => drafts.get(slot) ?? '')
   function setText(next: string) {
     if (next) drafts.set(slot, next)
@@ -74,21 +115,23 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
       shown.current = read
       setMessages(page.messages)
+      // Allowed again: posting is back, with what was written.
+      lost.delete(slot)
       setRefusedNow(false)
       toldGroupAnswered(groupId)
       if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
       // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.
       if (refused(codeOf(reason))) forgetSavedChannel(cache, groupId, channelId, under)
-      // The return to the app opens everything anew.
-      if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
+      // The return to the app opens everything anew. A refusal of a read older than one shown changes nothing more.
+      if (read < shown.current || codeOf(reason) === UNSEEN) return
+      // Also once the chat closed: what was written stays, and posting stops.
+      if (refused(codeOf(reason))) loseChannel(groupId, channelId)
+      if (!live.current) return
       if (refused(codeOf(reason))) {
-        // Nothing read or typed before it stays or comes back, also from a send still on its way.
+        // Nothing read before it stays or comes back; what the person wrote does, to copy or remove.
         shown.current = read
         setMessages(undefined)
-        forgetChannel(groupId, channelId)
-        setTextState('')
-        setPendingState(undefined)
         setRefusedNow(true)
       }
       if (read === reads.current) setLoadFailed(true)
@@ -140,8 +183,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     setPending({ input, busy: true })
     try {
       const receipt = await request('groups.send', input)
-      // Forgotten meanwhile (access refused, sign-out, discarded): its end changes nothing.
-      if (!live.current || unconfirmed.get(slot) !== input) return
+      // Forgotten meanwhile (sign-out, discarded, removed): its end changes nothing. Sent, it is sent, also after a refusal.
+      if (unconfirmed.get(slot) !== input) return
+      if (!live.current) {
+        unconfirmed.delete(slot)
+        if (drafts.get(slot) === input.text) drafts.delete(slot)
+        return
+      }
       if (receipt.clientMessageId !== input.clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
         || typeof receipt.messageId !== 'string' || !receipt.messageId
         || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) throw new Error()
@@ -191,7 +239,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           </ol>
         )}
       </div>
-      {refusedNow ? <p className="mg-chat__composer">You can’t post here right now.</p>
+      {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} />
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
         <form className="mg-chat__composer" onSubmit={event => {
           event.preventDefault()

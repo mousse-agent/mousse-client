@@ -133,22 +133,49 @@ it('forgets drafts on sign-out', async () => {
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
 })
 
-it('drops the draft and an unconfirmed send when the channel is refused, so neither comes back', async () => {
-  const request = vi.fn().mockResolvedValueOnce(page([]))
+it('keeps what the person wrote when the channel is refused, read-only with Copy and Remove, and posting back once allowed', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([{ messageId: 'm1', sequence: '1', memberId: 'jo', text: 'Old secret' }]))
   open(request)
-  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'private' } })
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'my words' } })
   cleanup()
   request.mockRejectedValueOnce({ code: 'access_denied' })
   open(request)
-  expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
-  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(await screen.findByText(/You can’t post here any more/)).toBeInTheDocument()
+  // The history goes, the person's text stays, and nothing can be sent.
+  expect(screen.queryByText('Old secret')).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('my words')
+  expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveAttribute('readonly')
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  const write = vi.fn().mockResolvedValue(undefined)
+  Object.assign(navigator, { clipboard: { writeText: write } })
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+  expect(write).toHaveBeenCalledWith('my words')
+  expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+  // Allowed again: a later read brings posting back, with the text.
+  cleanup()
+  request.mockResolvedValue(page([]))
+  open(request)
+  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('my words')
+  expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
+})
+
+it('removes the kept text only when the person asks', async () => {
+  const request = vi.fn().mockResolvedValueOnce(page([]))
+  open(request)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'my words' } })
+  cleanup()
+  request.mockRejectedValueOnce({ code: 'not_found' })
+  open(request)
+  fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+  expect(screen.queryByRole('textbox', { name: 'What you wrote' })).toBeNull()
+  expect(screen.getByText('You can’t post here any more.')).toBeInTheDocument()
   cleanup()
   request.mockResolvedValue(page([]))
   open(request)
   expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
 })
 
-it('keeps a send that ends after the channel was refused from bringing its text back', async () => {
+it('keeps a send that fails after a refusal with its text and a warning, and never sends it again by itself', async () => {
   let heard!: () => void
   let fail!: (reason: unknown) => void
   const request = vi.fn((method: string) => method === 'groups.send'
@@ -157,19 +184,40 @@ it('keeps a send that ends after the channel was refused from bringing its text 
   const group = atlas()
   render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
     hear={(_g, _c, on) => { heard = on; return () => {} }} />)
-  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'private' } })
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'on its way' } })
   fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   heard()
   expect(await screen.findByText('Could not load messages.')).toBeInTheDocument()
   await act(async () => fail({ code: 'timeout' }))
-  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
-  expect(screen.queryByText('Not sent yet.')).toBeNull()
-  expect(screen.getByText('You can’t post here right now.')).toBeInTheDocument()
-  // Nothing of it waits for when the channel can be read again.
-  cleanup()
-  render(<ChannelChat group={group} channel={design(group)} request={vi.fn().mockResolvedValue(page([])) as unknown as Request} writable />)
-  expect(await screen.findByRole('textbox', { name: 'Message' })).toHaveValue('')
-  expect(screen.queryByText('Not sent yet.')).toBeNull()
+  expect(await screen.findByText(/This message may not have been sent/)).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'What you wrote' })).toHaveValue('on its way')
+  expect(request.mock.calls.filter(([m]) => m === 'groups.send')).toHaveLength(1)
+})
+
+it('finishes a send whose receipt comes after a refusal of an older read', async () => {
+  let answer!: (receipt: unknown) => void
+  let refuseOld!: (reason: unknown) => void
+  let opens = 0
+  const request = vi.fn((method: string, input: { clientMessageId?: string }) => {
+    if (method === 'groups.send') return new Promise(resolve => { answer = () => resolve({ groupId: 'atlas', channelId: 'd', clientMessageId: input.clientMessageId, messageId: 'm9', sequence: '9' }) })
+    opens++
+    if (opens === 2) return new Promise((_, reject) => { refuseOld = reject })
+    return Promise.resolve(page([]))
+  })
+  let heard!: () => void
+  const group = atlas()
+  render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
+    hear={(_g, _c, on) => { heard = on; return () => {} }} />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'hello' } })
+  heard()
+  await act(async () => {})
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  await act(async () => answer(undefined))
+  // The send read the channel again (a third read, shown); the second, older one is refused only now.
+  await act(async () => refuseOld({ code: 'access_denied' }))
+  expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('')
+  expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
 })
 
 it('scrolls its own timeline to the newest message, so the composer below never covers it', async () => {
@@ -187,4 +235,22 @@ it('scrolls its own timeline to the newest message, so the composer below never 
     if (height) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', height)
     else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
   }
+})
+
+it('keeps the text when a refusal lands after the chat closed, and shows it on reopening', async () => {
+  let refuse!: (reason: unknown) => void
+  const request = vi.fn().mockResolvedValueOnce(page([]))
+    .mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject }))
+  let heard!: () => void
+  const group = atlas()
+  render(<ChannelChat group={group} channel={design(group)} request={request as unknown as Request} writable
+    hear={(_g, _c, on) => { heard = on; return () => {} }} />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Message' }), { target: { value: 'closed meanwhile' } })
+  heard()
+  cleanup()
+  await act(async () => refuse({ code: 'access_denied' }))
+  request.mockRejectedValueOnce({ code: 'access_denied' })
+  open(request)
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('closed meanwhile')
+  expect(screen.getByText(/You can’t post here any more/)).toBeInTheDocument()
 })
