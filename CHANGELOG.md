@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A computer's owner now gives you Full, Read-only or no access. With Read-only you read its threads and can't change anything.
+- When someone lowers your access to their computer, what the phone kept of it goes too.
+- New bots no longer ask which devices may use them.
 - If you lose access to a Group channel, what you were typing stays, so you can copy it or remove it.
 - A Group deleted or left on another device no longer stays on the phone as "Unnamed Group".
 - Groups show at once when you reopen the app, and channels show recent messages while new ones load.

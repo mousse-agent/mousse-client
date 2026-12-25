@@ -124,9 +124,9 @@ export function NewThreadScreen({ nodeId: askedNode, projectId: askedProject }: 
     choose(next, place ? place.projectId : current?.projectId === '' ? '' : undefined, place ? undefined : currentGroup?.key.split('\u0000')[0])
   }
 
-  // The list may arrive after the screen opened.
+  // The list, and what each computer lets this phone do, may arrive after the screen opened.
   useEffect(() => {
-    if (!nodeId && usable.length) setNodeId(defaultComputer(usable, loadLastComputer())?.nodeId)
+    if (usable.length && !usable.some((entry) => entry.nodeId === nodeId)) setNodeId(defaultComputer(usable, loadLastComputer())?.nodeId)
   }, [nodeId, usable])
 
   // With no computer online, Quick chat stays on the computer the screen would use, which shows it is offline.
