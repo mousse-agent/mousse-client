@@ -132,6 +132,11 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     // New unread counts change nothing here.
   }, [directory.current, facts, target])
 
+  // Group info says which channels' new messages do not show by themselves, as the chat last learned from its watch.
+  const notLive = directory.notLive?.get(groupId) ?? []
+  const late = !target.create && !summary.discovered && !channelId && !!data && notLive.length > 0
+    && `New messages in ${notLive.length} of the channels do not show by themselves. This Group’s server needs an update.`
+
   const write: Write = action => {
     if (!live.current || !directory.canWrite() || pending.current || !data) return
     const edit = retryCreate ?? { groupId, opId: operationId(), expectedRevision: data.group.revision }
@@ -235,6 +240,7 @@ export function GroupSheet({ directory, summary, target, show, reload, create, r
     <Sheet open title={title} onClose={close} onBack={back} dismissible={!busy}>
       <div className="mg-sheet">
         {!hosted && !writable && <Notice tone="info">Reconnect to make changes.</Notice>}
+        {late && <Notice tone="info">{late}</Notice>}
         {error && (
           <div className="mg-stack" tabIndex={-1} ref={errorBox}>
             <Notice>{error}</Notice>
