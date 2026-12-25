@@ -184,6 +184,9 @@ export class ClipPlayer implements Playback {
   fadeOut(ms: number): boolean {
     if (this.stopped || !canSetVolume()) return false
     this.queue.length = 0
+    // The clip loading next never plays: its audio goes now.
+    if (this.prepared) unload(this.prepared)
+    this.prepared = null
     const audio = this.current?.audio
     if (!audio || this.fade) return true
     const from = audio.volume

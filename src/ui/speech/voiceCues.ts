@@ -3,8 +3,10 @@
 // ("Let me think about that.") unless the reply is ready by then; a long wait gets later phrases.
 // Cues play only from the phone. The computer voices each phrase ahead of time, while voice chat listens and
 // nobody speaks, so a cue never holds the computer's voice while a reply waits for it. A phrase not kept yet is
-// skipped. A cue that has begun plays to its end and the reply waits for it (`whenQuiet`), so nothing is cut
-// mid-word or spoken over; only the person (or leaving voice chat) cuts one short.
+// skipped. Once the reply's sound is ready, a cue that has begun fades out over 120 ms and the reply starts after it
+// (`yieldToReply`, `whenQuiet`), so the reply is neither held for the cue nor spoken over it, and the cue is not cut
+// mid-word. Where the page cannot set the volume (iOS) the cue plays to its end instead. Only the person (or leaving
+// voice chat) cuts one short.
 import type { SpeechClip } from '../../connection/speech'
 import type { VoicePlayer } from './voiceMode'
 
@@ -186,6 +188,9 @@ export class VoiceCues {
     this.replyComing()
     const { playing } = this
     if (!playing || playing.fading || !playing.player.fadeOut?.(CUE_FADE_MS)) return
+    // The fade ends it: the cap for a cue that never ends must not cut the fade short.
+    if (playing.hold) clearTimeout(playing.hold)
+    playing.hold = null
     playing.fading = setTimeout(() => {
       playing.fading = null
       if (this.playing === playing) this.stopPlaying()

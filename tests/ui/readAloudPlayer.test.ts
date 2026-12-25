@@ -266,11 +266,13 @@ describe('a sound that fades out', () => {
     expect(playing.volume).toBeLessThan(0.6 * 0.5)
     await vi.advanceTimersByTimeAsync(80)
     expect(playing.volume).toBe(0)
-    // The clip after it never plays, even once this one ends.
+    // The clip after it never plays, even once this one ends, and the audio loaded for it is let go at once.
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
     playing.dispatchEvent(new Event('ended'))
     playing.onended?.(new Event('ended'))
     await vi.advanceTimersByTimeAsync(0)
     expect(play).toHaveBeenCalledTimes(1)
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
   })
 
   it('says it cannot fade where the page cannot set the volume (iOS), and plays on unchanged', async () => {

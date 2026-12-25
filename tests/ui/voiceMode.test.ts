@@ -870,10 +870,12 @@ describe('voice chat', () => {
       const none = await delay('no cues')
       const hum = await delay('hum')
       const phrase = await delay('phrase')
-      expect(none).toBeLessThan(20)
+      expect(none).toBeLessThan(CUE_FADE_MS)
+      // The cues never end by themselves here: a reply heard at all did not wait for them. The bound leaves room for a
+      // busy machine; the fade's own timing is checked exactly in voiceCues.test.ts.
       for (const measured of [hum, phrase]) {
         expect(measured).toBeGreaterThanOrEqual(CUE_FADE_MS - 5)
-        expect(measured).toBeLessThan(CUE_FADE_MS + 80)
+        expect(measured).toBeLessThan(1000)
       }
     })
 

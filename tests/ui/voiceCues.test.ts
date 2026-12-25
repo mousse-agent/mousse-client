@@ -314,6 +314,24 @@ describe('a cue gives way to a reply whose sound is ready', () => {
     expect(go).toHaveBeenCalledTimes(1)
   })
 
+  it('lets a fade run its whole length even when the cap for a cue that never ends falls during it', async () => {
+    const { cues, players, prepared } = setup()
+    await prepared()
+    const go = vi.fn()
+    cues.wait()
+    vi.advanceTimersByTime(100)
+    cues.whenQuiet(go)
+    // The cue stalled: the reply's sound comes just before the cap.
+    await vi.advanceTimersByTimeAsync(CUE_HOLD_MS - 5)
+    cues.yieldToReply()
+    await vi.advanceTimersByTimeAsync(5)
+    expect(players[0].stopped).toBe(false)
+    expect(go).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(CUE_FADE_MS - 5)
+    expect(players[0].stopped).toBe(true)
+    expect(go).toHaveBeenCalledTimes(1)
+  })
+
   it('does nothing when no cue plays', () => {
     const { cues, players } = setup()
     cues.yieldToReply()
