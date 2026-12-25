@@ -102,6 +102,22 @@ function load(clip: SpeechClip, volume = 1): LoadedClip {
   return { clip, audio, url }
 }
 
+let volumeSettable: boolean | undefined
+
+/** Whether the page can set how loud a sound plays: iOS keeps it at full volume, whatever the page asks. */
+function canSetVolume(): boolean {
+  if (volumeSettable === undefined) {
+    try {
+      const probe = new Audio()
+      probe.volume = 0.5
+      volumeSettable = probe.volume < 1
+    } catch {
+      volumeSettable = false
+    }
+  }
+  return volumeSettable
+}
+
 /** Notes how far a clip has played, from the sound itself. */
 function listenedTo({ audio, sound }: { audio: HTMLAudioElement; sound: ClipPlayed }): void {
   const { currentTime, duration } = audio
@@ -146,6 +162,8 @@ export class ClipPlayer implements Playback {
   private paused = false
   /** Paused by the phone, which may let it go on by itself. */
   private heldByPhone = false
+  /** Lowers the volume while the sound fades out. */
+  private fade: ReturnType<typeof setInterval> | null = null
 
   constructor(private readonly events: PlayerEvents, private readonly volume = 1) {}
 
@@ -155,7 +173,33 @@ export class ClipPlayer implements Playback {
     this.sounds.push(sound)
     this.queue.push({ clip, gapMs, sound })
     if (!this.current && !this.gap && !this.paused) this.next()
-    else if (this.current || this.gap) this.prepare()
+    // Held, it loads meanwhile, so it starts at once on resume.
+    else this.prepare()
+  }
+
+  /**
+   * Lowers the sound to nothing over `ms`, with nothing after it; the caller stops it then. False where the page cannot
+   * set the volume (iOS), and nothing changes.
+   */
+  fadeOut(ms: number): boolean {
+    if (this.stopped || !canSetVolume()) return false
+    this.queue.length = 0
+    const audio = this.current?.audio
+    if (!audio || this.fade) return true
+    const from = audio.volume
+    const started = Date.now()
+    this.fade = setInterval(() => {
+      const left = Math.max(0, 1 - (Date.now() - started) / ms)
+      // Quieter faster at first, so it sounds like a fade and not a cut.
+      audio.volume = from * left * left
+      if (!left) this.clearFade()
+    }, 16)
+    return true
+  }
+
+  private clearFade(): void {
+    if (this.fade) clearInterval(this.fade)
+    this.fade = null
   }
 
   /** No more clips will come; ends once the last one has played. */
@@ -188,6 +232,7 @@ export class ClipPlayer implements Playback {
   stop(): void {
     this.stopped = true
     this.queue.length = 0
+    this.clearFade()
     this.clearGap()
     this.release()
     if (this.prepared) unload(this.prepared)

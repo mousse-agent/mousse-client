@@ -48,6 +48,9 @@ export const CUE_TIMING: CueTiming = { initialDelayMs: 3_000, humGapMs: 400, fol
 /** A reply waits at most this long for a cue to end; then the cue stops and the reply plays. */
 export const CUE_HOLD_MS = 8_000
 
+/** How long a cue takes to fade out once the reply's sound is ready: short enough not to hold the reply, long enough not to sound cut. */
+export const CUE_FADE_MS = 120
+
 export interface VoiceCuesDeps {
   speak(text: string, options: { onClip: (clip: SpeechClip) => void; signal?: AbortSignal }): Promise<void>
   createPlayer(events: { playing(): void; done(): void; failed(error: Error): void }, options?: { volume?: number }): VoicePlayer
@@ -63,6 +66,8 @@ interface Playing {
   /** Run once the cue is quiet: the reply that waits for it. */
   quiet: (() => void)[]
   hold: ReturnType<typeof setTimeout> | null
+  /** It fades out for the reply; it stops when this ends. */
+  fading: ReturnType<typeof setTimeout> | null
 }
 
 export class VoiceCues {
@@ -172,6 +177,21 @@ export class VoiceCues {
     }, CUE_HOLD_MS)
   }
 
+  /**
+   * The reply's sound is ready: no new cue, and one playing fades out over `CUE_FADE_MS`, then stops, so the reply
+   * starts right after without the cue under its first words. Where the cue cannot fade (iOS) it plays to its end
+   * instead of being cut.
+   */
+  yieldToReply(): void {
+    this.replyComing()
+    const { playing } = this
+    if (!playing || playing.fading || !playing.player.fadeOut?.(CUE_FADE_MS)) return
+    playing.fading = setTimeout(() => {
+      playing.fading = null
+      if (this.playing === playing) this.stopPlaying()
+    }, CUE_FADE_MS)
+  }
+
   /** Stops the wait and any cue at once (the person speaks or taps, voice chat ends, cues are turned off). */
   stop(): void {
     this.waiting = false
@@ -199,6 +219,8 @@ export class VoiceCues {
   private release(playing: Playing): void {
     if (playing.hold) clearTimeout(playing.hold)
     playing.hold = null
+    if (playing.fading) clearTimeout(playing.fading)
+    playing.fading = null
     const quiet = playing.quiet.splice(0)
     if (quiet.length) queueMicrotask(() => { for (const go of quiet) go() })
   }
@@ -262,7 +284,7 @@ export class VoiceCues {
       if (this.waiting) then()
     }
     const player = this.deps.createPlayer({ playing: () => undefined, done: ended, failed: ended }, volume === 1 ? undefined : { volume })
-    playing = { player, quiet: [], hold: null }
+    playing = { player, quiet: [], hold: null, fading: null }
     this.playing = playing
     for (const clip of clips) player.push(clip)
     player.end()

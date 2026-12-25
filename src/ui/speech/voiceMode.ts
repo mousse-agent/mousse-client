@@ -82,6 +82,8 @@ export interface VoicePlayer {
   pause(): void
   resume(): void
   stop(): void
+  /** Lowers the sound to nothing over `ms`; false where it cannot, and nothing changes. */
+  fadeOut?(ms: number): boolean
   /** How much of each clip has played, in the order they were pushed; readable after `stop` too. */
   played?(): readonly ClipPlayed[]
 }
@@ -989,6 +991,8 @@ export class VoiceModeController {
         piece.clips.push({ at: turn.clips++, bytes: clip.bytes.length })
         player.push(clip, turn.gapMs)
         turn.gapMs = 0
+        // The reply's sound is ready: a cue still playing gives way to it.
+        if (this.cues?.audible) this.cues.yieldToReply()
       },
       signal,
     }).then(
