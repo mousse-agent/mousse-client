@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { MAX_RECORDING_BYTES, SpeechError, type ComputerSpeech, type SpeechRecordingUpload, type SpeechSelection } from '../../connection/speech'
+import { SpeechError, type ComputerSpeech, type SentWords, type SpeechRecording, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
 import { computerCannotDictate, downloadingText, firstDictationModel } from './firstModel'
@@ -13,9 +13,7 @@ export const NO_SPEECH_MESSAGE = 'No speech was recognized'
 export const NO_COMPUTER_MESSAGE = 'No computer is available for dictation.'
 export const CANNOT_DICTATE_MESSAGE = 'The computer can’t do dictation right now.'
 const CHOOSE_MODEL_MESSAGE = 'Choose a dictation model to turn the recording into text.'
-/** Recordings stop on their own after this long, well inside the computer's size limit. */
-export const MAX_RECORDING_SECONDS = 5 * 60
-/** Opus at this rate keeps the words clear for the model and five minutes near 1.8 MB, under the computer's limit. */
+/** Opus at this rate keeps the words clear for the model; a minute is about 360 KB. */
 export const AUDIO_BITS_PER_SECOND = 48_000
 /**
  * The microphone as the desktop's dictation opens it: raw. Android's echo cancellation, noise suppression and gain
@@ -62,22 +60,16 @@ export function microphoneError(error: unknown): string {
   return 'Microphone recording failed. Check that no other app is using the microphone, then retry.'
 }
 
-/** A recording the computer could not turn into text: kept on the phone so Retry can send it again. */
-interface Kept {
-  chunks: Uint8Array[]
-  mimeType: string
-}
-
-type Pending = { type: 'record' } | { type: 'transcribe'; upload: SpeechRecordingUpload; mimeType: string; kept: Kept }
+type Pending = { type: 'record' } | { type: 'transcribe'; recording: SpeechRecording }
 
 interface Capture {
   recorder: MediaRecorder
   stream: MediaStream
+  /** Keeps the screen on: a phone that locks itself hides the app, which throws the recording away. */
+  awake?: Promise<WakeLockSentinel | undefined>
   meter?: { loudness(): number; stop(): void }
-  upload: SpeechRecordingUpload
-  /** Every chunk recorded, kept until the text lands, so a failed transcription can be sent again. */
-  chunks: Uint8Array[]
-  /** Chunks are read in order before they go to the upload. */
+  recording: SpeechRecording
+  /** Chunks are read in order before they go to the recording. */
   chain: Promise<void>
   discard: boolean
   stopping: boolean
@@ -91,24 +83,32 @@ function failureMessage(cause: unknown): string {
 
 /**
  * The composer's microphone. As on the desktop (useDictation), it records and the computer's
- * dictation model turns the recording into text; the audio goes to the computer while recording.
+ * dictation model turns the recording into text; the audio goes to the computer while recording,
+ * and the words come back meanwhile. A link that drops is waited for, and nothing said is lost.
  * With no model chosen on the computer yet, the first use picks one by the desktop's rule
  * (firstDictationModel) and asks only when there is none to pick. The phone never turns speech into
  * text itself: with no computer speech, or a computer that fails, it says so, and a recording that
- * could not be turned into text is kept for Retry. Hiding the app or changing `scope` (the thread)
+ * could not be turned into text is kept for Retry; the words heard of it stay in the message. Hiding the app or changing `scope` (the thread)
  * throws away whatever is in progress.
  */
-export function useDictation({ speech, disabled, scope, onTranscript }: { speech?: ComputerSpeech; disabled: boolean; scope?: string; onTranscript(text: string): void }) {
+export function useDictation({ speech, disabled, scope, onTranscript }: { speech?: ComputerSpeech; disabled: boolean; scope?: string; onTranscript(text: string, unfinished?: boolean): void }) {
   /** Bumped whenever work in progress is thrown away; late results from an older attempt are dropped. */
   const attempt = useRef(0)
   const [isRecording, setIsRecording] = useState(false)
   const [recordingPending, setRecordingPending] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
-  const [partial, setPartial] = useState('')
+  /** All the words heard so far, from the first one on. */
+  const [words, setWords] = useState<SentWords | null>(null)
+  const wordsRef = useRef<SentWords | null>(null)
+  const showWords = (next: SentWords | null) => {
+    wordsRef.current = next
+    setWords(next)
+  }
   const [recordingDuration, setRecordingDuration] = useState(0)
   const [levels, setLevels] = useState<AudioLevels | null>(null)
   const [error, setError] = useState<string>()
-  const [kept, setKept] = useState<Kept | null>(null)
+  /** A recording the computer could not turn into text: Retry sends it again. */
+  const [kept, setKept] = useState<SpeechRecording | null>(null)
   const [chooser, setChooserState] = useState<Pending | null>(null)
   /** The chooser's question now, so a choice that lands after it was closed or asked again continues nothing. */
   const chooserRef = useRef<Pending | null>(null)
@@ -121,7 +121,8 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
   const preparation = useRef<AbortController | null>(null)
   const capture = useRef<Capture | null>(null)
   const timer = useRef<ReturnType<typeof setInterval> | null>(null)
-  const transcription = useRef<AbortController | null>(null)
+  /** The recording whose text is awaited. */
+  const transcription = useRef<SpeechRecording | null>(null)
   const mounted = useRef(true)
   const onTranscriptRef = useRef(onTranscript)
   onTranscriptRef.current = onTranscript
@@ -132,10 +133,11 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       mounted.current = false
       preparation.current?.abort()
       if (timer.current) clearInterval(timer.current)
-      transcription.current?.abort()
+      transcription.current?.cancel()
       const current = capture.current
       if (current) {
         current.discard = true
+        current.recording.cancel()
         clearTail(current)
         if (current.recorder.state !== 'inactive') current.recorder.stop()
         release(current)
@@ -150,59 +152,56 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
    * Says why dictation failed. `recording` replaces the one kept for Retry (null drops it); left out, a recording
    * already kept stays, so a failed start never loses it.
    */
-  const fail = (message: string, recording: Kept | null = kept) => {
+  const fail = (message: string, recording: SpeechRecording | null = kept) => {
     setKept(recording)
     setError(recording ? `${message} The recording is kept.` : message)
   }
 
-  const transcribe = async (upload: SpeechRecordingUpload, mimeType: string, recording: Kept) => {
+  const transcribe = async (recording: SpeechRecording) => {
     if (!speech) return fail(NO_COMPUTER_MESSAGE, recording)
     const mine = attempt.current
-    const controller = new AbortController()
-    transcription.current = controller
+    const wanted = () => mounted.current && transcription.current === recording && attempt.current === mine
+    transcription.current = recording
     setTranscribing(true)
-    setPartial('')
     try {
-      const onPartial = (value: string) => { if (mounted.current && transcription.current === controller) setPartial(value) }
-      const text = (await upload.transcribe(mimeType, { onPartial, signal: controller.signal })).trim()
-      if (!mounted.current || controller.signal.aborted || attempt.current !== mine) return
+      const text = (await recording.finish()).trim()
+      if (!wanted()) return
       modelKnown.set(speech, true)
       setKept(null)
       if (text) onTranscriptRef.current(text)
       else showNotice(NO_SPEECH_MESSAGE)
     } catch (cause) {
-      if (!mounted.current || controller.signal.aborted || attempt.current !== mine) return
+      if (!wanted()) return
       if (cause instanceof SpeechError && cause.code === 'no_model') {
         modelKnown.delete(speech)
-        setChooser({ type: 'transcribe', upload, mimeType, kept: recording })
+        setChooser({ type: 'transcribe', recording })
         return
       }
-      // Nothing reached the computer: there is nothing to send again.
-      const keep = recording.chunks.length > 0 && !(cause instanceof SpeechError && cause.code === 'invalid')
-      fail(failureMessage(cause), keep ? recording : null)
+      // The words already on screen stay with the person; Retry puts the whole text in their place.
+      const heard = wordsRef.current && (wordsRef.current.settled + wordsRef.current.open).trim()
+      if (heard) onTranscriptRef.current(heard, true)
+      // Nothing was recorded: there is nothing to send again.
+      fail(failureMessage(cause), recording.bytes > 0 ? recording : null)
     } finally {
       // Only the transcription still in hand clears the shared state: one cancelled earlier can settle while a newer
       // one runs (its audio may still be queued on the computer), and must leave that one's state alone.
-      if (transcription.current === controller) {
+      if (transcription.current === recording && attempt.current === mine) {
         transcription.current = null
         if (mounted.current) {
           setTranscribing(false)
-          setPartial('')
+          showWords(null)
         }
       }
     }
   }
 
-  /** Sends a kept recording to the computer again, in a new upload. */
+  /** Sends a kept recording to the computer again. */
   const resend = () => {
     const recording = kept
     if (!recording || disabled || capture.current || transcription.current) return
     setError(undefined)
     dismissToastByKey('dictation')
-    if (!speech) return fail(NO_COMPUTER_MESSAGE, recording)
-    const upload = speech.startRecording()
-    for (const chunk of recording.chunks) upload.add(chunk)
-    void transcribe(upload, recording.mimeType, recording)
+    void transcribe(recording)
   }
 
   const begin = async () => {
@@ -223,12 +222,15 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       const mimeType = pickMimeType()
       const recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
       const meter = meterStream(stream)
+      const recording: SpeechRecording = speech.startRecording(recorder.mimeType || mimeType || 'audio/webm', (heard) => {
+        if (mounted.current && (capture.current?.recording === recording || transcription.current === recording)) showWords(heard)
+      })
       const current: Capture = {
         recorder,
         stream,
+        awake: navigator.wakeLock?.request('screen').catch(() => undefined),
         ...(meter ? { meter } : {}),
-        upload: speech.startRecording(),
-        chunks: [],
+        recording,
         chain: Promise.resolve(),
         discard: false,
         stopping: false,
@@ -240,16 +242,15 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         const data = event.data
         current.chain = current.chain.then(async () => {
           if (current.discard) return
-          const bytes = await blobBytes(data)
-          current.chunks.push(bytes)
-          current.upload.add(bytes)
-          if (current.upload.bytes >= MAX_RECORDING_BYTES * 0.95 && recorder.state === 'recording') recorder.stop()
+          current.recording.add(await blobBytes(data))
         })
       }
       recorder.onerror = () => {
         current.discard = true
+        recording.cancel()
         finishCapture(current)
         if (mounted.current) {
+          showWords(null)
           setTranscribing(false)
           setError(microphoneError(undefined))
         }
@@ -257,12 +258,14 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       recorder.onstop = () => {
         finishCapture(current)
         if (current.discard || !mounted.current) return
-        const type = recorder.mimeType || mimeType || 'audio/webm'
         // Transcribing from here on, so the composer keeps the words' place while the last audio goes to the computer.
         setTranscribing(true)
         // Thrown away (hidden app, another thread, Stop transcribing) while the last audio was still queued: no text.
         void current.chain.then(
-          () => { if (mounted.current && attempt.current === mine) void transcribe(current.upload, type, { chunks: current.chunks, mimeType: type }) },
+          () => {
+            if (mounted.current && attempt.current === mine) void transcribe(recording)
+            else recording.cancel()
+          },
           () => {
             if (!mounted.current || attempt.current !== mine) return
             setTranscribing(false)
@@ -274,13 +277,12 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
       setRecordingDuration(0)
       setLevels(() => meter?.levels ?? null)
       recorder.start(TIMESLICE_MS)
+      showWords(null)
       // A new recording replaces a kept one only once it runs: a microphone that fails to open keeps it for Retry.
       setKept(null)
       setIsRecording(true)
       timer.current = setInterval(() => {
-        const seconds = Math.floor((Date.now() - startedAt) / 1000)
-        setRecordingDuration(seconds)
-        if (seconds >= MAX_RECORDING_SECONDS && recorder.state === 'recording') recorder.stop()
+        setRecordingDuration(Math.floor((Date.now() - startedAt) / 1000))
       }, 200)
     } catch (cause) {
       stream?.getTracks().forEach((track) => track.stop())
@@ -300,6 +302,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
 
   function release(current: Capture) {
     current.meter?.stop()
+    void current.awake?.then((lock) => lock?.release())
     current.stream.getTracks().forEach((track) => track.stop())
   }
 
@@ -446,22 +449,23 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
     const current = capture.current
     if (current) {
       current.discard = true
+      current.recording.cancel()
       clearTail(current)
       if (current.recorder.state !== 'inactive') current.recorder.stop()
       else finishCapture(current)
     }
-    transcription.current?.abort()
+    transcription.current?.cancel()
     transcription.current = null
     setTranscribing(false)
-    setPartial('')
+    showWords(null)
   }
 
   return {
     isRecording,
     recordingPending,
     transcribing,
-    /** Text recognized so far, while the computer's model transcribes. */
-    partial,
+    /** All the words heard so far, from the first one until the text is in. */
+    words,
     recordingDuration,
     levels,
     error,
@@ -491,7 +495,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         const pending = chooserRef.current
         setChooser(null)
         // Closed without a model: the recording (this one, or one kept from before) waits for Retry.
-        if (pending?.type === 'transcribe') fail(CHOOSE_MODEL_MESSAGE, pending.kept)
+        if (pending?.type === 'transcribe') fail(CHOOSE_MODEL_MESSAGE, pending.recording)
         else if (pending && kept) fail(CHOOSE_MODEL_MESSAGE)
       },
       /** A model was chosen for `asked`: continues only while the chooser is still open for that same question. */
@@ -501,7 +505,7 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         setChooser(null)
         if (speech) modelKnown.set(speech, true)
         if (pending.type === 'record') void begin()
-        else void transcribe(pending.upload, pending.mimeType, pending.kept)
+        else void transcribe(pending.recording)
       },
     },
   }

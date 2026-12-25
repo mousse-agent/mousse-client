@@ -1,10 +1,13 @@
 // Speech on the phone with the computer's models: dictation (speech-to-text) and read aloud
 // (text-to-speech). The phone records and plays; the paired computer runs the model it is set up
 // to use, through its `speech.*` RPCs. See mousse/src/shared/speechRelay.ts for the contract.
-import { newId } from '../net/canonical'
 import { NetError } from '../net/errors'
 import type { RpcOptions } from '../net/session'
 import { fencedBlocks } from './chatOnly'
+import { RecordingSender, type SentWords } from './recordingSender'
+import { isLinkDown, isUnreachable } from './types'
+
+export type { SentWords }
 
 export type SpeechKind = 'dictation' | 'readAloud'
 
@@ -79,17 +82,16 @@ export class SpeechError extends Error {
   }
 }
 
-/** A recording that is sent to the computer while it is made, then transcribed there. */
-export interface SpeechRecordingUpload {
-  /** Queues recorded bytes; they go out in pieces in the background. */
+/** A recording that is sent to the computer while it is made and turned into text there meanwhile. */
+export interface SpeechRecording {
+  /** The next recorded bytes. */
   add(bytes: Uint8Array): void
-  /** Bytes queued so far. */
+  /** Bytes recorded so far. */
   readonly bytes: number
-  /**
-   * Sends what is left, then transcribes on the computer. `onPartial` receives the text so far
-   * when the computer's model works in pieces. Can be called again after a `no_model` refusal.
-   */
-  transcribe(mimeType: string, options?: { onPartial?: (text: string) => void; signal?: AbortSignal }): Promise<string>
+  /** Nothing more is recorded: gives the text. After a failure or a refusal, calling it again sends the recording anew. */
+  finish(): Promise<string>
+  /** Throws the recording away, or stops waiting for its text. */
+  cancel(): void
 }
 
 export interface SpeakOptions {
@@ -104,7 +106,8 @@ export interface ComputerSpeech {
   choose(kind: SpeechKind, choice: SpeechChoice): Promise<SpeechSelection>
   /** Downloads a local model on the computer; `onState` follows its progress. Abort cancels it. */
   download(kind: SpeechKind, modelId: string, options?: { onState?: (state: LocalModelState) => void; signal?: AbortSignal }): Promise<LocalModelState>
-  startRecording(): SpeechRecordingUpload
+  /** Starts sending a recording in `mimeType`; `onWords` gets all the words so far as they come. */
+  startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording
   /** Reads `markdown` aloud with the computer's voice, at `speed` or the computer's own; clips arrive as they are made. */
   speak(markdown: string, options: SpeakOptions): Promise<void>
   /**
@@ -112,19 +115,20 @@ export interface ComputerSpeech {
    * for them. Best effort, never awaited: any failure, or a computer too old to know it, is ignored.
    */
   warm?(): void
+  /** How its calls reach the computer, for `ComputerStore.speech`; absent without a link (the fake one). */
+  readonly rpc?: SpeechRpc
 }
 
-type Rpc = (method: string, params: unknown, options?: RpcOptions) => Promise<unknown>
+export type SpeechRpc = (method: string, params: unknown, options?: RpcOptions) => Promise<unknown>
 
-/** Raw bytes per uploaded piece: 48 KiB of base64, the most one request carries. */
-export const UPLOAD_PIECE_BYTES = 36 * 1024
-/** The computer's limit for one recording. */
-export const MAX_RECORDING_BYTES = 2_200_000
 /** Longest text read aloud in one request, in UTF-8 bytes. */
 export const MAX_SPEAK_BYTES = 40 * 1024
 
 const DOWNLOAD_DEADLINE_MS = 60 * 60 * 1000
-const TRANSCRIBE_DEADLINE_MS = 10 * 60 * 1000
+/** Longer than anyone speaks: a recording has no limit, and one asked for again goes on where it was. */
+const LISTEN_DEADLINE_MS = 12 * 60 * 60 * 1000
+/** A piece of a recording is small and is sent again: a link that went quiet shows soon. */
+const UPLOAD_DEADLINE_MS = 15 * 1000
 const SPEAK_DEADLINE_MS = 30 * 60 * 1000
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -265,74 +269,15 @@ export function splitSpeakParts(markdown: string, maxBytes = SPEAK_PART_BYTES): 
   return parts
 }
 
-class RecordingUpload implements SpeechRecordingUpload {
-  private readonly id = newId('rpc')
-  private pending: Uint8Array[] = []
-  private pendingBytes = 0
-  private sent = 0
-  private total = 0
-  private queue: Promise<void> = Promise.resolve()
-  private failure?: unknown
-  /** The transcription's signal: once aborted, pieces not yet sent stay unsent. */
-  private signal?: AbortSignal
-
-  constructor(private readonly rpc: Rpc) {}
-
-  get bytes(): number {
-    return this.total
-  }
-
-  add(bytes: Uint8Array): void {
-    if (!bytes.length) return
-    this.total += bytes.length
-    this.pending.push(bytes)
-    this.pendingBytes += bytes.length
-    while (this.pendingBytes >= UPLOAD_PIECE_BYTES) this.sendPiece(UPLOAD_PIECE_BYTES)
-  }
-
-  async transcribe(mimeType: string, options: { onPartial?: (text: string) => void; signal?: AbortSignal } = {}): Promise<string> {
-    this.signal = options.signal
-    if (this.pendingBytes > 0) this.sendPiece(this.pendingBytes)
-    await this.queue
-    options.signal?.throwIfAborted()
-    if (this.failure) throw this.failure
-    if (this.sent === 0) throw new SpeechError('invalid', 'Nothing was recorded.')
-    const value = await this.rpc(
-      'speech.transcribe',
-      { upload: this.id, parts: this.sent, mimeType },
-      {
-        idem: crypto.randomUUID(),
-        deadlineMs: TRANSCRIBE_DEADLINE_MS,
-        ...(options.signal ? { signal: options.signal } : {}),
-        onProgress: (data) => {
-          if (isObject(data) && data.type === 'partial') options.onPartial?.(text(data.text))
-        },
-      },
-    ).catch(unsupported)
-    return text(answer(value, 'speech.transcribe').text)
-  }
-
-  private sendPiece(size: number): void {
-    const bytes = joinBytes(this.pending)
-    const piece = bytes.subarray(0, size)
-    const rest = bytes.subarray(size)
-    this.pending = rest.length ? [rest] : []
-    this.pendingBytes = rest.length
-    const index = this.sent++
-    const data = bytesToBase64(piece)
-    this.queue = this.queue.then(async () => {
-      if (this.failure || this.signal?.aborted) return
-      try {
-        answer(await this.rpc('speech.upload', { upload: this.id, index, data }, { idem: crypto.randomUUID() }).catch(unsupported), 'speech.upload')
-      } catch (error) {
-        this.failure = error
-      }
-    })
-  }
-}
+/**
+ * Whether a call of a recording did not get through, or its answer was lost: the recording makes it again. `cancelled`
+ * is a session the app itself closed, to open a new one.
+ */
+const linkBroke = (error: unknown): boolean =>
+  isLinkDown(error) || (error instanceof NetError && (isUnreachable(error) || error.code === 'cancelled'))
 
 export class LeafComputerSpeech implements ComputerSpeech {
-  constructor(private readonly rpc: Rpc) {}
+  constructor(readonly rpc: SpeechRpc) {}
 
   async options(kind: SpeechKind): Promise<SpeechOptions> {
     const value = answer(await this.rpc('speech.options', { kind }).catch(unsupported), 'speech.options')
@@ -388,8 +333,13 @@ export class LeafComputerSpeech implements ComputerSpeech {
     return state(value.state)
   }
 
-  startRecording(): SpeechRecordingUpload {
-    return new RecordingUpload(this.rpc)
+  startRecording(mimeType: string, onWords: (words: SentWords) => void): SpeechRecording {
+    return new RecordingSender({
+      call: async (method, params, options) =>
+        answer(await this.rpc(method, params, { ...options, deadlineMs: method === 'speech.listen' ? LISTEN_DEADLINE_MS : UPLOAD_DEADLINE_MS }).catch(unsupported), method),
+      linkBroke,
+      encode: bytesToBase64,
+    }, { mimeType }, onWords)
   }
 
   warm(): void {
