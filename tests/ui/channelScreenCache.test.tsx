@@ -280,3 +280,39 @@ it('the info page takes what was saved away for a refusal after an offline failu
   await waitFor(() => expect(scope.peek(details)).toBeUndefined())
   expect(scope.peek(chat)).toBeUndefined()
 })
+
+it('a late refusal of an old info page read keeps details and history saved from a later answer', async () => {
+  const { GroupSheet } = await import('../../src/ui/groups/GroupSheet')
+  const { request, scope, answer } = computer()
+  const directory: Directory = {
+    session: { profileId: 'me', sessionId: 's', writable: true, request },
+    sessionVersion: 1, version: 1, groups: [summary], status: 'ready',
+    current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
+  }
+  const sheet = render(<GroupSheet directory={directory} summary={summary} target={{ groupId: 'g1', channelId: 'general' }} show={() => {}} reload={vi.fn()} create={vi.fn()} />)
+  await waitFor(() => expect(answer('groups.info')).toBeDefined())
+  sheet.unmount()
+  // The chat opens later and saves what the computer answered.
+  screenFor(request)
+  await act(async () => {
+    answer('groups.info', 1)!.resolve(info)
+    answer('groups.channels.info', 1)!.resolve(channel)
+  })
+  await waitFor(() => expect(scope.peek(details)).toBeDefined())
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  expect(scope.peek(details)).toBeDefined()
+})
+
+it('a screen keeps saved history when an older refusal leaves a newer saved copy', async () => {
+  const { request, scope, answer } = computer()
+  screenFor(request).unmount()
+  // A later read saved the channel; it now opens from that copy.
+  seed(scope)
+  const under = scope.begin()
+  scope.write(details, { kind: 'details', group: info, channel, savedAt: 2 }, undefined, under)
+  screenFor(request)
+  expect(screen.getByText('m1')).toBeTruthy()
+  await act(async () => answer('groups.info', 0)!.reject({ code: 'access_denied' }))
+  expect(scope.peek(details)).toBeDefined()
+  expect(screen.getByText('m1')).toBeTruthy()
+})

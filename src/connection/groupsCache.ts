@@ -230,9 +230,9 @@ export function keptEntries(groups: readonly GroupSummary[], refusal: (code: str
   return key => keep.has(key) || unknown.some(groupId => isOfGroup(groupId, key))
 }
 
-// A channel this phone may no longer read: its saved messages and details go, and a screen showing them from what was
-// saved lets go of them, whichever screen heard of it and whether or not that one is still open. With `under`, a copy
-// saved from a later answer stays.
+// A channel this phone may no longer read: its saved messages and details go, and screens are told, whichever screen
+// heard of it and whether or not that one is still open. With `under`, a copy saved from a later answer stays: a screen
+// lets go of what it shows only when its own sign-in's saved copy is gone (`peek`).
 type ChannelGone = (groupId: string, channelId: string) => void
 const goneListeners = new Set<ChannelGone>()
 export function forgetSavedChannel(scope: GroupsCacheScope | undefined, groupId: string, channelId: string, under?: number) {

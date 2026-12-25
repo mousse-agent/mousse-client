@@ -99,8 +99,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   }, [directory.current, facts, groupId, channelId, attempt])
   // Saved details on screen go as soon as anything says the channel is refused, also a screen opened before this one.
   useEffect(() => onSavedChannelGone((gone, channel) => {
-    if (gone === groupId && channel === channelId) setData(held => held?.cached ? undefined : held)
-  }), [groupId, channelId])
+    if (gone !== groupId || channel !== channelId || groupsScopeOf(request)?.peek(detailsKey(groupId, channelId))) return
+    setData(held => held?.cached ? undefined : held)
+  }), [request, groupId, channelId])
   // After a restart the saved details are on disk, not yet in memory: they show unless the computer answered first.
   useEffect(() => {
     const cache = groupsScopeOf(request), key = detailsKey(groupId, channelId)
