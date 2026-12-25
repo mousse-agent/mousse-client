@@ -24,7 +24,7 @@ function catalogOf(session: ComputerSession, threadId: string, fresh: boolean): 
   return pending
 }
 
-/** A thread's model choice, as every surface reads and changes it, and the access it was made with (DESIGN.md). */
+/** A thread's model choice, as every surface reads and changes it, and its access (DESIGN.md). */
 export interface ThreadSettings {
   /** The computer's catalog; absent until read. */
   options?: ComposerOptions
@@ -32,6 +32,11 @@ export interface ThreadSettings {
   /** The choice shown: a pick on its way, else the thread's own, else the computer's default. */
   choice?: ModelChoice
   access?: PermissionMode
+  /** A fork without a message of its own: `access` is still a choice, which its first message carries. */
+  accessOpen: boolean
+  selectAccess(mode: PermissionMode): void
+  /** The computer took the first message, with this access: it stays. */
+  started(access: PermissionMode): void
   /** Whether the latest read has finished; picks wait for it. */
   ready: boolean
   favorites: Set<string>
@@ -46,13 +51,14 @@ export interface ThreadSettings {
 interface Values {
   model?: ModelChoice
   access?: PermissionMode
+  accessOpen?: boolean
 }
 
 const NOT_CONFIRMED = 'The computer couldn’t confirm this. Try again.'
 
 function stored(key: string): Values {
   const known = loadThreadSettings(key)
-  return { ...(known.model ? { model: known.model } : {}), ...(known.permissionMode ? { access: known.permissionMode } : {}) }
+  return { ...(known.model ? { model: known.model } : {}), ...(known.permissionMode ? { access: known.permissionMode } : {}), ...(known.firstSendPending ? { accessOpen: true } : {}) }
 }
 
 /** A failure that leaves open whether the change happened: the thread is read to find out. */
@@ -71,6 +77,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
   const [projectId, setProjectId] = useState<string>()
   const [confirmed, setConfirmed] = useState<Values>(() => stored(cacheKey))
   const [pending, setPending] = useState<ModelChoice>()
+  const [accessPick, setAccessPick] = useState<PermissionMode>()
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string>()
   const [favorites, setFavorites] = useState(() => loadFavorites(session.nodeId))
@@ -90,7 +97,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
   const commit = useCallback((next: Values) => {
     confirmedRef.current = next
     setConfirmed(next)
-    saveThreadSettings(cacheKey, { ...(next.model ? { model: next.model } : {}), ...(next.access ? { permissionMode: next.access } : {}) })
+    saveThreadSettings(cacheKey, { ...(next.model ? { model: next.model } : {}), ...(next.access ? { permissionMode: next.access } : {}), ...(next.accessOpen ? { firstSendPending: true } : {}) })
   }, [cacheKey])
 
   /**
@@ -118,7 +125,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
       setProjectId(value.projectId)
       const model = saves.current === started && !busy ? value.model : confirmedRef.current.model
       const access = value.permissionMode
-      commit({ ...(model ? { model } : {}), ...(access ? { access } : {}) })
+      commit({ ...(model ? { model } : {}), ...(access ? { access } : {}), ...(value.firstSendPending ? { accessOpen: true } : {}) })
       return value
     }, () => {
       if (live()) threadRead.current = false
@@ -140,6 +147,7 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
     confirmedRef.current = known
     setConfirmed(known)
     setPending(undefined)
+    setAccessPick(undefined)
     setProjectId(undefined)
     setError(undefined)
     setFavorites(loadFavorites(session.nodeId))
@@ -186,6 +194,11 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
     })
   }, [session, threadId, commit, load])
 
+  const started = useCallback((access: PermissionMode) => {
+    const { model } = confirmedRef.current
+    commit({ ...(model ? { model } : {}), access })
+  }, [commit])
+
   const toggleFavorite = useCallback((key: string) => setFavorites((current) => {
     const next = new Set(current)
     if (!next.delete(key)) next.add(key)
@@ -194,12 +207,17 @@ export function useThreadSettings(session: ComputerSession, threadId: string): T
   }), [session])
 
   const choice = pending ?? confirmed.model ?? options?.defaultModel
+  const accessOpen = !!confirmed.accessOpen
+  const access = (accessOpen ? accessPick : undefined) ?? confirmed.access
 
   return {
     ...(options ? { options } : {}),
     ...(projectId ? { projectId } : {}),
     ...(choice ? { choice } : {}),
-    ...(confirmed.access ? { access: confirmed.access } : {}),
+    ...(access ? { access } : {}),
+    accessOpen,
+    selectAccess: setAccessPick,
+    started,
     ready,
     favorites,
     toggleFavorite,

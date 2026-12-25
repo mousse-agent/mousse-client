@@ -573,7 +573,8 @@ export class RealComputerSession implements ComputerSession {
       if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       throw error
     }
-    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
+    const expect = options.permissionMode ? { expect: { permissionMode: options.permissionMode } } : {}
+    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras, ...expect }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
     let early = true
     const settled = call.then(
       (value) => {
@@ -754,6 +755,7 @@ export class RealComputerSession implements ComputerSession {
       ...(typeof thread.projectId === 'string' && thread.projectId ? { projectId: thread.projectId } : {}),
       ...(model ? { model } : {}),
       ...(isPermissionMode(thread.permissionMode) ? { permissionMode: thread.permissionMode } : {}),
+      ...(thread.firstSendPending === true ? { firstSendPending: true } : {}),
     }
   }
 

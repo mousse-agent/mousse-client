@@ -134,6 +134,18 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   const items = useRef(thread.items)
   items.current = thread.items
 
+  // A fork's first message carries the access shown. With a reply running, that message is already there.
+  const firstAccess = settings.accessOpen && !active && !queue.items.length ? settings.access : undefined
+  const latestFirstAccess = useRef(firstAccess)
+  latestFirstAccess.current = firstAccess
+  const { started: accessStays, refresh: readSettings } = settings
+  /** What a send adds for a fork's first message, as the thread is now; nothing for any other. */
+  const withAccess = (options: SendOptions): SendOptions => {
+    const access = latestFirstAccess.current
+    if (!access) return options
+    return { ...options, permissionMode: access, accepted: (receipt) => { accessStays(access); options.accepted?.(receipt) } }
+  }
+
   /** A message goes to the thread, sent, queued or steered: it moves on, so an answer there still being sent stops. */
   const movedOn = () => {
     thread.stopAnswers()
@@ -210,7 +222,13 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       }, { handled, key, images: sent.images })
       return attached && signal?.aborted ? true : result(queued)
     }
-    if (!attached) return result(await thread.send(text, sendOptions, handled))
+    if (!attached) {
+      const first = !!firstAccess
+      const done = await thread.send(text, withAccess(sendOptions), handled)
+      // Refused, it may be that another device sent the first message: what the thread runs in shows.
+      if (first && !done) readSettings()
+      return result(done)
+    }
     // With pictures or files the message shows at the end of the thread at once, with their thumbnails and how far they
     // have gone up. Not sent, it stays there with Retry (the composer is free for the next one); a refused file or a
     // send that may have arrived comes back to the composer as before.
@@ -241,6 +259,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
       // Every attempt carries the message's own key, so one tried again goes on from the bytes the computer already
       // holds and is never taken twice. A dropped link is tried again quietly, through the thread's send as it is
       // then (the link may have changed); the app keeps going meanwhile, also in the background.
+      const attemptOptions = withAccess({ ...sendOptions, accepted: takenAs })
       const release = holdUpload(id)
       const unkeep = link.keep()
       let done: boolean
@@ -248,7 +267,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         done = await sendQuietly<ComputerSession>(async (first, current) => {
           failure = undefined
           const target = current ?? session
-          const options: SendOptions = { ...sendOptions, accepted: takenAs, onProgress, clientRequestId: id, signal }
+          const options: SendOptions = { ...attemptOptions, onProgress, clientRequestId: id, signal }
           // A try after a drop waited for the computer's link (`gate`), and goes through the thread's screen as it is
           // now, or straight through the session open now when the person left the thread.
           const send = threadSender(scope, target) ?? (first && target === session ? thread.send : undefined)
@@ -274,6 +293,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         release()
       }
       if (signal?.aborted) return true
+      if (!done && attemptOptions.permissionMode) readSettings()
       if (done) {
         updateOutgoing(scope, id, { state: 'sent', percent: 100 })
         settleOutgoing(scope, items.current)

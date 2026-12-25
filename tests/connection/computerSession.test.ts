@@ -83,6 +83,13 @@ describe('computer session', () => {
     const forkCall = await remote.answer('thread.fork', { threadId: 't5', transferId: 'x', replayed: false })
     expect([forkCall.params, forkCall.idem]).toEqual([{ sourceThreadId: 't4', permissionMode: 'ask', clientRequestId: 'fork-1' }, 'fork-1'])
     expect(await forked).toBe('t5')
+    // Until the fork's own first message its mode is a choice, and that message carries it.
+    const read = session.getThread('t5')
+    await remote.answer('threads.get', { thread: { id: 't5', permissionMode: 'ask', firstSendPending: true } })
+    expect(await read).toEqual({ id: 't5', permissionMode: 'ask', firstSendPending: true })
+    const first = session.send('t5', 'Go on', { permissionMode: 'full' })
+    expect((await remote.answer('orchestrator.send', { runId: 'r5' })).params).toMatchObject({ threadId: 't5', content: 'Go on', expect: { permissionMode: 'full' } })
+    await first
 
     // A folder on the computer becomes a project; the computer's refusal comes back in its words.
     const opened = session.openProject('/home/me/code/notes')

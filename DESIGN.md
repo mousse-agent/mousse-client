@@ -16,6 +16,7 @@ How the phone shows and changes the model, reasoning level and access of a threa
   - The reasoning level is never part of the id. An id a provider lists with a level in it is just another listed id, sent as it is.
   - `choiceOf` in `computerSession.ts` reads a choice off the wire (`modelOverride`, `defaultModel`). One without an `instanceId` is no choice.
 - **Access**: a `PermissionMode`. It is chosen when a thread is made and stays. Another mode means a fork of the thread (`thread.fork`).
+  - A fork's mode is still a choice until its own first message (`firstSendPending`). Until then the Access row picks one, and that message carries it (`expect.permissionMode`).
 - **Family**: display only. The picker groups an account's listed models by family label, with context chips and a Fast or Standard toggle that moves between listed variants. Grouping never makes up an id.
 
 ## Paths

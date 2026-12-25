@@ -20,6 +20,7 @@ import { OfflineComputerContext, planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
 import { ThreadTitleBar, type ForkInMode, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
 import { useThreadSettings } from '../hooks/useThreadSettings'
+import { saveThreadSettings } from '../lib/composerPrefs'
 import { useContextUsage } from '../hooks/useContextUsage'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
@@ -150,6 +151,8 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const settings = useThreadSettings(session, threadId)
   const fork: ForkInMode = async (permissionMode, clientRequestId) => {
     const id = await session.forkThread(threadId, { permissionMode, clientRequestId })
+    // Known before the computer is asked, so a message sent at once carries the mode too.
+    saveThreadSettings(`${session.nodeId}.${id}`, { ...(settings.choice ? { model: settings.choice } : {}), permissionMode, firstSendPending: true })
     return () => onOpenThread?.(id)
   }
   const shownModel = settings.choice ? `${settings.choice.instanceId}\u0000${settings.choice.model}` : undefined

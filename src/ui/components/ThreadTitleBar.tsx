@@ -129,7 +129,7 @@ export type ForkInMode = (mode: PermissionMode, clientRequestId: string) => Prom
  * it (after a spinner while a reply runs, or the Needs you or Failed mark), then the thread settings button and the screen's own actions. The button is the
  * model's provider mark, with a shield at its corner for Full access, the one mode that acts without asking. It opens
  * the Thread sheet (ThreadSettings.kt): Model and Access rows, each showing its value. Model opens the model
- * sheet, whose Reasoning row sets the effort; Access forks the thread in another mode. On a wide screen the context ring sits beside the button.
+ * sheet, whose Reasoning row sets the effort; Access forks the thread in another mode, or picks a fork's until its first message. On a wide screen the context ring sits beside the button.
  */
 export function ThreadTitleBar({ header, settings, onFork, usage, state, wide }: { header: ThreadHeader; settings: ThreadSettings; onFork: ForkInMode; usage?: ContextUsage; state?: ThreadLiveState; wide: boolean }) {
   const [open, setOpen] = useState<Open>()
@@ -140,7 +140,11 @@ export function ThreadTitleBar({ header, settings, onFork, usage, state, wide }:
   const modelName = choiceName(view)
   const effortName = view.level ? reasoningLevelLabel(view.level) : 'Default'
   const accessName = access ? PERMISSION_META[access].label : ''
-  const forkModes = (view.account?.modes ?? []).filter((mode) => mode !== access)
+  const modes = view.account?.modes ?? []
+  // A fork's mode is a choice until its first message, as in a new thread; after that another one is a fork.
+  const { accessOpen } = settings
+  const accessModes = accessOpen ? modes : modes.filter((mode) => mode !== access)
+  const missingMode = accessOpen && view.account && access && !modes.includes(access) ? `${view.account.label} has no ${accessName}` : undefined
   const full = access === 'full'
   const ring = wide && usage && !isPlanless(view.account?.id)
   const disabled = !settings.ready
@@ -204,7 +208,7 @@ export function ThreadTitleBar({ header, settings, onFork, usage, state, wide }:
           <Sheet open={open === 'thread'} title="Thread" onClose={close}>
             <div className="m-thread-settings">
               <SettingRow label="Model" value={modelName} icon={<SelectionMark providers={providers} instanceId={choice?.instanceId} size={24} />} onClick={() => setOpen('model')} />
-              <SettingRow label="Access" value={accessName} icon={<AccessIcon mode={access} />} warning={full} disabled={!forkModes.length} onClick={() => setOpen('access')} />
+              <SettingRow label="Access" value={accessName} detail={missingMode} icon={<AccessIcon mode={access} />} warning={full} disabled={!accessModes.length} onClick={() => setOpen('access')} />
               {settings.error && <p className="m-settings__note m-settings__note--error" role="alert">{settings.error}</p>}
             </div>
           </Sheet>
@@ -219,7 +223,11 @@ export function ThreadTitleBar({ header, settings, onFork, usage, state, wide }:
             access={access}
             disabled={disabled}
           />
-          <ForkSheet open={open === 'access'} onClose={close} modes={forkModes} disabled={disabled} onFork={onFork} />
+          <Sheet open={open === 'access' && accessOpen} title="Access" onClose={close}>
+            {missingMode && <p className="m-settings__note">{missingMode}.</p>}
+            <AccessOptions modes={accessModes} selected={access} disabled={disabled} onPick={(mode) => { close(); settings.selectAccess(mode) }} />
+          </Sheet>
+          <ForkSheet open={open === 'access' && !accessOpen} onClose={close} modes={accessModes} disabled={disabled} onFork={onFork} />
           {wide && <ContextSheet open={open === 'context'} onClose={close} usage={usage} />}
         </>
       )}

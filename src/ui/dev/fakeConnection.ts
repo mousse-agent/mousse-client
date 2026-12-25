@@ -565,6 +565,11 @@ export class FakeSession implements ComputerSession {
     if (options?.images?.length || options?.files?.length) await fakeUpload(this.opts.uploadMs, options.onProgress)
     await sleep(this.opts.sendMs)
     if (this.isActive(threadId)) throw new Error('A turn is already running in this thread.')
+    if (options?.permissionMode) {
+      this.requireMode(this.models.get(threadId), options.permissionMode)
+      this.permissionModes.set(threadId, options.permissionMode)
+    }
+    this.unsentForks.delete(threadId)
     this.sent.push({ kind: 'send', threadId, text, ...(options ? { options } : {}) })
     this.unstarted.delete(threadId)
     const runId = `run-${this.nextId++}`
@@ -643,10 +648,12 @@ export class FakeSession implements ComputerSession {
     await sleep(this.opts.latencyMs)
     const thread = this.threads.find((entry) => entry.id === threadId)
     const model = this.models.get(threadId)
-    return { id: threadId, ...(thread?.projectId ? { projectId: thread.projectId } : {}), ...(model ? { model: { ...model } } : {}), permissionMode: this.modeOf(threadId) }
+    return { id: threadId, ...(thread?.projectId ? { projectId: thread.projectId } : {}), ...(model ? { model: { ...model } } : {}), permissionMode: this.modeOf(threadId), ...(this.unsentForks.has(threadId) ? { firstSendPending: true as const } : {}) }
   }
 
   private readonly permissionModes = new Map<string, PermissionMode>()
+  /** Forks without a message of their own yet: the first one chooses the mode. */
+  private readonly unsentForks = new Set<string>()
 
   private modeOf(threadId: string): PermissionMode {
     return this.permissionModes.get(threadId) ?? DEFAULT_MODE
@@ -673,6 +680,7 @@ export class FakeSession implements ComputerSession {
     ])
     if (model) this.models.set(id, model)
     this.permissionModes.set(id, permissionMode)
+    this.unsentForks.add(id)
     this.emitLists()
     return id
   }
@@ -683,7 +691,7 @@ export class FakeSession implements ComputerSession {
     const model = FAKE_COMPOSER_OPTIONS.providers.find((provider) => provider.instanceId === choice.instanceId)?.models.find((entry) => entry.id === choice.model)
     if (!model) throw new NetError('bad_request', 'Use the listed model ID and pass its reasoning effort separately.')
     if (choice.effort && choice.effort !== 'off' && !model.efforts.includes(choice.effort)) throw new NetError('bad_request', `${model.label} doesn’t take ${choice.effort}.`)
-    this.requireMode(choice, this.modeOf(threadId))
+    if (!this.unsentForks.has(threadId)) this.requireMode(choice, this.modeOf(threadId))
     this.models.set(threadId, { ...choice })
   }
 

@@ -248,6 +248,7 @@ export function saveBotTokens(key: string, tokens: readonly BotToken[]): void {
 export interface KnownThreadSettings {
   model?: ModelChoice
   permissionMode?: PermissionMode
+  firstSendPending?: true
 }
 
 const threadSettingsKey = (key: string) => `mousse.composer.threadSettings.${key}`
@@ -256,10 +257,11 @@ export function loadThreadSettings(key: string): KnownThreadSettings {
   try {
     const parsed: unknown = JSON.parse(read(threadSettingsKey(key)) ?? '{}')
     if (typeof parsed !== 'object' || parsed === null) return {}
-    const { model, permissionMode } = parsed as Record<string, unknown>
+    const { model, permissionMode, firstSendPending } = parsed as Record<string, unknown>
     return {
       ...(isModelChoice(model) ? { model } : {}),
       ...(isPermissionMode(permissionMode) ? { permissionMode } : {}),
+      ...(firstSendPending === true ? { firstSendPending } : {}),
     }
   } catch {
     return {}
@@ -267,7 +269,7 @@ export function loadThreadSettings(key: string): KnownThreadSettings {
 }
 
 export function saveThreadSettings(key: string, settings: KnownThreadSettings): void {
-  const value = { ...(settings.model ? { model: settings.model } : {}), ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}) }
+  const value = { ...(settings.model ? { model: settings.model } : {}), ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}), ...(settings.firstSendPending ? { firstSendPending: true } : {}) }
   write(threadSettingsKey(key), Object.keys(value).length ? JSON.stringify(value) : null)
 }
 

@@ -782,6 +782,62 @@ describe('composer controls', () => {
     expect((await session().getThread('t-voices')).permissionMode).toBe('accept_edits')
   })
 
+  it('picks a fork\'s access until its first message, which carries it, and forks after that', async () => {
+    const { session } = await open()
+    const openAccess = async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Access, / }))
+    }
+    const tap = async (dialog: string, mode: RegExp) => {
+      const option = within(await screen.findByRole('dialog', { name: dialog })).getByRole('menuitemradio', { name: mode })
+      await waitFor(() => expect(option).toBeEnabled())
+      fireEvent.click(option)
+    }
+    const fork = vi.spyOn(session(), 'forkThread')
+    await openAccess()
+    await tap('Fork in another mode', /Full access/)
+    await screen.findByRole('button', { name: /^Thread settings: .*Full access$/ })
+    const id = await fork.mock.results[0]!.value as string
+
+    // Another mode is picked in the fork itself; nothing goes to the computer yet.
+    await openAccess()
+    await tap('Access', /Ask before acting/)
+    await screen.findByRole('button', { name: /^Thread settings: .*Ask before acting$/ })
+    expect(fork).toHaveBeenCalledTimes(1)
+    expect((await session().getThread(id)).permissionMode).toBe('full')
+
+    type('Go on here')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ threadId: id, text: 'Go on here', options: { permissionMode: 'ask' } }))
+    expect(await session().getThread(id)).toMatchObject({ permissionMode: 'ask' })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument(), { timeout: 4000 })
+
+    // Its first message went: the mode stays, and another one is a fork again.
+    type('And this')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ text: 'And this' }))
+    expect(session().sent.at(-1)!.options).not.toHaveProperty('permissionMode')
+    await openAccess()
+    expect(await screen.findByRole('dialog', { name: 'Fork in another mode' })).toBeInTheDocument()
+  })
+
+  it('sends the mode of a fork with a message written before the fork is read', async () => {
+    const { session } = await open()
+    const fork = vi.spyOn(session(), 'forkThread')
+    const read = vi.spyOn(session(), 'getThread')
+    fireEvent.click(screen.getByRole('button', { name: /^Thread settings: / }))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Thread' })).getByRole('button', { name: /^Access, / }))
+    const full = within(await screen.findByRole('dialog', { name: 'Fork in another mode' })).getByRole('menuitemradio', { name: /Full access/ })
+    await waitFor(() => expect(full).toBeEnabled())
+    read.mockImplementation(() => new Promise(() => {}))
+    fireEvent.click(full)
+    await screen.findByRole('button', { name: /^Thread settings: .*Full access$/ })
+    type('Go on here')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(session().sent.at(-1)).toMatchObject({ text: 'Go on here', options: { permissionMode: 'full' } }))
+    expect(session().sent.at(-1)!.threadId).toBe(await fork.mock.results[0]!.value)
+  })
+
   it('keeps the skill, and shows the thread\'s last known model, when the thread opens again', async () => {
     const first = renderApp({ signedIn: true, routes: thread('t-voices') })
     await screen.findByRole('button', { name: /^Thread settings: / })

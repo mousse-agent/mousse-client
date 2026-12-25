@@ -580,6 +580,8 @@ export interface ImageAttachment {
 
 export interface SendOptions {
   mode?: ChatMode
+  /** The mode a fork's first message chooses for it (`ThreadDetails.firstSendPending`). */
+  permissionMode?: PermissionMode
   images?: ImageAttachment[]
   /**
    * Voice chat's message: the computer asks the agent for a reply that reads well aloud. It goes only to a computer
@@ -709,6 +711,8 @@ export interface ThreadDetails {
   model?: ModelChoice
   /** Chosen when the thread was made; a fork has another. */
   permissionMode?: PermissionMode
+  /** A fork without a message of its own yet: its first one still chooses the mode (`SendOptions.permissionMode`). */
+  firstSendPending?: true
 }
 
 export interface ContextUsage {
