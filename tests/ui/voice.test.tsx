@@ -12,7 +12,8 @@ import { NetError } from '../../src/net/errors'
 import { CANNOT_DICTATE_MESSAGE, NO_COMPUTER_MESSAGE, NO_SPEECH_MESSAGE, useDictation } from '../../src/ui/speech/useDictation'
 import { loadDraft, setSendModeWhileReplying } from '../../src/ui/lib/composerPrefs'
 import { resetBackgroundVoice, type BackgroundAction, type BackgroundSpeech } from '../../src/ui/speech/backgroundVoice'
-import { resetVoicePrefs } from '../../src/ui/lib/voicePrefs'
+import { resetVoicePrefs, setVoiceValues } from '../../src/ui/lib/voicePrefs'
+import { CUE_PHRASES, HUM } from '../../src/ui/speech/voiceCues'
 import { COMPOSER_QUOTE_EVENT } from '../../src/ui/lib/composerQuotes'
 
 const thread = (threadId: string) => [
@@ -121,6 +122,20 @@ async function retryInto(box: HTMLTextAreaElement, value: string, selection?: [n
   fireEvent.click(within(alert).getByRole('button', { name: 'Retry microphone' }))
 }
 
+
+/** Voice chat has the computer voice its cues ahead while it listens: what it read aloud besides them. */
+const CUE_TEXTS = new Set([HUM, ...Object.values(CUE_PHRASES).flat()])
+const readOut = (speech: FakeComputerSpeech) => speech.spoken.filter((text) => !CUE_TEXTS.has(text))
+const readOutSpeeds = (speech: FakeComputerSpeech) => speech.speeds.filter((_, at) => !CUE_TEXTS.has(speech.spoken[at]))
+
+/** For a check of the reply's own voice: the fake sound never ends, so a cue would hold the reply. */
+function withoutCues() {
+  setVoiceValues({ processingCues: false })
+  onTestFinished(() => {
+    localStorage.removeItem('mousse.voice.values')
+    resetVoicePrefs()
+  })
+}
 describe('dictation on the phone', () => {
   it('uses the first provider model on first use without asking, as the desktop does, and records', async () => {
     const session = await open()
@@ -1053,7 +1068,7 @@ describe('voice chat on the phone', () => {
     expect(session.sent[0]).toMatchObject({ kind: 'send', options: { spoken: true } })
 
     // The reply is read aloud with the computer's voice once written, then voice chat listens again.
-    await waitFor(() => expect(session.speech.spoken).toEqual([expect.stringContaining(`Here is the plan for "${FAKE_TRANSCRIPT}"`)]), { timeout: 8000 })
+    await waitFor(() => expect(readOut(session.speech)).toEqual([expect.stringContaining(`Here is the plan for "${FAKE_TRANSCRIPT}"`)]), { timeout: 8000 })
     expect(play).toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
@@ -1090,7 +1105,7 @@ describe('voice chat on the phone', () => {
     expect(closing.closest('pre')).toBeNull()
     expect(document.body.textContent).not.toMatch(/chat-only|```/)
     await screen.findByText('Voice chat: Listening', undefined, { timeout: 8000 })
-    expect(session.speech.spoken.join(' ')).toBe('I’ve put the email in chat. Want me to send it?')
+    expect(readOut(session.speech).join(' ')).toBe('I’ve put the email in chat. Want me to send it?')
 
     // Read aloud is asked for that message, so it reads all of it.
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
@@ -1134,6 +1149,7 @@ describe('voice chat on the phone', () => {
   }, 20_000)
 
   it('loses no words when the connection drops while they wait for the note, also where they would steer the reply', async () => {
+    withoutCues()
     vi.stubGlobal('AudioContext', FakeAudioContext)
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
@@ -1194,10 +1210,11 @@ describe('voice chat on the phone', () => {
     act(() => session.askVoice('t-voice-chat', { askId: 'a3', end: true }))
     await waitFor(() => expect(screen.queryByText('Voice chat: Listening')).not.toBeInTheDocument())
     act(() => readAloud.toggle(session.speech, 'm1', 'Read this.'))
-    await waitFor(() => expect(session.speech.speeds).toEqual([1.5]))
+    await waitFor(() => expect(readOutSpeeds(session.speech)).toEqual([1.5]))
   }, 20_000)
 
   it('puts words back in the message box when their steer does not get through, after what is written there', async () => {
+    withoutCues()
     vi.stubGlobal('AudioContext', FakeAudioContext)
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
