@@ -20,12 +20,16 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   const { request } = directory.session
   const { groupId, channelId } = target
   const listed = summary.channels.find(c => c.channelId === channelId)
+  // Out of reach for now (its server does not answer), not refused: what was shown or saved stays, read-only.
+  const away = !!summary.unreachable && !isRefusal(summary.unreachable)
   // Saved details open the chat at once, read-only, while the computer is asked. Only for a Group this phone can read
   // and a channel still listed; details for another member (a new sign-in) are not shown.
   const fromCache = (entry: Parameters<typeof cachedDetails>[0]) => {
     const saved = cachedDetails(entry)
-    if (!saved || summary.unreachable || summary.discovered || !listed) return undefined
-    if (saved.group.groupId !== groupId || saved.group.myMemberId !== summary.myMemberId || saved.channel?.channelId !== channelId) return undefined
+    if (!saved || summary.discovered || (summary.unreachable && !away)) return undefined
+    if (saved.group.groupId !== groupId || saved.channel?.channelId !== channelId) return undefined
+    // A Group out of reach lists neither its channels nor the person's place in it: the saved copy of this sign-in holds.
+    if (!away && (!listed || saved.group.myMemberId !== summary.myMemberId)) return undefined
     return { ...saved, cached: true }
   }
   const [loaded, setData] = useState<{ group: GroupInfo; channel?: ChannelInfo; cached?: boolean } | undefined>(
@@ -45,7 +49,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   }, [])
   // Out of reach: nothing read before stays, as on the info page.
   const { unreachable } = summary
-  const data = unreachable ? undefined : loaded
+  const data = unreachable && !away ? undefined : loaded
   const error = unreachable ? `${summary.name} can’t be opened right now. ${whyFailed(unreachable)}` : failed
 
   const channelIds = summary.channels.map(c => c.channelId).sort().join()
@@ -54,7 +58,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
     let active = true
     setError('')
     if (summary.unreachable) {
-      setData(undefined)
+      setData(held => away && held ? { ...held, cached: true } : undefined)
       return
     }
     const cache = summary.discovered ? undefined : groupsScopeOf(request), key = detailsKey(groupId, channelId)

@@ -149,8 +149,8 @@ it('keeps the error and no history when nothing is saved and the details fail', 
   expect(screen.queryByLabelText('Message')).toBeNull()
 })
 
-it('never shows saved details for a Group out of reach or only discovered', () => {
-  for (const group of [{ ...summary, unreachable: 'offline' }, { ...summary, discovered: true }]) {
+it('never shows saved details for a Group refused or only discovered', () => {
+  for (const group of [{ ...summary, unreachable: 'access_denied' }, { ...summary, unreachable: 'not_found' }, { ...summary, discovered: true }]) {
     const { request, scope } = computer()
     seed(scope)
     const view = screenFor(request, group)
@@ -361,4 +361,41 @@ it('an open chat stays, read-only with its draft, when reading it again fails fo
   expect(screen.getByText('m1')).toBeTruthy()
   expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
   expect(send().disabled).toBe(true)
+})
+
+it('an open chat stays read-only, with the reason, while its Group is out of reach for now', async () => {
+  const { request, answer } = computer()
+  const target = { groupId: 'g1', channelId: 'general' }
+  const directory: Directory = {
+    session: { profileId: 'me', sessionId: 's', writable: true, request },
+    sessionVersion: 1, version: 1, groups: [summary], status: 'ready',
+    current: () => true, canWrite: () => true, refresh: () => {}, revalidate: async () => undefined,
+  }
+  const view = render(<ChannelScreen directory={directory} summary={summary} target={target} show={() => {}} reload={vi.fn()} />)
+  await act(async () => {
+    answer('groups.info')!.resolve(info)
+    answer('groups.channels.info')!.resolve(channel)
+  })
+  await act(async () => answer('groups.open')!.resolve({ groupId: 'g1', channelId: 'general', head: '1', messages: [message(1)] }))
+  await waitFor(() => expect(screen.getByText('m1')).toBeTruthy())
+  typed()
+  // The list read again says the Group's server does not answer: it lists no channels and no place in it.
+  const away: GroupSummary = { ...summary, unreachable: 'timeout', channels: [], myMemberId: '', revision: '0' }
+  view.rerender(<ChannelScreen directory={{ ...directory, groups: [away] }} summary={away} target={target} show={() => {}} reload={vi.fn()} />)
+  await waitFor(() => expect(screen.getByText(/can’t be opened right now/)).toBeTruthy())
+  expect(screen.getByText('m1')).toBeTruthy()
+  expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('hello')
+  expect(send().disabled).toBe(true)
+})
+
+it('a Group out of reach opens its channel from what was saved, read-only; a refused one does not', async () => {
+  const { request, scope } = computer()
+  seed(scope)
+  const away: GroupSummary = { ...summary, unreachable: 'timeout', channels: [], myMemberId: '', revision: '0' }
+  const first = screenFor(request, away)
+  expect(screen.getByText('m1')).toBeTruthy()
+  expect(send().disabled).toBe(true)
+  first.unmount()
+  screenFor(request, { ...away, unreachable: 'access_denied' })
+  expect(screen.queryByText('m1')).toBeNull()
 })
