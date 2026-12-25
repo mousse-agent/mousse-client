@@ -87,6 +87,12 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   reached the computer starts the quiet window again. While one goes up or waits to be tried again, the app keeps running in the
   background (`uploadKeepAlive`: on Android a foreground service with a "Sending" notification, during which the
   engine keeps its connections as on screen).
+- **Dictation.** `store.speech()` is the same object across reconnects. A recording is sent while it is made and its
+  words come back meanwhile (`src/connection/recordingSender.ts`, the same file as the desktop's). The phone keeps all
+  of the sound until it has the text. When the link breaks, the computer goes on with what it holds, and the phone makes
+  the same calls again until they get through and sends what is missing, so nothing said is lost. The screen shows
+  nothing about it. After Stop it gives up once the link was away for 20 seconds (`PATIENCE_MS`): the words heard stay
+  in the message, the error shows, and Retry sends the kept recording again and puts the whole text in their place.
 - **Voice chat and read aloud.** On Android they go on off screen and with the phone locked
   (`src/ui/speech/backgroundVoice.ts`, `MousseVoiceService`): a foreground service with a notification that controls
   them, during which the engine keeps its connections as on screen (a paused read for 10 minutes, as it cannot go on
@@ -126,5 +132,5 @@ Bot chats follow this. These screens still key on `view.session` or show their o
 
 - Threads (`ThreadPane` and `ThreadView`): sends and steers need the outbox.
 - Files, the Files panel and downloads, terminals and the Browser panel.
-- Speech: dictation and read aloud through the computer.
+- Read aloud: it holds `store.speech()`, but a drop still ends what it reads with its own error.
 - Settings screens that read from a computer.
