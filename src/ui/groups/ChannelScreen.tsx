@@ -9,6 +9,8 @@ import { isRefusal, whyFailed } from './problems'
 import type { Directory } from './useGroups'
 import { cachedDetails, cachedGroups, detailsKey, forgetSavedChannel, GROUPS_LIST_KEY, groupsScopeOf, onGroupAnswered, onSavedChannelGone } from '../../connection/groupsCache'
 
+const NO_ACCESS = 'You no longer have access to this channel.'
+
 /** A channel's chat, full height on its own, as the desktop app's main pane. Its info opens from the header. */
 export function ChannelScreen({ directory, summary, target, show, reload }: {
   directory: Directory
@@ -125,7 +127,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         settled.current = true
         setData(undefined)
         // What the person wrote there stays on screen, to copy or remove, until they leave.
-        if (keptText(groupId, channelId)) return setError('You no longer have access to this channel.')
+        if (keptText(groupId, channelId)) return setError(NO_ACCESS)
         // Do not carry the denied ID or an old general ID into the next authorized list.
         reload(listed && !listed.isGeneral ? { groupId, fallbackFor: summary.myMemberId } : undefined, 'You no longer have access.')
       } else if (code === 'stale_revision') {
@@ -209,6 +211,9 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // Its name stays in the title once it is no longer listed, while the person still has what they wrote there.
   const named = useRef('')
   const name = data?.channel?.name ?? listed?.name ?? named.current
+  // The notice on screen says access is refused for sure: the Group refused or gone, or this channel refused. Not a
+  // failure for now, which keeps its Try again also while what the person wrote is kept.
+  const refusalShown = unreachable ? !away : failed === NO_ACCESS
   named.current = name
   // Never more than the list says the person may do; while it says out of reach, what it last said.
   const role = away && back && known.current ? known.current.role : summary.role
@@ -221,7 +226,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
         {late && <Notice tone="info">New messages do not show by themselves here. This Group’s server needs an update.</Notice>}
         {/* Access is gone for sure and what the person wrote is kept below: that one calm line says it, with no second
             notice or Try again over it. A failure for now keeps its notice and Try again. */}
-        {error && !(kept && !data) && (
+        {error && !(kept && !data && refusalShown) && (
           <div className="mg-stack">
             <Notice>{error}</Notice>
             <Button onClick={() => { setAttempt(n => n + 1); reload(target) }}>Try again</Button>

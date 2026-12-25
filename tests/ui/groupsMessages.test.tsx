@@ -691,3 +691,19 @@ it('keeps what the person wrote when a list read after reconnecting no longer ha
   expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('written offline')
   expect(screen.queryByText('one')).toBeNull()
 })
+
+it('keeps Try again for a failure after access came back, while the text is still kept', async () => {
+  const { openGeneral, next, state, tell } = await mount()
+  fireEvent.change(await openGeneral(), { target: { value: 'kept, then back' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  next['groups.channels.info'] = [() => Promise.reject({ code: 'access_denied' })]
+  fireEvent.click(screen.getAllByLabelText('Open #general')[0])
+  expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('kept, then back')
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  // Access comes back with a newer revision, but the read of it fails offline: that is no refusal.
+  next['groups.info'] = [() => Promise.reject({ code: 'offline' })]
+  for (const group of state.groups) group.revision = String(BigInt(group.revision) + 1n)
+  await tell({ reason: 'revision', revision: state.groups[0].revision })
+  expect(await screen.findByText('Could not load this channel.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+})
