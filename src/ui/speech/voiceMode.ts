@@ -68,6 +68,11 @@ export interface VoiceConversation {
   stop(): void
   /** Tells the agent's computer what was not heard of its replies; the agent reads it with the next words. */
   noteHeard?(parts: readonly HeardPart[]): Promise<void>
+  /**
+   * Gets the agent ready on its computer for the next words, without running anything (`warm`). Best effort: whatever
+   * it answers is never shown, and a `forbidden` stops voice chat asking again until it is opened again.
+   */
+  prepare?(): Promise<void>
   /** Hears what the agent asks of this voice chat (`VoiceModeController.takeAsk`). */
   onVoiceAsk?(listener: (ask: VoiceAsk) => void): () => void
   /** Tells the agent how voice chat is set on this phone now, as the answer to such an ask. */
@@ -318,6 +323,8 @@ export class VoiceModeController {
   private turn: ReplyTurn | null = null
   /** Bumped on every start and exit; async work of an older session does nothing. */
   private session = 0
+  /** The agent's computer refused this phone getting the agent ready (`forbidden`): not asked again until voice chat opens again. */
+  private prepareRefused = false
   /** The reply paused by speech over it, until the words decide. */
   private held: ReplyTurn | null = null
   /** The turn being heard began over a reply: its words decide whether the reply plays on. */
@@ -421,6 +428,8 @@ export class VoiceModeController {
     if (this.state.phase !== 'off' && this.state.phase !== 'ended' && this.state.phase !== 'error') return
     const id = ++this.session
     this.set({ ...OFF, phase: 'starting' })
+    // A refusal holds for the whole voice chat, also across reconnects: opening it again asks again.
+    this.prepareRefused = false
     // The voice, speed or model may have changed on the computer since: every voice chat voices its cues afresh.
     this.cues?.forget()
     try {
@@ -482,6 +491,16 @@ export class VoiceModeController {
     } catch {
       // Best effort only.
     }
+    this.prepareAgent()
+  }
+
+  /** Asks the agent's computer to get the agent ready too, at the same moments; nothing it answers changes voice chat. */
+  private prepareAgent(): void {
+    const { conversation, session } = this
+    if (!conversation?.prepare || this.prepareRefused) return
+    void (async () => conversation.prepare!())().catch((cause: unknown) => {
+      if (session === this.session && (cause as { code?: unknown } | null)?.code === 'forbidden') this.prepareRefused = true
+    })
   }
 
   /** Warms the models once `turn`'s voice ended, however often the end is noticed (a cue can hold it open). */
