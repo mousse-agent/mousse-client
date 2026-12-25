@@ -175,7 +175,8 @@ function SessionTree({ directory, needle = '', add, onSignIn, children }: TreePr
     setAdding(undefined)
     track()
     setMessage('')
-    setTarget(next)
+    // The same place keeps its target, so what is open there is not read again against a list that is still on its way.
+    setTarget(now => now && next && JSON.stringify(now) === JSON.stringify(next) ? now : next)
     const group = groups.find(g => g.groupId === next?.groupId)
     if (group && next && !next.fallbackFor) remember(group, next.channelId ? { expanded: true, selected: next.channelId } : { expanded: true })
   }
