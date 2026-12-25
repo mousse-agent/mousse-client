@@ -62,7 +62,10 @@ export function Outgoing({ scope, message, waiting, onDelete }: { scope: string;
             <button type="button" onClick={onDelete ?? (() => removeOutgoing(scope, message.id))}>Delete</button>
           </>
         ) : waiting ? (
-          <span role="status">Waiting to send</span>
+          <>
+            <span role="status">Waiting to send</span>
+            {(onDelete ?? message.takeBack) && <button type="button" onClick={onDelete ?? message.takeBack}>Delete</button>}
+          </>
         ) : (
           // The ring on the tiles (or the live line under a new thread's first message) is the only sign it is sending:
           // the row shows the time, as the sent message's does.
@@ -76,14 +79,14 @@ export function Outgoing({ scope, message, waiting, onDelete }: { scope: string;
 /** A row drawn for an outgoing message among the thread's (`withRowsOnTheWay`); `pending:` rows are not selectable. */
 export const OUTGOING_ROW_PREFIX = 'pending:outgoing:'
 
-/** The outgoing messages the thread draws among its rows, by row id, and the thread they belong to. */
-export const OutgoingRowsContext = createContext<{ scope: string; byRow: ReadonlyMap<string, OutgoingMessage> } | undefined>(undefined)
+/** The outgoing messages the thread draws among its rows, by row id, and the thread they belong to. `waiting`: the link is down. */
+export const OutgoingRowsContext = createContext<{ scope: string; byRow: ReadonlyMap<string, OutgoingMessage>; waiting?: boolean } | undefined>(undefined)
 
 /** The outgoing message a row stands for, when it is one: the Timeline draws it in the person's place. */
 export function OutgoingRow({ id }: { id: string }) {
   const rows = useContext(OutgoingRowsContext)
   const message = rows?.byRow.get(id)
-  return message ? <Outgoing scope={rows!.scope} message={message} /> : null
+  return message ? <Outgoing scope={rows!.scope} message={message} waiting={rows!.waiting && message.state === 'sending'} /> : null
 }
 
 /**
@@ -91,7 +94,7 @@ export function OutgoingRow({ id }: { id: string }) {
  * among them is not drawn, on the same frame the copy first is, so the two never show together), as rows to draw where
  * their copies will be, and the context the Timeline draws them from.
  */
-export function useOutgoingRows(scope: string, items: readonly ChatItem[]): { rows: RowOnTheWay[]; context: { scope: string; byRow: ReadonlyMap<string, OutgoingMessage> } } {
+export function useOutgoingRows(scope: string, items: readonly ChatItem[], waiting = false): { rows: RowOnTheWay[]; context: { scope: string; byRow: ReadonlyMap<string, OutgoingMessage>; waiting: boolean } } {
   const all = useOutgoingMessages(scope)
   return useMemo(() => {
     const messages = unshownOutgoing(all, items)
@@ -100,6 +103,6 @@ export function useOutgoingRows(scope: string, items: readonly ChatItem[]): { ro
       item: { id: `${OUTGOING_ROW_PREFIX}${message.id}`, role: 'user', kind: 'message', text: '', createdAt: message.createdAt, status: 'done' },
       ...(message.after !== undefined ? { after: message.after } : {}),
     }))
-    return { rows, context: { scope, byRow } }
-  }, [all, items, scope])
+    return { rows, context: { scope, byRow, waiting } }
+  }, [all, items, scope, waiting])
 }

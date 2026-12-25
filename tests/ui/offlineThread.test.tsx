@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { ChatItem, QueuedMessage } from '../../src/connection/types'
@@ -81,5 +81,30 @@ describe('a thread that works when its computer goes offline', () => {
     const card = screen.getByText('Phone app redesign').closest('button')!
     expect(within(card).queryByLabelText('Working')).not.toBeInTheDocument()
     expect(within(card).getByLabelText('Offline')).toBeInTheDocument()
+  })
+
+  it('keeps messages waiting for as long as the computer is away, each with Delete, and sends the rest once, in order', async () => {
+    const { connection } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-relay' }] })
+    const fake = connection as FakeMousseConnection
+    const field = await screen.findByRole('textbox')
+    act(() => fake.goOffline('node-studio'))
+    await wait(1_000)
+    for (const words of ['First words', 'Second words', 'Third words']) {
+      fireEvent.change(field, { target: { value: words } })
+      fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
+      await wait(100)
+    }
+    await wait(3 * 60_000)
+    expect(screen.getAllByText('Waiting to send')).toHaveLength(3)
+    expect(screen.queryByText(/Not sent/)).toBeNull()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1]!)
+    await wait(0)
+    expect(screen.queryByText('Second words')).toBeNull()
+
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(screen.queryByText('Waiting to send')).toBeNull()
+    const { sent } = fake.lastSession! as unknown as { sent: Array<{ text: string }> }
+    expect(sent.map((message) => message.text)).toEqual(['First words', 'Third words'])
   })
 })

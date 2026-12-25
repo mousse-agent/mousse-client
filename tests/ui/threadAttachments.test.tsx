@@ -39,7 +39,7 @@ async function open(threadId = 't-voices', options: { tickMs?: number; steerRead
     fireEvent.click(await screen.findByText('Fetch extra Kokoro voices on first use'))
     await screen.findByLabelText('Message')
   }
-  return { session, studio, leave, returnToThread }
+  return { connection: connection as FakeMousseConnection, session, studio, leave, returnToThread }
 }
 
 /** A promise settled from outside, for a send that is still uploading. */
@@ -515,6 +515,24 @@ describe('a thread’s attachments', () => {
     expect(screen.getByLabelText('Message')).toHaveValue('')
     expect(screen.queryByText(/may have been sent/)).toBeNull()
   })
+
+  it('takes back a message with a file that waits for a computer out of reach: it never goes', async () => {
+    const send = vi.spyOn(FakeSession.prototype, 'send')
+    const first = await open()
+    pick(pdf())
+    await screen.findByRole('group', { name: 'Q4 report.pdf' })
+    act(() => first.connection.goOffline('node-studio'))
+    type('The wrong report')
+    fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
+    await screen.findByText('Waiting to send', {}, { timeout: 6_000 })
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByText('The wrong report')).toBeNull())
+    await waitFor(() => expect(localStorage.getItem(DRAFT)).toBeNull())
+    first.connection.comeBack('node-studio')
+    await act(() => new Promise((resolve) => setTimeout(resolve, 3_000)))
+    expect(send).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+  }, 15_000)
 
   it('goes on with a cut-off upload through the computer’s session open now after the person left the thread', async () => {
     const upload = deferred<void>()

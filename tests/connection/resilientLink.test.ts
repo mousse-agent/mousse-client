@@ -513,6 +513,52 @@ describe('offline sends', () => {
     store.dispose()
   })
 
+  it('keeps a message waiting while the computer is offline for hours, and sends it once when it is back', async () => {
+    const peer: PeerConnectionState = {
+      identity: 'node', name: 'Computer', generation: 'g1', state: 'connected', path: 'lan',
+      reason: null, routes: [], appReady: true, deadline: null, candidate: null, companion: null,
+    }
+    const sessions: Session[] = []
+    const publish = async (state: Partial<PeerConnectionState>) => {
+      publishPeerStates(new Map([['node', { ...peer, ...state }]]), {
+        open: async () => { const session = new Session(); sessions.push(session); return session as unknown as ComputerSession },
+        retry: () => undefined,
+      })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    await publish({})
+    const { store } = setup()
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      const bots = store.bots() as ComputerBots
+      const down = { generation: null, path: null, appReady: false }
+      await publish({ ...down, state: 'connecting' })
+      const first = bots.send('bot-1', 'one', undefined, 'key-1')
+      // The engine gives up and dials again now and then, as for a laptop that sleeps.
+      for (let turn = 0; turn < 60; turn++) {
+        await publish({ ...down, state: 'offline' })
+        await vi.advanceTimersByTimeAsync(2 * 60_000)
+        await publish({ ...down, state: 'connecting' })
+        await vi.advanceTimersByTimeAsync(2_000)
+      }
+      const second = bots.send('bot-1', 'two', undefined, 'key-2')
+      expect(store.outbox.items().map((item) => [item.key, item.state])).toEqual([['key-1', 'waiting'], ['key-2', 'waiting']])
+      await publish({ generation: 'g2' })
+      await expect(first).resolves.toMatchObject({ text: 'one' })
+      await expect(second).resolves.toMatchObject({ text: 'two' })
+      expect(sessions.flatMap((session) => session.sent.map((sent) => sent.key))).toEqual(['key-1', 'key-2'])
+      // One that needs an update does not come back by itself: a message to it says so.
+      await publish({ ...down, state: 'connecting' })
+      const refused = bots.send('bot-1', 'three', undefined, 'key-3').catch((error: unknown) => error)
+      await publish({ ...down, state: 'offline', reason: 'update_needed' })
+      expect(isLinkDown(await refused)).toBe(true)
+      expect(store.outbox.items().map((item) => [item.key, item.state])).toEqual([['key-3', 'failed']])
+    } finally {
+      store.dispose()
+      publishPeerStates(undefined)
+    }
+  })
+
   it('keeps a file send’s names for its pending row', async () => {
     const { store, sessions } = setup()
     await vi.advanceTimersByTimeAsync(0)

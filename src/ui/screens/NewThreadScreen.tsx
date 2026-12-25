@@ -223,7 +223,8 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   const router = useRouter()
   const { lists, session, link: linkState, error: linkError, store } = useComputer(computer.nodeId)
   // The computer's session open now, waiting while its link comes back, and a hold that keeps it reconnecting.
-  const link: StartLink = useMemo(() => ({ open: () => store.whenOpen(false), keep: () => store.subscribe(() => undefined) }), [store])
+  // The first message waits for it as long as the computer is out of reach.
+  const link: StartLink = useMemo(() => ({ open: () => store.whenOpen(false, undefined, true), keep: () => store.subscribe(() => undefined) }), [store])
   const speech = useSpeech(session?.speech, computer.nodeId)
   const projects = useMemo(() => sortedProjects(lists?.projects ?? []), [lists?.projects])
   const [worktreePick, setWorktreePick] = useState<boolean>()
@@ -304,7 +305,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
           return { failure: cause }
         }
       }, {
-        gate: () => link.open().catch((cause: unknown) => {
+        gate: () => store.whenOpen(false).catch((cause: unknown) => {
           failure = cause
           throw cause
         }),

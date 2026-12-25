@@ -47,7 +47,7 @@ describe('a thread message tried again while the link drops', () => {
     expect(sent).toBe(true)
   })
 
-  it('waits for the link before each later try without counting the wait as the try', async () => {
+  it('waits for the link before each later try, and counts none of that wait', async () => {
     const time = clock()
     const through: Array<string | undefined> = []
     let gates = 0
@@ -63,7 +63,7 @@ describe('a thread message tried again while the link drops', () => {
     expect(sent).toBe(false)
     expect(through[0]).toBeUndefined()
     expect(through[1]).toBe('session-1')
-    expect(time.now()).toBeLessThan(40_000)
+    expect(time.now() - gates * 8_000).toBeLessThanOrEqual(20_000)
   })
 
   it('tries again when the wait for the link fails, until the window is over', async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Outbox } from '../../src/connection/outbox'
+import { isTakenBack, Outbox } from '../../src/connection/outbox'
 import { LinkDownError, unreachable } from '../../src/connection/types'
 import { reportUpload, resetUploads } from '../../src/connection/uploadProgress'
 import { NetError } from '../../src/net/errors'
@@ -165,24 +165,81 @@ describe('outbox', () => {
     expect(most).toBe(1)
   })
 
-  it('never starts an attempt past its window: a link back after it fails the item, and the one queued later goes', async () => {
+  it('waits for a link that is down however long that takes, then sends everything once, in order', async () => {
     const link = gate()
-    const outbox = new Outbox(link, { giveUpAfterMs: 60_000 })
-    // The first message's call would take 30 seconds to answer, if it ever started.
-    const first = vi.fn(() => new Promise<string>((resolve) => setTimeout(() => resolve('a'), 30_000)))
-    const a = watch(outbox.enqueue('bot.send', 'a', {}, first))
-    await vi.advanceTimersByTimeAsync(30_000)
-    const b = watch(outbox.enqueue('bot.send', 'b', {}, async () => 'b'))
-    await vi.advanceTimersByTimeAsync(31_000)
-    // Its window ran out while it waited for the link: it fails then, never started.
-    expect(a).toMatchObject({ settled: true, error: expect.any(Error) })
-    expect(first).not.toHaveBeenCalled()
-    // The link comes back at 65 seconds: the later message, still inside its own window, goes at once.
-    await vi.advanceTimersByTimeAsync(4_000)
+    const outbox = new Outbox(link)
+    const order: string[] = []
+    const a = outbox.enqueue('send', 'a', {}, async (key) => { order.push(key); return key })
+    await vi.advanceTimersByTimeAsync(20 * 60_000)
+    const b = outbox.enqueue('send', 'b', {}, async (key) => { order.push(key); return key })
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000)
+    expect(outbox.items().map((item) => [item.key, item.state])).toEqual([['a', 'waiting'], ['b', 'waiting']])
     link.open()
+    await expect(a).resolves.toBe('a')
+    await expect(b).resolves.toBe('b')
+    expect(order).toEqual(['a', 'b'])
+  })
+
+  it('goes on with the same key after the link was down for long in the middle of a send', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link)
+    const keys: string[] = []
+    const sent = outbox.enqueue('send', 'a', {}, async (key) => {
+      keys.push(key)
+      if (keys.length > 1) return 'ok'
+      link.close()
+      throw new NetError('peer_offline')
+    })
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000)
+    expect(outbox.items().map((item) => item.state)).toEqual(['waiting'])
+    link.open()
+    await expect(sent).resolves.toBe('ok')
+    expect(keys).toEqual(['a', 'a'])
+  })
+
+  it('does not count the time the phone slept: a send interrupted by a locked screen is tried again', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link)
+    const run = vi.fn(async () => {
+      if (run.mock.calls.length > 1) return 'ok'
+      await new Promise((resolve) => setTimeout(resolve, 2_000))
+      throw new NetError('peer_offline')
+    })
+    const sent = watch(outbox.enqueue('send', 'a', {}, run))
     await vi.advanceTimersByTimeAsync(1_000)
-    expect(b).toMatchObject({ settled: true, value: 'b' })
+    // Ten minutes asleep: the clock goes on, the app's timers do not.
+    vi.setSystemTime(Date.now() + 10 * 60_000)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(sent).toMatchObject({ settled: true, value: 'ok' })
+  })
+
+  it('takes a waiting message back: it never goes, and the one behind it does', async () => {
+    const link = gate()
+    const outbox = new Outbox(link)
+    const first = vi.fn(async () => 'a')
+    const a = outbox.enqueue('send', 'a', {}, first).catch((error: unknown) => error)
+    const b = outbox.enqueue('send', 'b', {}, async () => 'b')
+    await vi.advanceTimersByTimeAsync(0)
+    outbox.forget('send', 'a')
+    expect(isTakenBack(await a)).toBe(true)
+    expect(outbox.items().map((item) => item.key)).toEqual(['b'])
+    link.open()
+    await expect(b).resolves.toBe('b')
     expect(first).not.toHaveBeenCalled()
+    expect(outbox.items()).toEqual([])
+  })
+
+  it('leaves a message on its way alone when it is taken back too late', async () => {
+    const link = gate()
+    link.open()
+    const outbox = new Outbox(link)
+    const sent = outbox.enqueue('send', 'a', {}, () => new Promise((resolve) => setTimeout(() => resolve('a'), 1_000)))
+    await vi.advanceTimersByTimeAsync(100)
+    outbox.forget('send', 'a')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(sent).resolves.toBe('a')
   })
 
   it('never lets a call without files run past what is left of its window, and the one behind it goes', async () => {
