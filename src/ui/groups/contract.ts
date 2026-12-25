@@ -125,6 +125,8 @@ export type Changed = Group & {
   error?: string
   /** With `coverage`: the channels of the open Group whose messages are not told of, because its server needs an update. */
   notLive?: string[]
+  /** With `revision`: the channels this device no longer has. */
+  channelsRemoved?: string[]
   head?: string
   maxRead?: string
 }

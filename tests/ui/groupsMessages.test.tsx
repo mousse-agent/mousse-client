@@ -224,14 +224,14 @@ it('reads no message when a list that began before the person left ends while th
   expect(screen.getByText('two')).toBeVisible()
 })
 
-it('reads nothing in a sheet that is about to close for a message right after a new revision', async () => {
+it('reads nothing in a sheet that is about to close for a message right after a change that says nothing', async () => {
   const { state, next, tell, since, openGeneral } = await mount()
   await openGeneral()
   since()
   const lists = [held(), held()]
   next['groups.list'] = lists.map(list => list.asked)
   await act(async () => {
-    void tell({ reason: 'revision', revision: '2' })
+    void tell({ revision: '2' })
     void tell({ reason: 'message', channelId: 'g', head: '9' })
   })
   expect(since()).not.toContain('open')
@@ -239,6 +239,23 @@ it('reads nothing in a sheet that is about to close for a message right after a 
   state.messages = ['one', 'two']
   for (const list of lists) await list.answer({ groups: structuredClone(state.groups) })
   expect(since()).toContain('open')
+  expect(screen.getByText('two')).toBeVisible()
+})
+
+it('keeps the open channel through a new revision, and reads a message that comes right after it', async () => {
+  const { state, next, tell, since, openGeneral } = await mount()
+  await openGeneral()
+  since()
+  const list = held()
+  next['groups.list'] = [list.asked]
+  state.messages = ['one', 'two']
+  await act(async () => {
+    void tell({ reason: 'revision', revision: '2' })
+    void tell({ reason: 'message', channelId: 'g', head: '9' })
+  })
+  expect(since()).toContain('open')
+  expect(screen.getByText('two')).toBeVisible()
+  await list.answer({ groups: structuredClone(state.groups) })
   expect(screen.getByText('two')).toBeVisible()
 })
 
@@ -443,7 +460,7 @@ it('drops counts that a newer list in view overtook', async () => {
   next['groups.info'] = [counts.asked]
   await message('p')
   state.groups[0].channels[1].unread = 4
-  await tell({ reason: 'revision', revision: '1' })
+  await tell({ revision: '1' })
   expect(screen.getByLabelText('4 unread')).toBeVisible()
   await counts.answer(old)
   expect(screen.getByLabelText('4 unread')).toBeVisible()

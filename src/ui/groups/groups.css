@@ -61,6 +61,7 @@ html:not([data-wide]) .m-sheet__panel:has(.mg-sheet) {
   margin: 0;
 }
 .mg-stack > * { flex-shrink: 0; }
+.mg-lock { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }
 /* Group info and Channel info follow the desktop info panel: an accent tile, the name, one line of totals, then the actions. */
 .mg-hero { align-items: center; text-align: center; gap: 8px; padding: 16px 0 8px; }
 .mg-symbol {

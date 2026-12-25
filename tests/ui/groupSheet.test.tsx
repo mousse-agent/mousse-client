@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { GroupSheet } from '../../src/ui/groups/GroupSheet'
 import type { ChannelInfo, Request } from '../../src/ui/groups/contract'
@@ -184,4 +184,38 @@ it('keeps Leave or Delete with the Group actions at the top, asking once before 
   expect(hero).toHaveTextContent(`Delete ${group.name} for everyone?`)
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   expect(screen.getByRole('button', { name: 'Delete Group' })).toBeInTheDocument()
+})
+
+it('keeps the channel open when the Group reads as changed again and again behind it', async () => {
+  const group = atlas()
+  const channel = design(group)
+  group.channels.push(channel)
+  const request = vi.fn(async (method: string) => {
+    if (method === 'groups.open') return { groupId: 'atlas', channelId: 'd', head: '0', messages: [] }
+    return method === 'groups.info' ? group : channel
+  })
+  const reload = vi.fn()
+  const reread = vi.fn()
+  const directory = (summary: typeof group) => ({
+    sessionVersion: 1, version: 1, readVersion: 0, groups: [summary], status: 'ready' as const, refresh: vi.fn(), reread,
+    revalidate: vi.fn(), current: () => true, canWrite: () => true,
+    session: { profileId: 'p', sessionId: 's', writable: true, chat: true, request: request as unknown as Request },
+  })
+  const target = { groupId: 'atlas', channelId: 'd' }
+  const view = (summary: typeof group) => <GroupSheet summary={summary} target={target} create={vi.fn()}
+    directory={directory(summary)} show={vi.fn()} reload={reload} />
+  const { rerender } = render(view(group))
+  const box = await screen.findByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'still here' } })
+  // The list moved on, and the Group moved on again before its details were read: twice for the same list.
+  const listed = { ...group, revision: '9007199254740994' }
+  group.revision = channel.revision = '9007199254740995'
+  rerender(view(listed))
+  await waitFor(() => expect(reread).toHaveBeenCalledOnce())
+  rerender(view({ ...listed }))
+  await act(async () => {})
+  expect(reread).toHaveBeenCalledOnce()
+  expect(reload).not.toHaveBeenCalled()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('still here')
+  expect(screen.getByRole('switch', { name: 'Only admins can post' })).toBeDisabled()
 })
