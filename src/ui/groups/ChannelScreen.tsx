@@ -57,6 +57,8 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
   // The list as it was when checking again found the Group changed: no new check until the list says something else, or
   // each quiet read of it would bring another check (a new request reads the chat again) and another read.
   const staleFor = useRef<string>()
+  // Reachable again: a later time out of reach checks anew, also if the list then says the same as the last time.
+  if (!summary.unreachable) staleFor.current = undefined
   // Counts each time something said the channel is gone or refused, so a check that began before it shows nothing.
   const goneTicks = useRef(0)
   // Out of reach: nothing read before stays, as on the info page.

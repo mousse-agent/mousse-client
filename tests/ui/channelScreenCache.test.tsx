@@ -435,7 +435,8 @@ async function chatThenAway() {
   view.rerender(<ChannelScreen directory={directory(away)} summary={away} target={target} show={() => {}} reload={reload} />)
   await waitFor(() => expect(screen.getByText(/can’t be opened right now/)).toBeTruthy())
   expect(send().disabled).toBe(true)
-  return { ...c, hear: () => heard!(), reload }
+  const rerender = (group: GroupSummary) => view.rerender(<ChannelScreen directory={directory(group)} summary={group} target={target} show={() => {}} reload={reload} />)
+  return { ...c, hear: () => heard!(), reload, rerender }
 }
 
 it('recovers by itself when a live read answers while the list still says the Group is out of reach', async () => {
@@ -522,7 +523,7 @@ it('checks a changed Group again only once for the same list, without a loop of 
   expect(reload).toHaveBeenCalledTimes(1)
 })
 
-it('a channel taken away after it came back while out of reach goes, and a late check does not bring it back', async () => {
+it('a channel taken away after it came back while out of reach goes', async () => {
   const { toldGroupAnswered, forgetSavedChannel } = await import('../../src/connection/groupsCache')
   const { answer, scope } = await chatThenAway()
   await act(async () => { toldGroupAnswered('g1') })
@@ -533,13 +534,40 @@ it('a channel taken away after it came back while out of reach goes, and a late 
   await waitFor(() => expect(send().disabled).toBe(false))
   await act(async () => forgetSavedChannel(scope, 'g1', 'general'))
   await waitFor(() => expect(screen.queryByLabelText('Message')).toBeNull())
-  // A check that began before it was taken away answers late: nothing comes back.
+})
+
+it('a check that began before the channel was taken away brings nothing back when it answers', async () => {
+  const { toldGroupAnswered, forgetSavedChannel } = await import('../../src/connection/groupsCache')
+  const { answer, scope, asked } = await chatThenAway()
   await act(async () => { toldGroupAnswered('g1') })
-  const at = 2
+  expect(asked.get('groups.info')).toHaveLength(2)
+  expect(asked.get('groups.channels.info')).toHaveLength(2)
   await act(async () => forgetSavedChannel(scope, 'g1', 'general'))
+  await waitFor(() => expect(screen.queryByLabelText('Message')).toBeNull())
   await act(async () => {
-    answer('groups.info', at)?.resolve(info)
-    answer('groups.channels.info', at)?.resolve(channel)
+    answer('groups.info', 1)!.resolve(info)
+    answer('groups.channels.info', 1)!.resolve(channel)
   })
   expect(screen.queryByLabelText('Message')).toBeNull()
+})
+
+it('after the list said the Group was back, a later time out of reach is checked anew, even if the list says the same', async () => {
+  const { toldGroupAnswered } = await import('../../src/connection/groupsCache')
+  const { answer, asked, rerender } = await chatThenAway()
+  await act(async () => { toldGroupAnswered('g1') })
+  await act(async () => {
+    answer('groups.info', 1)!.resolve({ ...info, revision: '2' })
+    answer('groups.channels.info', 1)!.resolve({ ...channel, revision: '2' })
+  })
+  // The list catches up (reachable), then the Group is out of reach again, listed exactly as before.
+  rerender(summary)
+  await act(async () => {
+    const at = asked.get('groups.info')!.length - 1
+    answer('groups.info', at)!.resolve(info)
+    answer('groups.channels.info', at)!.resolve(channel)
+  })
+  rerender({ ...summary, unreachable: 'timeout', channels: [], myMemberId: '', revision: '0' })
+  const before = asked.get('groups.info')!.length
+  await act(async () => { toldGroupAnswered('g1') })
+  expect(asked.get('groups.info')!.length).toBe(before + 1)
 })
