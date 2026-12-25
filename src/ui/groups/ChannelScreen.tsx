@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Info } from '../components/icons'
 import { Button, IconButton, Notice } from '../components/primitives'
 import { ChannelPage } from './ChannelPage'
-import { channelAnswered, channelRead, ChannelChat, hasText, KeptText, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
+import { channelAnswered, channelRead, ChannelChat, hasText, isLost, KeptText, keptText, loseChannel, loseChannelAfter } from './ChannelChat'
 import { details, RANK, type Target } from './GroupSheet'
 import type { ChannelInfo, GroupInfo, GroupSummary } from './contract'
 import { isRefusal, whyFailed } from './problems'
@@ -146,8 +146,15 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
       if (answered !== groupId || checking || !place || !live.current || staleFor.current === facts) return
       checking = true
       const cache = groupsScopeOf(request), under = cache?.begin(), since = goneTicks.current
-      void details(request, place, target, () => forgetSavedChannel(cache, groupId, channelId, under)).then(result => {
+      // Ordered with every other read of the channel: a refusal here keeps the person's text, as everywhere else.
+      const read = channelRead(groupId, channelId)
+      const refused = () => {
+        forgetSavedChannel(cache, groupId, channelId, under)
+        if (loseChannelAfter(groupId, channelId, read) && live.current) lost(n => n + 1)
+      }
+      void details(request, place, target, refused).then(result => {
         if (!active || !live.current || goneTicks.current !== since) return
+        if (!channelAnswered(groupId, channelId, read) && isLost(groupId, channelId)) return
         // Usable, but only until the list says otherwise: anything that takes the channel away takes this too.
         setData({ ...result, provisional: true })
         setBack(true)
@@ -160,7 +167,7 @@ export function ChannelScreen({ directory, summary, target, show, reload }: {
           return reload({ groupId, channelId }, undefined, true)
         }
         if (!isRefusal(code)) return
-        forgetSavedChannel(cache, groupId, channelId, under)
+        refused()
         if (active && live.current) setData(undefined)
       })
     })
