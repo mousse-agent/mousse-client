@@ -384,6 +384,35 @@ describe('voice chat', () => {
       ctx.voice.exit()
     })
 
+    // A message sent from another device can show first; a notice after it ends what is read for that guess, as before.
+    it('reads nothing past a notice for a message of the person\'s that is not the one just said', async () => {
+      const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
+      await ctx.voice.start()
+      ctx.change({ working: true })
+      await speakTurn(ctx)
+      const before = [...ctx.conversation.messages]
+      ctx.change({ messages: [...before, ...threadVoiceMessages([
+        item('other', 'user', 'Asked on another device'), item('n0', 'user', 'Background task finished.', BACKGROUND), item('other-a', 'assistant', 'Earlier answer.\n\nMore.'),
+      ])] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+
+    it('keeps the end of what was there when the thread held only a notice and older history loads above it', async () => {
+      const ctx = setup({ admit: false, replyTimeoutMs: 10_000 })
+      ctx.change({ messages: threadVoiceMessages([item('n-only', 'user', 'Background task finished.', BACKGROUND)]) })
+      await ctx.voice.start()
+      ctx.change({ working: true })
+      await speakTurn(ctx)
+      ctx.change({ messages: [...threadVoiceMessages([
+        item('prev-q', 'user', 'Previous job'), item('n0', 'user', 'Done.', BACKGROUND), item('prev', 'assistant', 'Older answer.\n\nOlder still.'),
+      ]), ...ctx.conversation.messages] })
+      await pause(100)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+
     it('reads on past the notice when Mute is tapped while the reply plays, and records nothing while muted', async () => {
       const ctx = setup({ lasting: true })
       await ctx.voice.start()
