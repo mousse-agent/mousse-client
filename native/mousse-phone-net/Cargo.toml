@@ -46,11 +46,13 @@ mousse-spaces-client = { path = "../spaces-sources/mousse-spaces/crates/mousse-s
 # #154's per-grant ways, and #158 reads Plus's older relay list.
 # Now 465bb91, the branch the desktop builds on (#206): e7b772d with the network stall and bot
 # stream fixes, and direct QUIC for a device of any role.
+# 8a7d556 is 465bb91 with only the account's Groups stream of #224: branch
+# phone-465bb91-groups-stream.
 # Move the phone and the desktop to a new engine together.
-mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "465bb91013a30f5c98e61792a70386ee094e7d68" }
-mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "465bb91013a30f5c98e61792a70386ee094e7d68" }
+mousse-net-core = { git = "https://github.com/mousse-agent/mousse-net", rev = "8a7d556270a5210f96ba8c4de19be95323a90405" }
+mousse-net-io = { git = "https://github.com/mousse-agent/mousse-net", rev = "8a7d556270a5210f96ba8c4de19be95323a90405" }
 # Mousse Plus: link, tokens, account trust routes (shared with the helper).
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "465bb91013a30f5c98e61792a70386ee094e7d68", features = ["account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "8a7d556270a5210f96ba8c4de19be95323a90405", features = ["account-access"] }
 uniffi = "=0.32.2"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
@@ -72,10 +74,10 @@ tracing = { version = "=0.1.44", default-features = false, features = ["release_
 spaces-core = { path = "../spaces-sources/mousse-spaces/crates/spaces-core" }
 tokio = { version = "=1.54.1", features = ["test-util", "net", "io-util"] }
 # The Plus test stand-in, for the sign-in and account tests.
-mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "465bb91013a30f5c98e61792a70386ee094e7d68", features = ["standin", "account-access"] }
+mousse-plus-client = { git = "https://github.com/mousse-agent/mousse-net", rev = "8a7d556270a5210f96ba8c4de19be95323a90405", features = ["standin", "account-access"] }
 
 # The relay test stand-in: real relays for the relay dial tests.
-mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "465bb91013a30f5c98e61792a70386ee094e7d68" }
+mousse-relay = { git = "https://github.com/mousse-agent/mousse-net", rev = "8a7d556270a5210f96ba8c4de19be95323a90405" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"

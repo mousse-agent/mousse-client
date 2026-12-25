@@ -650,37 +650,345 @@ async fn a_slow_old_answer_never_replaces_a_newer_one() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn discovery_repeats_only_while_the_app_is_open() {
-    let open = tokio::sync::watch::Sender::new(true);
-    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let count = || asked.load(std::sync::atomic::Ordering::SeqCst);
-    let going = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let step = {
-        let (asked, going) = (asked.clone(), going.clone());
-        move || {
-            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            std::future::ready(going.load(std::sync::atomic::Ordering::SeqCst))
-        }
-    };
-    let task = tokio::spawn(while_open(open.subscribe(), DISCOVERY_INTERVAL, step));
-    let after = |intervals: u32| {
-        tokio::time::sleep(DISCOVERY_INTERVAL * intervals + std::time::Duration::from_secs(1))
-    };
+/// The account's Groups as Plus has them, and the loop that follows them.
+struct Followed {
+    open: tokio::sync::watch::Sender<bool>,
+    network: tokio::sync::watch::Sender<()>,
+    session: Option<tokio::sync::watch::Sender<()>>,
+    /// The streams the loop started, and how many of them are up now.
+    streams: Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<mousse_plus_client::GroupsStreamEvent>>>>,
+    up: Arc<std::sync::atomic::AtomicUsize>,
+    plus: Arc<Plus>,
+    discovery: Arc<Discovery>,
+    profile: Arc<tokio::sync::Mutex<Profile>>,
+    connected: Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+    _root: Root,
+}
 
-    after(2).await;
-    assert_eq!(count(), 3);
-    open.send_replace(false);
-    after(20).await;
-    assert_eq!(count(), 3);
-    // Back in the app: at once, without waiting for the interval.
-    open.send_replace(true);
-    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    assert_eq!(count(), 4);
-    // The session ended.
-    going.store(false, std::sync::atomic::Ordering::SeqCst);
-    after(1).await;
-    assert!(task.is_finished());
+#[derive(Default)]
+struct Plus {
+    answer: Mutex<Option<(u16, Vec<u8>)>>,
+    /// Requests to `/v1/spaces/list`.
+    asked: std::sync::atomic::AtomicUsize,
+    /// How long an answer takes.
+    takes: Mutex<tokio::time::Duration>,
+}
+
+impl Plus {
+    fn has(&self, spaces: &[Id]) {
+        *self.answer.lock().unwrap() = spaces_page(spaces, true);
+    }
+
+    fn list(self: &Arc<Self>) -> impl FnMut(Vec<u8>) -> futures_util::future::BoxFuture<'static, Option<(u16, Vec<u8>)>> {
+        let plus = self.clone();
+        move |_| {
+            let plus = plus.clone();
+            Box::pin(async move {
+                plus.asked.fetch_add(1, SeqCst);
+                let (answer, takes) = (plus.answer.lock().unwrap().clone(), *plus.takes.lock().unwrap());
+                tokio::time::sleep(takes).await;
+                answer
+            })
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(SeqCst)
+    }
+}
+
+use std::sync::atomic::Ordering::SeqCst;
+
+/// A stream counts as up until it is dropped.
+struct Up(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for Up {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
+impl Followed {
+    fn start(spaces: &[Id]) -> Self {
+        let root = Root::new();
+        let profile = Arc::new(tokio::sync::Mutex::new(Profile::open_hosted(&root.0, PROFILE).unwrap()));
+        let plus = Arc::new(Plus::default());
+        plus.has(spaces);
+        let discovery = Arc::new(Discovery::default());
+        let open = tokio::sync::watch::Sender::new(true);
+        let network = tokio::sync::watch::Sender::new(());
+        let session = tokio::sync::watch::Sender::new(());
+        let streams = Arc::new(Mutex::new(Vec::new()));
+        let up = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let connected = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let signals = follow::Signals {
+            open: open.subscribe(),
+            network: network.subscribe(),
+            session: session.subscribe(),
+        };
+        let connect = {
+            let (streams, up) = (streams.clone(), up.clone());
+            move |events| {
+                streams.lock().unwrap().push(events);
+                up.fetch_add(1, SeqCst);
+                Some(Up(up.clone()))
+            }
+        };
+        let list = {
+            let (plus, discovery, profile) = (plus.clone(), discovery.clone(), profile.clone());
+            let open = open.subscribe();
+            move || {
+                let (post, discovery, profile) = (plus.list(), discovery.clone(), profile.clone());
+                let open = open.clone();
+                async move { discovery.sync(&profile, post, || *open.borrow(), false).await }
+            }
+        };
+        let task = {
+            let (marks, connected) = (discovery.marks.clone(), connected.clone());
+            tokio::spawn(async move {
+                let told = || {
+                    connected.fetch_add(1, SeqCst);
+                };
+                follow::follow(signals, &marks, connect, list, told).await;
+            })
+        };
+        let session = Some(session);
+        Self { open, network, session, streams, up, plus, discovery, profile, connected, task, _root: root }
+    }
+
+    async fn says(&self, state: mousse_plus_client::GroupsStreamState, seq: Option<u64>) {
+        settle().await;
+        let _ = self.streams.lock().unwrap().last().unwrap().send(mousse_plus_client::GroupsStreamEvent { state, seq });
+        settle().await;
+    }
+
+    /// Plus says that the account's Groups are at `seq`.
+    async fn at(&self, seq: u64) {
+        self.says(mousse_plus_client::GroupsStreamState::Connected, Some(seq)).await;
+    }
+
+    fn streams(&self) -> (usize, usize) {
+        (self.streams.lock().unwrap().len(), self.up.load(SeqCst))
+    }
+}
+
+async fn settle() {
+    tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
+}
+
+const LONG: tokio::time::Duration = tokio::time::Duration::from_secs(600);
+
+#[tokio::test(start_paused = true)]
+async fn an_open_app_asks_for_groups_only_when_plus_tells_of_a_change() {
+    let phone = Followed::start(&[GROUP]);
+    phone.at(5).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (1, 1));
+    tokio::time::sleep(LONG).await;
+    assert_eq!((phone.plus.asked(), phone.streams()), (1, (1, 1)));
+
+    // Made on another device: one read, and it is there.
+    phone.plus.has(&[GROUP, [7; 16]]);
+    assert!(phone.discovery.take_untold());
+    phone.at(6).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 2));
+    assert!(phone.discovery.take_untold());
+    // A list of the app needs no other read while nothing was told since.
+    assert!(phone.discovery.marks.current());
+    tokio::time::sleep(LONG).await;
+    assert_eq!(phone.plus.asked(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn changes_told_during_a_read_lead_to_one_more() {
+    let phone = Followed::start(&[GROUP]);
+    *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(2);
+    phone.at(5).await;
+    phone.plus.has(&[GROUP, [7; 16]]);
+    for seq in 6..=9 {
+        phone.at(seq).await;
+    }
+    assert_eq!(phone.plus.asked(), 1);
+    assert!(!phone.discovery.marks.current());
+    tokio::time::sleep(LONG).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_background_has_no_stream_and_the_return_reads_only_what_was_missed() {
+    let mut phone = Followed::start(&[GROUP]);
+    phone.at(5).await;
+    phone.open.send_replace(false);
+    tokio::time::sleep(LONG).await;
+    assert_eq!((phone.plus.asked(), phone.streams()), (1, (1, 0)));
+    assert!(!phone.discovery.marks.current());
+
+    // Nothing changed meanwhile: a new stream, and no read.
+    phone.open.send_replace(true);
+    phone.at(5).await;
+    assert_eq!((phone.plus.asked(), phone.streams()), (1, (2, 1)));
+
+    phone.open.send_replace(false);
+    settle().await;
+    phone.plus.has(&[GROUP, [7; 16]]);
+    phone.open.send_replace(true);
+    phone.at(8).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 2));
+
+    // Left during a read: the stream ends at once, and its answer is not
+    // taken, so the return owes it.
+    *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(2);
+    phone.plus.has(&[]);
+    phone.at(9).await;
+    phone.open.send_replace(false);
+    settle().await;
+    assert_eq!(phone.streams(), (3, 0));
+    tokio::time::sleep(LONG).await;
+    assert_eq!(listed(&phone.profile).await, 2);
+    phone.open.send_replace(true);
+    phone.at(9).await;
+    tokio::time::sleep(LONG).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (4, 0));
+
+    // Another network: the old stream may be dead without a word.
+    phone.network.send_modify(|_| {});
+    phone.at(9).await;
+    assert_eq!((phone.plus.asked(), phone.streams()), (4, (5, 1)));
+    assert_eq!(phone.connected.load(SeqCst), 5);
+
+    // The session ended: so does its stream, with nothing to wait for.
+    drop(phone.session.take());
+    settle().await;
+    assert!(phone.task.is_finished());
+    assert_eq!(phone.streams(), (5, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_read_stays_owed_and_no_timer_tries_it() {
+    use mousse_plus_client::GroupsStreamState::{Connecting, Disconnected};
+    let phone = Followed::start(&[GROUP]);
+    *phone.plus.answer.lock().unwrap() = None;
+    phone.at(5).await;
+    tokio::time::sleep(LONG).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (1, 0));
+    assert!(!phone.discovery.marks.current());
+
+    // While it is down nothing asks. Up again with the same number, it does.
+    phone.says(Disconnected, None).await;
+    phone.says(Connecting, None).await;
+    phone.plus.has(&[GROUP]);
+    tokio::time::sleep(LONG).await;
+    assert_eq!(phone.plus.asked(), 1);
+    phone.at(5).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 1));
+    // Down, the app's own lists ask Plus again.
+    phone.says(Disconnected, None).await;
+    assert!(!phone.discovery.marks.current());
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_stream_plus_is_asked_once_each_time_the_app_opens() {
+    use mousse_plus_client::GroupsStreamState::{Connecting, Disconnected, Unsupported};
+    // An older Plus, and a network that lets no stream through.
+    for none in [Unsupported, Disconnected] {
+        let phone = Followed::start(&[GROUP]);
+        phone.says(Connecting, None).await;
+        phone.says(none, None).await;
+        phone.says(Connecting, None).await;
+        phone.says(none, None).await;
+        tokio::time::sleep(LONG).await;
+        assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (1, 1));
+        // Never sure to have the newest: the app's own lists ask too.
+        assert!(!phone.discovery.marks.current());
+        phone.open.send_replace(false);
+        settle().await;
+        phone.open.send_replace(true);
+        phone.says(none, None).await;
+        tokio::time::sleep(LONG).await;
+        assert_eq!(phone.plus.asked(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_return_too_quick_to_notice_starts_a_new_stream() {
+    let phone = Followed::start(&[GROUP]);
+    phone.at(5).await;
+    // Both before the loop runs again: it only ever sees "in front".
+    phone.open.send_replace(false);
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!(phone.streams(), (2, 1));
+    // The app lists on its return. The stream is about to say what it missed.
+    assert!(phone.discovery.marks.current());
+    phone.at(5).await;
+    assert_eq!(phone.plus.asked(), 1);
+    // The same during a read.
+    *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(2);
+    phone.at(6).await;
+    phone.open.send_replace(false);
+    phone.open.send_replace(true);
+    settle().await;
+    assert_eq!(phone.streams(), (2, 0));
+    tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+    assert_eq!((phone.streams(), phone.plus.asked()), ((3, 1), 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_told_of_right_before_the_stream_breaks_is_read() {
+    use mousse_plus_client::{GroupsStreamEvent, GroupsStreamState::{Connected, Disconnected}};
+    let phone = Followed::start(&[GROUP]);
+    *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(2);
+    phone.at(5).await;
+    phone.plus.has(&[GROUP, [7; 16]]);
+    for event in [
+        GroupsStreamEvent { state: Connected, seq: Some(6) },
+        GroupsStreamEvent { state: Disconnected, seq: None },
+    ] {
+        phone.streams.lock().unwrap().last().unwrap().send(event).unwrap();
+    }
+    tokio::time::sleep(LONG).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (2, 2));
+    assert!(!phone.discovery.marks.current());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_that_stopped_early_is_not_taken_for_all() {
+    use mousse_net_core::cbor::{encode, Value};
+    let phone = Followed::start(&[GROUP]);
+    // Each page names the same next one.
+    let page = Value::Map(vec![
+        (1, Value::Array(vec![])),
+        (2, Value::Bytes(GROUP.to_vec())),
+        (3, Value::Uint(1)),
+    ]);
+    *phone.plus.answer.lock().unwrap() = Some((200, encode(&page)));
+    phone.at(5).await;
+    assert!(!phone.discovery.marks.current());
+    let asked = phone.plus.asked();
+    phone.plus.has(&[GROUP]);
+    phone.network.send_modify(|_| {});
+    phone.at(5).await;
+    assert_eq!((phone.plus.asked(), listed(&phone.profile).await), (asked + 1, 1));
+    assert!(phone.discovery.marks.current());
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_sync_turned_off_during_a_read_wins_over_its_answer() {
+    let phone = Followed::start(&[GROUP]);
+    phone.at(5).await;
+    // A list of the app is on its way with the answer from before.
+    *phone.plus.takes.lock().unwrap() = tokio::time::Duration::from_secs(9);
+    let app = {
+        let (discovery, profile, post) = (phone.discovery.clone(), phone.profile.clone(), phone.plus.list());
+        tokio::spawn(async move { discovery.sync(&profile, post, || true, true).await })
+    };
+    settle().await;
+    *phone.plus.takes.lock().unwrap() = tokio::time::Duration::ZERO;
+    *phone.plus.answer.lock().unwrap() = spaces_page(&[GROUP], false);
+    phone.at(6).await;
+    assert_eq!(listed(&phone.profile).await, 0);
+    app.await.unwrap();
+    assert_eq!(listed(&phone.profile).await, 0);
+    assert!(phone.discovery.marks.current());
 }
 
 #[tokio::test]
@@ -701,9 +1009,8 @@ async fn a_read_stops_when_the_app_closes_under_it() {
             let read = discovery.sync(profile, post, || *wanted.borrow(), false);
             read.await;
             assert!(!discovery.take_untold());
-            false
         }
     };
-    while_open(open.subscribe(), DISCOVERY_INTERVAL, step).await;
+    step().await;
     assert_eq!(listed(&profile).await, 0);
 }

@@ -44,50 +44,61 @@ async function mount(...lists: (() => Promise<unknown>)[]) {
   return {
     list, unmount,
     discovered: () => act(async () => changed({ groupId: '', reason: 'discovery' } as Changed)),
+    /** Plus can be reached again. */
+    connected: () => act(async () => changed({ groupId: '', reason: 'connected' } as Changed)),
     reset: () => act(async () => reset()),
   }
 }
 const after = (seconds: number) => act(async () => { await vi.advanceTimersByTimeAsync(seconds * 1000) })
 const row = (name: string) => screen.queryByRole('region', { name })
 
-it('shows a Group made elsewhere once the quiet reload for it works, with no new event', async () => {
-  const { discovered } = await mount(works, fails, finds)
+it('owes a quiet reload that failed until Plus can be reached again, and asks on no timer', async () => {
+  const { list, discovered, connected } = await mount(works, fails, finds)
   await discovered()
   expect(row('Atlas')).toBeVisible()
+  await after(3600)
+  expect(list).toHaveBeenCalledTimes(2)
   expect(row('Found')).toBeNull()
-  await after(10)
+  await connected()
   expect(row('Found')).toBeVisible()
+  // Paid: the next connection asks for nothing.
+  await connected()
+  await after(3600)
+  expect(list).toHaveBeenCalledTimes(3)
 })
 
-it('tries again when the newest reload fails, though an older one works after it', async () => {
+it('pays with the next change just as well', async () => {
+  const { list, discovered, connected } = await mount(works, fails, finds)
+  await discovered()
+  await discovered()
+  expect(row('Found')).toBeVisible()
+  await connected()
+  expect(list).toHaveBeenCalledTimes(3)
+})
+
+it('still owes the newest reload when an older one works after it', async () => {
   let answer!: (page: unknown) => void
   const slow = () => new Promise(resolve => { answer = resolve })
-  const { discovered } = await mount(works, slow, fails, finds)
+  const { discovered, connected } = await mount(works, slow, fails, finds)
   await discovered()
   await discovered()
   await act(async () => answer(await works()))
   expect(row('Found')).toBeNull()
-  await after(10)
+  await connected()
   expect(row('Found')).toBeVisible()
 })
 
-it('tries less and less often while it keeps failing, and stops once it works', async () => {
-  let up = false
-  const { list, discovered } = await mount(works, () => up ? finds() : fails())
+it('keeps owing while it fails, once for each connection', async () => {
+  const { list, discovered, connected } = await mount(works, fails)
   await discovered()
-  expect(list).toHaveBeenCalledTimes(2)
-  await after(10 + 20 + 40 + 80 + 160)
-  expect(list).toHaveBeenCalledTimes(7)
-  await after(299)
-  expect(list).toHaveBeenCalledTimes(7)
-  up = true
-  await after(1)
-  expect(row('Found')).toBeVisible()
+  await connected()
+  await connected()
+  expect(list).toHaveBeenCalledTimes(4)
   await after(3600)
-  expect(list).toHaveBeenCalledTimes(8)
+  expect(list).toHaveBeenCalledTimes(4)
 })
 
-it('does not try in the background, and reads again on the way back', async () => {
+it('asks for nothing in the background, and reads again on the way back', async () => {
   const { list, discovered } = await mount(works, fails, finds)
   await discovered()
   visibility = 'hidden'
@@ -98,15 +109,27 @@ it('does not try in the background, and reads again on the way back', async () =
   expect(row('Found')).toBeVisible()
 })
 
-it('drops the retry with the account it was for, and when the list closes', async () => {
-  const { list, discovered, reset, unmount } = await mount(works, fails, works, fails)
+it('owes nothing to another account, nor once the list is closed', async () => {
+  const { list, discovered, connected, reset, unmount } = await mount(works, fails, works, fails)
   await discovered()
   await reset()
   expect(list).toHaveBeenCalledTimes(3)
-  await after(3600)
+  await connected()
   expect(list).toHaveBeenCalledTimes(3)
   await discovered()
   unmount()
-  await after(3600)
+  await connected()
   expect(list).toHaveBeenCalledTimes(4)
+})
+
+it('owes nothing to another account that is reached before its first list is in', async () => {
+  let answer!: (page: unknown) => void
+  const slow = () => new Promise(resolve => { answer = resolve })
+  const { list, discovered, connected, reset } = await mount(works, fails, slow)
+  await discovered()
+  await reset()
+  await connected()
+  await act(async () => answer(await works()))
+  expect(row('Atlas')).toBeVisible()
+  expect(list).toHaveBeenCalledTimes(3)
 })

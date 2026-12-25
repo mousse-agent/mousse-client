@@ -6,10 +6,6 @@ import { codeOf } from './problems'
 
 const MANAGED = new Set<string>(['groups.pending.decide', 'groups.leave', 'groups.delete', 'groups.commands.status', 'groups.devices'])
 
-/** A quiet reload that failed is tried again after this long, then each time twice as long, up to the last. */
-const RETRY_FIRST_MS = 10_000
-const RETRY_LAST_MS = 5 * 60_000
-
 export type Directory = {
   session: Session
   sessionVersion: number
@@ -96,8 +92,8 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     // The read that holds the view. A quiet one takes it only once it has a list.
     let generation = 0
     let readGeneration = 0
-    let retry: ReturnType<typeof setTimeout> | undefined
-    let retryWait = RETRY_FIRST_MS
+    /** A quiet reload failed, and nobody saw it. It runs again when Plus can be reached, or with any later reload. */
+    let owed = false
     let sessionVersion = 0
     let stop: (() => void) | undefined
     let session: Session | undefined
@@ -134,6 +130,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       if (!live) return
       if (event?.reason === 'read') return silentRefresh(true)
       if (event?.reason === 'discovery') return silentRefresh(false)
+      if (event?.reason === 'connected') return owed ? silentRefresh(false) : undefined
       refresh()
     }
 
@@ -174,21 +171,14 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
         if (!wanted()) return
         generation = version
         const ready: Directory = { ...directory, session: scopedSession(true), canWrite, groups, status: 'ready' }
-        retryWait = RETRY_FIRST_MS
+        // An older one that works after it does not pay for the newest.
+        if (version === started) owed = false
         setDirectory(ready)
         return ready
       } catch (error) {
         if (current()) return void setDirectory(failed(directory, error))
-        // Nobody sees a quiet one fail, and what it was for is not told again.
-        // Any newer reload replaces the retry. Coming back to the app is one.
-        const newest = () => live && version === started
-        if (silent && newest()) {
-          clearTimeout(retry)
-          retry = setTimeout(() => {
-            if (newest() && document.visibilityState === 'visible') silentRefresh()
-          }, retryWait)
-          retryWait = Math.min(retryWait * 2, RETRY_LAST_MS)
-        }
+        // No timer tries it again: the next event, connection or return to the app does.
+        if (silent && live && version === started) owed = true
       }
     }
 
@@ -203,6 +193,7 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
       const version = generation = ++started
       const prior = previous.current
       session = undefined
+      owed = false
       if (foreground && opened) {
         setDirectory(old => old && { ...old, status: 'loading', groups: [], canWrite: () => false })
       } else {
@@ -283,7 +274,6 @@ function useDirectory(requested: boolean, supplied: GroupsSource | undefined, op
     }, () => { /* Do not show settings without access invalidation. */ })
     return () => {
       live = false
-      clearTimeout(retry)
       if (optIn) previous.current = undefined
       stop?.()
       void appHandle?.remove()
