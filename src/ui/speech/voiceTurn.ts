@@ -27,11 +27,12 @@ export function sendVoiceTurn(text: string, target: VoiceTurnTarget): Promise<bo
 /**
  * What voice chat follows of a thread: the person's messages, and the assistant's messages without their chat-only text,
  * not thinking or tool rows. A notice from Mousse (a subagent's result, a background command's end) is not the person's:
- * as in the timeline (groupTurns), it joins the reply it arrived in, and what the agent writes after it is read on.
+ * as in the timeline (groupTurns), it joins the reply it arrived in, and what the agent writes after it is read on. It
+ * stays in the list, never read, so it still marks where the thread was when words were sent.
  */
 export function threadVoiceMessages(items: readonly ChatItem[]): VoiceMessage[] {
   return items.flatMap((item): VoiceMessage[] => {
-    if (item.role === 'user') return item.notice || isNoticeText(item.text) ? [] : [{ id: item.id, text: item.text, mine: true }]
+    if (item.role === 'user') return [item.notice || isNoticeText(item.text) ? { id: item.id, text: '', notice: true } : { id: item.id, text: item.text, mine: true }]
     return item.role === 'assistant' && (item.kind ?? 'message') === 'message' && !item.turnEnd ? [{ id: item.id, text: item.voiceText ?? item.text }] : []
   })
 }

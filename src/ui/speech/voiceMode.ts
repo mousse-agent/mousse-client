@@ -49,6 +49,8 @@ export interface VoiceMessage {
   text: string
   /** Written (or spoken) by the person, not a reply. */
   mine?: boolean
+  /** A notice from Mousse to the agent (a subagent's result, a background command's end): no one's message, never read. */
+  notice?: boolean
 }
 
 /** The conversation voice chat speaks in: a thread or a bot chat. */
@@ -151,10 +153,10 @@ const normalize = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
  * Where the message sent for this turn is: the first new message of the person's with the words
- * sent, or failing that their first new message. Null until it shows. Only what follows the messages
- * there before sending counts: older history that loads above them is never it.
+ * sent (`exact`), or failing that their first new message. Null until it shows. Only what follows the
+ * messages there before sending counts: older history that loads above them is never it.
  */
-export function findSentMessage(messages: readonly VoiceMessage[], seen: ReadonlySet<string>, said: string): number | null {
+export function findSentMessage(messages: readonly VoiceMessage[], seen: ReadonlySet<string>, said: string): { at: number; exact: boolean } | null {
   const wanted = normalize(said)
   let fallback: number | null = null
   let from = 0
@@ -167,18 +169,24 @@ export function findSentMessage(messages: readonly VoiceMessage[], seen: Readonl
   for (let index = from; index < messages.length; index++) {
     const message = messages[index]
     if (!message.mine || seen.has(message.id)) continue
-    if (normalize(message.text) === wanted) return index
+    if (normalize(message.text) === wanted) return { at: index, exact: true }
     fallback ??= index
   }
-  return fallback
+  return fallback === null ? null : { at: fallback, exact: false }
 }
 
-/** The replies to the message at `anchor`: what follows it, up to the person's next message. */
-export function repliesAfter(messages: readonly VoiceMessage[], anchor: number): VoiceMessage[] {
+/**
+ * The replies to the message at `anchor`: what follows it, up to the person's next message. A notice from Mousse is
+ * never read; what the agent writes after it is the same reply when `pastNotices` (the message is surely the one
+ * sent), and otherwise ends it.
+ */
+export function repliesAfter(messages: readonly VoiceMessage[], anchor: number, pastNotices = false): VoiceMessage[] {
   const replies: VoiceMessage[] = []
   for (let index = anchor + 1; index < messages.length; index++) {
-    if (messages[index].mine) break
-    replies.push(messages[index])
+    const message = messages[index]
+    if (message.notice && pastNotices) continue
+    if (message.mine || message.notice) break
+    replies.push(message)
   }
   return replies
 }
@@ -842,7 +850,7 @@ export class VoiceModeController {
     if (conversation.working) turn.sawWorking = true
     // Once the conversation is idle, what the replies say so far is whole: read it all now. A part that follows later
     // is read when it comes; the turn ends only once the conversation stays idle (settleTurn).
-    const replies = repliesAfter(conversation.messages, anchor)
+    const replies = repliesAfter(conversation.messages, anchor.at, anchor.exact)
     this.collect(replies, !conversation.working)
     const text = replies.map((reply) => reply.text).join('\n')
     if (text !== turn.text) {
@@ -865,7 +873,7 @@ export class VoiceModeController {
     if (this.turn !== turn || !latest || latest.working) return
     const anchor = findSentMessage(latest.messages, turn.seen, turn.said)
     if (anchor === null) return
-    const replies = repliesAfter(latest.messages, anchor)
+    const replies = repliesAfter(latest.messages, anchor.at, anchor.exact)
     // A bot's reply can come a moment after it goes idle, with the next page of its chat: wait a little for it.
     const waited = this.now() - turn.sentAt
     const grace = this.deps.emptyGraceMs ?? 5000
