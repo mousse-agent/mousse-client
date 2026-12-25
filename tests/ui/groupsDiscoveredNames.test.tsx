@@ -30,9 +30,12 @@ function mount({ infos, profiles = ['p'], sameSession = false }: { infos: Answer
     const next = infos.length > 1 ? infos.shift()! : infos[0]
     return next().then(reply => { named.add(`${profileId}/${groupId}`); return reply })
   })
-  const list = vi.fn((profileId: string) => Promise.resolve({
-    groups: [atlas(), named.has(`${profileId}/disc`) ? beacon() : unseen()],
-  }))
+  let gate: Promise<void> | undefined
+  const list = vi.fn((profileId: string) => {
+    const page = { groups: [atlas(), named.has(`${profileId}/disc`) ? beacon() : unseen()] }
+    const held = gate
+    return held ? held.then(() => page) : Promise.resolve(page)
+  })
   let changed!: (event: Changed) => void
   let reset!: () => void
   let opened = 0
@@ -60,6 +63,8 @@ function mount({ infos, profiles = ['p'], sameSession = false }: { infos: Answer
   let { unmount } = render(<Chats />)
   return {
     info, list,
+    /** The next lists are read now and answer when `until` does. */
+    holdLists(until?: Promise<void>) { gate = until },
     /** Groups closed and opened again, as when the person goes to another tab and back. */
     reopen() { unmount(); ({ unmount } = render(<Chats />)) },
     settle: () => act(async () => { await vi.advanceTimersByTimeAsync(0) }),
@@ -195,4 +200,27 @@ it('shows the name in Groups opened again when the answer that came was for the 
   await settle()
   expect(info).toHaveBeenCalledTimes(1)
   expect(row('Beacon')).toBeVisible()
+})
+
+it('reads the list again when the name came while Groups opened again with a list read before it', async () => {
+  let answer!: () => void
+  let release!: () => void
+  const { info, list, settle, reopen, holdLists } = mount({
+    sameSession: true,
+    infos: [() => new Promise(resolve => { answer = () => resolve(beacon()) })],
+  })
+  await settle()
+  holdLists(new Promise(resolve => { release = resolve }))
+  reopen()
+  await settle()
+  await act(async () => answer())
+  await settle()
+  holdLists()
+  const reads = list.mock.calls.length
+  await act(async () => release())
+  await settle()
+  await settle()
+  expect(list.mock.calls.length).toBeGreaterThan(reads)
+  expect(row('Beacon')).toBeVisible()
+  expect(info).toHaveBeenCalledTimes(1)
 })
