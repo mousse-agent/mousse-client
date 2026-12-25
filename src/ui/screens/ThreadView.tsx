@@ -19,8 +19,9 @@ import { BackToSpot, JumpToLatest, Timeline, type TurnWindow } from '../timeline
 import { ThreadPicturesProvider } from '../timeline/ReplyImages'
 import { OfflineComputerContext, planApprovalText } from '../timeline/context'
 import { ThreadComposer } from '../components/ThreadComposer'
-import { ThreadTitleBar, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
+import { ThreadTitleBar, type ForkInMode, type ThreadHeader, type ThreadLiveState } from '../components/ThreadTitleBar'
 import { useThreadSettings } from '../hooks/useThreadSettings'
+import { saveThreadSettings } from '../lib/composerPrefs'
 import { useContextUsage } from '../hooks/useContextUsage'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
@@ -138,7 +139,14 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const stopBackground = useCallback((job: BackgroundJob) => session.background?.stop(threadId, job) ?? Promise.resolve(), [session, threadId])
   // The context ring shows only on a wide screen, so only there is the context read.
   const wide = useIsWide()
-  const settings = useThreadSettings(session, threadId, computerName)
+  const settings = useThreadSettings(session, threadId)
+  const fork: ForkInMode = async (permissionMode, clientRequestId, onto) => {
+    const id = await session.forkThread(threadId, { permissionMode, ...(onto ? { model: onto } : {}), clientRequestId })
+    const model = onto ?? settings.choice
+    // Known before the computer is asked, so a message sent at once carries the mode too.
+    saveThreadSettings(`${session.nodeId}.${id}`, { ...(model ? { model } : {}), permissionMode, firstSendPending: true })
+    return () => onOpenThread?.(id)
+  }
   const shownModel = settings.choice ? `${settings.choice.instanceId}\u0000${settings.choice.model}` : undefined
   const usage = useContextUsage(session, threadId, wide && !!header && !!settings.options, thread.active, shownModel)
   // The thread's provider, for the logo of a subagent that inherited it, the computer's providers, to name an account's,
@@ -287,10 +295,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   const oldest = thread.items.find((entry) => entry.id !== 'local-earlier')?.id
   const addToDraft = useCallback((text: string) => setAddition({ text, key: Date.now(), threadId }), [threadId])
   const send = thread.send
+  const { access, accessOpen, started } = settings
   const approvePlan = useCallback(async (markdown: string) => {
-    // Like the desktop's plan card: approve, then build.
-    await send(planApprovalText(markdown), { mode: 'build' })
-  }, [send])
+    // Like the desktop's plan card: approve, then build. As a fork's first message it carries the access shown.
+    await send(planApprovalText(markdown), { mode: 'build', ...(accessOpen && access ? { permissionMode: access, accepted: () => started(access) } : {}) })
+  }, [send, access, accessOpen, started])
   useEffect(() => { onActivityChange?.(thread.active) }, [thread.active, onActivityChange])
 
   // A view that follows the end stays on it as the conversation changes. Older messages put in front keep what the
@@ -479,7 +488,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
     <SubagentProvidersContext.Provider value={subagentProviders}>
     <OfflineComputerContext.Provider value={offline ? computerName ?? 'The computer' : undefined}>
     <div className="m-thread m-thread--timeline">
-      {header && <ThreadTitleBar header={header} settings={settings} usage={usage} state={liveState} wide={wide} />}
+      {header && <ThreadTitleBar header={header} settings={settings} onFork={fork} usage={usage} state={liveState} wide={wide} />}
       <div
         ref={scroller}
         className="m-thread__scroll"
@@ -568,7 +577,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
         <BackgroundRail jobs={jobs} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
-        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} />}
+        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} onFork={fork} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} />}
       </div>}
     </div>
     </OfflineComputerContext.Provider>

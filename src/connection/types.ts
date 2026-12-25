@@ -530,6 +530,8 @@ export interface LlmProviderOption {
   instanceId: string
   label: string
   models: LlmModelOption[]
+  /** The permission modes its models have, strictest first. */
+  modes?: PermissionMode[]
 }
 
 /** A built-in mode ("plan", "agent", "build") or one skill for a single message. */
@@ -553,6 +555,9 @@ export interface ComposerCommand {
  * (edits go ahead, commands ask), `auto` (the agent's own auto mode decides) or `full` (nothing asks).
  */
 export type PermissionMode = 'ask' | 'accept_edits' | 'auto' | 'full'
+/** Strictest first. */
+export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
+export const isPermissionMode = (value: unknown): value is PermissionMode => PERMISSION_MODES.includes(value as PermissionMode)
 
 /** What the computer's composer offers: its models, default model, modes, skills and slash commands. */
 export interface ComposerOptions {
@@ -562,7 +567,7 @@ export interface ComposerOptions {
   modes: string[]
   skills: ComposerSkill[]
   commands: ComposerCommand[]
-  /** The computer's default permission mode, and the most it lets this phone have. */
+  /** The mode a new thread starts in when nobody picks one. */
   permission?: { defaultMode: PermissionMode }
 }
 
@@ -575,6 +580,8 @@ export interface ImageAttachment {
 
 export interface SendOptions {
   mode?: ChatMode
+  /** The mode a fork's first message chooses for it (`ThreadDetails.firstSendPending`). */
+  permissionMode?: PermissionMode
   images?: ImageAttachment[]
   /**
    * Voice chat's message: the computer asks the agent for a reply that reads well aloud. It goes only to a computer
@@ -684,13 +691,28 @@ export interface QueueEditResult {
   changed?: true
 }
 
+export interface NewThread {
+  projectId: string
+  title?: string
+  worktreeEnabled?: boolean
+  /** The branch a new worktree starts from; none means the project folder's own branch. */
+  baseBranch?: string
+  /** What it runs on and in. The computer chooses what is left out, and refuses a mode the model doesn't have. */
+  model?: ModelChoice
+  permissionMode?: PermissionMode
+  /** The call's idempotency key, the same on every attempt, so a call tried again makes one thread. */
+  clientRequestId?: string
+}
+
 /** The thread fields the composer needs. */
 export interface ThreadDetails {
   id: string
   projectId?: string
   model?: ModelChoice
-  /** The thread's own permission mode; without one it follows the computer's default. */
+  /** Chosen when the thread was made; a fork has another. */
   permissionMode?: PermissionMode
+  /** A fork without a message of its own yet: its first one still chooses the mode (`SendOptions.permissionMode`). */
+  firstSendPending?: true
 }
 
 export interface ContextUsage {
@@ -752,9 +774,9 @@ export interface ComputerSession {
   projectIcon?(projectId: string): Promise<string | null>
   /** Every archived thread. The live lists leave out those archived more than 30 days ago. */
   archivedThreads(): Promise<ListThread[]>
-  /** `baseBranch`: the branch a new worktree starts from; none means the project folder's own branch. */
-  /** `clientRequestId`: the call's idempotency key, the same on every attempt, so a call tried again makes one thread. */
-  createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary>
+  createThread(input: NewThread): Promise<ThreadSummary>
+  /** Copies the thread into a new one that runs in `permissionMode`, on `model` when given, and answers its id. `clientRequestId` as in {@link NewThread}. */
+  forkThread(threadId: string, options: { permissionMode: PermissionMode; model?: ModelChoice; clientRequestId: string }): Promise<string>
   /**
    * A Git project's local branches and the one its folder is on (`git.branches`), as the desktop's new-thread branch
    * picker lists them: remote and Mousse's own `mousse/` branches left out. Null when the project has no Git, or
@@ -809,8 +831,6 @@ export interface ComputerSession {
   getThread(threadId: string): Promise<ThreadDetails>
   /** Stores the thread's model and reasoning level on the computer. */
   setThreadModel(threadId: string, choice: ModelChoice): Promise<void>
-  /** Stores the thread's permission mode on the computer. */
-  setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void>
   /** Sends guidance into the running turn. */
   /** Steers the running reply; when the message could only be queued, says so (`SteerQueued`) instead of failing. */
   steer(threadId: string, text: string, options?: SteerOptions): Promise<void | SteerQueued>

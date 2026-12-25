@@ -1,9 +1,8 @@
 // A new thread's first message, once the computer has made the thread (NewThreadScreen). The thread opens at once with
-// the message at its end and "Starting…" under it (`outgoingMessages.ts`, StartingLine.tsx) while the model and access
-// picked for it are set and the message goes, so nothing waits on the New thread screen for the computer. The message
-// keeps one key on every attempt and is tried again quietly while the link drops (`sendQuietly`, docs/connection.md).
+// the message at its end and "Starting…" under it (`outgoingMessages.ts`, StartingLine.tsx) while the message goes, so
+// nothing waits on the New thread screen for the computer. The message keeps one key on every attempt and is tried again quietly while the link drops (`sendQuietly`, docs/connection.md).
 // Not sent, it stays in the thread with why, Retry and Delete.
-import type { ComputerSession, ModelChoice, PermissionMode, SendOptions } from '../../connection/types'
+import type { ComputerSession, SendOptions } from '../../connection/types'
 import { markNewThreadTrace, type NewThreadTrace } from '../../perf/newThread'
 import { returnToComposer } from './composerPrefs'
 import { addOutgoing, settleOutgoing, threadRows, updateOutgoing, type OutgoingTile } from './outgoingMessages'
@@ -22,9 +21,6 @@ export interface FirstMessage {
   threadId: string
   text: string
   options: Pick<SendOptions, 'mode' | 'images'>
-  /** The model and access picked on the screen, set on the thread before its first message goes. */
-  model?: ModelChoice
-  access?: PermissionMode
   trace?: NewThreadTrace
   /** Ends with what the computer lets this phone do as the thread was asked for. */
   signal?: AbortSignal
@@ -36,18 +32,16 @@ export function pictureTiles(images: SendOptions['images']): OutgoingTile[] {
 }
 
 /**
- * Shows the first message in the new thread (`scope` `<nodeId>.<threadId>`) and sends it, after the model and access
- * picked for the thread. Returns at once: the thread's screen shows how it goes. Once `signal` ends it is not sent any
- * more, and its words are the thread's draft.
+ * Shows the first message in the new thread (`scope` `<nodeId>.<threadId>`) and sends it. Returns at once: the thread's
+ * screen shows how it goes. Once `signal` ends it is not sent any more, and its words are the thread's draft.
  */
 export function startFirstMessage(first: FirstMessage): void {
-  const { session, link, threadId, text, options, model, access, trace, signal } = first
+  const { session, link, threadId, text, options, trace, signal } = first
   const scope = `${session.nodeId}.${threadId}`
   if (signal?.aborted) return returnToComposer(scope, text)
   // The message's key on every attempt, and its id in the thread until the computer's copy takes its place.
   const id = crypto.randomUUID()
   addOutgoing(scope, { id, text, tiles: pictureTiles(options.images), createdAt: Date.now(), state: 'sending', first: true }, signal)
-  let settingsDone = !model && !access
   const go = async (): Promise<void> => {
     updateOutgoing(scope, id, { state: 'sending' })
     let failure: unknown
@@ -59,15 +53,6 @@ export function startFirstMessage(first: FirstMessage): void {
         const target = current ?? session
         failure = undefined
         try {
-          if (!settingsDone) {
-            // The thread's model and access are set together, before its first turn starts.
-            await Promise.all([
-              model ? target.setThreadModel(threadId, model) : undefined,
-              access ? target.setThreadPermissionMode(threadId, access) : undefined,
-            ])
-            settingsDone = true
-            if (trace) markNewThreadTrace(trace, 'settings')
-          }
           await target.send(threadId, text, {
             ...options,
             clientRequestId: id,

@@ -237,7 +237,7 @@ h1, h2, h3, p { margin: 0; }
 .m-setting-row:disabled { opacity: 0.38; }
 .m-setting-row__icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; color: var(--text-secondary); }
 .m-setting-row__label { flex: none; display: flex; flex-direction: column; font-size: 15px; font-weight: 500; line-height: 21px; }
-.m-setting-row__detail { font-size: 12px; font-weight: 400; line-height: 16px; color: var(--text-secondary); }
+.m-setting-row__detail { max-width: 104px; font-size: 12px; font-weight: 400; line-height: 16px; color: var(--text-secondary); }
 .m-setting-row__value { flex: 1; min-width: 0; text-align: right; font-size: 15px; line-height: 21px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-setting-row__chevron { flex: none; color: var(--text-secondary); }
 .m-settings__warning { display: inline-flex; color: var(--warning); }
@@ -608,6 +608,10 @@ h1, h2, h3, p { margin: 0; }
 /* An error that can be put away (DismissibleNotice): its text, then a 48 close button at its end. */
 .m-notice--dismissible { align-items: center; padding-right: 0; cursor: pointer; }
 .m-notice__text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* What can be done about it, at the end of the notice: 48 tall without making the notice taller. */
+.m-notice__action { flex: none; align-self: center; min-height: 48px; margin: -14px -12px -14px 0; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text-primary); font: inherit; font-weight: 600; -webkit-tap-highlight-color: transparent; }
+.m-notice__action:active { background: color-mix(in srgb, currentColor 12%, transparent); }
+.m-notice__action:disabled { opacity: 0.5; }
 .m-notice__close { flex: none; display: grid; place-items: center; width: 48px; height: 48px; margin: -10px 0; padding: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; -webkit-tap-highlight-color: transparent; }
 .m-notice__close:active { background: color-mix(in srgb, currentColor 12%, transparent); }
 

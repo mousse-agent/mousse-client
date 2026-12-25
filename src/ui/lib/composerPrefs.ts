@@ -1,4 +1,4 @@
-import type { ComposerSkill, ModelChoice, PermissionMode } from '../../connection/types'
+import { isPermissionMode, type ComposerSkill, type ModelChoice, type PermissionMode } from '../../connection/types'
 import { isModelChoice } from './modelChoice'
 import { remapBotTokens, type BotToken } from './composerText'
 import { appendSharedText } from './sharedItems'
@@ -249,19 +249,20 @@ export function saveBotTokens(key: string, tokens: readonly BotToken[]): void {
 export interface KnownThreadSettings {
   model?: ModelChoice
   permissionMode?: PermissionMode
+  firstSendPending?: true
 }
 
-const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
 const threadSettingsKey = (key: string) => `mousse.composer.threadSettings.${key}`
 
 export function loadThreadSettings(key: string): KnownThreadSettings {
   try {
     const parsed: unknown = JSON.parse(read(threadSettingsKey(key)) ?? '{}')
     if (typeof parsed !== 'object' || parsed === null) return {}
-    const { model, permissionMode } = parsed as Record<string, unknown>
+    const { model, permissionMode, firstSendPending } = parsed as Record<string, unknown>
     return {
       ...(isModelChoice(model) ? { model } : {}),
-      ...(PERMISSION_MODES.includes(permissionMode as PermissionMode) ? { permissionMode: permissionMode as PermissionMode } : {}),
+      ...(isPermissionMode(permissionMode) ? { permissionMode } : {}),
+      ...(firstSendPending === true ? { firstSendPending } : {}),
     }
   } catch {
     return {}
@@ -269,7 +270,7 @@ export function loadThreadSettings(key: string): KnownThreadSettings {
 }
 
 export function saveThreadSettings(key: string, settings: KnownThreadSettings): void {
-  const value = { ...(settings.model ? { model: settings.model } : {}), ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}) }
+  const value = { ...(settings.model ? { model: settings.model } : {}), ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}), ...(settings.firstSendPending ? { firstSendPending: true } : {}) }
   write(threadSettingsKey(key), Object.keys(value).length ? JSON.stringify(value) : null)
 }
 

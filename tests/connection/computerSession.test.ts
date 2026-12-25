@@ -74,6 +74,26 @@ describe('computer session', () => {
     expect(createCall.idem).toBeTruthy()
     expect(await created).toMatchObject({ id: 't3', title: 'New thread', projectId: 'p1' })
 
+    // Made with its model and mode in the one call, and forked into another mode in one too.
+    const model = { instanceId: 'pi:openai', model: 'gpt-5.5', effort: 'low' }
+    const chosen = session.createThread({ projectId: '', model, permissionMode: 'full' })
+    expect((await remote.answer('threads.create', { thread: { id: 't4', name: 'New thread' } })).params).toEqual({ name: 'New Thread', model, permissionMode: 'full' })
+    await chosen
+    const forked = session.forkThread('t4', { permissionMode: 'ask', clientRequestId: 'fork-1' })
+    const forkCall = await remote.answer('thread.fork', { threadId: 't5', transferId: 'x', replayed: false })
+    expect([forkCall.params, forkCall.idem]).toEqual([{ sourceThreadId: 't4', permissionMode: 'ask', clientRequestId: 'fork-1' }, 'fork-1'])
+    expect(await forked).toBe('t5')
+    const onto = session.forkThread('t4', { permissionMode: 'ask', model: { instanceId: 'agy', model: 'gemini' }, clientRequestId: 'fork-2' })
+    expect((await remote.answer('thread.fork', { threadId: 't6' })).params).toEqual({ sourceThreadId: 't4', permissionMode: 'ask', model: { instanceId: 'agy', model: 'gemini' }, clientRequestId: 'fork-2' })
+    await onto
+    // Until the fork's own first message its mode is a choice, and that message carries it.
+    const read = session.getThread('t5')
+    await remote.answer('threads.get', { thread: { id: 't5', permissionMode: 'ask', firstSendPending: true } })
+    expect(await read).toEqual({ id: 't5', permissionMode: 'ask', firstSendPending: true })
+    const first = session.send('t5', 'Go on', { permissionMode: 'full' })
+    expect((await remote.answer('orchestrator.send', { runId: 'r5' })).params).toMatchObject({ threadId: 't5', content: 'Go on', expect: { permissionMode: 'full' } })
+    await first
+
     // A folder on the computer becomes a project; the computer's refusal comes back in its words.
     const opened = session.openProject('/home/me/code/notes')
     const openCall = await remote.answer('projects.open', { project: { id: 'p9', name: 'notes', path: '/home/me/code/notes' }, projects: [] })
@@ -567,6 +587,7 @@ describe('composer controls', () => {
           id: 'anthropic',
           instanceId: 'pi:anthropic',
           label: 'Anthropic',
+          modes: ['ask', 'full', 'later'],
           models: [
             { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['off', 'low', 'high'], defaultEffort: 'high', thinkingOff: false, speed: 'weird' },
             { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
@@ -592,6 +613,7 @@ describe('composer controls', () => {
           { id: 'claude-opus-4-8', label: 'Claude Opus 4.8', efforts: ['low', 'high'], defaultEffort: 'high', thinkingOff: false },
           { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', efforts: [] },
         ],
+        modes: ['ask', 'full'],
       }],
       defaultModel: { instanceId: 'pi:anthropic', model: 'claude-opus-4-8', effort: 'high' },
       modes: ['plan', 'agent', 'build'],

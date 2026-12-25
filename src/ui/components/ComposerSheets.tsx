@@ -77,7 +77,7 @@ export function SelectionMark({ providers, instanceId, size }: { providers: LlmP
   return <ListingMark providerId={account.id} badge={badge} size={size} />
 }
 
-export function ModelSheet({ open, onClose, providers, choice, favorites, onToggleFavorite, onSelect, permission, disabled = false }: {
+export function ModelSheet({ open, onClose, providers, choice, favorites, onToggleFavorite, onSelect, access, disabled = false }: {
   open: boolean
   onClose(): void
   providers: LlmProviderOption[]
@@ -86,7 +86,7 @@ export function ModelSheet({ open, onClose, providers, choice, favorites, onTogg
   favorites: Set<string>
   onToggleFavorite(key: string): void
   onSelect(choice: ModelChoice): void
-  permission?: PermissionView
+  access?: PermissionMode
   /** While the thread's settings are read again: everything shows, nothing can be picked. */
   disabled?: boolean
 }) {
@@ -142,7 +142,7 @@ export function ModelSheet({ open, onClose, providers, choice, favorites, onTogg
       open={open}
       title="Model"
       onClose={onClose}
-      footer={<fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}><RunSettings providers={providers} choice={choice} permission={permission} onSelect={onSelect} onClose={onClose} /></fieldset>}
+      footer={<fieldset className="m-sheet__fieldset" disabled={disabled} aria-busy={disabled || undefined}><RunSettings providers={providers} choice={choice} access={access} onSelect={onSelect} onClose={onClose} /></fieldset>}
     >
       {accounts.length === 0 ? (
         <p className="m-sheet__lead">No providers connected. Connect one in Mousse on the computer.</p>
@@ -250,44 +250,24 @@ export const PERMISSION_META: Record<PermissionMode, { label: string; icon: Reac
   full: { label: 'Full access', icon: <ShieldOff size={14} /> },
 }
 
-/** The thread's permission mode as the composer shows it; the computer that runs the thread sets it. */
-export interface PermissionView {
-  mode: PermissionMode
-  /** The computer's name, where the mode can be changed. */
-  computer?: string
-}
-
-/**
- * The mode a turn from this phone runs in: the thread's own, else the computer's default. Undefined when the computer
- * does not say (an older Mousse).
- */
-export function shownPermission(
-  options: { defaultMode: PermissionMode } | undefined,
-  threadMode: PermissionMode | undefined,
-  computer?: string,
-): PermissionView | undefined {
-  if (!options) return undefined
-  return { mode: threadMode ?? options.defaultMode, ...(computer ? { computer } : {}) }
-}
-
 /**
  * The desktop model picker's run settings at phone size, under the model list: the chosen model's reasoning levels,
  * then its speed toggle on the left and the thread's permission mode on the right. Picking a level or a speed changes
  * the choice and closes the sheet, as on the desktop.
  */
-function RunSettings({ providers, choice, permission, onSelect, onClose }: {
+function RunSettings({ providers, choice, access, onSelect, onClose }: {
   providers: LlmProviderOption[]
   choice?: ModelChoice
-  permission?: PermissionView
+  access?: PermissionMode
   onSelect(choice: ModelChoice): void
   onClose(): void
 }) {
   const view = describeChoice(providers, choice)
   const toggle = view.speedToggle
-  if (!view.levels.length && !toggle && !permission) return null
+  if (!view.levels.length && !toggle && !access) return null
   const name = view.model ? view.title : undefined
   const select = (next: ModelChoice | undefined) => { onClose(); if (next) onSelect(next) }
-  const permissionMeta = permission ? PERMISSION_META[permission.mode] : undefined
+  const accessMeta = access ? PERMISSION_META[access] : undefined
   return (
     <div className="m-run-settings">
       {choice && view.levels.length > 0 && (
@@ -305,7 +285,7 @@ function RunSettings({ providers, choice, permission, onSelect, onClose }: {
           </div>
         </div>
       )}
-      {(toggle || permissionMeta) && (
+      {(toggle || accessMeta) && (
         <div className="m-run-settings__foot">
           {choice && toggle ? (
             <div className="m-speed" role="radiogroup" aria-label="Speed">
@@ -324,15 +304,10 @@ function RunSettings({ providers, choice, permission, onSelect, onClose }: {
               ))}
             </div>
           ) : <span />}
-          {permission && permissionMeta && (
-            <span
-              className="m-run-permission"
-              role="note"
-              aria-label={`Permission mode: ${permissionMeta.label}`}
-              title={permission.computer ? `Change it in Mousse on ${permission.computer}` : undefined}
-            >
-              {permissionMeta.icon}
-              <span>{permissionMeta.label}</span>
+          {accessMeta && (
+            <span className="m-run-permission" role="note" aria-label={`Permission mode: ${accessMeta.label}`}>
+              {accessMeta.icon}
+              <span>{accessMeta.label}</span>
             </span>
           )}
         </div>

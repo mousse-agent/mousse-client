@@ -1,15 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { isLinkDown, type ComposerOptions, type ComputerSession, type ModelChoice, type PermissionMode, type ThreadDetails } from '../../connection/types'
 import { failedOnItsWay } from '../../connection/outbox'
 import { errorMessage } from './useAsync'
 import { loadFavorites, loadThreadSettings, saveFavorites, saveThreadSettings } from '../lib/composerPrefs'
-import { shownPermission, type PermissionView } from '../components/ComposerSheets'
-import { sameChoice } from '../lib/modelChoice'
-
-export const ACCESS_ORDER: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
-
-/** The access modes a phone may pick: none where the computer doesn't say. */
-export const accessChoicesOf = (permission: ComposerOptions['permission']): readonly PermissionMode[] => (permission ? ACCESS_ORDER : [])
+import { nearestStricter, sameChoice } from '../lib/modelChoice'
+import { accountOf } from '../lib/providerListings'
 
 /**
  * The catalog in each thread's scope (the computer checks a pick in the thread's project), kept per session so a thread
@@ -30,39 +25,46 @@ function catalogOf(session: ComputerSession, threadId: string, fresh: boolean): 
   return pending
 }
 
-/** A thread's model choice and access, as every surface reads and changes them (DESIGN.md). */
+/** A thread's model choice, as every surface reads and changes it, and its access (DESIGN.md). */
 export interface ThreadSettings {
   /** The computer's catalog; absent until read. */
   options?: ComposerOptions
   projectId?: string
   /** The choice shown: a pick on its way, else the thread's own, else the computer's default. */
   choice?: ModelChoice
-  permission?: PermissionView
+  access?: PermissionMode
+  /** A fork without a message of its own: `access` is still a choice, which its first message carries. */
+  accessOpen: boolean
+  selectAccess(mode: PermissionMode): void
+  /** The computer took the first message, with this access: it stays. */
+  started(access: PermissionMode): void
   /** Whether the latest read has finished; picks wait for it. */
   ready: boolean
   favorites: Set<string>
   toggleFavorite(key: string): void
   selectModel(choice: ModelChoice): void
-  /** The access modes this phone may pick. */
-  accessChoices: readonly PermissionMode[]
-  selectAccess(mode: PermissionMode): void
   /** Reads the catalog and the thread again (another device may have changed them). */
   refresh(): void
   /** Why the last change failed. */
   error?: string
+  /** The model just refused lacks the thread's access: the way there is a fork onto it, in the nearest stricter mode it has. */
+  forkOnto?: ForkOnto
 }
 
-type Setting = 'model' | 'access'
+/** `clientRequestId` stays the same for every try, so a second tap after a lost answer opens the same fork. */
+export interface ForkOnto { model: ModelChoice; permissionMode: PermissionMode; clientRequestId: string }
+
 interface Values {
   model?: ModelChoice
   access?: PermissionMode
+  accessOpen?: boolean
 }
 
 const NOT_CONFIRMED = 'The computer couldn’t confirm this. Try again.'
 
 function stored(key: string): Values {
   const known = loadThreadSettings(key)
-  return { ...(known.model ? { model: known.model } : {}), ...(known.permissionMode ? { access: known.permissionMode } : {}) }
+  return { ...(known.model ? { model: known.model } : {}), ...(known.permissionMode ? { access: known.permissionMode } : {}), ...(known.firstSendPending ? { accessOpen: true } : {}) }
 }
 
 /** A failure that leaves open whether the change happened: the thread is read to find out. */
@@ -71,24 +73,20 @@ function unconfirmed(error: unknown): boolean {
   return failedOnItsWay(error) || isLinkDown(error) || code === 'cancelled' || code === 'internal'
 }
 
-function without(values: Values, setting: Setting): Values {
-  const next = { ...values }
-  delete next[setting]
-  return next
-}
-
 /**
- * Reads the catalog and the thread's settings, and saves a pick on the thread through one path (`save`). What was last
+ * Reads the catalog and the thread's settings, and saves a model picked for the thread (`selectModel`). What was last
  * confirmed is kept on this phone per thread and shows at once when the thread opens again, until the computer answers.
  */
-export function useThreadSettings(session: ComputerSession, threadId: string, computerName?: string): ThreadSettings {
+export function useThreadSettings(session: ComputerSession, threadId: string): ThreadSettings {
   const cacheKey = `${session.nodeId}.${threadId}`
   const [options, setOptions] = useState<ComposerOptions>()
   const [projectId, setProjectId] = useState<string>()
   const [confirmed, setConfirmed] = useState<Values>(() => stored(cacheKey))
-  const [pending, setPending] = useState<Values>({})
+  const [pending, setPending] = useState<ModelChoice>()
+  const [accessPick, setAccessPick] = useState<PermissionMode>()
   const [ready, setReady] = useState(false)
   const [error, setError] = useState<string>()
+  const [forkOnto, setForkOnto] = useState<ForkOnto>()
   const [favorites, setFavorites] = useState(() => loadFavorites(session.nodeId))
   const confirmedRef = useRef(confirmed)
   const readyRef = useRef(false)
@@ -97,27 +95,27 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
   /** Loads started, and the newest whose answer shows: an older answer that ends later is dropped. */
   const loads = useRef(0)
   const shown = useRef({ catalog: 0, thread: 0 })
-  /** Saves started per setting, and those still on their way (this scope's). */
-  const saves = useRef<Record<Setting, number>>({ model: 0, access: 0 })
-  const inFlight = useRef<Record<Setting, number>>({ model: 0, access: 0 })
+  /** Saves started, and those still on their way (this scope's). */
+  const saves = useRef(0)
+  const inFlight = useRef({ count: 0 })
   /** The thread was read since it opened; until then a reconnect reads it again. */
   const threadRead = useRef(false)
 
   const commit = useCallback((next: Values) => {
     confirmedRef.current = next
     setConfirmed(next)
-    saveThreadSettings(cacheKey, { ...(next.model ? { model: next.model } : {}), ...(next.access ? { permissionMode: next.access } : {}) })
+    saveThreadSettings(cacheKey, { ...(next.model ? { model: next.model } : {}), ...(next.access ? { permissionMode: next.access } : {}), ...(next.accessOpen ? { firstSendPending: true } : {}) })
   }, [cacheKey])
 
   /**
-   * Reads the catalog and the thread. A setting is taken from the answer unless a save of it started since the read
-   * did, or was on its way when it did (the answer may be from before that save). Only the latest load ends the wait.
+   * Reads the catalog and the thread. The model is taken from the answer unless a save started since the read did, or
+   * was on its way when it did (the answer may be from before that save). Only the latest load ends the wait.
    */
   const load = useCallback((fresh: boolean): Promise<ThreadDetails | undefined> => {
     const at = scope.current
     const id = ++loads.current
-    const started = { ...saves.current }
-    const busy = { model: inFlight.current.model > 0, access: inFlight.current.access > 0 }
+    const started = saves.current
+    const busy = inFlight.current.count > 0
     const live = () => scope.current === at
     readyRef.current = false
     setReady(false)
@@ -132,11 +130,9 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
       if (id < shown.current.thread) return value
       shown.current.thread = id
       setProjectId(value.projectId)
-      const takes = (setting: Setting) => saves.current[setting] === started[setting] && !busy[setting]
-      const current = confirmedRef.current
-      const model = takes('model') ? value.model : current.model
-      const access = takes('access') ? value.permissionMode : current.access
-      commit({ ...(model ? { model } : {}), ...(access ? { access } : {}) })
+      const model = saves.current === started && !busy ? value.model : confirmedRef.current.model
+      const access = value.permissionMode
+      commit({ ...(model ? { model } : {}), ...(access ? { access } : {}), ...(value.firstSendPending ? { accessOpen: true } : {}) })
       return value
     }, () => {
       if (live()) threadRead.current = false
@@ -152,14 +148,16 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
 
   useEffect(() => {
     scope.current += 1
-    inFlight.current = { model: 0, access: 0 }
+    inFlight.current = { count: 0 }
     threadRead.current = false
     const known = stored(cacheKey)
     confirmedRef.current = known
     setConfirmed(known)
-    setPending({})
+    setPending(undefined)
+    setAccessPick(undefined)
     setProjectId(undefined)
     setError(undefined)
+    setForkOnto(undefined)
     setFavorites(loadFavorites(session.nodeId))
     void load(false)
     // A read made while the computer was out of reach runs again once it is back.
@@ -173,45 +171,47 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
   const refresh = useCallback(() => { void load(true) }, [load])
 
   /**
-   * The one way a setting changes: it shows at once, then goes to the computer. Saved, it is confirmed and kept here.
-   * Refused, the computer's words show. Not confirmed, the thread is read again and says whether it holds the pick.
-   * A newer pick of the same setting replaces this one.
+   * The model shows at once, then goes to the computer. Saved, it is confirmed and kept here. Refused, the computer's
+   * words show. Not confirmed, the thread is read again and says whether it holds the pick. A newer pick replaces this one.
    */
-  const save = useCallback((setting: Setting, value: ModelChoice | PermissionMode) => {
+  const selectModel = useCallback((choice: ModelChoice) => {
     if (!readyRef.current) return
     const at = scope.current
-    const n = ++saves.current[setting]
-    const counts = inFlight.current
-    counts[setting] += 1
-    setPending((current) => ({ ...current, [setting]: value }))
+    const n = ++saves.current
+    const flight = inFlight.current
+    flight.count += 1
+    setPending(choice)
     setError(undefined)
-    const call = setting === 'model'
-      ? session.setThreadModel(threadId, value as ModelChoice)
-      : session.setThreadPermissionMode(threadId, value as PermissionMode)
-    const newest = () => scope.current === at && saves.current[setting] === n
-    call.then(() => {
-      counts[setting] -= 1
+    setForkOnto(undefined)
+    const newest = () => scope.current === at && saves.current === n
+    session.setThreadModel(threadId, choice).then(() => {
+      flight.count -= 1
       if (!newest()) return
-      commit({ ...confirmedRef.current, [setting]: value })
-      setPending((current) => without(current, setting))
+      commit({ ...confirmedRef.current, model: choice })
+      setPending(undefined)
     }, (cause: unknown) => {
-      counts[setting] -= 1
+      flight.count -= 1
       if (!newest()) return
-      setPending((current) => without(current, setting))
+      setPending(undefined)
       if (!unconfirmed(cause)) {
-        setError(errorMessage(cause))
+        const { access } = confirmedRef.current
+        const lacksMode = (cause as { code?: unknown } | undefined)?.code === 'permission_mode_unenforceable'
+        const permissionMode = lacksMode && access ? nearestStricter(access, accountOf(options?.providers ?? [], choice.instanceId)?.modes ?? []) : undefined
+        if (permissionMode) setForkOnto({ model: choice, permissionMode, clientRequestId: crypto.randomUUID() })
+        // With the fork offered, the first sentence is enough: the button says the rest.
+        setError(permissionMode ? errorMessage(cause).split(/(?<=\.) /)[0] : errorMessage(cause))
         return
       }
       void load(true).then((thread) => {
-        if (!newest()) return
-        const held = setting === 'model' ? sameChoice(thread?.model, value as ModelChoice) : !!thread && thread.permissionMode === value
-        if (!held) setError(NOT_CONFIRMED)
+        if (newest() && !sameChoice(thread?.model, choice)) setError(NOT_CONFIRMED)
       })
     })
-  }, [session, threadId, commit, load])
+  }, [session, threadId, commit, load, options])
 
-  const selectModel = useCallback((choice: ModelChoice) => save('model', choice), [save])
-  const selectAccess = useCallback((mode: PermissionMode) => save('access', mode), [save])
+  const started = useCallback((access: PermissionMode) => {
+    const { model } = confirmedRef.current
+    commit({ ...(model ? { model } : {}), access })
+  }, [commit])
 
   const toggleFavorite = useCallback((key: string) => setFavorites((current) => {
     const next = new Set(current)
@@ -220,22 +220,24 @@ export function useThreadSettings(session: ComputerSession, threadId: string, co
     return next
   }), [session])
 
-  const choice = pending.model ?? confirmed.model ?? options?.defaultModel
-  const access = pending.access ?? confirmed.access
-  const accessChoices = useMemo(() => accessChoicesOf(options?.permission), [options?.permission])
+  const choice = pending ?? confirmed.model ?? options?.defaultModel
+  const accessOpen = !!confirmed.accessOpen
+  const access = (accessOpen ? accessPick : undefined) ?? confirmed.access
 
   return {
     ...(options ? { options } : {}),
     ...(projectId ? { projectId } : {}),
     ...(choice ? { choice } : {}),
-    ...(options ? { permission: shownPermission(options.permission, access, computerName) } : {}),
+    ...(access ? { access } : {}),
+    accessOpen,
+    selectAccess: setAccessPick,
+    started,
     ready,
     favorites,
     toggleFavorite,
     selectModel,
-    accessChoices,
-    selectAccess,
     refresh,
     ...(error ? { error } : {}),
+    ...(forkOnto ? { forkOnto } : {}),
   }
 }

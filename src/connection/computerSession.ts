@@ -41,6 +41,7 @@ import type {
   LlmModelOption,
   LlmProviderOption,
   ModelChoice,
+  NewThread,
   PermissionMode,
   Project,
   AnswerCallOptions,
@@ -58,7 +59,7 @@ import type {
   ThreadSummary,
 } from './types'
 import type { AppletSubmission } from './types'
-import { canReorderQueued, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
+import { canReorderQueued, isPermissionMode, isSteerNotReady, refusesNotReady, SteerNotReadyError } from './types'
 import { readMessageImage, readReplyImage, type ThreadPicture } from './threadPictures'
 import { isThreadAttachmentPath, readAttachedFile } from './attachedFiles'
 import { readHandedFile, readHandedFileStates, type HandedFilePiece, type HandedFileRef, type HandedFileState } from './handedFiles'
@@ -128,12 +129,6 @@ function project(value: unknown): Project | undefined {
   }
 }
 
-const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'accept_edits', 'auto', 'full']
-
-function isPermissionMode(value: unknown): value is PermissionMode {
-  return typeof value === 'string' && (PERMISSION_MODES as readonly string[]).includes(value)
-}
-
 function threadSummary(value: unknown): ThreadSummary | undefined {
   if (!isObject(value) || typeof value.id !== 'string' || !value.id) return undefined
   const updatedAt = typeof value.updatedAt === 'string' ? Date.parse(value.updatedAt) : typeof value.updatedAt === 'number' ? value.updatedAt : NaN
@@ -159,6 +154,9 @@ function queueOf(value: unknown, method: string): QueuedMessage[] {
   if (!isObject(value) || !Array.isArray(value.items)) return badAnswer(method)
   return value.items.map(queuedMessage).filter((item): item is QueuedMessage => !!item)
 }
+
+/** A choice as the computer stores it, with its level apart from the model id. */
+const wireModel = ({ instanceId, model, effort }: ModelChoice) => ({ instanceId, model, ...(effort ? { effort } : {}) })
 
 /** Composer writes answer `{ ok: false, error }` for expected refusals; turn them into errors. */
 /** What the computer said when it took a sent message: the run it started, or the message it queued instead. */
@@ -226,6 +224,7 @@ function composerOptionsOf(value: unknown): ComposerOptions {
       instanceId: provider.instanceId,
       label: typeof provider.label === 'string' && provider.label ? provider.label : provider.id,
       models,
+      modes: Array.isArray(provider.modes) ? provider.modes.filter(isPermissionMode) : [],
     }]
   })
   const named = <T extends { name: string }>(rows: unknown, map: (row: Record<string, unknown>) => T | undefined): T[] =>
@@ -494,13 +493,18 @@ export class RealComputerSession implements ComputerSession {
     }
   }
 
-  async createThread(input: { projectId: string; title?: string; worktreeEnabled?: boolean; baseBranch?: string; clientRequestId?: string }): Promise<ThreadSummary> {
+  async createThread(input: NewThread): Promise<ThreadSummary> {
     // The computer names a thread from its first message only while it has its default name, which is
     // exactly "New Thread": any other name counts as one the person chose and is kept.
     const name = input.title?.trim() || DEFAULT_THREAD_NAME
     const value = await this.leaf.rpc(
       'threads.create',
-      { name, ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) } : {}) } : {}) },
+      {
+        name,
+        ...(input.projectId ? { projectId: input.projectId, ...(input.worktreeEnabled ? { worktreeEnabled: true, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) } : {}) } : {}),
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+      },
       { idem: input.clientRequestId ?? crypto.randomUUID() },
     )
     if (isObject(value) && value.kind === 'bridge.artifact.result.v1') {
@@ -583,7 +587,8 @@ export class RealComputerSession implements ComputerSession {
       if (this.runs.get(threadId) === id) this.runs.delete(threadId)
       throw error
     }
-    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
+    const expect = options.permissionMode ? { expect: { permissionMode: options.permissionMode } } : {}
+    const call = this.leaf.rpc('orchestrator.send', { threadId, content, ...extras, ...expect }, { id, idem, deadlineMs: SEND_DEADLINE_MS, signal })
     let early = true
     const settled = call.then(
       (value) => {
@@ -765,18 +770,17 @@ export class RealComputerSession implements ComputerSession {
       ...(typeof thread.projectId === 'string' && thread.projectId ? { projectId: thread.projectId } : {}),
       ...(model ? { model } : {}),
       ...(isPermissionMode(thread.permissionMode) ? { permissionMode: thread.permissionMode } : {}),
+      ...(thread.firstSendPending === true ? { firstSendPending: true } : {}),
     }
   }
 
-  /** `threads.setModel`: the choice as the computer stores it, with its level apart from the model id. */
   async setThreadModel(threadId: string, choice: ModelChoice): Promise<void> {
-    const model = { instanceId: choice.instanceId, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) }
-    refusal(await this.leaf.rpc('threads.setModel', { threadId, model }, { idem: crypto.randomUUID() }))
+    refusal(await this.leaf.rpc('threads.setModel', { threadId, model: wireModel(choice) }, { idem: crypto.randomUUID() }))
   }
 
-  /** The thread's access, as the desktop's `threads.setPermissionMode` (its param is `mode`). */
-  async setThreadPermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
-    refusal(await this.leaf.rpc('threads.setPermissionMode', { threadId, mode }, { idem: crypto.randomUUID() }))
+  async forkThread(threadId: string, { permissionMode, model, clientRequestId }: { permissionMode: PermissionMode; model?: ModelChoice; clientRequestId: string }): Promise<string> {
+    const value = await this.leaf.rpc('thread.fork', { sourceThreadId: threadId, permissionMode, ...(model ? { model: wireModel(model) } : {}), clientRequestId }, { idem: clientRequestId })
+    return isObject(value) && typeof value.threadId === 'string' && value.threadId ? value.threadId : badAnswer('thread.fork')
   }
 
   async steer(threadId: string, text: string, options: SteerOptions = {}): Promise<void | SteerQueued> {
