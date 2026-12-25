@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react'
+import { Capacitor } from '@capacitor/core'
 import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeechClip } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { voiceValues } from '../lib/voicePrefs'
@@ -102,20 +103,16 @@ function load(clip: SpeechClip, volume = 1): LoadedClip {
   return { clip, audio, url }
 }
 
-let volumeSettable: boolean | undefined
-
-/** Whether the page can set how loud a sound plays: iOS keeps it at full volume, whatever the page asks. */
+/**
+ * Whether the page can set how loud a sound plays. iOS keeps every sound at the volume of the phone's buttons. A volume
+ * set there even reads back as set until WebKit quietly puts it back a moment later, so asking the element cannot tell:
+ * the platform does.
+ */
 function canSetVolume(): boolean {
-  if (volumeSettable === undefined) {
-    try {
-      const probe = new Audio()
-      probe.volume = 0.5
-      volumeSettable = probe.volume < 1
-    } catch {
-      volumeSettable = false
-    }
-  }
-  return volumeSettable
+  if (Capacitor.getPlatform() === 'ios') return false
+  const { userAgent, maxTouchPoints } = navigator
+  // Safari on an iPhone or iPad, which calls itself a Mac.
+  return !(/iP(hone|ad|od)/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1))
 }
 
 /** Notes how far a clip has played, from the sound itself. */

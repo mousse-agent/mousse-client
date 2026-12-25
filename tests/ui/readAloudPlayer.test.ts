@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { Capacitor } from '@capacitor/core'
 import { ClipPlayer, NO_COMPUTER_READ_MESSAGE, readAloud } from '../../src/ui/speech/readAloud'
 import type { ComputerSpeech, SpeechClip } from '../../src/connection/speech'
 
@@ -275,16 +276,25 @@ describe('a sound that fades out', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
   })
 
-  it('says it cannot fade where the page cannot set the volume (iOS), and plays on unchanged', async () => {
-    vi.resetModules()
-    vi.spyOn(HTMLMediaElement.prototype, 'volume', 'get').mockReturnValue(1)
-    const { ClipPlayer: Player } = await import('../../src/ui/speech/readAloud')
+  it.each([
+    ['the iOS app', () => vi.spyOn(Capacitor, 'getPlatform').mockReturnValue('ios')],
+    ['Safari on an iPhone', () => vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15')],
+    ['Safari on an iPad, which calls itself a Mac', () => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15')
+      Object.defineProperty(navigator, 'maxTouchPoints', { value: 5, configurable: true })
+      onTestFinished(() => { Reflect.deleteProperty(navigator, 'maxTouchPoints') })
+    }],
+  ])('says it cannot fade in %s, where the volume set reads back but is not heard, and changes nothing', (_where, on) => {
+    on()
     URL.createObjectURL = vi.fn(() => 'blob:clip')
     URL.revokeObjectURL = vi.fn()
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(() => Promise.resolve())
-    const player = new Player({ playing: vi.fn(), done: vi.fn(), failed: vi.fn() })
+    const player = new ClipPlayer({ playing: vi.fn(), done: vi.fn(), failed: vi.fn() })
+    player.push(clip())
     player.push(clip())
     expect(player.fadeOut(120)).toBe(false)
+    // Nothing was dropped: the cue plays to its end.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled()
   })
 })
 
