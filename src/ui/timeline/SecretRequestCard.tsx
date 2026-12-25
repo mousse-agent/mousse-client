@@ -164,20 +164,19 @@ export function SecretRequestCard({ request, status, useSaved, computerName, onA
               Create one <ExternalLink size={12} aria-hidden />
             </a>
           )}
-          {open && (
-            <SecretBox
-              value={value}
-              shown={shown && canReveal}
-              label={request.label}
-              placeholder={request.format || 'Paste or type the secret'}
-              disabled={sending}
-              canReveal={canReveal}
-              onChange={(next) => { setValue(next); setProblem(undefined) }}
-              onToggle={() => setShown((current) => !current)}
-              onSubmit={save}
-              onLeave={clear}
-            />
-          )}
+          {/* Stays, emptied and masked, while the sheet slides away: the app is private until it is gone. */}
+          <SecretBox
+            value={value}
+            shown={shown && canReveal}
+            label={request.label}
+            placeholder={request.format || 'Paste or type the secret'}
+            disabled={sending}
+            canReveal={canReveal}
+            onChange={(next) => { setValue(next); setProblem(undefined) }}
+            onToggle={() => setShown((current) => !current)}
+            onSubmit={save}
+            onLeave={clear}
+          />
           <p className="m-secret-sheet__note">Kept on {computer} for {keepDurationText(SECRET_DAY_MS)} as <code>{request.name}</code>. The agent never sees it.</p>
           {problem && <p className="m-tl-question__notice m-tl-question__notice--alert" role="alert">{problem}</p>}
           {request.savedExists && useSaved && (
@@ -204,7 +203,7 @@ interface SecretBoxProps {
   onLeave(): void
 }
 
-/** The masked box. While it is on screen the window is secure; leaving the app empties it. */
+/** The masked box. While it is on screen, a sheet sliding away included, the window is secure; leaving the app empties it. */
 function SecretBox({ value, shown, label, placeholder, disabled, canReveal, onChange, onToggle, onSubmit, onLeave }: SecretBoxProps) {
   const leave = useRef(onLeave)
   leave.current = onLeave
