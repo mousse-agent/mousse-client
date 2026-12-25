@@ -22,11 +22,12 @@ import type {
 } from '../net/engine/contract'
 import { Capacitor } from '@capacitor/core'
 import { RoutedSessionLink } from '../net/engine/routedSession'
-import { ACCESS_CHANGES_FEATURE, EngineClient } from '../net/engine/client'
+import { EngineClient } from '../net/engine/client'
 import { LoopbackPipeClient } from '../net/engine/pipe'
 import { publishPeerStates } from '../net/engine/peerState'
 import { appComputerIdentity, phoneProofPort, withoutPairing } from './computerProofPort'
 import { LiveViews } from './liveViews'
+import type { Access } from '../net/accessByPerson'
 import { plusErrorCode, pluginPlusApi, type PlusApi } from '../plus/plusApi'
 import {
   accountComputerName,
@@ -122,6 +123,8 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly pairingListeners = new Set<(event: PairingUpdateEvent) => void>()
   private readonly accessListeners = new Set<(nodeId: string, state: 'ended' | 'available') => void>()
   private readonly accessEnded = new Set<string>()
+  /** What each computer's owner gave this phone, as last heard. */
+  private readonly access = new Map<string, Access>()
   private readonly pairedListeners = new Set<(nodeId: string) => void>()
   /** Computers paired again whose new pairing is not told yet: the engine does not list them yet. */
   private readonly newlyPaired = new Set<string>()
@@ -192,6 +195,7 @@ export class EngineMousseConnection implements MousseConnection {
     // Paint from the boot cache until the engine answers.
     for (const c of readBootCache(this.storage).computers) {
       this.computers.set(c.nodeId, { identity: c.nodeId, name: c.name, kind: 'offline' })
+      if (c.access) this.access.set(c.nodeId, c.access)
     }
   }
 
@@ -348,7 +352,7 @@ export class EngineMousseConnection implements MousseConnection {
     const proved = this.proved.take(generation)
     if (proved) {
       const { client, hello } = proved
-      return new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
+      return new RoutedSessionLink(client, hello)
     }
     return this.openLink(pipe.connectionAt(identity, generation))
   }
@@ -358,7 +362,7 @@ export class EngineMousseConnection implements MousseConnection {
     try {
       const about = { version: __APP_VERSION__, platform: Capacitor.getPlatform() }
       const hello = await client.hello(this.deviceName ?? 'Phone', undefined, about, this.proofFor(connection.peer))
-      return new RoutedSessionLink(client, { accessChanges: hello.features.includes(ACCESS_CHANGES_FEATURE), ...(hello.computer ? { computer: hello.computer } : {}) })
+      return new RoutedSessionLink(client, hello)
     } catch (error) {
       client.close()
       throw error
@@ -403,7 +407,7 @@ export class EngineMousseConnection implements MousseConnection {
     updateBootCache((cache) => {
       const threads: typeof cache.threads = {}
       for (const id of this.computers.keys()) if (cache.threads[id]) threads[id] = cache.threads[id]
-      return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected' })), threads }
+      return { ...cache, computers: [...this.computers.values()].map((c) => ({ nodeId: c.identity, name: c.name, online: c.kind === 'connected', access: this.access.get(c.identity) })), threads }
     }, this.storage)
     for (const listener of this.computerListeners) listener()
     this.announceAccounts()
@@ -684,6 +688,10 @@ export class EngineMousseConnection implements MousseConnection {
         throw changed()
       }
       entry.leaf = leaf
+      if (!this.sameAccess(nodeId, leaf.access)) {
+        leaf.close()
+        throw changed()
+      }
       const session = new RealComputerSession({
         nodeId,
         leaf,
@@ -698,6 +706,10 @@ export class EngineMousseConnection implements MousseConnection {
         },
         ...(this.threads ? { threadCache: this.threads.scope(ENGINE_CACHE_ACCOUNT, nodeId) } : {}),
         botChatCache: this.botChats?.scope(ENGINE_CACHE_ACCOUNT, nodeId),
+      })
+      leaf.onAccessChange?.((access) => {
+        // The same level may still cover other projects than before: what was refused is asked for again.
+        if (this.sessions.get(nodeId)?.opening === opening && this.sameAccess(nodeId, access)) this.views.get(nodeId)?.accessChanged()
       })
       return session
     })
@@ -791,6 +803,25 @@ export class EngineMousseConnection implements MousseConnection {
     void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
     void this.botChats?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
     for (const listener of this.accessListeners) listener(identity, 'ended')
+  }
+
+  accessTo(nodeId: string): Access | undefined {
+    return this.access.get(nodeId)
+  }
+
+  /**
+   * Takes what a computer says this phone may do there. Another level than what is kept here was read under is a new
+   * grant: everything kept goes, and a session opens anew. Returns whether it was the same level.
+   */
+  private sameAccess(identity: string, access: Access | undefined): boolean {
+    if (!access) return true
+    const before = this.access.get(identity)?.level ?? 'full'
+    this.access.set(identity, access)
+    updateBootCache((cache) => ({ ...cache, computers: cache.computers.map((c) => (c.nodeId === identity ? { ...c, access } : c)) }), this.storage)
+    if (before === access.level) return true
+    this.endAccess(identity)
+    this.accessAvailable(identity)
+    return false
   }
 
   private accessAvailable(identity: string): void {

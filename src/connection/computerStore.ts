@@ -4,6 +4,7 @@ import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net
 // lists (projects, threads, chats, run status). Lists come from memory first, then from what the
 // phone saved last time, and then live from the computer, so screens never wait to draw them.
 import type { LiveState } from '../net/liveReader'
+import type { Access } from '../net/accessByPerson'
 import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
 import { isComputerAccessLoss, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
@@ -32,6 +33,8 @@ export interface ComputerView {
   error?: string
   /** The computer is out of reach. Saved thread content can still be shown during and after retries. */
   unreachable?: true
+  /** What the computer's owner gave this phone, as last heard; unknown means this phone writes nothing there. */
+  access?: Access
   /** Changes when the previous grant ends, even if a new one is ready before the screen next draws. */
   grant?: number
   lists?: ComputerLists
@@ -305,6 +308,8 @@ export interface ComputerStoreOptions {
   cache: ListsCache
   /** Opens or reuses the session to the computer. */
   open(): Promise<ComputerSession>
+  /** What the computer last said this phone may do there. */
+  access?(): Access | undefined
   /** Closes and forgets the shared session, so the next open starts a new one. */
   drop(): void
   reconnectDelaysMs?: number[]
@@ -435,7 +440,7 @@ export class ComputerStore {
       taken: (threadId, change) => void this.updateThread(threadId, change),
       changed: () => this.set({}),
     })
-    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', ...(saved ? { lists: saved } : {}) }
+    this.current = { nodeId: options.nodeId, link: 'idle', listsState: 'loading', access: options.access?.(), ...(saved ? { lists: saved } : {}) }
     this.shown = saved ? { ...this.current, lists: this.threadChanges.over(saved) } : this.current
     this.offPeer = followPeerState(options.nodeId, (peer, supervised) => this.nativeState(peer, supervised))
   }
@@ -521,7 +526,7 @@ export class ComputerStore {
     this.quietUntil = undefined
     this.quietRenewed = false
     this.notBefore = 0
-    this.set({ link: 'idle', error: undefined })
+    this.set({ link: 'idle', error: undefined, access: this.options.access?.() })
     if (this.listeners.size) this.connect()
   }
 
@@ -958,7 +963,7 @@ export class ComputerStore {
       this.quietRenewed = false
       this.notBefore = 0
     }, this.options.stableOpenMs ?? STABLE_OPEN_MS)
-    this.set({ link: 'open', session, error: undefined, unreachable: undefined })
+    this.set({ link: 'open', session, access: session.access, error: undefined, unreachable: undefined })
     // Before the last session lets go of them: the lists' view goes on over this one.
     const before = this.stopLists
     this.stopLists = session.watchLists(this.listsHandlers)
@@ -978,9 +983,7 @@ export class ComputerStore {
       if (gone) this.forgetLists()
       this.set({
         listsState: state,
-        listsError: gone
-          ? 'it doesn’t let this phone see them. Allow it in Mousse there (Settings, Devices).'
-          : state === 'refused' ? 'update Mousse on it.' : viewFailed(error) ? 'it could not read them.' : undefined,
+        listsError: gone ? error?.message : state === 'refused' ? 'update Mousse on it.' : viewFailed(error) ? 'it could not read them.' : undefined,
         ...(gone ? { lists: undefined } : {}),
       })
       // Only over lists the computer gave just now, which say what became of the threads meanwhile.

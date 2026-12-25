@@ -137,6 +137,18 @@ export function resetMediaThumbs(): void {
   }
 }
 
+/** Lets go of the thumbnails `which` names. */
+export function dropMediaThumbs(which: (key: string) => boolean): void {
+  const map = load()
+  for (const [key, thumb] of [...map]) {
+    if (!which(key)) continue
+    chars -= sizeOf(key, thumb)
+    map.delete(key)
+  }
+  save()
+  for (const listener of [...listeners]) listener()
+}
+
 let generation = 0
 /** Changes on each Clear: a thumbnail made from a read started before it is not kept. */
 export const mediaThumbGeneration = (): number => generation

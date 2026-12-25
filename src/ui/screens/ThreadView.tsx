@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { mayWrite, refusalText } from '../../net/accessByPerson'
 import type { ChatItem, ComputerSession } from '../../connection/types'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { RECONNECTING_HINT_MS, THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
@@ -133,6 +134,7 @@ export function threadComposerKey(nodeId: string, threadId: string): string {
 
 const NO_SENDS: readonly OutboxItem[] = []
 export function ThreadView({ session, connected = true, store, threadId, onActivityChange, computerName, header, onOpenThread, answers, secrets, onOpenBrowser, offline = false }: ThreadViewProps) {
+  const writes = mayWrite(session.access)
   const thread = useThread(session, threadId, answers, connected, store)
   const secretRequests = useSecretRequests(session, threadId, thread.items, secrets)
   const secretAnswer = secretRequests.answer
@@ -493,8 +495,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
               display={thread.display}
               active={thread.active || startingFirst}
               starting={startingFirst}
-              onApprovePlan={approvePlan}
-              onAddToDraft={addToDraft}
+              {...(writes ? { onApprovePlan: approvePlan, onAddToDraft: addToDraft } : {})}
               onSendSteersNow={queue.sendSteersNow}
               onAnswer={thread.answer}
               onDismiss={thread.dismiss}
@@ -541,11 +542,11 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
         {thread.items.length > 0 && <JumpToLatest live={thread.active && !offline} shown={away && !back} onClick={toEnd} />}
         {back && <BackToSpot onClick={onGoBack} />}
         <ReadAloudBar />
-        <SelectionActions source={scroller} />
+        {writes && <SelectionActions source={scroller} />}
         {(behind || problem) && <div className="m-loading" role="status">{!problem && <Spinner label="Catching up" />}<span>{problem ?? 'Catching up…'}</span><button type="button" className="btn btn-sm btn-ghost" onClick={thread.retry}>Retry</button></div>}
         {thread.error && thread.errorNeedsAction && <DismissibleNotice onDismiss={thread.clearError}>{thread.error}</DismissibleNotice>}
-        <BackgroundRail jobs={jobs} {...(background.access ? { access: background.access } : {})} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
-        <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} />
+        <BackgroundRail jobs={jobs} threadId={threadId} onStop={stopBackground} {...(onOpenThread ? { onOpenThread } : {})} />
+        {!writes ? <p className="m-read-only">{refusalText(session.access)}</p> : <ThreadComposer key={threadComposerKey(session.nodeId, threadId)} session={session} connected={connected} store={store} threadId={threadId} thread={thread} queue={queue} settings={settings} computerName={computerName} addition={addition?.threadId === threadId ? addition : undefined} onDraftLength={setDraftLength} onSend={onSend} secrets={secrets} sharesKeys={!!secretRequests.support?.share} />}
       </div>}
     </div>
     </OfflineComputerContext.Provider>

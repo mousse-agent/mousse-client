@@ -6,7 +6,7 @@ import { equalBytes, fromUtf8 } from '../net/bytes'
 import { sha256 } from '../net/crypto'
 import { NetError } from '../net/errors'
 import type { RpcOptions, SessionLink } from '../net/session'
-import { needsComputerGrant, routedCall } from './terminals'
+import { routedCall } from './terminals'
 import type { HandedFilePiece } from './handedFiles'
 
 export interface WorkspaceEntry {
@@ -136,8 +136,6 @@ export async function routedRead(link: Link, method: string, params: Record<stri
 /** What to say when a Files call failed; `fallback` when the computer gave no reason. */
 export function filesMessage(error: unknown, fallback: string): string {
   if (error instanceof NetError) {
-    if (needsComputerGrant(error)) return 'Files need this phone to have the access this computer gives its other computers.'
-    if (error.reason === 'work_off') return 'This computer lets this phone view threads only.'
     if (error.code === 'upgrade_required' || error.code === 'unsupported_version') return 'Update Mousse on this computer to see its files from the phone.'
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer.'
     if (error.code === 'forbidden' && error.unsaid) return 'This computer does not let this phone see its files.'
@@ -166,15 +164,9 @@ export class SessionFiles implements ThreadFiles {
   async supported(threadId: string): Promise<boolean> {
     const routed = await this.routed()
     if (!routed || !FILES_ROWS.every((row) => row in routed)) return false
-    // `net.info` lists the rows whether or not this phone may call them: ask once, so a phone without the grant is
-    // not offered a screen that can only be refused.
-    try {
-      await this.list(threadId, '')
-      return true
-    } catch (error) {
-      if (needsComputerGrant(error) || (error instanceof NetError && error.reason === 'work_off')) return false
-      throw error
-    }
+    // Asked once: a thread the computer has no folder for is not offered them.
+    await this.list(threadId, '')
+    return true
   }
 
   async list(threadId: string, path: string): Promise<WorkspaceEntry[]> {

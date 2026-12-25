@@ -65,6 +65,8 @@ import { FakeQuickActions } from './fakeQuickActions'
 import { FakeBackground, type FakeBlocker } from './fakeBackground'
 import { sentFilesDemoItems } from './sentFilesDemo'
 import { fakeSpeedEngine } from './fakeSpeed'
+import { fakeReaderSession } from './fakeReader'
+import type { Access, AccessLevel } from '../../net/accessByPerson'
 
 export interface FakeConnectionOptions {
   /** Start with the demo computers paired, so the app opens past its first screen. */
@@ -112,6 +114,8 @@ export interface FakeConnectionOptions {
   manyProjects?: boolean
   /** Studio Mac has 300 more threads; "Weekly report" has a wake-up set and "Dev server" runs a command, so neither archives. */
   manyThreads?: boolean
+  /** What Studio Mac gives whoever holds this phone (`fakeReader.ts`); everything without it. */
+  access?: AccessLevel
   /** The Plus account's computers (`fakeAccounts.ts`). */
   accounts?: AccountComputersApi
 }
@@ -320,6 +324,7 @@ function replyFor(text: string): string {
 }
 
 export class FakeSession implements ComputerSession {
+  readonly access: Access = { level: 'full', isMe: true }
   private sessionState: SessionState = 'open'
   private stateListeners = new Set<(state: SessionState) => void>()
   private items = new Map<string, ChatItem[]>()
@@ -1046,6 +1051,7 @@ export class FakeMousseConnection implements MousseConnection {
       usageDemo: options.usageDemo ?? false,
       manyProjects: options.manyProjects ?? false,
       manyThreads: options.manyThreads ?? false,
+      access: options.access ?? 'full',
       lostBotAnswers: options.lostBotAnswers ?? false,
       botSendMs: options.botSendMs ?? 0,
       botSendDownMs: options.botSendDownMs ?? 0,
@@ -1092,6 +1098,7 @@ export class FakeMousseConnection implements MousseConnection {
     if (this.gone.has(nodeId)) throw new NetError('peer_offline', `${computer.name} is offline.`)
     if (!computer.online) throw new Error(`${computer.name} is offline.`)
     if (!computer.enrolled) throw new Error(`Add this phone to ${computer.name} first.`)
+    if (this.opts.access !== 'full' && nodeId === 'node-studio') return fakeReaderSession(nodeId, this.opts.access, BASE_TIME)
     let threads = this.threadsByNode.get(nodeId)
     if (!threads) this.threadsByNode.set(nodeId, (threads = [...initialThreads(), ...(this.opts.manyThreads && nodeId === 'node-studio' ? longList() : [])]))
     this.lastSession = new FakeSession(nodeId, threads, this.opts, this.menuSupport.get(nodeId))

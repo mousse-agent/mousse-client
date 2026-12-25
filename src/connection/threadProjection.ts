@@ -51,6 +51,8 @@ export interface DesktopMessage {
   images?: unknown
   /** Files the reply hands the person (`files_attach`). */
   handedFiles?: unknown
+  /** What a reader is given in place of `images` and `handedFiles` (`ReaderAttachment`). */
+  attachments?: unknown
   thinking?: unknown
   planCard?: unknown
   contextHandoff?: unknown
@@ -211,6 +213,7 @@ export class ThreadProjection {
     this.queue = queueOf(value.queue) ?? []
     this.connectionFailed = undefined
     this.change({ type: 'turn.state', data: { phase: 'idle', ...(isObject(value.turnState) ? value.turnState : {}) } })
+    this.working(value)
     // Whether a turn runs, and the run a Stop then ends.
     const turn = isObject(value.activeTurn) ? value.activeTurn : {}
     if (typeof turn.active === 'boolean') this.active = turn.active
@@ -259,7 +262,7 @@ export class ThreadProjection {
       role: 'system',
       // The computer gives older pages when it knows `thread.messages`; the thread view loads them as the reader scrolls up.
       text: this.earlierBefore
-        ? `${count} earlier ${count === 1 ? 'message' : 'messages'}`
+        ? `${count === 1 ? 'Earlier' : `${count} earlier`} messages`
         : `${count} earlier ${count === 1 ? 'message is' : 'messages are'} on the computer.`,
       createdAt: (shown[0]?.createdAt ?? 1) - 1,
     }
@@ -283,6 +286,14 @@ export class ThreadProjection {
     }
   }
 
+  /** Of a turn, a reader is told only that the thread is working. */
+  private working({ thread }: Record<string, unknown>): boolean {
+    if (!isObject(thread) || typeof thread.working !== 'boolean' || thread.working === this.active) return false
+    this.active = thread.working
+    this.phase = thread.working ? 'thinking' : undefined
+    return true
+  }
+
   /** Applies one change of the view. Returns whether anything visible changed. */
   change({ type, data }: LiveChange): boolean {
     if (!isObject(data)) return false
@@ -290,6 +301,8 @@ export class ThreadProjection {
       case 'thread.message':
       case 'thread.message-updated':
         return isMessage(data.message) && this.upsert(data.message)
+      case 'thread.metadata':
+        return this.working(data)
       case 'questions.updated': {
         const questions = pendingQuestionsOf(data.pending, this.threadId)
         if (questions) this.questions = questions
@@ -357,8 +370,11 @@ export class ThreadProjection {
 
   /** What is older than the phone's first message, from a state's or a page's `earlier`. */
   private setEarlier(value: unknown): void {
-    this.earlier = earlierCount(isObject(value) ? value.count : undefined)
-    this.earlierBefore = this.earlier && isObject(value) && typeof value.before === 'string' && value.before ? value.before : undefined
+    const { count, before } = isObject(value) ? value : {}
+    this.earlierBefore = typeof before === 'string' && before ? before : undefined
+    // A reader isn't told how many there are.
+    this.earlier = count === undefined && this.earlierBefore ? 1 : earlierCount(count)
+    if (!this.earlier) this.earlierBefore = undefined
   }
 
   /**

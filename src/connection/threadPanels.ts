@@ -11,7 +11,6 @@ import { THREAD_VIEW_REFUSALS, THREAD_VIEW_RENEW_MS, type ThreadViewHandlers, ty
 import type { SessionLink } from '../net/session'
 import type { BrowserAck, BrowserFocus, BrowserSelectPicker, BrowserSent } from './browserInput'
 import type { BrowserHold, HoldRequest } from './browserControl'
-import { needsComputerGrant } from './terminals'
 import { routedRead } from './workspaceFiles'
 
 type Link = Pick<SessionLink, 'rpc' | 'openThreadView'>
@@ -364,18 +363,15 @@ export const BROWSER_LIVE_OUTDATED = 'Update Mousse on this computer to watch th
 /** What the panel says when this connection has no live views. */
 export const BROWSER_LIVE_ELSEWHERE = 'The live picture of the page shows in Mousse on the computer.'
 
-/** A panel the computer offers this phone: `true`, a short reason it can't be opened, or undefined when it has none. */
-export type PanelOffer = true | string | undefined
-
 /**
  * One browser's live view and control, whoever it belongs to: a thread agent's (`ThreadPanelsApi`, by thread id) or a
  * bot's (`SessionBotBrowsers`, by bot id). The Browser screen reads nothing else, so it shows either the same way.
  */
-export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts' | 'browserAccess' | 'browserResume' | 'resumeBrowser'>
+export type BrowserSource = Pick<ThreadPanelsApi, 'browser' | 'watchBrowser' | 'browserControl' | 'browserFocusChecks' | 'holdBrowser' | 'sendBrowser' | 'browserTabs' | 'tabBrowser' | 'answersClosePrompts' | 'browserResume' | 'resumeBrowser'>
 
 export interface ThreadPanelsApi {
   /** Whether this computer offers the panel to this phone, asked once per thread. */
-  offer(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<PanelOffer>
+  offer(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<boolean>
   changedFiles(threadId: string, scope: ReviewScopeKind): Promise<ChangedFiles>
   changedFile(threadId: string, scope: ReviewScopeKind, file: Pick<ChangedFile, 'path' | 'oldPath'>): Promise<ChangedFileSides>
   pullRequest(threadId: string, force?: boolean): Promise<PullRequestLookup>
@@ -412,12 +408,6 @@ export interface ThreadPanelsApi {
    * browser's `tabOperations`; without both, the tabs are only listed. Absent where the phone never asks.
    */
   browserTabs?(): Promise<boolean>
-  /**
-   * What this computer lets this phone do with its threads now (`bridge.access.mine`): `use` (work on threads, so take
-   * and use a browser), `view` (read only), or `unknown` (an older computer, or no answer): then the rows decide and a
-   * refusal says why. Asked again by each new session (a changed role ends the old one).
-   */
-  browserAccess?(): Promise<BrowserAccess>
   /** Whether this computer takes a deliberate Resume of an ask (`browser.view.resume`). Absent where the phone never asks. */
   browserResume?(): Promise<boolean>
   /**
@@ -430,8 +420,6 @@ export interface ThreadPanelsApi {
   /** Shows, opens or closes a tab for this view (`browser.view.tab`). Never queued, never replayed. */
   tabBrowser?(threadId: string, viewId: string, request: BrowserTabRequest): Promise<BrowserTabAnswer>
 }
-
-export type BrowserAccess = 'use' | 'view' | 'unknown'
 
 /** The `browser.view.send` version with focus checks (`focus` on typed text, the `focus-changed` refusal). */
 export const BROWSER_FOCUS_CHECKS_VERSION = 2
@@ -456,17 +444,8 @@ const bad = (what: string): never => {
   throw new NetError('bad_request', `The computer sent an unexpected answer to ${what}.`)
 }
 
-/** Why a panel's call was refused, for the list of panels; undefined when it was not a refusal of this phone. */
-export function panelRefusal(error: unknown): string | undefined {
-  if (needsComputerGrant(error)) return 'Needs the access this computer gives its other computers'
-  if (error instanceof NetError && error.reason === 'work_off') return 'This computer lets this phone view threads only'
-  return undefined
-}
-
 /** What to say when a panel's read failed; `fallback` when the computer gave no reason. */
 export function panelMessage(error: unknown, fallback: string): string {
-  const refused = panelRefusal(error)
-  if (refused) return `${refused}.`
   if (error instanceof NetError) {
     if (error.code === 'upgrade_required' || error.code === 'unsupported_version') return 'Update Mousse on this computer to see this from the phone.'
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer.'
@@ -558,7 +537,7 @@ function pullRequestDetail(result: Record<string, unknown>, what: string): PullR
 
 export class SessionThreadPanels implements ThreadPanelsApi {
   private routes?: Promise<Record<string, unknown> | undefined>
-  private readonly offers = new Map<string, Promise<PanelOffer>>()
+  private readonly offers = new Map<string, Promise<boolean>>()
 
   constructor(private readonly link: Link) {}
 
@@ -574,33 +553,27 @@ export class SessionThreadPanels implements ThreadPanelsApi {
     return this.routes
   }
 
-  offer(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<PanelOffer> {
+  offer(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<boolean> {
     const key = `${kind}:${threadId}`
     let offered = this.offers.get(key)
     if (!offered) {
       offered = this.ask(kind, threadId)
-      // A failure that is not a refusal (the computer didn't answer) is asked again next time.
+      // A failure (the computer didn't answer) is asked again next time.
       offered.catch(() => this.offers.delete(key))
       this.offers.set(key, offered)
     }
     return offered
   }
 
-  private async ask(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<PanelOffer> {
+  private async ask(kind: 'changes' | 'pullRequest' | 'browser', threadId: string): Promise<boolean> {
     const routed = await this.routed()
-    if (!routed || !PANEL_ROWS[kind].every((row) => row in routed)) return undefined
+    if (!routed || !PANEL_ROWS[kind].every((row) => row in routed)) return false
     // A pull request read asks GitHub, so it is not made just to ask: its panel says why it was refused, if it is.
     if (kind === 'pullRequest') return true
-    // `net.info` lists the rows whether or not this phone may call them: one call tells.
-    try {
-      if (kind === 'changes') await this.changedFiles(threadId, 'thread')
-      else await this.browser(threadId)
-      return true
-    } catch (error) {
-      const refused = panelRefusal(error)
-      if (refused) return refused
-      throw error
-    }
+    // Asked once: a thread the computer has none for is not offered it.
+    if (kind === 'changes') await this.changedFiles(threadId, 'thread')
+    else await this.browser(threadId)
+    return true
   }
 
   async changedFiles(threadId: string, scope: ReviewScopeKind): Promise<ChangedFiles> {
@@ -686,22 +659,6 @@ export class SessionThreadPanels implements ThreadPanelsApi {
   }
 
   readonly answersClosePrompts = true
-
-  private access?: Promise<BrowserAccess>
-  invalidateAccess(): void {
-    this.access = undefined
-  }
-
-  browserAccess(): Promise<BrowserAccess> {
-    if (this.access) return this.access
-    const read = this.link.rpc('bridge.access.mine', {}).then(
-      (mine) => (isObject(mine) && typeof mine.work === 'boolean' ? (mine.work ? 'use' : 'view') : 'unknown'),
-      // No answer is not a refusal: asked again next time.
-      () => { if (this.access === read) this.access = undefined; return 'unknown' as const },
-    )
-    this.access = read
-    return read
-  }
 
   async browserResume(): Promise<boolean> {
     const routed = await this.routed()
@@ -1405,7 +1362,7 @@ export class ThreadBrowserWatch implements BrowserWatch {
     if (code && OUTDATED.has(code)) return this.set({ lost, live: false, unsupported: BROWSER_LIVE_OUTDATED })
     // A thread this computer does not share with its devices (one it shows from another computer) has no view here.
     if (code === 'stream_unknown') return this.set({ lost, live: false, unsupported: BROWSER_LIVE_ELSEWHERE })
-    if ((code && THREAD_VIEW_REFUSALS.has(code)) || panelRefusal(error))
+    if (code && THREAD_VIEW_REFUSALS.has(code))
       return this.set({ lost, live: false, unsupported: panelMessage(error, BROWSER_LIVE_ELSEWHERE) })
     // The picture stays, as what the page was: it is current again only once a next stream sends one.
     const stale = this.current.picture ? { stale: true } : {}

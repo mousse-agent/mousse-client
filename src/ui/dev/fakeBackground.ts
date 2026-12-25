@@ -3,7 +3,7 @@
 // them as the real session does.
 import { NetError } from '../../net/errors'
 import { SHOWCASE_SUBAGENTS, SHOWCASE_THREAD_ID } from './timelineShowcase'
-import { backgroundJobs, subagentReader, type BackgroundAccess, type BackgroundJob, type SubagentIdentity, type ThreadBackgroundApi } from '../../connection/backgroundWork'
+import { backgroundJobs, subagentReader, type BackgroundJob, type SubagentIdentity, type ThreadBackgroundApi } from '../../connection/backgroundWork'
 
 interface Picture { subagents: unknown[]; removed?: unknown[]; work: { items: unknown[]; providerWork: boolean; providerTasks?: unknown[]; jobs?: unknown[] } }
 
@@ -47,8 +47,8 @@ export class FakeBackground implements ThreadBackgroundApi {
   readonly stops: Array<{ threadId: string; key: string }> = []
   private readonly pictures = new Map<string, Picture>()
   private readonly listeners = new Map<string, Set<() => void>>()
-  /** What `access` answers: undefined for a computer that does not send background work to phones. */
-  offered: BackgroundAccess | undefined = { act: true }
+  /** What `offered` answers. */
+  offers = true
   /** The next Stop fails with this. */
   failNext?: Error
 
@@ -87,9 +87,9 @@ export class FakeBackground implements ThreadBackgroundApi {
     this.changed(threadId)
   }
 
-  async access(): Promise<BackgroundAccess | undefined> {
+  async offered(): Promise<boolean> {
     await this.wait()
-    return this.offered
+    return this.offers
   }
 
   watch(threadId: string, onJobs: (jobs: BackgroundJob[], subagents: SubagentIdentity[]) => void): () => void {

@@ -223,6 +223,12 @@ function letGoOfOtherUrls(keep: string): void {
   }
 }
 
+/** Lets go of every fetched file: what it was read from isn't shared any more. */
+export function dropReplyFiles(): void {
+  void letGoOfOthers('')
+  letGoOfOtherUrls('')
+}
+
 /** How many fetches have started: in a browser only the newest one's file is kept (`fetchReplyFile`). */
 let fetchesStarted = 0
 

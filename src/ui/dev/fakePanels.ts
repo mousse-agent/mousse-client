@@ -4,7 +4,7 @@ import { NetError } from '../../net/errors'
 import { pageIdentity } from '../../connection/threadPanels'
 import type { BrowserAck, BrowserInput, BrowserSent } from '../../connection/browserInput'
 import type { BrowserHold, HoldRequest } from '../../connection/browserControl'
-import type { BrowserAccess, BrowserDialog, BrowserNeed, BrowserState, BrowserTab, BrowserTabAnswer, BrowserTabRequest, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PanelOffer, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
+import type { BrowserDialog, BrowserNeed, BrowserState, BrowserTab, BrowserTabAnswer, BrowserTabRequest, BrowserWatch, ChangedFile, ChangedFiles, ChangedFileSides, DiffStats, LiveBrowser, PullRequestDetail, PullRequestIdentity, PullRequestLookup, ReviewScopeKind, ThreadPanelsApi } from '../../connection/threadPanels'
 
 const FILES: Array<ChangedFile & { before: string | null; after: string | null }> = [
   {
@@ -198,8 +198,6 @@ export class FakeThreadPanels implements ThreadPanelsApi {
    */
   browserTabs?: () => Promise<boolean>
   tabBrowser?: (threadId: string, viewId: string, request: BrowserTabRequest) => Promise<BrowserTabAnswer>
-  /** What this phone may do with the computer's threads (`?browserViewOnly`: watch only). */
-  browserAccess?: () => Promise<BrowserAccess>
   /** The demo's tabs while it runs shared pages, and the one this view shows. */
   private demoTabs: BrowserTab[] = BROWSER.tabs.map((tab) => ({ ...tab }))
   private demoShown = 'tab-1'
@@ -224,10 +222,6 @@ export class FakeThreadPanels implements ThreadPanelsApi {
   private holdCount = 0
 
   constructor(private readonly latencyMs = 0) {
-    if (demoFlag('browserViewOnly')) {
-      this.controlOffered = true
-      this.browserAccess = async () => 'view'
-    }
     if (demoFlag('browserTabs')) {
       this.controlOffered = true
       this.browserTabs = async () => true
@@ -271,7 +265,7 @@ export class FakeThreadPanels implements ThreadPanelsApi {
     return new Promise((resolve) => setTimeout(resolve, this.latencyMs))
   }
 
-  async offer(_kind: 'changes' | 'pullRequest' | 'browser', _threadId: string): Promise<PanelOffer> {
+  async offer(_kind: 'changes' | 'pullRequest' | 'browser', _threadId: string): Promise<boolean> {
     await this.wait()
     return true
   }

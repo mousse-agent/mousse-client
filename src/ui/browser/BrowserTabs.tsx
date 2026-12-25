@@ -48,7 +48,7 @@ export const TAB_NOT_LIVE_TEXT = 'Tabs can change once the page is back.'
 export function tabOpError(error: unknown, op: BrowserTabOp): string {
   if (error instanceof LinkDownError) return error.message
   if (error instanceof NetError) {
-    if (error.code === 'forbidden' || error.reason === 'work_off') return TAB_VIEW_ONLY_TEXT
+    if (error.code === 'forbidden') return TAB_VIEW_ONLY_TEXT
     if (['not_supported', 'unknown_method', 'upgrade_required', 'unsupported_version', 'incompatible_peer', 'unsupported'].includes(error.code)) return TAB_UPDATE_TEXT
     if (error.code === 'held_elsewhere' || error.reason === 'held_elsewhere') return 'Someone else is using the page.'
     if (error.code === 'deadline_exceeded' || error.code === 'peer_offline' || error.code === 'route_unreachable') return 'The computer didn’t answer. Try again.'

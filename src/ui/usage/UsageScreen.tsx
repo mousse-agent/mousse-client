@@ -2,6 +2,7 @@
 // 5-hour limit beside its weekly one, in three groups by the lower of the two. A computer is named only where it matters:
 // what it could not read, or that it is offline and its numbers are old.
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { isLimited } from '../../net/accessByPerson'
 import { EmptyState } from '../components/EmptyState'
 import { ChevronLeft, RefreshCw } from '../components/icons'
 import { IconButton, Spinner, TopBar } from '../components/primitives'
@@ -39,7 +40,7 @@ export function UsageScreen() {
   const computers = useMemo(() => enrolled.flatMap((computer): UsageComputer[] => {
     const { nodeId, name } = computer
     const view = views.get(nodeId)
-    if (view?.link === 'removed') return []
+    if (view?.link === 'removed' || isLimited(view?.access)) return []
     const session = view?.link === 'open' ? view.session : undefined
     return [{
       nodeId, name, away: isOffline(computer, view),

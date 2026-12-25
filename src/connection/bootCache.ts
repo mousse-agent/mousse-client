@@ -2,6 +2,8 @@
 // last known computers and recent threads at once. Backed by localStorage; silently does nothing
 // where storage is missing or full.
 
+import { accessOf, type Access } from '../net/accessByPerson'
+
 export const BOOT_CACHE_KEY = 'mousse.bootCache.v1'
 /** Hard cap on the stored JSON, in UTF-16 code units (about the localStorage cost in bytes / 2). */
 export const BOOT_CACHE_MAX_BYTES = 64 * 1024 - 1
@@ -10,6 +12,8 @@ export interface BootComputer {
   nodeId: string
   name: string
   online?: boolean
+  /** What its owner gave this phone when it last said. */
+  access?: Access
 }
 
 export interface BootThread {
@@ -59,7 +63,7 @@ export function readBootCache(storage: BootStorage | undefined = defaultStorage(
     return {
       version: 1,
       savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : 0,
-      computers: parsed.computers.filter((c) => c && typeof c.nodeId === 'string' && typeof c.name === 'string'),
+      computers: parsed.computers.filter((c) => c && typeof c.nodeId === 'string' && typeof c.name === 'string').map((c) => ({ ...c, access: accessOf(c.access) })),
       threads: parsed.threads && typeof parsed.threads === 'object' ? parsed.threads : {},
     }
   } catch {

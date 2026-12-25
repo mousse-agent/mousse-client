@@ -339,15 +339,15 @@ export async function mediaCacheBytes(): Promise<number> {
 }
 
 /**
- * Lets go of the files kept as `keys` (a message deleted before it was sent). In line with every other write, so a copy
+ * Lets go of the files kept as `which` (a message deleted before it was sent, a computer that isn't shared any more). In line with every other write, so a copy
  * still being kept when this is asked goes too, once it is written.
  */
-export async function dropMedia(keys: readonly string[]): Promise<void> {
-  if (!keys.length || !(await available())) return
+export async function dropMedia(which: readonly string[] | ((key: string) => boolean)): Promise<void> {
+  if (!which.length || !(await available())) return
   const dropped = await serial(async () => {
     const entries = await index()
     const gone: string[] = []
-    for (const key of keys) {
+    for (const key of typeof which === 'function' ? [...entries.keys()].filter(which) : which) {
       const entry = entries.get(key)
       if (!entry) continue
       entries.delete(key)
@@ -361,6 +361,9 @@ export async function dropMedia(keys: readonly string[]): Promise<void> {
   tellDropped(dropped)
   tellChanged()
 }
+
+/** Whether `key` names something of the computer `nodeId`: its second line does, alone or before a thread. */
+export const mediaOf = (nodeId: string) => (key: string): boolean => key.split('\n', 2)[1]?.split('.', 1)[0] === nodeId
 
 /** Lets go of every kept file. */
 export async function clearMediaCache(): Promise<void> {

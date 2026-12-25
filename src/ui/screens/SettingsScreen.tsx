@@ -1,4 +1,5 @@
 import { ProfileAvatar } from '../components/ProfileAvatar'
+import { isLimited, refusalText } from '../../net/accessByPerson'
 import { HiddenEmail } from '../components/HiddenEmail'
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { isEngineConnection } from '../../connection/createEngineConnection'
@@ -123,7 +124,8 @@ function MessagesSection() {
  */
 function VoiceSection({ computers }: { computers?: Computer[] }) {
   const picked = speechComputerIn(useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer), computers)
-  const choices = (computers ?? []).filter((device) => device.kind === 'computer' && device.enrolled)
+  const connection = useConnection()
+  const choices = (computers ?? []).filter((device) => device.kind === 'computer' && device.enrolled && !isLimited(connection.accessTo?.(device.nodeId)))
   const options = [{ nodeId: null as string | null, name: 'Thread’s computer', detail: 'The computer of the open thread or bot.' }, ...choices.map((device) => ({ nodeId: device.nodeId as string | null, name: device.name, detail: lastSeen(device) }))]
   const pill = useVoicePill()
   if (choices.length === 0 && !pill.supported) return null
@@ -334,12 +336,13 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
     // Why this phone couldn't open a computer that is there, with a way to try again: the lists only mark its rows.
     const view = device.online ? views.get(device.nodeId) : undefined
     const lost = view && connectionProblem(device.name, view)
+    const access = views.get(device.nodeId)?.access
     return (
       <div key={device.nodeId}>
         <SettingsRow
           leading={<span className="m-row__icon"><Icon /><StatusDot state={online ? 'online' : 'offline'} /></span>}
           title={device.name}
-          description={peer?.path === 'quic' ? <>{detail}<DirectQuicInfo /></> : detail}
+          description={<>{detail}{peer?.path === 'quic' && <DirectQuicInfo />}{access?.level === 'read' && ' · Read-only'}</>}
           control={engine && device.kind === 'computer' && (
             <IconButton label={`Connection to ${device.name}`} onClick={() => router.push({ name: 'speed', nodeId: device.nodeId, computerName: device.name })}>
               <CircleGauge size={20} />
@@ -347,6 +350,7 @@ function DevicesSection({ computers }: { computers: ReturnType<typeof useCompute
           )}
         >
           {lost && <ConnectionNotice name={device.name} view={view} onRetry={() => stores?.(device.nodeId).retry()} />}
+          {access?.level === 'off' && <p className="m-settings__note">{refusalText(access)}</p>}
         </SettingsRow>
       </div>
     )
