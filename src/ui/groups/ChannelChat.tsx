@@ -4,6 +4,7 @@ import { messageText, operationId, type ChannelInfo, type GroupInfo, type Messag
 import { mentionedBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
+import { cachedMessages, chatKey, groupsScopeOf, savedChat } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
@@ -32,7 +33,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean
 }) {
   const { groupId } = group, { channelId } = channel
-  const [messages, setMessages] = useState<Message[]>()
+  // The messages saved on this phone show at once; the read below replaces them.
+  const [messages, setMessages] = useState<Message[] | undefined>(() => cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
   const [loadFailed, setLoadFailed] = useState(false)
   // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
   const [refusedNow, setRefusedNow] = useState(false)
@@ -64,6 +66,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const load = useCallback(async () => {
     const read = ++reads.current
     setLoadFailed(false)
+    const cache = groupsScopeOf(request), key = chatKey(groupId, channelId)
+    const since = cache?.mark(key), under = cache?.begin()
     try {
       const page = await request('groups.open', { groupId, channelId })
       if (!live.current || read < shown.current) return
@@ -71,6 +75,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       shown.current = read
       setMessages(page.messages)
       setRefusedNow(false)
+      if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
     } catch (reason) {
       // The return to the app opens everything anew.
       if (!live.current || read < shown.current || codeOf(reason) === UNSEEN) return
@@ -82,11 +87,21 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         setTextState('')
         setPendingState(undefined)
         setRefusedNow(true)
+        cache?.remove(key)
       }
       if (read === reads.current) setLoadFailed(true)
     }
   }, [request, groupId, channelId])
   useEffect(() => { void load() }, [load])
+  // After a restart the saved messages are on disk, not yet in memory: they show unless a read came first.
+  useEffect(() => {
+    const cache = groupsScopeOf(request), key = chatKey(groupId, channelId)
+    if (!cache || cache.peek(key)) return
+    void cache.read(key).then(entry => {
+      const saved = cachedMessages(entry)
+      if (saved && live.current && shown.current === 0) setMessages(held => held ?? saved)
+    }, () => {})
+  }, [request, groupId, channelId])
 
   // A message told of is read at once, without the list. What comes during that read is one more after it, unless the
   // person left the app meanwhile: reading marks as read, and the return reads everything anew.

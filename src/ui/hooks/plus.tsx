@@ -6,6 +6,7 @@ import type { PlusProfile, PlusStatus } from '../../net/engine/contract'
 import { plusLinked } from '../../net/engine/contract'
 import { probePlus, profileOf, type PlusApi } from '../../plus/plusApi'
 import { withSafePicture } from '../../plus/profile'
+import { forgetGroups } from '../../connection/groupsCache'
 
 /**
  * Whether Plus refuses this phone's link though it still holds one: the account says `signed_out` because Plus refused
@@ -116,7 +117,10 @@ export function PlusProvider({ api, children }: { api?: PlusApi; children: React
       return
     }
     if (mine === generation.current) {
-      statusLink.current = linkOf(next)
+      const link = linkOf(next)
+      // Signed out, or signed in to another account: the Groups saved from Plus go, also with no Groups screen open.
+      if (link === undefined || (statusLink.current !== undefined && link !== statusLink.current)) void forgetGroups('groups:hosted')
+      statusLink.current = link
       setStatus(next)
     }
   }, [api])
