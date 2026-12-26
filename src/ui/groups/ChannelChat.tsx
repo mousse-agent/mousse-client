@@ -289,14 +289,16 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         fill.current = undefined
         setMessages(f.newest.messages)
       }
-      void latest.current()
+      readSoon()
     }
     // The desktop's gap fill: older pages of the Group the read opened and the same channel, one at a time, in the
     // background so that newer reads go on meanwhile, and for a bounded time.
     const fillGap = async (f: Fill, opened: string) => {
       const current = () => live.current && fill.current === f && f.owner.order > readFloor
       while (f.pages < GAP_PAGES) {
-        while (openings.current.size) await Promise.allSettled([...openings.current])
+        // A read on its way is waited for, but no longer than the fill may take.
+        while (openings.current.size && f.deadline > Date.now())
+          await within(Promise.allSettled([...openings.current]), f.deadline - Date.now()).catch(noop)
         if (!current()) return
         const lowest = f.run.messages[0]?.sequence
         const left = f.deadline - Date.now()
@@ -433,20 +435,24 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   }
   const latest = useRef(readNow)
   latest.current = readNow
-  useEffect(() => {
-    let state: 'idle' | 'reading' | 'again' = 'idle'
-    async function read() {
-      do {
-        state = 'reading'
-        await latest.current()
-      } while (live.current && (state as string) === 'again' && document.visibilityState === 'visible')
-      state = 'idle'
+  // Asked again while a read is on its way: one more read follows it, however many times that was asked.
+  const reading = useRef<'idle' | 'reading' | 'again'>('idle')
+  function readSoon() {
+    if (reading.current !== 'idle') {
+      reading.current = 'again'
+      return
     }
-    return hear?.(groupId, channelId, () => {
-      if (state === 'idle') void read()
-      else state = 'again'
-    })
-  }, [hear, groupId, channelId])
+    void (async () => {
+      do {
+        reading.current = 'reading'
+        await latest.current()
+      } while (live.current && (reading.current as string) === 'again' && document.visibilityState === 'visible')
+      reading.current = 'idle'
+    })()
+  }
+  const soon = useRef(readSoon)
+  soon.current = readSoon
+  useEffect(() => hear?.(groupId, channelId, () => soon.current()), [hear, groupId, channelId])
 
   async function send(input: Send) {
     setPending({ input, busy: true })

@@ -581,3 +581,53 @@ it('asks for no older page while a read of the channel is on its way', async () 
   await reading.answer(page(range(30, 35)))
   expect((await nextPage(c)).input.before).toBe('18')
 })
+
+it('waits for a read on its way no longer than the fill may take, then shows the newest page alone', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const c = computer()
+    await gap(c, range(1, 10), range(30, 35))
+    const first = await nextPage(c)
+    c.hear()
+    await c.next('groups.open') // never answers
+    await first.answer(older(range(18, 29)))
+    await settle()
+    expect(historyAsked(c)).toBe(0)
+    await act(async () => { vi.advanceTimersByTime(GAP_MS) })
+    await waitFor(() => expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId)))
+    expect(historyAsked(c)).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('joins no older page with a row that lacks words or has a field of the wrong kind', async () => {
+  const missingText = { messageId: 'id29', sequence: '29', memberId: 'jo' } as Message
+  const wrongKind = { ...message(29), memberId: 7 } as unknown as Message
+  for (const row of [missingText, wrongKind]) {
+    const c = computer()
+    await gap(c, range(1, 10), range(30, 35))
+    await (await nextPage(c)).answer(older([message(28), row]))
+    await waitFor(() => expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId)))
+    await settle()
+    expect(historyAsked(c)).toBe(0)
+    cleanup(); forgetUnconfirmedSends()
+  }
+})
+
+it('reads the channel again after a refused older page only once the read on its way ended', async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const first = await nextPage(c)
+  c.hear()
+  const reading = await c.next('groups.open')
+  await first.refuse('access_denied')
+  await waitFor(() => expect(shownSequences()).toEqual(range(30, 35).map(m => m.messageId)))
+  await settle()
+  expect(c.asked.filter(a => a.method === 'groups.open')).toHaveLength(0)
+  await reading.answer(page(range(30, 35)))
+  await (await c.next('groups.open')).answer(page(range(30, 35)))
+  await settle()
+  expect(c.asked.filter(a => a.method === 'groups.open')).toHaveLength(0)
+  expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
+})
