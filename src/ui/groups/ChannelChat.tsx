@@ -14,7 +14,7 @@ import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/r
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { isActiveBot, mentionedBots, mentionList, outsideBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
-import { above, GAP_MS, GAP_PAGES, isRun, joinHistory, type History } from './history'
+import { above, GAP_MS, GAP_PAGES, GAP_SHOW_MS, isRun, joinHistory, type History } from './history'
 import type { Directory } from './useGroups'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
 
@@ -382,6 +382,13 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       if (first) setMessages(page.messages)
       save(page.messages)
       retain(f, counter(page.floor))
+      // What the person reads stays only a moment: older pages go over the network, so after that the newest page shows
+      // alone, as when the pages do not connect, and the fill goes on. Pages that connect within it show joined at once.
+      if (!first) setTimeout(() => {
+        if (fill.current !== f || f.showing || !live.current || f.owner.order <= readFloor) return
+        f.showing = true
+        setMessages(f.newest.messages)
+      }, GAP_SHOW_MS)
       // Whatever goes wrong ends the fill with the newest messages alone.
       void fillGap(f, page.groupId).catch(() => {
         if (fill.current !== f) return

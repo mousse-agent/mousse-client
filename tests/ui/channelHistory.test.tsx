@@ -5,7 +5,7 @@ import { memoryThreadCacheBackend } from '../../src/connection/threadCache'
 import { ChannelChat, forgetUnconfirmedSends } from '../../src/ui/groups/ChannelChat'
 import type { Message, Request } from '../../src/ui/groups/contract'
 import { groupAnswerText, groupQuestionText, groupSettlementText } from '../../src/ui/groups/groupQuestions'
-import { GAP_MS, joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
+import { GAP_MS, GAP_SHOW_MS, joinHistory, SHOWN_MESSAGES } from '../../src/ui/groups/history'
 import { atlas, design } from './atlas'
 
 afterEach(() => { cleanup(); forgetUnconfirmedSends() })
@@ -631,3 +631,73 @@ it('reads the channel again after a refused older page only once the read on its
   expect(c.asked.filter(a => a.method === 'groups.open')).toHaveLength(0)
   expect(screen.queryByText(/You can’t post here any more/)).toBeNull()
 })
+
+// What the person read stays on screen only briefly while a gap fills: each older page goes over the network.
+async function withFakeTimers(test: () => Promise<void>) {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try { await test() } finally { vi.useRealTimers() }
+}
+const ahead = (ms: number) => act(async () => { vi.advanceTimersByTime(ms) })
+const ids = (from: number, to: number) => range(from, to).map(m => m.messageId)
+
+it('shows the newest page once the fill takes longer than a moment, and the joined list once the pages connect', () => withFakeTimers(async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const first = await nextPage(c)
+  await ahead(GAP_SHOW_MS)
+  await waitFor(() => expect(shownSequences()).toEqual(ids(30, 35)))
+  await first.answer(older(range(18, 29)))
+  await (await nextPage(c)).answer(older(range(6, 17)))
+  await waitFor(() => expect(shownSequences()).toEqual(ids(1, 35)))
+}))
+
+it('shows the joined list straight away when the fill ends within that moment, never the newest page alone', () => withFakeTimers(async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const seen: string[][] = []
+  const observer = new MutationObserver(() => { seen.push(shownSequences() as string[]) })
+  observer.observe(document.body, { childList: true, subtree: true })
+  await (await nextPage(c)).answer(older(range(18, 29)))
+  await (await nextPage(c)).answer(older(range(6, 17)))
+  await waitFor(() => expect(shownSequences()).toEqual(ids(1, 35)))
+  await ahead(GAP_SHOW_MS)
+  observer.disconnect()
+  expect(seen.some(list => list.join() === ids(30, 35).join())).toBe(false)
+  expect(shownSequences()).toEqual(ids(1, 35))
+}))
+
+it('reads the channel again for an older page refused once the newest page shows', () => withFakeTimers(async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const first = await nextPage(c)
+  await ahead(GAP_SHOW_MS)
+  await waitFor(() => expect(shownSequences()).toEqual(ids(30, 35)))
+  await first.refuse('access_denied')
+  await (await c.next('groups.open')).refuse('access_denied')
+  expect(await screen.findByText(/You can’t post here any more/)).toBeInTheDocument()
+  expect(shownSequences()).toEqual([])
+}))
+
+it('keeps the newest page alone once time is up after it showed, and nothing late lands', () => withFakeTimers(async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  const first = await nextPage(c)
+  await ahead(GAP_SHOW_MS)
+  await waitFor(() => expect(shownSequences()).toEqual(ids(30, 35)))
+  await ahead(GAP_MS)
+  await first.answer(older(range(11, 29)))
+  await settle()
+  expect(shownSequences()).toEqual(ids(30, 35))
+  expect(historyAsked(c)).toBe(0)
+}))
+
+it('shows a message that comes after the newest page showed, with it', () => withFakeTimers(async () => {
+  const c = computer()
+  await gap(c, range(1, 10), range(30, 35))
+  await nextPage(c)
+  await ahead(GAP_SHOW_MS)
+  await waitFor(() => expect(shownSequences()).toEqual(ids(30, 35)))
+  c.hear()
+  await (await c.next('groups.open')).answer(page(range(30, 36)))
+  await waitFor(() => expect(shownSequences()).toEqual(ids(30, 36)))
+}))
