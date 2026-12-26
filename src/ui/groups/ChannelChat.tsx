@@ -6,7 +6,9 @@ import { useSpeechOffComputer } from '../hooks/connection'
 import type { TaggableBot } from '../lib/composerText'
 import { parseWireBotLook } from './groupLooks'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
-import { GroupMessages, isOwn, isTransferControl, senderName, type Outgoing } from './GroupMessages'
+import { GroupMessages, isOwn, isTransferControl, senderName, type Answering, type Outgoing } from './GroupMessages'
+import { groupQuestionsOf } from './GroupQuestionCard'
+import { groupAnswerText, type GroupAnswer } from './groupQuestions'
 import { MessageSelectionBar, MessageSelectionContext, useMessageSelection, type SelectedMessage } from '../components/MessageSelection'
 import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/readAloud'
 import { SelectionActions } from '../components/SelectionReplyButton'
@@ -25,6 +27,15 @@ export function replyQuote(sender: string, text: string): string {
   return lines.map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`)).join('\n') + '\n\n'
 }
 const noop = () => {}
+// The client message ID of each answer not yet known to be sent, by channel, the question's message, bot and words:
+// answering the same again (after no word came back) can never post it twice. Each stays until its answer is confirmed,
+// or the person signs out.
+const answering = new Map<string, string>()
+// Answers begun before the last sign-out or change of person are of no one now: their outcome changes nothing.
+let answerEpoch = 0
+// An answer on its way, by attempt: the same answer given again meanwhile (the chat opened again) waits for it, so two
+// requests under one ID never end differently.
+const answersOnTheirWay = new Map<string, Promise<string | undefined>>()
 
 // Unconfirmed sends by Group and channel. Module scope keeps the client
 // message ID across sheet remounts, so a retry can never post twice.
@@ -76,6 +87,9 @@ export function loseChannelAfter(groupId: string, channelId: string, read: numbe
 /** Forget every unconfirmed send and draft, on sign-out or another person signing in, and between tests. */
 export function forgetUnconfirmedSends() {
   unconfirmed.clear()
+  answering.clear()
+  answersOnTheirWay.clear()
+  answerEpoch++
   drafts.clear()
   lost.clear()
   answered.clear()
@@ -364,7 +378,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const canPost = !channel.adminsOnly || group.role !== 'member'
   // A long press selects messages, as in a bot's chat: Reply (where one may post), Copy, Share, Read aloud (someone
   // else's) and Select text. Only messages the channel's page has; not one on its way.
-  const eligible = useMemo(() => new Set((messages ?? []).filter(m => !isTransferControl(m.text)).map(m => m.messageId)), [messages])
+  // The channel's bots' questions, their answers and what the bots said became of them.
+  const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
+  const eligible = useMemo(() => new Set((messages ?? []).filter(m => !isTransferControl(m.text) && !questions.told.has(m.messageId)).map(m => m.messageId)), [messages, questions])
   const selection = useMessageSelection(slot, eligible)
   const [prefill, setPrefill] = useState<{ text: string; key: number; asWords: true }>()
   const replyable = canPost && !refusedNow
@@ -398,6 +414,63 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     () => (selection.selecting ? (messages ?? []).filter(m => selection.ids.has(m.messageId)).map(m => ({ id: m.messageId, text: m.text })) : []),
     [messages, selection],
   )
+  // An answer to a bot's question is a message of its own that mentions that bot, as the desktop sends it, apart from
+  // what is being written in the box. Its message ID once it is known to be sent.
+  async function answerBot(botId: string, askedIn: string, answer: GroupAnswer): Promise<string | undefined> {
+    const text = groupAnswerText(answer)
+    if (!writable || !canPost || !messageText(text)) return undefined
+    const attempt = JSON.stringify([slot, askedIn, botId, text])
+    const epoch = answerEpoch
+    let outcome = answersOnTheirWay.get(attempt)
+    if (!outcome) {
+      const sent = sendAnswer(botId, text, attempt)
+      answersOnTheirWay.set(attempt, sent)
+      void sent.finally(() => { if (answersOnTheirWay.get(attempt) === sent) answersOnTheirWay.delete(attempt) })
+      outcome = sent
+    }
+    // Also after no clear word, the channel says whether it arrived: this chat reads it again, also when it only waited
+    // for an answer an earlier chat sent.
+    void outcome.finally(() => { if (live.current && epoch === answerEpoch) void load() })
+    return outcome
+  }
+  async function sendAnswer(botId: string, text: string, attempt: string): Promise<string | undefined> {
+    const clientMessageId = answering.get(attempt) ?? operationId()
+    answering.set(attempt, clientMessageId)
+    const epoch = answerEpoch
+    const current = () => epoch === answerEpoch
+    try {
+      const receipt = await request('groups.send', { groupId, channelId, clientMessageId, text, mentions: [botId] })
+      if (!current()) return undefined
+      if (receipt.clientMessageId !== clientMessageId || receipt.groupId !== groupId || receipt.channelId !== channelId
+        || typeof receipt.messageId !== 'string' || !receipt.messageId
+        || typeof receipt.sequence !== 'string' || !/^\d+$/.test(receipt.sequence)) return undefined
+      answering.delete(attempt)
+      return receipt.messageId
+    } catch (reason) {
+      // A sign-out or another person came meanwhile: nothing of this answer is theirs.
+      if (!current()) return undefined
+      // Refused: as a send refused now, the channel's history goes and posting stops.
+      if (refused(codeOf(reason))) {
+        loseChannelAfter(groupId, channelId, channelRead(groupId, channelId))
+        forgetSavedChannel(groupsScopeOf(request), groupId, channelId)
+        if (live.current) {
+          shown.current = ++ownReads.current
+          setMessages(undefined)
+          setRefusedNow(true)
+        }
+      }
+      return undefined
+    }
+  }
+  const answeringHere: Answering = {
+    unanswerable: botId => {
+      if (!group.bots.some(bot => bot.botId === botId && isActiveBot(bot)) || !channel.botIds.includes(botId)) return 'This bot is no longer here.'
+      if (!canPost) return 'Only admins can answer in this channel.'
+      if (!writable) return 'Answers can’t be sent right now.'
+      return undefined
+    },
+    onAnswer: answerBot,
+  }
   const readAloud = useCallback((one: SelectedMessage) => {
     const message = messages?.find(m => m.messageId === one.id)
     if (!message || isOwn(message, group.myMemberId) || !message.text.trim()) return undefined
@@ -449,7 +522,9 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         {(messages || (!refusedNow && outgoing.length > 0)) && <GroupMessages messages={messages ?? []} people={group} outgoing={outgoing}
           writable={writable && canPost}
           onRetry={() => { if (pending && !pending.busy && writable && canPost) void send(pending.input) }}
-          onRemove={() => setPending(undefined)} />}
+          onRemove={() => setPending(undefined)}
+          questions={questions}
+          answering={refusedNow ? undefined : answeringHere} />}
       </div>
       {/* What is read aloud shows its bar whatever the box shows: admins only, or nothing more to post. */}
       {!refusedNow && <div className="mg-chat__playing"><ReadAloudBar /></div>}
