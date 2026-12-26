@@ -6,6 +6,7 @@ import { Capacitor } from '@capacitor/core'
 import { useComputers, useComputerViews } from '../hooks/connection'
 import { useRouter, type Route } from '../state/router'
 import { threadComputers } from '../lib/newThread'
+import { handoverOf } from '../lib/composerPrefs'
 import { clearShare, handToComposer, onShareReceived, pendingShare, publishShareShortcuts, shareSubtitle, type PendingShare } from '../lib/sharedItems'
 import { Sheet } from '../components/Sheet'
 import { showToast } from '../toast/toastStore'
@@ -85,7 +86,7 @@ function SharePicker({ share, onDone }: { share: PendingShare; onDone(): void })
   const pick = (row: ShareTargetRow) => {
     if (picked.current) return
     picked.current = true
-    handToComposer(row.draftKey, share.items, () => showToast({ key: 'share-missed', message: 'Couldn’t open that chat. Share it again.' }))
+    handToComposer(row.draftKey, share.items, () => handoverOf(row.draftKey), () => showToast({ key: 'share-missed', message: 'Couldn’t open that chat. Share it again.' }))
     // The chat already on screen (no panel over its composer) takes the items at once; going there again would stack it.
     if (!isShownRoute(router.route, row.route)) router.push(row.route)
     onDone()

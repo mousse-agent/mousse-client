@@ -380,27 +380,35 @@ export const COMPOSER_SHARE_EVENT = 'mousse:composer-share'
 /** A hand-off nobody takes is dropped after this long. */
 export const HANDOFF_TTL_MS = 2 * 60_000
 
-const handoffs = new Map<string, ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout> }>()
+type Handoff = ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout>; handover: () => number; since: number }
+const handoffs = new Map<string, Handoff>()
+
+/** Whether the chat's computer changed hands since the hand-off: its items were the last person's then. */
+const handedOver = (entry: Handoff) => entry.handover() !== entry.since
 
 /**
  * Hands a share's items to the composer with this draft key: taken on mount, or at once if it is open. It waits for
  * that composer (a saved thread may still be connecting) until `HANDOFF_TTL_MS`; then `onExpired` runs (one calm
- * toast) and it is dropped.
+ * toast) and it is dropped. `handover`: the handover count of that composer's computer (`handoverOf` its draft key),
+ * always given; once it moves, the items were the last person's and nobody takes them.
  */
-export function handToComposer(draftKey: string, items: readonly SharedItem[], onExpired?: () => void): void {
+export function handToComposer(draftKey: string, items: readonly SharedItem[], handover: () => number, onExpired?: () => void): void {
   dropExpired()
-  const earlier = handoffs.get(draftKey)
-  if (earlier?.timer) clearTimeout(earlier.timer)
+  const found = handoffs.get(draftKey)
+  if (found?.timer) clearTimeout(found.timer)
+  const earlier = found && !handedOver(found) ? found : undefined
   const text = sharedText(items)
-  const entry: ComposerHandoff & { at: number; timer?: ReturnType<typeof setTimeout> } = {
+  const entry: Handoff = {
     text: earlier ? appendSharedText(earlier.text, text) : text,
     files: [...(earlier?.files ?? []), ...items.filter((item): item is SharedFile => item.kind === 'file')],
-    at: Date.now()
+    at: Date.now(),
+    handover,
+    since: handover()
   }
   entry.timer = setTimeout(() => {
     if (handoffs.get(draftKey) !== entry) return
     handoffs.delete(draftKey)
-    onExpired?.()
+    if (!handedOver(entry)) onExpired?.()
   }, HANDOFF_TTL_MS)
   handoffs.set(draftKey, entry)
   globalThis.dispatchEvent?.(new CustomEvent(COMPOSER_SHARE_EVENT, { detail: draftKey }))
@@ -414,7 +422,7 @@ function dropExpired(now = Date.now()): void {
   }
 }
 
-/** The items handed to this composer, once; none once they are over two minutes old. */
+/** The items handed to this composer, once; none once they are over two minutes old, or its computer changed hands. */
 export function takeHandoff(draftKey: string | undefined): ComposerHandoff | undefined {
   if (!draftKey) return undefined
   dropExpired()
@@ -422,6 +430,7 @@ export function takeHandoff(draftKey: string | undefined): ComposerHandoff | und
   if (!handoff) return undefined
   handoffs.delete(draftKey)
   if (handoff.timer) clearTimeout(handoff.timer)
+  if (handedOver(handoff)) return undefined
   return { text: handoff.text, files: handoff.files }
 }
 

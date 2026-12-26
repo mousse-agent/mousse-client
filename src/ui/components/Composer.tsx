@@ -1317,8 +1317,9 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // Shared files whose tile was removed: not read if still waiting, not attached if already read.
   const shareRemoved = useRef(new Set<string>())
   // Shared files not yet added, refused or removed: handed back to this chat if the composer goes away mid-share
-  // (another chat opened), so they are read again when it comes back, never lost or sent elsewhere.
-  const shareUnfinished = useRef(new Map<string, SharedFile>())
+  // (another chat opened), so they are read again when it comes back, never lost or sent elsewhere. `since`: the
+  // handover count they were taken under; once the phone changed hands they were the last person's, and go.
+  const shareUnfinished = useRef(new Map<string, { item: SharedFile; since: number }>())
   const sharedFitLatest = useRef(sharedFit)
   sharedFitLatest.current = sharedFit
   /**
@@ -1336,16 +1337,18 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     if (!draftKey) return undefined
     shareMounted.current = true
     const key = draftKey
+    const handover = () => handoverOf(key)
     const takeShared = async () => {
       const handoff = takeHandoff(key)
       if (!handoff) return
+      const since = handover()
       if (handoff.text) setText((current) => appendSharedText(current, handoff.text))
       if (!handoff.files.length) return
       const { fits, note: limitNote } = sharedFitLatest.current(handoff.files)
       if (limitNote) setNote(limitNote)
       const entries = fits.map((item, index) => ({ id: `share-${Date.now()}-${index}-${item.uri}`, item, read: 0 }))
       setReadying((current) => [...current, ...entries])
-      for (const { id, item } of entries) shareUnfinished.current.set(id, item)
+      for (const { id, item } of entries) shareUnfinished.current.set(id, { item, since })
       const loaded: Array<{ id: string; file: File }> = []
       const failed: Array<{ name: string; reason: 'space' | 'unreadable' }> = []
       // Each over-budget note as it was when its read stopped, not worked out again from the room left at the end.
@@ -1353,7 +1356,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       // The files read so far whose tile is still there: a removed one no longer takes room from the rest.
       const keptSoFar = () => loaded.filter((entry) => !shareRemoved.current.has(entry.id)).map((entry) => entry.file)
       for (const { id, item } of entries) {
-        if (!shareMounted.current) break
+        if (!shareMounted.current || handover() !== since) break
         // Removed before its turn: never read.
         if (shareRemoved.current.has(id)) continue
         const stop = new AbortController()
@@ -1388,7 +1391,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
           shareReads.current.delete(id)
         }
       }
-      if (!shareMounted.current) return
+      if (!shareMounted.current || handover() !== since) return
       // One add for the whole share, checked again against what the composer holds now; then one note for it all.
       // A tile removed after its read is not attached.
       const kept = keptSoFar()
@@ -1405,18 +1408,32 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     void takeShared()
     const onShare = (event: Event) => { if ((event as CustomEvent<string>).detail === key) void takeShared() }
     window.addEventListener(COMPOSER_SHARE_EVENT, onShare)
+    // The phone changed hands: the last person's shared files stop being read and their tiles go.
+    const onHandover = () => {
+      let dropped = false
+      for (const [id, { since }] of shareUnfinished.current) {
+        if (since === handover()) continue
+        shareReads.current.get(id)?.abort()
+        shareUnfinished.current.delete(id)
+        shareRemoved.current.delete(id)
+        dropped = true
+      }
+      if (dropped) setReadying((current) => current.filter((entry) => shareUnfinished.current.has(entry.id)))
+    }
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, onHandover)
     return () => {
       shareMounted.current = false
       window.removeEventListener(COMPOSER_SHARE_EVENT, onShare)
+      window.removeEventListener(COMPOSER_HANDOVER_EVENT, onHandover)
       // Stopped only when the composer is really gone, not when React runs this again at once (StrictMode).
       setTimeout(() => {
         if (shareMounted.current) return
         for (const stop of shareReads.current.values()) stop.abort()
         shareReads.current.clear()
-        const unfinished = [...shareUnfinished.current].filter(([id]) => !shareRemoved.current.has(id)).map(([, item]) => item)
+        const unfinished = [...shareUnfinished.current].filter(([id, { since }]) => !shareRemoved.current.has(id) && since === handover()).map(([, { item }]) => item)
         shareUnfinished.current.clear()
         shareRemoved.current.clear()
-        if (unfinished.length) handToComposer(key, unfinished)
+        if (unfinished.length) handToComposer(key, unfinished, handover)
       }, 0)
     }
   }, [draftKey])
