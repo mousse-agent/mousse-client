@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import { QUIET_RECONNECT_MS } from '../../src/connection/computerStore'
 import type { FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import type { ChatItem, QueuedMessage } from '../../src/connection/types'
@@ -81,5 +81,63 @@ describe('a thread that works when its computer goes offline', () => {
     const card = screen.getByText('Phone app redesign').closest('button')!
     expect(within(card).queryByLabelText('Working')).not.toBeInTheDocument()
     expect(within(card).getByLabelText('Offline')).toBeInTheDocument()
+  })
+
+  it('keeps messages waiting for as long as the computer is away, each with Delete, and sends the rest once, in order', async () => {
+    const { connection } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-relay' }] })
+    const fake = connection as FakeMousseConnection
+    const field = await screen.findByRole('textbox')
+    act(() => fake.goOffline('node-studio'))
+    await wait(1_000)
+    for (const words of ['First words', 'Second words', 'Third words']) {
+      fireEvent.change(field, { target: { value: words } })
+      fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
+      await wait(100)
+    }
+    await wait(3 * 60_000)
+    expect(screen.getAllByText('Waiting to send')).toHaveLength(3)
+    expect(screen.queryByText(/Not sent/)).toBeNull()
+    // The thread was idle: what waits here started no reply there.
+    expect(screen.queryByText(/^Was working/)).toBeNull()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1]!)
+    await wait(0)
+    // Gone for good: not back in the message box either.
+    expect(screen.queryByText('Second words')).toBeNull()
+    expect(JSON.stringify({ ...localStorage })).not.toContain('Second words')
+
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(screen.queryByText('Waiting to send')).toBeNull()
+    const { sent } = fake.lastSession! as unknown as { sent: Array<{ text: string }> }
+    expect(sent.map((message) => message.text)).toEqual(['First words', 'Third words'])
+  })
+
+  it('still shows a waiting message, with Delete, in a thread left and opened again while the computer is away', async () => {
+    const { connection } = renderApp({ signedIn: true, tickMs: 60_000, routes: [{ name: 'home' }, { name: 'thread', nodeId: 'node-studio', threadId: 't-relay' }] })
+    const fake = connection as FakeMousseConnection
+    const field = await screen.findByRole('textbox')
+    const title = document.querySelector('.m-topbar h1')!.textContent!
+    act(() => fake.goOffline('node-studio'))
+    for (const words of ['Goes later', 'Never mind']) {
+      fireEvent.change(field, { target: { value: words } })
+      fireEvent.click(screen.getByRole('button', { name: /^(Send|Queue message)$/ }))
+      await wait(100)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await wait(60_000)
+    fireEvent.click(await screen.findByText(title))
+    await wait(4_000)
+    expect(screen.getAllByText('Waiting to send')).toHaveLength(2)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[1]!)
+    await wait(0)
+    expect(screen.queryByText('Never mind')).toBeNull()
+    expect(screen.getByText('Goes later')).toBeInTheDocument()
+
+    fake.comeBack('node-studio')
+    await wait(120_000)
+    expect(screen.queryByText('Waiting to send')).toBeNull()
+    const { sent } = fake.lastSession! as unknown as { sent: Array<{ text: string }> }
+    expect(sent.map((message) => message.text)).toEqual(['Goes later'])
+    expect(screen.getByRole('textbox')).toHaveValue('')
   })
 })

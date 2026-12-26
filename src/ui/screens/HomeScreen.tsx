@@ -14,6 +14,7 @@ import { usePlus } from '../hooks/plus'
 import { AccountLine } from '../components/ProfileAvatar'
 import { isEngineConnection } from '../../connection/createEngineConnection'
 import { AccountComputerList } from './AccountComputersScreen'
+import { UnsentMessages } from '../timeline/OutgoingMessages'
 import { SavedThreadPreview, useSavedThread } from './SavedThreadPreview'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ChevronLeft, CircleGauge, Folder, FolderPlus, MoreHorizontal, Plus, Settings, Terminal } from '../components/icons'
@@ -688,6 +689,7 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
     />
   ) : null
 
+  const unsent = <UnsentMessages store={store} threadId={threadId} />
   let body: ReactNode
   if (link === 'removed') {
     body = (
@@ -704,10 +706,11 @@ function ThreadPane({ nodeId, threadId, panel, path, file, pullRequest, name, wi
       </MarkdownWebLinkOpener.Provider>
     )
   } else if (saved?.length) {
-    body = <SavedThreadPreview place={place} threadId={threadId} items={saved} computerName={name} connecting={connecting} />
+    body = <SavedThreadPreview place={place} threadId={threadId} items={saved} computerName={name} connecting={connecting} below={unsent} />
   } else {
     body = (
       <div className="m-scroll"><div className="m-content">
+        {unsent}
         {connecting && <div className="m-loading"><Spinner label={`Connecting to ${name}`} /><span>Connecting to {name}…</span></div>}
       </div></div>
     )

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react'
 import { mayWrite, refusalText } from '../../net/accessByPerson'
 import type { ChatItem, ComputerSession } from '../../connection/types'
-import { isLinkDown, isUnreachable } from '../../connection/types'
 import { RECONNECTING_HINT_MS, THREAD_SEND, type ComputerStore, type ThreadSendMeta } from '../../connection/computerStore'
 import type { OutboxItem } from '../../connection/outbox'
 import type { BackgroundJob } from '../../connection/backgroundWork'
@@ -25,7 +24,7 @@ import { saveThreadSettings } from '../lib/composerPrefs'
 import { useContextUsage } from '../hooks/useContextUsage'
 import { useIsWide } from '../hooks/useMediaQuery'
 import { QueuedMessages } from '../components/QueuedMessages'
-import { Outgoing, OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
+import { OutboxText, OutgoingRowsContext, useOutgoingRows } from '../timeline/OutgoingMessages'
 import { markNewThread } from '../../perf/newThread'
 import { PausedRunNotice } from '../components/PausedRunNotice'
 import { ThreadWelcome } from '../components/ThreadWelcome'
@@ -194,19 +193,26 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
   // The person's messages on their way show at once where their copies will be (words alone, and those with pictures or
   // files as they go up), so the reply's Thinking comes under them, never above them.
   const sendScope = `${session.nodeId}.${threadId}`
-  const outgoing = useOutgoingRows(sendScope, thread.items)
+  // The link has been down for a moment: what waits for it says so, each with Delete, instead of the clock of one going.
+  const linkWaits = useHeldFor(!connected, RECONNECTING_HINT_MS)
+  const outgoing = useOutgoingRows(sendScope, thread.items, linkWaits)
   const { steerWait, steersTaken } = thread.display
+  // Out of reach, a message that waits on this phone started no reply there.
+  const working = connected ? thread.active : thread.replying
+  const waitingKeys = useMemo(() => new Set(linkWaits ? textSends.filter((item) => item.state === 'waiting').map((item) => item.key) : []), [textSends, linkWaits])
+  const sendsGoing = useMemo(() => thread.sendsOnTheWay.filter((send) => !waitingKeys.has(send.key)), [thread.sendsOnTheWay, waitingKeys])
+  const queueGoing = useMemo(() => (waitingKeys.size ? { ...queue, items: queue.items.filter((item) => !item.clientRequestId || !waitingKeys.has(item.clientRequestId)) } : queue), [queue, waitingKeys])
   const shownItems = useMemo(
-    () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay, { steerWait, steersTaken }), [...sendRows(thread.sendsOnTheWay, thread.items), ...outgoing.rows]),
-    [thread.items, queue.steersOnTheWay, steerWait, steersTaken, thread.sendsOnTheWay, outgoing.rows],
+    () => withRowsOnTheWay(withSteersOnTheWay(thread.items, queue.steersOnTheWay, { steerWait, steersTaken }), [...sendRows(sendsGoing, thread.items), ...outgoing.rows]),
+    [thread.items, queue.steersOnTheWay, steerWait, steersTaken, sendsGoing, outgoing.rows],
   )
-  const unshown = textSends.filter((item) => !thread.sendsOnTheWay.some((send) => send.key === item.key)
-    && !queue.has(item.key))
+  const unshown = textSends.filter((item) => waitingKeys.has(item.key) || (!thread.sendsOnTheWay.some((send) => send.key === item.key)
+    && !queue.has(item.key)))
   const waitingHere = textSends.some((item) => item.state === 'waiting' && !unshown.includes(item))
   // A new thread's first message is all the thread has until the computer has set it up (made its worktree) and saved
   // its copy: the thread shows it at once, before its first read, as a running turn whose live line says "Starting…" or
   // what the computer's setup does.
-  const startingFirst = useMemo(() => [...outgoing.context.byRow.values()].some((message) => message.first && message.state !== 'failed'), [outgoing.context])
+  const startingFirst = useMemo(() => !linkWaits && [...outgoing.context.byRow.values()].some((message) => message.first && message.state !== 'failed'), [outgoing.context, linkWaits])
   // A thread started from this phone: when its screen opened, when the computer showed its message, and its first
   // reply (the speed log).
   useEffect(() => markNewThread(threadId, 'opened'), [threadId])
@@ -523,7 +529,7 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
             <Timeline
               items={shownItems}
               display={thread.display}
-              active={thread.active || startingFirst}
+              active={working || startingFirst}
               starting={startingFirst}
               {...(writes ? { onApprovePlan: approvePlan, onAddToDraft: addToDraft } : {})}
               onSendSteersNow={queue.sendSteersNow}
@@ -545,26 +551,20 @@ export function ThreadView({ session, connected = true, store, threadId, onActiv
             </ThreadPicturesProvider>
             </OutgoingRowsContext.Provider>
           )}
-          {!accessLost && (thread.active || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
+          {!accessLost && (working || startingFirst) && <div className="m-tl-reply-gap" data-reply-gap aria-hidden />}
           {!accessLost && !thread.loading && thread.display.phase === 'paused' && thread.display.pause && (
             <PausedRunNotice pause={thread.display.pause} queued={queue.items.length > 0} onAction={thread.pauseAction} />
           )}
           {!accessLost && !thread.loading && (
             <ThreadPicturesProvider session={session} threadId={threadId} computerName={computerName}>
-              <QueuedMessages queue={queue} />
+              <QueuedMessages queue={queueGoing} />
             </ThreadPicturesProvider>
           )}
           {!accessLost && unshown.map((item) => (
-            <Outgoing key={item.key} scope={sendScope} waiting={item.state === 'waiting'}
-              onDelete={() => outbox?.forget(THREAD_SEND, item.key)}
-              message={{ id: item.key, text: item.meta.text, tiles: [], createdAt: item.queuedAt, state: item.state === 'failed' ? 'failed' : 'sending',
-                error: isLinkDown(item.cause) || isUnreachable(item.cause) ? undefined : item.error,
-                retry: () => store?.retryThreadText(item.key, () => {
-                  const current = queueView.current
-                  if (current.store === store && current.threadId === threadId) current.queue.refresh()
-                }),
-              }}
-            />
+            <OutboxText key={item.key} store={store} scope={sendScope} item={item} waiting={item.state === 'waiting'} onSent={() => {
+              const current = queueView.current
+              if (current.store === store && current.threadId === threadId) current.queue.refresh()
+            }} />
           ))}
           {!accessLost && waitingHere && <div className="m-conn-notice m-conn-notice--quiet" role="status">Waiting to send</div>}
         </div>

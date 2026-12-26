@@ -1,6 +1,7 @@
 // Tries a thread message with pictures or files again while the link drops, as the outbox does for bot messages
-// (docs/connection.md): with the same key on every attempt, a backoff, and for about a minute after the drop. An
-// attempt that went on for a while was getting through, so its drop starts the window again.
+// (docs/connection.md): with the same key on every attempt, a backoff, and for about a minute with the computer
+// connected; time spent waiting for the link does not count. An attempt that went on for a while was getting through, so
+// its drop starts the window again.
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { OUTBOX_GIVE_UP_MS, OUTBOX_LONG_ATTEMPT_MS, OUTBOX_RETRY_DELAYS_MS } from '../../connection/outbox'
 
@@ -21,8 +22,8 @@ export function triesAgain(failure: unknown): boolean {
 
 /**
  * Runs `attempt` (told whether it is the first) until it sends, a failure is not a dropped link, or the window is over.
- * Before each try after the first, `gate` waits for the link and gives what the try goes through; its wait is not
- * counted as the try's, so waiting for a link never starts the window again. Answers whether it was sent; the last
+ * Before each try after the first, `gate` waits for the link and gives what the try goes through; a wait that brought the
+ * link is not counted, and never starts the window again. Answers whether it was sent; the last
  * attempt's failure stays with the caller.
  */
 export async function sendQuietly<T = undefined>(
@@ -58,8 +59,10 @@ async function trySends<T>(
     let opened: T | undefined
     let gated = true
     if ((tries > 0 || options.gateFirst) && options.gate) {
+      const asked = now()
       try {
         opened = await options.gate()
+        until += now() - asked
       } catch (failure) {
         result = { failure }
         gated = false

@@ -5,7 +5,7 @@
 import type { ComputerSession, SendOptions } from '../../connection/types'
 import { markNewThreadTrace, type NewThreadTrace } from '../../perf/newThread'
 import { handoverOf, returnToComposer } from './composerPrefs'
-import { addOutgoing, settleOutgoing, threadRows, updateOutgoing, type OutgoingTile } from './outgoingMessages'
+import { addOutgoing, removeOutgoing, settleOutgoing, threadRows, updateOutgoing, type OutgoingTile } from './outgoingMessages'
 import { plainErrorMessage } from './plainError'
 import { sendQuietly } from './sendQuietly'
 
@@ -44,7 +44,14 @@ export function startFirstMessage(first: FirstMessage): void {
   if (signal?.aborted) return handover === undefined || handoverOf(scope) === handover ? returnToComposer(scope, text) : undefined
   // The message's key on every attempt, and its id in the thread until the computer's copy takes its place.
   const id = crypto.randomUUID()
-  addOutgoing(scope, { id, text, tiles: pictureTiles(options.images), createdAt: Date.now(), state: 'sending', first: true }, signal)
+  // Ends the send: the grant ended, or the person took the message back while it waited for the link.
+  const stop = new AbortController()
+  signal?.addEventListener('abort', () => stop.abort(), { once: true })
+  const takeBack = () => {
+    stop.abort()
+    removeOutgoing(scope, id)
+  }
+  addOutgoing(scope, { id, text, tiles: pictureTiles(options.images), createdAt: Date.now(), state: 'sending', first: true, takeBack }, signal)
   const go = async (): Promise<void> => {
     updateOutgoing(scope, id, { state: 'sending' })
     let failure: unknown
@@ -59,7 +66,7 @@ export function startFirstMessage(first: FirstMessage): void {
           await target.send(threadId, text, {
             ...options,
             clientRequestId: id,
-            signal,
+            signal: stop.signal,
             accepted: (receipt) => {
               if (trace) markNewThreadTrace(trace, 'sent')
               if (receipt.runId) updateOutgoing(scope, id, { runId: receipt.runId })
@@ -71,7 +78,7 @@ export function startFirstMessage(first: FirstMessage): void {
           return { failure: cause }
         }
       }, {
-        signal,
+        signal: stop.signal,
         gate: () => link.open().catch((cause: unknown) => {
           failure = cause
           throw cause
@@ -80,7 +87,7 @@ export function startFirstMessage(first: FirstMessage): void {
     } finally {
       release()
     }
-    if (signal?.aborted) return
+    if (stop.signal.aborted) return
     if (sent) {
       updateOutgoing(scope, id, { state: 'sent' })
       settleOutgoing(scope, threadRows(scope)?.() ?? [])

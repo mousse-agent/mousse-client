@@ -39,7 +39,7 @@ import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
 import { SendingClock } from '../components/SendingClock'
 import { RECONNECTING_HINT_MS } from '../../connection/computerStore'
-import { failedOnItsWay, type Outbox, type OutboxItem } from '../../connection/outbox'
+import { failedOnItsWay, isTakenBack, type Outbox, type OutboxItem } from '../../connection/outbox'
 import type { ComputerSpeech } from '../../connection/speech'
 import {
   AlertTriangle,
@@ -101,7 +101,8 @@ import { earlierFiles, refreshBotFileInfo, shownFiles } from './botFiles'
 import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
-import { handoverOf } from '../lib/composerPrefs'
+import { handoverOf, holdUnsent, releaseUnsent } from '../lib/composerPrefs'
+import { forgetDraftOrigin } from '../lib/draftAttachments'
 import { keepInPlace } from '../lib/keepInPlace'
 import { firstRow } from '../lib/readingPlace'
 import { atEnd as isAtEnd, useFollowEnd } from '../hooks/useFollowEnd'
@@ -808,13 +809,14 @@ const Message = memo(function Message({
 
 /**
  * The time under a group. A message on its way shows its time with a small clock beside it, gone once it is sent; one
- * with pictures or videos (`media`) has the ring on them as its sign instead.
+ * with pictures or videos (`media`) has the ring on them as its sign instead. `onDelete` takes back one that waits for the link.
  */
-function GroupTime({ message, pending, waiting, media }: { message: BotChatMessage; pending: boolean; waiting?: boolean; media?: boolean }) {
+function GroupTime({ message, pending, waiting, media, onDelete }: { message: BotChatMessage; pending: boolean; waiting?: boolean; media?: boolean; onDelete?(): void }) {
   return (
     <div className="bot-group-time" data-author={message.author} data-from-bot={(message.author === 'bot' && botMessageFrom(message) !== undefined) || undefined}>
       <time dateTime={message.at}>{botGroupTime(message.at)}</time>
       {pending && !media && <SendingClock label={waiting ? 'Waiting to send' : 'Sending'} />}
+      {onDelete && <>{' · '}<button type="button" onClick={onDelete}>Delete</button></>}
     </div>
   )
 }
@@ -1124,6 +1126,9 @@ export function BotChat({
     }
     return states
   }, [queued, bot.id, live])
+  // The link has been down for a moment: each message that waits for it can be taken back.
+  const linkWaits = useHeldFor(!live, RECONNECTING_HINT_MS)
+  const waitsForLink = (id: string): boolean => linkWaits && uploadStates.get(id) === 'waiting'
 
   // The largest file this computer takes, asked again each time the link comes back (the computer may have been
   // updated meanwhile, or the last ask failed); the composer leaves out a larger one with a calm note.
@@ -1589,7 +1594,15 @@ export function BotChat({
     if (outbox) {
       // Through the outbox the message stays in the chat while it waits, and if it fails it stays there too, with why,
       // Retry and Delete (`failedSends`), also after the chat closes. The composer is free for the next message.
-      const drop = () => setPending((current) => current.filter((message) => message.id !== local.id))
+      // Its words are kept on the phone until then, with their computer (a phone that changes hands drops them): an app
+      // closed while it waits finds them in the message box again.
+      const draft = `bot:${bot.id}`
+      holdUnsent(draft, admission.clientRequestId, content, nodeId)
+      const drop = () => {
+        releaseUnsent(draft, admission.clientRequestId)
+        void forgetDraftOrigin(draft)
+        setPending((current) => current.filter((message) => message.id !== local.id))
+      }
       const settled = sending.then(
         (sent) => {
           drop()
@@ -1598,6 +1611,8 @@ export function BotChat({
         },
         (failure: unknown) => {
           drop()
+          // Taken back while it waited: `deleteSend` dropped its files.
+          if (isTakenBack(failure)) return true
           // Refused before it reached the outbox: nothing keeps it, so it comes back here.
           const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
           if (!kept) forgetFiles(admission.clientRequestId)
@@ -1635,13 +1650,15 @@ export function BotChat({
   }, [outbox, put, toEnd])
 
   /**
-   * Gives a failed message up: it leaves the outbox, and its files leave this phone, the ones in memory and the copies in
+   * Gives a failed message up, or takes back one that waits: it leaves the outbox, and its files leave this phone, the ones in memory and the copies in
    * the media cache (after any copy still being written).
    */
   const deleteSend = useCallback((key: string) => {
     const item = outbox?.items().find((entry) => entry.kind === 'bot.send' && entry.key === key)
     const count = (item && sendMetaOf(item, bot.id)?.attachments?.length) ?? 0
     outbox?.forget('bot.send', key)
+    // The link came back as Delete was tapped: it is on its way, with its files.
+    if (outbox?.items().some((entry) => entry.kind === 'bot.send' && entry.key === key)) return
     forgetFiles(key)
     if (nodeId) void forgetSentBotFiles(nodeId, bot.id, key, count)
   }, [outbox, bot.id, forgetFiles, nodeId])
@@ -2099,7 +2116,8 @@ export function BotChat({
                     />
                     {failedSends.has(message.id)
                       ? <FailedSendLine error={failedSends.get(message.id)!.error} onRetry={() => retrySend(failedSends.get(message.id)!.key)} onDelete={() => deleteSend(failedSends.get(message.id)!.key)} />
-                      : (place.ends || onItsWayEnds(index)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)} />}
+                      : (place.ends || onItsWayEnds(index) || waitsForLink(message.id)) && <GroupTime message={message} pending={sending} waiting={sending && !live} media={sending && !!pendingFiles.get(message.id)?.some(isLocalMediaFile)}
+                          onDelete={waitsForLink(message.id) ? () => deleteSend(message.id.slice('pending:'.length)) : undefined} />}
                   </Fragment>
                 )
               })}

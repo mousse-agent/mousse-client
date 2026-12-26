@@ -20,7 +20,7 @@ that. This is the rule for every screen that talks to a computer.
 5. **Resync only what changed.** When the link is back, a live view goes on from the last thing it was given, and gets
    only what changed since. A screen that reads by calls reads the newest part again and merges it into what it shows.
    Neither throws away what it has and reads everything again.
-6. **Show only real failures.** An error shows only when the link is still down after the quiet window, or when the
+6. **Show only real failures.** A link error shows only when the link is still down after the quiet window, or when the
    computer refused (removed this phone, access withdrawn, over the account's budget). It is a calm line with Retry
    (`ConnectionNotice`), never a red alert, and a screen does not add a second error or toast for the same cause.
    It stays, through every try, until the link is open again.
@@ -85,18 +85,28 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   with a `LinkDownError` (`isLinkDown`), which the screen leaves to the connection notice. An action fails at once
   while the link is down; a send goes through the outbox.
 - **The outbox.** `store.outbox` (`src/connection/outbox.ts`) holds sends and actions while the link is down. It keeps
-  their order, retries a send that could not reach the computer with the same key, and fails it only on a refusal or
-  a real link failure. A send whose call only waits (unanswered until its deadline, or until the link under it drops)
-  is tried again only inside its quiet window; only bytes of its files going up start that window again, and no item
-  keeps trying for more than 30 minutes, so a message never shows as on its way for good. The window covers the wait
-  for the link too: an item never starts on a link that comes back after its window, and a call without files never
-  runs past what is left of it, so what is queued behind goes on. A call with files runs as long as its bytes keep
-  going up, and ends once they stall (`uploadStallMs`). While it is on its way a
-  message shows a small clock by its time (`SendingClock`), and once it fails, "Not sent" with Retry and Delete. A screen that sees the computer already holds an item (a chat read shows its key) settles it with `confirm`,
-  so what is queued behind it goes on without waiting for a lost answer. A failed item stays in the outbox, with its key and everything it carried, until the person
-  sends it again (`retry`) or deletes it (`forget`). Screens read `outbox.items()` to show what is waiting and what
-  failed, also after they are opened again; a failed message shows where it was sent, with Retry and Delete, and never
-  replaces what the person is writing. When a computer removes this phone, its outbox is emptied.
+  their order and tries a send that could not reach the computer again with the same key. While the computer is out of
+  reach a message waits, however long that takes, and goes once the link is back. It fails only when the computer
+  refuses it, when the link will not come back by itself (the computer needs an update), or when the computer was
+  connected for a minute without an answer. Only time with the link up counts toward that minute, never time the phone
+  slept, so a message never shows as on its way for good while the computer is there. Only bytes of its files going up
+  start the minute again, for at most 30 minutes in all. A call without files never runs past what is left of it, so
+  what is queued behind goes on; a call with files runs as long as its bytes keep going up, and ends once they stall
+  (`uploadStallMs`).
+- **What the person sees.** A message on its way shows a small clock by its time (`SendingClock`). Once the link has
+  been down for 3 seconds, one that waits can be taken back with Delete (`forget`), and in a thread it says "Waiting to
+  send". Once it fails it says "Not sent", with Retry and Delete. A screen that sees the computer already holds an item
+  (a chat read shows its key) settles it with `confirm`, so what is queued behind it goes on without waiting for a lost
+  answer. A failed item stays in the outbox, with its key and everything it carried, until the person sends it again
+  (`retry`) or deletes it. Screens read `outbox.items()` to show what is waiting and what failed, also after they are
+  opened again; a failed message shows where it was sent, and never replaces what the person is writing. When a
+  computer removes this phone, or its owner gives the phone to somebody else, its outbox is emptied before the link
+  opens again, so nothing that waited goes.
+- **Voice chat.** Words said while the computer is out of reach wait in the chat like typed ones. Voice chat stops
+  waiting for them after about a minute (`SEND_WAIT_MS`), says "Waiting to send" and listens again.
+- **An app that is closed.** The outbox lives in memory. The words of a message that still waits are kept on the phone
+  (`holdUnsent`), and are back in the message box when the chat is opened after a restart. They are never sent by
+  themselves then: the person sends them again. They go when the phone changes hands, like any draft.
 - **A busy computer.** A stream the computer refuses unread because it has no room for another yet is opened again
   by the engine client (`src/net/engine/client.ts`), after a wait that grows from 50 ms to a second, for up to 30
   seconds within the call's own deadline. Nothing ran there, so a short burst never shows; only a computer still busy

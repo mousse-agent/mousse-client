@@ -452,6 +452,23 @@ describe('a message that had failed when access ends', () => {
     expect(back.slice(1).sort()).toEqual([['t2', 'words of b', true], ['t2', 'words of c', false]])
   })
 
+  it('hands none over when the person takes it back while its Retry waits', async () => {
+    const back: string[] = []
+    const session = { nodeId: 'desk', state: () => 'open', onStateChange: () => () => undefined, watchLists: () => () => undefined, close: () => undefined } as unknown as ComputerSession
+    const store = new ComputerStore({
+      nodeId: 'desk', accountId: '', cache: storageListsCache(), open: async () => session, drop: () => undefined,
+      unsent: (_threadId, text) => back.push(text),
+    })
+    store.subscribe(() => undefined)
+    await until(() => store.view().link === 'open')
+    await expect(store.outbox.enqueue(THREAD_SEND, 'a', { threadId: 't1', text: 'words of a' }, async () => { throw new NetError('forbidden') })).rejects.toBeInstanceOf(NetError)
+    void store.outbox.enqueue(THREAD_SEND, 'first', { threadId: 't1', text: 'before' }, () => new Promise(() => undefined)).catch(() => undefined)
+    store.retryThreadText('a', () => undefined)
+    store.outbox.forget(THREAD_SEND, 'a')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(back).toEqual([])
+  })
+
   it('hands none over when the phone changed hands: they were the last person’s, also one on its way again that fails after', async () => {
     const back: Array<[string, string, boolean]> = []
     const session = { nodeId: 'desk', state: () => 'open', onStateChange: () => () => undefined, watchLists: () => () => undefined, close: () => undefined } as unknown as ComputerSession

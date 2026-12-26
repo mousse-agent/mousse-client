@@ -5,6 +5,7 @@ import type { ComputerSession, SendOptions, SteerOptions } from '../../connectio
 import type { VoiceAsk } from '../../connection/voiceAsk'
 import { isLinkDown, isSteerNotReady, isUnreachable, LinkDownError } from '../../connection/types'
 import { isOrdinaryThreadSend, THREAD_SEND, type ComputerStore } from '../../connection/computerStore'
+import { isTakenBack } from '../../connection/outbox'
 import { newId } from '../../net/canonical'
 import { fileRefusalOf, isUncertainSend, type FileRefusal, type SendReceipt, type ThreadFilesSupport } from '../../connection/threadFiles'
 import { holdUpload } from '../../connection/uploadKeepAlive'
@@ -84,7 +85,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
   const owner = store ?? computers?.(session.nodeId)
   const signal = owner?.threadSendSignal(threadId)
   const link: QuietLink = {
-    open: () => owner?.whenOpen(false, signal) ?? Promise.resolve(session),
+    // However long the computer is out of reach, a message waits for it.
+    open: () => owner?.whenOpen(false, signal, true) ?? Promise.resolve(session),
     // A listener keeps the computer's link reconnecting while a send is tried again, also after the screen went.
     keep: () => owner?.subscribe(() => undefined) ?? (() => undefined),
     signal,
@@ -231,7 +233,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             const current = queueView.current
             if (current.scope === scope && current.session !== session) current.queue.refresh()
           } catch (cause) {
-            if ((isLinkDown(cause) || isUnreachable(cause)) && store.outbox.items().some((item) => item.key === key)) return
+            if (isTakenBack(cause) || (isLinkDown(cause) || isUnreachable(cause)) && store.outbox.items().some((item) => item.key === key)) return
             store.outbox.forget(THREAD_SEND, key)
             throw cause
           }
@@ -268,7 +270,14 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     // send that may have arrived comes back to the composer as before.
     const id = crypto.randomUUID()
     const last = items.current.at(-1)?.id
-    addOutgoing(scope, { id, text, tiles: tilesOf(sent, fileDetails), createdAt: Date.now(), state: 'sending', ...(last ? { after: last } : {}) }, signal)
+    // Ends the send: the thread's grant ended, or the person took the message back.
+    const stop = new AbortController()
+    signal?.addEventListener('abort', () => stop.abort(), { once: true })
+    const takeBack = () => {
+      stop.abort()
+      removeOutgoing(scope, id)
+    }
+    addOutgoing(scope, { id, text, tiles: tilesOf(sent, fileDetails), createdAt: Date.now(), state: 'sending', takeBack, ...(last ? { after: last } : {}) }, signal)
     // The run the computer started for it tells the thread's copy apart from anything else that arrives meanwhile.
     const takenAs = (receipt: SendReceipt) => {
       sendOptions.accepted?.(receipt)
@@ -277,7 +286,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
     /** `again`: Retry, after the composer let the message go: whatever happens, it stays here with why. */
     let going = false
     const go = async (again: boolean): Promise<boolean> => {
-      if (going || signal?.aborted) return true
+      if (going || stop.signal.aborted) return true
       going = true
       if (again) onSend?.()
       // A Retry looks for its copy only after the rows shown when it was pressed: a message sent since the failure is
@@ -301,7 +310,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         done = await sendQuietly<ComputerSession>(async (first, current) => {
           failure = undefined
           const target = current ?? session
-          const options: SendOptions = { ...attemptOptions, onProgress, clientRequestId: id, signal }
+          const options: SendOptions = { ...attemptOptions, onProgress, clientRequestId: id, signal: stop.signal }
           // A try after a drop waited for the computer's link (`gate`), and goes through the thread's screen as it is
           // now, or straight through the session open now when the person left the thread.
           const send = threadSender(scope, target) ?? (first && target === session ? thread.send : undefined)
@@ -314,7 +323,7 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
             return { failure: cause }
           })
         }, {
-          signal,
+          signal: stop.signal,
           gateFirst: again || !connected || session.state() !== 'open',
           gate: () => link.open().catch((cause: unknown) => {
             failure = cause
@@ -327,6 +336,8 @@ export function ThreadComposer({ session, connected, store, threadId, thread, qu
         release()
       }
       if (signal?.aborted) return done
+      // Taken back: nothing went, and nothing comes back to the composer.
+      if (stop.signal.aborted) return true
       if (!done && attemptOptions.permissionMode) readSettings()
       if (done) {
         updateOutgoing(scope, id, { state: 'sent', percent: 100 })
