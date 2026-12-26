@@ -1212,6 +1212,9 @@ html[data-theme='light'] .m-provider-icon--mono { filter: none; }
 
 .m-command__head { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
 .m-command__head > svg { flex: none; color: var(--text-secondary); }
+/* A bot's presence in the `@` list (a Group channel's), after its name as on the desktop. */
+.m-command__presence { flex: none; width: 6px; height: 6px; margin-left: auto; border-radius: 50%; background: var(--ui-faint); }
+.m-command__presence.is-online { background: var(--success); }
 .m-command__path { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .m-command-suggestions__label { margin: 6px 10px 2px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--ui-faint); }
 .m-command-suggestions__note { margin: 6px 10px; font-size: 12.5px; color: var(--text-secondary); }
