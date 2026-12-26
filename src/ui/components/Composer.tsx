@@ -648,6 +648,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       if (now === seenHandover.current) return
       seenHandover.current = now
       dictationNow.current.discard()
+      // Where the last person's words were to go, and the words heard of their failed recording: no Retry or
+      // dictation of the next person's lands there.
+      unfinishedWords.current = null
+      landedCaret.current = null
+      setDictationRange(null)
       filesRef.current.forEach(releaseFile)
       setText('')
       setQuotes([])

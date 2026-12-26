@@ -1194,6 +1194,31 @@ describe('dictation only ever uses a computer', () => {
     await waitFor(() => expect(box).toHaveValue(`Fix the login the logging bug ${FAKE_TRANSCRIPT}`))
   })
 
+  it('lets a failure over a selection go with the box when the phone changes hands: the next person’s dictation never touches it', async () => {
+    const { box, session, original } = await failOverSelection()
+    expect(box).toHaveValue('Fix the login the logging bug')
+    act(() => handOverComposers('node-studio', []))
+    // The last person's words, the words heard after their selection, and their Retry are gone.
+    expect(box).toHaveValue('')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // The next person writes the same words and dictates at their end; the recording fails with nothing heard and is
+    // sent again: its text goes at the end, never over the last person's range.
+    fireEvent.change(box, { target: { value: 'Fix the login the logging bug' } })
+    let tries = 0
+    vi.spyOn(session.speech, 'startRecording').mockImplementationOnce((_type, onWords) => {
+      const upload = original('audio/webm', onWords)
+      return { add: upload.add, get bytes() { return upload.bytes }, cancel: upload.cancel, finish: () => (tries++ ? upload.finish() : Promise.reject(new NetError('peer_offline'))) }
+    })
+    box.focus()
+    box.setSelectionRange(box.value.length, box.value.length)
+    fireEvent.click(screen.getByRole('button', { name: 'Voice input' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Done, insert the text' }))
+    const alert = await screen.findByRole('alert')
+    expect(box).toHaveValue('Fix the login the logging bug')
+    fireEvent.click(within(alert).getByRole('button', { name: 'Send the recording again' }))
+    await waitFor(() => expect(box).toHaveValue(`Fix the login the logging bug ${FAKE_TRANSCRIPT}`))
+  })
+
   it('puts a new recording after a dismissed failure at the caret', async () => {
     const { box, alert } = await failOverSelection()
     fireEvent.click(within(alert).getByRole('button', { name: 'Dismiss' }))
