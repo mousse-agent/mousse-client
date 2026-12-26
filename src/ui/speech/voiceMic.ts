@@ -1,6 +1,6 @@
 // The microphone for Voice Mode: one stream held for the whole conversation, metered all the
 // time (for the wave, end of speech and barge-in), recording one utterance at a time to the computer.
-import type { ComputerSpeech, SentWords, SpeechRecording } from '../../connection/speech'
+import { CHANGED_HANDS, SpeechError, handedOver, type ComputerSpeech, type SentWords, type SpeechRecording } from '../../connection/speech'
 import { meterStream, type AudioLevels } from './audioLevels'
 import { AUDIO_BITS_PER_SECOND, blobBytes, pickMimeType } from './useDictation'
 
@@ -36,6 +36,20 @@ interface Take {
   chain: Promise<void>
   discard: boolean
   stopped: Promise<void>
+  /** Whose the phone was as the take began (`ComputerSpeech.handoverKey`); undefined when not known. */
+  key?: string
+  /** It became `changedHands`: voice chat says so even if nothing was recorded yet. */
+  changedHands?: boolean
+}
+
+/** What a take held on the phone becomes once the phone changed hands: nothing of it goes, and it says why. */
+function changedHands(bytes: number): SpeechRecording {
+  return {
+    add: () => undefined,
+    get bytes() { return bytes },
+    finish: () => Promise.reject(new SpeechError('failed', CHANGED_HANDS, true)),
+    cancel: () => undefined,
+  }
 }
 
 /** How long the audio meter may take to start before voice chat gives up. */
@@ -92,9 +106,17 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
 
   const commit = (current: Take) => {
     if (current.sent || current.discard) return
+    // The phone changed hands while this take was held here: what the one person said never goes as the other's.
+    if (handedOver(current.key, speech.handoverKey?.())) {
+      current.sent = changedHands(current.held.reduce((sum, bytes) => sum + bytes.length, 0))
+      current.changedHands = true
+      current.held = []
+      return
+    }
+    // Voice chat's own recording: a computer that takes it is told so (dictation's never is).
     const sent = speech.startRecording(current.recorder.mimeType || mimeType || 'audio/webm', (words) => {
       if (!current.discard) options.onWords?.(words)
-    })
+    }, { voice: true })
     current.sent = sent
     for (const bytes of current.held) sent.add(bytes)
     current.held = []
@@ -117,6 +139,7 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
         chain: Promise.resolve(),
         discard: false,
         stopped: new Promise<void>((resolve) => { stopped = resolve }),
+        key: speech.handoverKey?.(),
       }
       recorder.ondataavailable = (event) => {
         if (!event.data || event.data.size === 0 || current.discard) return
@@ -154,6 +177,7 @@ export async function openVoiceMic(speech: ComputerSpeech, options: { onError?(e
       await current.chain
       if (current.discard) return null
       commit(current)
+      if (current.changedHands) return current.sent
       if (!current.sent?.bytes) {
         current.sent?.cancel()
         return null

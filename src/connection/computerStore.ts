@@ -6,7 +6,7 @@ import { followPeerState, openSupervisedPeer, retrySupervisedPeer } from '../net
 import type { LiveState } from '../net/liveReader'
 import type { Access } from '../net/accessByPerson'
 import type { ComputerLists, ComputerSession, ListsHandlers, ListThread, SendOptions, SessionEndReason, ThreadStatus } from './types'
-import { isComputerAccessLoss, isUnreachable, LinkDownError } from './types'
+import { isComputerAccessLoss, isLinkDown, isUnreachable, LinkDownError } from './types'
 import type { NetworkSignals } from './networkSignals'
 import { parseBots, type ComputerBots } from './bots'
 import { BOT_BROWSER_READS, type BotBrowsers } from './botBrowser'
@@ -301,6 +301,8 @@ export const STABLE_OPEN_MS = 30_000
 const RECORDING_LINK_WAIT_MS = 5_000
 /** Speech reads that wait for the link, as other reads do; actions act only on a link open now. */
 const SPEECH_READS: ReadonlySet<string> = new Set(['speech.options', VOICE_LEARNING_READ])
+/** What a recording's calls get from a computer that removed this phone: no access there any more. */
+const removedFromComputer = (): NetError => new NetError('revoked', 'This computer removed this phone.')
 const SAVE_DELAY_MS = 500
 /** Routine saves are at least this far apart: a busy computer changes its lists every second. */
 export const SAVE_EVERY_MS = 5_000
@@ -878,18 +880,38 @@ export class ComputerStore {
       const recording = method === 'speech.listen' || method === 'speech.upload'
       const keep = recording ? this.subscribe(() => undefined) : undefined
       const giveUp = new AbortController()
+      /** The call went out to the computer: what became of it is not known from a removal after that. */
+      let dispatched = false
       const timer = recording ? setTimeout(() => giveUp.abort(), RECORDING_LINK_WAIT_MS) : undefined
       try {
         const now = this.current.link === 'open' && !this.disposed ? this.current.session : undefined
         const session = now ?? (recording || SPEECH_READS.has(method) ? await this.whenOpen(!recording, giveUp.signal) : undefined)
         clearTimeout(timer)
-        if (!session?.speech?.rpc) throw new LinkDownError(NOT_CONNECTED)
-        return await session.speech.rpc(method, params, options)
+        if (!session?.speech?.rpc) throw this.current.link === 'removed' && recording ? removedFromComputer() : new LinkDownError(NOT_CONNECTED)
+        // Last, once the link is there: a recording asks whose the phone is now (it may have changed while it waited).
+        const { beforeSend, ...rest } = options ?? {}
+        beforeSend?.()
+        dispatched = true
+        return await session.speech.rpc(method, params, rest)
+      } catch (error) {
+        // A recording on a computer that removed this phone before the call went has no access there, not a link that
+        // dropped. A call that already went keeps its own failure: its sound may be there, and the sender counts it so.
+        if (recording && !dispatched && this.current.link === 'removed' && (isLinkDown(error) || (error instanceof NetError && error.code === 'cancelled'))) throw removedFromComputer()
+        throw error
       } finally {
         clearTimeout(timer)
         keep?.()
       }
-    }, () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined)))
+    }, () => (this.current.link === 'open' && !this.disposed ? this.current.session : undefined), () => this.holder()))
+  }
+
+  /**
+   * Whose the phone is on this computer, and every change seen to it: also each time this computer removed the phone,
+   * so a removal and a new grant as the same person still counts as a change to a recording that began before.
+   */
+  holder(): Access | undefined {
+    const access = this.options.access?.() ?? this.current.access
+    return access && { ...access, generation: (access.generation ?? 0) + this.grant }
   }
 
   private botsView?: ComputerBots

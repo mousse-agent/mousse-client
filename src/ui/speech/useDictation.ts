@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { SpeechError, type ComputerSpeech, type SentWords, type SpeechRecording, type SpeechSelection } from '../../connection/speech'
+import { SpeechError, finalRecordingError, type ComputerSpeech, type SentWords, type SpeechRecording, type SpeechSelection } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { meterStream, type AudioLevels } from './audioLevels'
 import { computerCannotDictate, downloadingText, firstDictationModel } from './firstModel'
@@ -177,6 +177,9 @@ export function useDictation({ speech, disabled, scope, onTranscript }: { speech
         setChooser({ type: 'transcribe', recording })
         return
       }
+      // A recording the computer will not take any more (whose device this is changed) is not kept for Retry, and the
+      // words heard of it are not put in the message: what one person said does not go on as another's.
+      if (finalRecordingError(cause)) return fail(errorMessage(cause), null)
       // The words already on screen stay with the person; Retry puts the whole text in their place.
       const heard = wordsRef.current && (wordsRef.current.settled + wordsRef.current.open).trim()
       if (heard) onTranscriptRef.current(heard, true)

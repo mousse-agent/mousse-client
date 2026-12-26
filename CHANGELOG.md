@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Voice chat on your phone uses the words Voice Learning learned on your computer. Dictation stays as it was.
+- When a computer stops a recording because the phone changed hands, the phone says so and never sends it again.
 - A thread keeps the access you start it with. To go on with another, fork the thread with one tap in its settings.
 - A model without the access of your thread now offers a fork that runs on it.
 - New threads offer only the access modes that the picked model has.
