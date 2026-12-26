@@ -1,14 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
+import { Composer, type SendResult } from '../components/Composer'
+import { LazyBotFace } from '../bots/face/LazyBotFace'
+import { useSpeechOffComputer } from '../hooks/connection'
+import type { TaggableBot } from '../lib/composerText'
+import { parseWireBotLook } from './groupLooks'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Request, type Send } from './contract'
-import { GroupMessages } from './GroupMessages'
-import { mentionedBots } from './mentions'
+import { GroupMessages, type Outgoing } from './GroupMessages'
+import { mentionedBots, mentionList, outsideBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
 import type { Directory } from './useGroups'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
 
 // The person may no longer read the channel.
 const refused = (code: string) => isRefusal(code) || code === 'signed_out' || code === 'closed'
+
+type Pending = { input: Send; busy: boolean; maybe?: boolean }
+const noop = () => {}
 
 // Unconfirmed sends by Group and channel. Module scope keeps the client
 // message ID across sheet remounts, so a retry can never post twice.
@@ -141,11 +149,12 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     else drafts.delete(slot)
     setTextState(next)
   }
-  const [pending, setPendingState] = useState<{ input: Send; busy: boolean } | undefined>(() => {
+  // A send not confirmed. Found again on opening the chat, it may have gone before the chat closed.
+  const [pending, setPendingState] = useState<Pending | undefined>(() => {
     const input = unconfirmed.get(slot)
-    return input && { input, busy: false }
+    return input && { input, busy: false, maybe: true }
   })
-  function setPending(next?: { input: Send; busy: boolean }) {
+  function setPending(next?: Pending) {
     if (next) unconfirmed.set(slot, next.input)
     else unconfirmed.delete(slot)
     setPendingState(next)
@@ -275,7 +284,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         return
       }
       setPending(undefined)
-      setText('')
+      // Shown as sent until the channel's page has it.
+      setSent(list => [...list, { input, messageId: receipt.messageId }])
       void load()
     } catch (reason) {
       if (unconfirmed.get(slot) !== input) return
@@ -292,13 +302,53 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         setMessages(undefined)
         setRefusedNow(true)
       }
-      setPending({ input, busy: false })
+      // No answer may still mean it went: Retry sends it under the same ID, so it never posts twice.
+      const code = codeOf(reason)
+      setPending({ input, busy: false, maybe: code === 'timeout' || code === 'unknown' })
     }
   }
 
+  // Sent here and taken, until the channel's page shows them.
+  const [sent, setSent] = useState<{ input: Send; messageId: string }[]>([])
+  useEffect(() => {
+    const onPage = new Set(messages?.map(message => message.messageId))
+    setSent(list => (list.some(entry => onPage.has(entry.messageId)) ? list.filter(entry => !onPage.has(entry.messageId)) : list))
+  }, [messages])
+  const outgoing: Outgoing[] = [
+    ...sent.map((entry): Outgoing => ({ id: entry.input.clientMessageId, messageId: entry.messageId, text: entry.input.text, mentions: entry.input.mentions, state: 'sent' })),
+    ...(pending ? [{ id: pending.input.clientMessageId, text: pending.input.text, mentions: pending.input.mentions, state: pending.busy ? 'sending' as const : 'failed' as const, maybe: pending.maybe }] : []),
+  ]
+  // Said above the box after a send it could not take, while the box holds those words: it goes as the person edits them.
+  const [saidFor, setSaidFor] = useState<{ text: string; words: string }>()
+  const said = saidFor && saidFor.text === text.trim() ? saidFor.words : undefined
+  const speech = useSpeechOffComputer()
+  // The bots of this channel the `@` list offers, as the desktop's: each with its face and whether it is online.
+  const taggable = useMemo((): TaggableBot[] => group.bots
+    .filter(bot => !bot.inactive && channel.botIds.includes(bot.botId))
+    .map(bot => {
+      const look = parseWireBotLook(bot.look)
+      return { id: bot.botId, name: bot.name, online: bot.online, ...(look ? { face: <LazyBotFace look={look} state="idle" size={18} view="head" still /> } : {}) }
+    }), [group.bots, channel.botIds])
+  const outside = outsideBots(text, group, channel)
+  const tooLong = !messageText(text) && /\P{White_Space}/u.test(text) && !/\p{Cs}/u.test(text)
+  function composerSend(typed: string): SendResult {
+    if (pending) {
+      setSaidFor({ text: typed, words: pending.busy ? 'Your last message is still on its way.' : 'Retry or remove the message that wasn’t sent first.' })
+      return false
+    }
+    if (!writable) {
+      setSaidFor({ text: typed, words: 'Messages can’t be sent right now. What you wrote stays here.' })
+      return false
+    }
+    if (!messageText(typed)) return false
+    setSaidFor(undefined)
+    void send({ groupId, channelId, clientMessageId: operationId(), text: typed, mentions: mentionedBots(typed, group, channel) })
+    return true
+  }
+
   const canPost = !channel.adminsOnly || group.role !== 'member'
-  const draft = pending?.input.text ?? text
-  const newest = messages?.at(-1)?.messageId
+  // One's own message just written is followed to the end too, as on the desktop.
+  const newest = outgoing.at(-1)?.id ?? messages?.at(-1)?.messageId
   // Pinned to the newest while the person has not scrolled up, also when the keyboard or the sheet changes its height.
   const pinned = useRef(true)
   useEffect(() => {
@@ -324,29 +374,39 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       <div className="mg-chat__timeline" ref={timeline}>
         {loadFailed && <><Notice>Could not load messages.</Notice><Button onClick={() => void readNow()}>Reload messages</Button></>}
         {!messages && !loadFailed && <p role="status">Loading messages…</p>}
-        {messages && <GroupMessages messages={messages} people={group} />}
+        {messages && <GroupMessages messages={messages} people={group} outgoing={outgoing} writable={writable}
+          onRetry={() => { if (pending && !pending.busy && writable) void send(pending.input) }}
+          onRemove={() => setPending(undefined)} />}
       </div>
       {refusedNow ? <KeptText key={String(pending?.busy)} groupId={groupId} channelId={channelId} removed={() => {
         setTextState('')
         setPendingState(undefined)
       }} />
         : !canPost ? <p className="mg-chat__composer">Only admins can post in this channel.</p> : (
-        <form className="mg-chat__composer" onSubmit={event => {
-          event.preventDefault()
-          if (!writable || pending || !messageText(text)) return
-          void send({ groupId, channelId, clientMessageId: operationId(), text, mentions: mentionedBots(text, group, channel) })
-        }}>
-          <textarea aria-label="Message" placeholder={`Message #${channel.name}`} rows={1} value={draft} readOnly={!!pending} onChange={e => setText(e.target.value)} />
-          {pending && !pending.busy ? (
-            <>
-              <Notice>Not sent yet.</Notice>
-              <Button type="button" disabled={!writable} onClick={() => void send(pending.input)}>Try again</Button>
-              <Button type="button" variant="ghost" onClick={() => { setPending(undefined); setText('') }}>Discard</Button>
-            </>
-          ) : (
-            <Button type="submit" disabled={!writable || !!pending || !messageText(text)}>Send</Button>
+        <div className="mg-chat__dock">
+          {(said || outside.length > 0 || tooLong) && (
+            <div className="mg-chat__notices">
+              {outside.length > 0 && <Notice tone="info">{`${mentionList(outside)} ${outside.length === 1 ? 'isn’t' : 'aren’t'} in #${channel.name}.`}</Notice>}
+              {tooLong && <Notice tone="error">Shorten your message to send it.</Notice>}
+              {said && <Notice tone="info">{said}</Notice>}
+            </div>
           )}
-        </form>
+          {/* The bot chat's box: dictation is its only voice, and Groups have no voice chat. */}
+          <Composer
+            key={slot}
+            active={false}
+            sendable={writable}
+            placeholder={`Message #${channel.name}`}
+            initialText={text}
+            onTextChange={setText}
+            speech={speech}
+            taggableBots={taggable}
+            plainTags
+            onSend={composerSend}
+            onStop={noop}
+            oneRow
+          />
+        </div>
       )}
     </>
   )

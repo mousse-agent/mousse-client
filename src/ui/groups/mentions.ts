@@ -28,3 +28,18 @@ export function mentionedBots(text: string, group: Pick<GroupInfo, 'bots'>, chan
   }
   return [...found].sort()
 }
+
+/** The names of the Group's bots a message names as `@Name` that are not in this channel, so do not hear of it. */
+export function outsideBots(text: string, group: Pick<GroupInfo, 'bots'>, channel: Pick<ChannelInfo, 'botIds'>): string[] {
+  if (!text.includes('@')) return []
+  const outside = group.bots.filter(bot => !bot.inactive && !channel.botIds.includes(bot.botId)).map(bot => bot.botId)
+  const named = new Set(mentionedBots(text, group, { botIds: outside }))
+  return group.bots.filter(bot => named.has(bot.botId)).map(bot => bot.name)
+}
+
+/** `@A`, `@A and @B`, `@A, @B, and @C`, as the desktop lists names. */
+export function mentionList(names: readonly string[]): string {
+  const tagged = names.map(name => '@' + name)
+  if (tagged.length <= 2) return tagged.join(' and ')
+  return `${tagged.slice(0, -1).join(', ')}, and ${tagged.at(-1)}`
+}
