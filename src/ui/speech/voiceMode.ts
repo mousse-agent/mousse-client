@@ -7,7 +7,7 @@ import { fencedBlocks, type FencedBlock } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
-import { SpeechError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind, type SentWords } from '../../connection/speech'
+import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind, type SentWords } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
 import { bargeInOutcome, withoutEcho } from './bargeIn'
@@ -82,6 +82,8 @@ export interface VoicePlayer {
   pause(): void
   resume(): void
   stop(): void
+  /** Lowers the sound to nothing over `ms`; false where it cannot, and nothing changes. */
+  fadeOut?(ms: number): boolean
   /** How much of each clip has played, in the order they were pushed; readable after `stop` too. */
   played?(): readonly ClipPlayed[]
 }
@@ -725,15 +727,18 @@ export class VoiceModeController {
     } catch (cause) {
       if (!mine()) return
       this.transcription = null
+      // A recording the computer will not take any more says why in its own words (whose device this is changed); voice
+      // chat listens for the next turn, and nothing of it is sent.
+      const said = finalRecordingError(cause) ? errorMessage(cause) : `Dictation failed: ${errorMessage(cause)}`
       if (verifying && this.resumeHeld()) {
-        this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
+        this.showNotice(said, 'Dictation failed')
         return
       }
       if (cause instanceof SpeechError && cause.code === 'no_model') {
         this.set({ chooser: 'dictation', partial: '' })
         return
       }
-      this.showNotice(`Dictation failed: ${errorMessage(cause)}`, 'Dictation failed')
+      this.showNotice(said, 'Dictation failed')
       this.listen()
     }
   }
@@ -989,6 +994,8 @@ export class VoiceModeController {
         piece.clips.push({ at: turn.clips++, bytes: clip.bytes.length })
         player.push(clip, turn.gapMs)
         turn.gapMs = 0
+        // The reply's sound is ready: a cue still playing gives way to it.
+        if (this.cues?.audible) this.cues.yieldToReply()
       },
       signal,
     }).then(

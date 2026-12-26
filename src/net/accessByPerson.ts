@@ -12,6 +12,11 @@ export interface Access {
   level: AccessLevel
   /** The phone is the owner's own. */
   isMe: boolean
+  /**
+   * The phone's own count of the changes it saw to whose it is or its level on that computer (never sent by the computer):
+   * a change and back between two looks still moves it.
+   */
+  generation?: number
 }
 
 export function accessOf(value: unknown): Access | undefined {

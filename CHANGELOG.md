@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Voice chat on your phone uses the words Voice Learning learned on your computer. Dictation stays as it was.
+- When a computer stops a recording because the phone changed hands, the phone says so and never sends it again.
 - A thread keeps the access you start it with. To go on with another, fork the thread with one tap in its settings.
 - A model without the access of your thread now offers a fork that runs on it.
 - New threads offer only the access modes that the picked model has.
@@ -14,7 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When someone lowers your access to their computer, what the phone kept of it goes too.
 - New bots no longer ask which devices may use them.
 - Voice chat now reads the last sentence of a finished message at once, instead of waiting up to a second.
-- Voice chat says a soft "Hmm" when a reply takes over 3 seconds, and never talks over or cuts off the answer.
+- Voice chat says a soft "Hmm" when a reply takes over 3 seconds. On Android it fades out as soon as the answer is ready.
 - Voice chat starts getting your computer's speech models ready when you open it.
 - Turn on Voice Learning and pick its model under Labs in Settings. It stays in step with Labs on your computer.
 - Voice chat reads a reply to its end when work that finished in the background shows up in the middle of it.
