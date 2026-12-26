@@ -12,6 +12,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.PluginHandle;
 import com.getcapacitor.WebViewListener;
 
 public class MainActivity extends BridgeActivity {
@@ -36,6 +37,8 @@ public class MainActivity extends BridgeActivity {
         // Start the mousse-net engine (Rust transport and its loopback byte path) while the WebView
         // is still loading. It runs off the main thread, and does nothing in builds without the engine.
         MousseNetEngine.INSTANCE.prewarm(this);
+        // A screen Android restores from saved state never takes a share an earlier screen took (MousseSharePlugin).
+        MousseSharePlugin.screenCreated(savedInstanceState != null);
         super.onCreate(savedInstanceState);
         // When the WebView's renderer dies (a GPU driver fault, or Android reclaiming memory),
         // Android ends the whole app unless someone handles it. Start the screen again instead.
@@ -51,6 +54,9 @@ public class MainActivity extends BridgeActivity {
             public void onPageStarted(WebView view) {
                 // A page that starts again (Reload after an error) no longer speaks or listens.
                 MousseVoiceService.Companion.hide(MainActivity.this);
+                // Nor does it get a share taken for an earlier page (MousseSharePlugin).
+                PluginHandle share = bridge.getPlugin("MousseShare");
+                if (share != null) ((MousseSharePlugin) share.getInstance()).pageStarted();
             }
 
             @Override
