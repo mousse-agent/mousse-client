@@ -451,4 +451,32 @@ describe('a message that had failed when access ends', () => {
     await until(() => back.length === 3)
     expect(back.slice(1).sort()).toEqual([['t2', 'words of b', true], ['t2', 'words of c', false]])
   })
+
+  it('hands none over when the phone changed hands: they were the last person’s, also one on its way again that fails after', async () => {
+    const back: Array<[string, string, boolean]> = []
+    const session = { nodeId: 'desk', state: () => 'open', onStateChange: () => () => undefined, watchLists: () => () => undefined, close: () => undefined } as unknown as ComputerSession
+    const store = new ComputerStore({
+      nodeId: 'desk', accountId: '', cache: storageListsCache(), open: async () => session, drop: () => undefined,
+      unsent: (threadId, text, maybeSent) => back.push([threadId, text, maybeSent]),
+    })
+    store.subscribe(() => undefined)
+    await until(() => store.view().link === 'open')
+    for (const key of ['a', 'b']) {
+      const sent = store.outbox.enqueue(THREAD_SEND, key, { threadId: 't1', text: `words of ${key}` }, async () => { throw new NetError('forbidden') })
+      await expect(sent).rejects.toBeInstanceOf(NetError)
+    }
+    // Tried again, and its answer still out as the phone changes hands.
+    let answer!: (failure: Error) => void
+    const waiting = store.outbox.enqueue(THREAD_SEND, 'first', { threadId: 't1', text: 'before' }, () => new Promise((_, reject) => { answer = reject }))
+    waiting.catch(() => undefined)
+    let retried = false
+    store.retryThreadText('b', () => { retried = true })
+    store.endAccess({ handedOver: true })
+    // The answer from before comes late.
+    answer?.(new NetError('forbidden'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(back).toEqual([])
+    expect(retried).toBe(false)
+    expect(store.outbox.items()).toEqual([])
+  })
 })
