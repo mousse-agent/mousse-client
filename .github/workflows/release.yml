@@ -37,28 +37,40 @@ concurrency:
 jobs:
   # A pre-release made by hand from a "Run workflow" test build pushes its tag, which starts this workflow again.
   # That release already has its files, so the tag's run stops here instead of failing the package.json check.
-  # Only a release GitHub confirms is there stops the run; any other answer builds and checks as before.
+  # It stops only for a pushed -rc.N tag whose release GitHub shows as a published pre-release of this same
+  # commit, with exactly the four files a build makes. Anything else, a draft, a moved tag, missing or extra
+  # files, a lookup error or "Run workflow", builds and checks as before.
   published:
     name: Look for this tag's release
     runs-on: ubuntu-latest
     outputs:
-      exists: ${{ steps.look.outputs.exists }}
+      duplicate: ${{ steps.look.outputs.duplicate }}
     steps:
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          exists=false
-          if [ "$GITHUB_REF_TYPE" = tag ] && gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null; then
-            exists=true
-            echo "::notice::$GITHUB_REF_NAME is already released; nothing to build."
+          duplicate=false
+          tag="$GITHUB_REF_NAME"
+          v="${tag#v}"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ] && [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] &&
+            found=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish,assets \
+              --jq '[.isDraft, .isPrerelease, .targetCommitish, ([.assets[] | select(.state == "uploaded") | .name] | sort | join(" "))] | @tsv'); then
+            want=$(printf '%s\n' "mousse-client-$v.aab" "mousse-client-$v.apk" "mousse-client-web-$v.zip" SHA256SUMS.txt | LC_ALL=C sort | paste -sd' ')
+            IFS=$'\t' read -r draft pre target files <<< "$found"
+            if [ "$draft" = false ] && [ "$pre" = true ] && [ "$target" = "$GITHUB_SHA" ] && [ "$files" = "$want" ]; then
+              duplicate=true
+              echo "::notice::$tag is already a published pre-release of $GITHUB_SHA with its files; nothing to build."
+            else
+              echo "::notice::$tag has a release, but not a published pre-release of $GITHUB_SHA with its files; building as usual."
+            fi
           fi
-          echo "exists=$exists" >> "$GITHUB_OUTPUT"
+          echo "duplicate=$duplicate" >> "$GITHUB_OUTPUT"
 
   check:
     name: Typecheck and test
     needs: published
-    if: needs.published.outputs.exists != 'true'
+    if: needs.published.outputs.duplicate != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
