@@ -500,6 +500,84 @@ describe('voice chat', () => {
     ctx.voice.exit()
   })
 
+  describe('a message written to its end', () => {
+    // Neither wait ends in time here: what is read is read because the message is finished.
+    const SLOW = { lineWholeMs: 60_000, settleMs: 60_000 }
+    const words = 'I will look at the build log first.'
+    const start = async (options: Parameters<typeof setup>[0] = SLOW) => {
+      const ctx = setup(options)
+      await ctx.voice.start()
+      await speakTurn(ctx)
+      /** Sets the message `id`, as the conversation has it now, while the agent works on. */
+      const write = (id: string, text: string, final?: true) => ctx.change({ working: true, messages: [...ctx.conversation.messages.filter((message) => message.id !== id), { id, text, ...(final ? { final } : {}) }] })
+      return { ...ctx, write }
+    }
+
+    it('is read at once while the agent works on, and only once', async () => {
+      const ctx = await start()
+      ctx.write('r1', words)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      // Its words stay the same: only that they are all there is new.
+      ctx.write('r1', words, true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words]))
+      ctx.write('r1', words, true)
+      ctx.write('r2', 'It is fixed.', true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words, 'It is fixed.']))
+      await pause(30)
+      expect(ctx.speech.spoken).toHaveLength(2)
+      ctx.voice.exit()
+    })
+
+    it('waits when it closes in the middle of a sentence, as the next message may go on with it', async () => {
+      const ctx = await start()
+      ctx.write('r1', 'The build failed bec', true)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+
+    it('is read past a notice from Mousse', async () => {
+      const ctx = await start()
+      ctx.write('r1', words, true)
+      ctx.change({ messages: [...ctx.conversation.messages, { id: 'n1', text: '', notice: true }] })
+      ctx.write('r2', 'It is fixed.', true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words, 'It is fixed.']))
+      ctx.voice.exit()
+    })
+
+    // Queued words show only once the turn before them is over: until then a notice is taken for them, as a guess.
+    it('is not read when which message is the one just said is only guessed, as it can be the answer to an earlier one', async () => {
+      const ctx = await start({ ...SLOW, admit: false, replyTimeoutMs: 60_000 })
+      ctx.change({ working: true, messages: [...ctx.conversation.messages, { id: 'n1', text: '', notice: true }] })
+      ctx.write('r0', 'The answer to the turn before.', true)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.change({ messages: [...ctx.conversation.messages, { id: 'mine', text: FAKE_TRANSCRIPT, mine: true }] })
+      ctx.write('r1', words, true)
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual([words]))
+      ctx.voice.exit()
+    })
+
+    it('says nothing more when it was rewritten after its first words were read', async () => {
+      const ctx = await start()
+      ctx.write('r1', 'Yes. It')
+      await vi.waitFor(() => expect(ctx.speech.spoken).toEqual(['Yes.']))
+      ctx.write('r1', 'No.', true)
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual(['Yes.'])
+      ctx.voice.exit()
+    })
+
+    it('is not read as the answer when it was there before the words just said', async () => {
+      const ctx = await start()
+      ctx.change({ working: true, messages: ctx.conversation.messages.map((message) => (message.id === 'old' ? { ...message, final: true as const } : message)) })
+      await pause(30)
+      expect(ctx.speech.spoken).toEqual([])
+      ctx.voice.exit()
+    })
+  })
+
   it('reads a one-paragraph reply sentence by sentence, in order, with the pause each break needs', async () => {
     // The turn settles only after a minute here, so whatever is read before that is read without waiting for it.
     const ctx = setup({ settleMs: 60_000 })
