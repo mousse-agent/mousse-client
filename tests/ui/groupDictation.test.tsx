@@ -305,17 +305,19 @@ describe('when the voice computer\'s phone changes hands', () => {
   it.each([
     ['the first computer, then one picked', null, 'node-studio', 'node-laptop'],
     ['a picked computer, then back to the first', 'node-laptop', 'node-laptop', 'node-studio'],
-  ])('follows the computer a recording was made on, %s in Settings › Voice', async (_name, pickedFirst, owner, pickedAfter) => {
+  ])('drops the Retry on a switch from %s in Settings › Voice, and the heard words on their own computer\'s handover', async (_name, pickedFirst, owner, pickedAfter) => {
     if (pickedFirst) setSpeechComputer(pickedFirst)
     const rec = recordings(linkDown)
     renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
     await dictateHeard(rec)
     await waitFor(() => expect(retryOffered()).toBeInTheDocument())
     await pickVoice(pickedAfter === 'node-studio' ? null : pickedAfter)
-    // The computer picked now changes hands: the recording was made on the other one, and stays.
+    // The kept recording was the last computer's: it goes with the switch. Its heard words keep their mark.
+    expect(retryOffered()).not.toBeInTheDocument()
+    expect(box()).toHaveValue('the logging')
+    // The computer picked now changes hands: the words were dictated on the other one, and stay.
     await linkBack(pickedAfter, true)
     expect(box()).toHaveValue('the logging')
-    expect(retryOffered()).toBeInTheDocument()
     await linkBack(owner, true)
     expect(box()).toHaveValue('')
     expect(retryOffered()).not.toBeInTheDocument()
@@ -486,19 +488,34 @@ describe('when the voice computer\'s phone changes hands', () => {
     expect(box()).toHaveValue('')
   })
 
-  it('drops the kept recording and its Retry as soon as a fresh one is asked for, also when its microphone then fails', async () => {
+  it('brings no Retry back from before a voice computer switch when the new computer cannot look up its model', async () => {
     const rec = recordings(linkDown)
     renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
     await dictateHeard(rec)
     await waitFor(() => expect(retryOffered()).toBeInTheDocument())
     fireEvent.change(box(), { target: { value: '' } })
     await pickVoice('node-laptop')
-    const getUserMedia = navigator.mediaDevices.getUserMedia as unknown as ReturnType<typeof vi.fn>
-    getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
-    const alert = await screen.findByRole('alert')
-    await waitFor(() => expect(within(alert).getByRole('button', { name: 'Retry microphone' })).toBeInTheDocument())
     expect(retryOffered()).not.toBeInTheDocument()
+    vi.spyOn(FakeComputerSpeech.prototype, 'options').mockRejectedValueOnce(new SpeechError('no_host', 'No computer runs speech right now.'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)))
+    expect(retryOffered()).not.toBeInTheDocument()
+  })
+
+  it('closes a model chooser open for a start when the voice computer switches, and records nothing', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    vi.spyOn(FakeComputerSpeech.prototype, 'options').mockResolvedValueOnce({ kind: 'dictation', selection: null, providers: [], local: [] })
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    const button = await screen.findByRole('button', { name: 'Voice input' })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    await screen.findByRole('dialog', { name: 'Choose a dictation model' })
+    await pickVoice('node-laptop')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose a dictation model' })).not.toBeInTheDocument())
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    expect(rec.started).not.toHaveBeenCalled()
   })
 
   /** Each microphone request waits until the test answers it, in any order. */
@@ -611,5 +628,35 @@ describe('when the voice computer\'s phone changes hands', () => {
     expect(await screen.findByRole('textbox', { name: 'What you wrote' })).toHaveValue('the logging')
     act(() => { handOverComposers('node-studio', []) })
     expect(screen.queryByRole('textbox', { name: 'What you wrote' })).toBeNull()
+  })
+
+  it('stops a start waiting for the microphone when the voice computer switches', async () => {
+    const rec = recordings(async () => FAKE_TRANSCRIPT)
+    const mic = heldMicrophone()
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    const button = await screen.findByRole('button', { name: 'Voice input' })
+    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(button)
+    await waitFor(() => expect(mic.answers).toHaveLength(1))
+    await pickVoice('node-laptop')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled())
+    await mic.answer(0)
+    expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument()
+    expect(rec.started).not.toHaveBeenCalled()
+  })
+
+  it('discards a recording under way when the voice computer switches, and none of its text lands', async () => {
+    let land!: () => void
+    const rec = recordings(() => new Promise<string>(resolve => { land = () => resolve(FAKE_TRANSCRIPT) }))
+    renderChat(online(createFakeConnection({ latencyMs: 0, signedIn: true })))
+    await startDictation()
+    await waitFor(() => expect(rec.started).toHaveBeenCalled())
+    await rec.hear()
+    await pickVoice('node-laptop')
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recording' })).not.toBeInTheDocument())
+    if (land) await act(async () => land())
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(box()).toHaveValue('')
+    expect(retryOffered()).not.toBeInTheDocument()
   })
 })
