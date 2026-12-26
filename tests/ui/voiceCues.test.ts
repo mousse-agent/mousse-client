@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SpeechClip } from '../../src/connection/speech'
-import { CUE_HOLD_MS, CUE_PHRASES, CUE_TIMING, HUM, HUM_VOLUME, VoiceCues, type CueTiming } from '../../src/ui/speech/voiceCues'
+import { CUE_FADE_MS, CUE_HOLD_MS, CUE_PHRASES, CUE_TIMING, HUM, HUM_VOLUME, VoiceCues, type CueTiming } from '../../src/ui/speech/voiceCues'
 import type { VoicePlayer } from '../../src/ui/speech/voiceMode'
 
 const TIMING: CueTiming = { initialDelayMs: 100, humGapMs: 50, followUpMs: [1000], longAfterMs: 60_000 }
@@ -15,6 +15,13 @@ class Player implements VoicePlayer {
   pause() {}
   resume() {}
   stop() { this.stopped = true }
+  /** What fading out was asked for; null where it cannot fade, as on iOS. */
+  fades: number[] | null = []
+  fadeOut(ms: number) {
+    if (!this.fades) return false
+    this.fades.push(ms)
+    return true
+  }
   /** The sound came to its end. */
   finish() { this.events.done() }
 }
@@ -228,6 +235,107 @@ describe('a cue never holds up the reply', () => {
     players[0].finish()
     vi.advanceTimersByTime(10_000)
     expect(players).toHaveLength(1)
+  })
+})
+
+describe('a cue gives way to a reply whose sound is ready', () => {
+  it('fades the hum out and lets the reply start once it faded, with no phrase after it', async () => {
+    const { cues, players, prepared } = setup()
+    await prepared()
+    const go = vi.fn()
+    cues.wait()
+    vi.advanceTimersByTime(100)
+    const hum = players[0]
+    cues.replyComing()
+    cues.whenQuiet(go)
+    cues.yieldToReply()
+    expect(hum.fades).toEqual([CUE_FADE_MS])
+    await vi.advanceTimersByTimeAsync(CUE_FADE_MS - 1)
+    expect(go).not.toHaveBeenCalled()
+    expect(hum.stopped).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(hum.stopped).toBe(true)
+    expect(go).toHaveBeenCalledTimes(1)
+    // A second reply clip, and the hum's own late end, change nothing.
+    cues.yieldToReply()
+    hum.finish()
+    vi.advanceTimersByTime(10_000)
+    expect(players).toHaveLength(1)
+    expect(go).toHaveBeenCalledTimes(1)
+  })
+
+  it('fades a long phrase out just the same, so the reply never waits for its end', async () => {
+    const { cues, players, prepared } = setup()
+    await prepared()
+    const go = vi.fn()
+    cues.wait()
+    vi.advanceTimersByTime(100)
+    players[0].finish()
+    vi.advanceTimersByTime(50)
+    const phrase = players[1]
+    cues.whenQuiet(go)
+    cues.yieldToReply()
+    await vi.advanceTimersByTimeAsync(CUE_FADE_MS)
+    expect(phrase).toMatchObject({ stopped: true, fades: [CUE_FADE_MS] })
+    expect(go).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a cue that cannot fade (iOS) play to its end instead of cutting it', async () => {
+    const { cues, players, prepared } = setup()
+    await prepared()
+    const go = vi.fn()
+    cues.wait()
+    vi.advanceTimersByTime(100)
+    const hum = players[0]
+    hum.fades = null
+    cues.whenQuiet(go)
+    cues.yieldToReply()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(hum.stopped).toBe(false)
+    expect(go).not.toHaveBeenCalled()
+    hum.finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(go).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(10_000)
+    expect(players).toHaveLength(1)
+  })
+
+  it('stops a fading cue at once when the person interrupts, and lets go only once', async () => {
+    const { cues, players, prepared } = setup()
+    await prepared()
+    const go = vi.fn()
+    cues.wait()
+    vi.advanceTimersByTime(100)
+    cues.whenQuiet(go)
+    cues.yieldToReply()
+    cues.stop()
+    expect(players[0].stopped).toBe(true)
+    await vi.advanceTimersByTimeAsync(CUE_FADE_MS * 2)
+    expect(go).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a fade run its whole length even when the cap for a cue that never ends falls during it', async () => {
+    const { cues, players, prepared } = setup()
+    await prepared()
+    const go = vi.fn()
+    cues.wait()
+    vi.advanceTimersByTime(100)
+    cues.whenQuiet(go)
+    // The cue stalled: the reply's sound comes just before the cap.
+    await vi.advanceTimersByTimeAsync(CUE_HOLD_MS - 5)
+    cues.yieldToReply()
+    await vi.advanceTimersByTimeAsync(5)
+    expect(players[0].stopped).toBe(false)
+    expect(go).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(CUE_FADE_MS - 5)
+    expect(players[0].stopped).toBe(true)
+    expect(go).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing when no cue plays', () => {
+    const { cues, players } = setup()
+    cues.yieldToReply()
+    expect(players).toHaveLength(0)
   })
 })
 
