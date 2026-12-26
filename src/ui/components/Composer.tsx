@@ -8,7 +8,7 @@ import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { COMPOSER_RETURN_EVENT, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
+import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
@@ -121,9 +121,20 @@ function unsentPreview(message: SentDraft): string {
  * send ends. Meanwhile the draft stays saved as it was sent (the box's own saves wait), so a composer that opens after
  * an app restart finds it there, marked as sent (`saveDraftSending`); one that opens before the answer starts empty and
  * takes the outcome from here. Taken by the computer, the saved draft is cleared; not taken, the message waits here
- * for a composer of that draft to put it back.
+ * for a composer of that draft to put it back. `handover`: its computer's `handoverOf` when it was sent; once the phone
+ * changed hands the message is the last person's, and no composer takes it (`sendingOf`).
  */
-const sendingDrafts = new Map<string, { draft: SentDraft; outcome: Promise<SendResult> }>()
+const sendingDrafts = new Map<string, { draft: SentDraft; outcome: Promise<SendResult>; handover: number }>()
+
+/** The draft's message with files on its way, or not taken, unless its computer's phone changed hands since. */
+function sendingOf(key: string) {
+  const entry = sendingDrafts.get(key)
+  if (entry?.handover === handoverOf(key)) return entry
+  if (!entry) return undefined
+  sendingDrafts.delete(key)
+  entry.draft.files.forEach(releaseFile)
+  return undefined
+}
 
 /** Clears a draft's saved words, quotes, bots, skill and attachments: its message was taken. */
 function clearSavedDraft(key: string): void {
@@ -280,7 +291,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  */
 export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, plainTags = false, initialText, onTextChange, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
-  const [sending, setSending] = useState(() => (draftKey ? sendingDrafts.get(draftKey) : undefined))
+  const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
   const [unsent, setUnsent] = useState<Unsent>()
   // Meanwhile the box's changes are not saved: the draft as sent stays saved until it is taken, or put back.
@@ -378,8 +389,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   useEffect(() => {
     if (!draftKey || startEmpty) return undefined
     let live = true
+    const handover = handoverOf(draftKey)
     void loadDraftAttachments(draftKey).then((kept) => {
       if (!live) return
+      // Read for the last person, the phone having changed hands meanwhile: none of them is the next one's.
+      if (handoverOf(draftKey) !== handover) kept = { images: [], files: [] }
       // Picked while they were read: those stay first.
       if (kept.images.length) setImages((current) => [...current, ...kept.images.filter((image) => !current.some((entry) => entry.id === image.id))].slice(0, MAX_IMAGES))
       if (kept.files.length) setFiles((current) => [...current, ...kept.files.filter((file) => !current.some((entry) => entry.id === file.id))])
@@ -576,6 +590,29 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return () => window.removeEventListener(COMPOSER_RETURN_EVENT, take)
   }, [draftKey])
 
+  // The phone changed hands: what the box holds was the last person's, and so is a message offered back with Restore.
+  // What the next person writes from here on stays.
+  const seenHandover = useRef(0)
+  useEffect(() => {
+    if (!draftKey) return undefined
+    seenHandover.current = handoverOf(draftKey)
+    const take = () => {
+      const now = handoverOf(draftKey)
+      if (now === seenHandover.current) return
+      seenHandover.current = now
+      filesRef.current.forEach(releaseFile)
+      setText('')
+      setQuotes([])
+      setImages([])
+      setFiles([])
+      setSkill(undefined)
+      setUnsent(undefined)
+      setNote(undefined)
+    }
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
+    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
+  }, [draftKey, setQuotes])
+
   const commands = useMemo(
     () => (slashCommands ?? (controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name))),
     [slashCommands, controls?.commands],
@@ -633,6 +670,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setSheet('skills')
   }
 
+  /** The handover count of this box's computer now: what began under another count was the last person's. */
+  function handoverNow(): number {
+    return draftKey ? handoverOf(draftKey) : 0
+  }
+
   async function runCommand(command: ParsedCommand): Promise<boolean> {
     switch (command.name) {
       case 'stop':
@@ -668,6 +710,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   }
 
   async function submit(event?: FormEvent, invert = false) {
+    const since = handoverNow()
     event?.preventDefault()
     // While dictating, Done is in send's place: the words heard are not in the text yet.
     if (dictating) return
@@ -688,7 +731,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       rememberCommand(command.name)
       setText('')
       const handled = await runCommand(command)
-      if (handled) return
+      // The phone changed hands meanwhile: the words were the last person's, sent by no one else.
+      if (handled || handoverNow() !== since) return
     }
     const steer = goesIntoReply(invert)
     if (steer && onSteer && !images.length && !files.length) {
@@ -721,11 +765,17 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     // Held on the phone until the send settles: words cut off by a force-kill come back to the draft, never sent alone.
     const held = draftKey ? `held-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : undefined
     if (draftKey && held) holdUnsent(draftKey, held, typed.trim())
+    const handover = draftKey ? handoverOf(draftKey) : 0
     let sent: SendResult
     try {
       sent = await onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload)
     } finally {
       if (draftKey && held) releaseUnsent(draftKey, held)
+    }
+    // The phone changed hands meanwhile: nothing of the message comes back, it was the last person's.
+    if (draftKey && handoverOf(draftKey) !== handover) {
+      sentFiles.forEach(releaseFile)
+      return
     }
     if (sent !== true && draftKey && isUncertain(sent)) {
       saveDraftSending(draftKey, true)
@@ -775,12 +825,24 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     pausedSaves.current = true
     // The attachments as sent are saved before the send goes: an earlier save may still be on its way.
     const saved = saveDraftAttachments(key, { images, files: sentDraft.files }).catch(() => undefined)
+    const handover = handoverOf(key)
     const outcome: Promise<SendResult> = saved
       // Like the desktop, an image-only message still needs words for the agent; files alone are a message (the
       // computer adds the line naming them).
       .then(() => onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload))
       .catch((): SendResult => false)
-      .then((result) => {
+      .then((result): SendResult => {
+        // The phone changed hands meanwhile: nothing of the message, nor words handed back since, comes back, as if it had
+        // gone; they were the last person's. The draft is the next person's now: only this message's own files go, unless
+        // a box that opened since already let them go (`sendingOf`).
+        if (handoverOf(key) !== handover) {
+          returned.current.splice(0)
+          if (sendingDrafts.get(key)?.outcome === outcome) {
+            sendingDrafts.delete(key)
+            sentDraft.files.forEach(releaseFile)
+          }
+          return true
+        }
         if (result === true) {
           clearSavedDraft(key)
           sentDraft.files.forEach(releaseFile)
@@ -794,7 +856,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
         }
         return result
       })
-    const entry = { draft: sentDraft, outcome }
+    const entry = { draft: sentDraft, outcome, handover }
     sendingDrafts.set(key, entry)
     setSending(entry)
     setText('')
@@ -939,12 +1001,13 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
       return
     }
     setText(`/${command.name}`)
+    const since = handoverNow()
     void (async () => {
       setText('')
       if (slashCommands || !(await runCommand({ name: command.name, args: '' }))) {
         // A bot's or a thread's command goes alone: the files and images stay in the composer for the next message.
         const sent = await onSend(`/${command.name}`, slashCommands || threadFiles ? {} : extras())
-        if (sent !== true) setText(`/${command.name}`)
+        if (sent !== true && handoverNow() === since) setText(`/${command.name}`)
       }
     })()
   }
@@ -979,8 +1042,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     }
   }
 
-  /** `alive`: false once the composer is gone (a share's add), so nothing is added to an abandoned composer. */
-  async function addFiles(files: File[], alive?: () => boolean): Promise<ComposerNote | undefined> {
+  /**
+   * `alive`: false once the composer is gone (a share's add), so nothing is added to an abandoned composer. `since`: the
+   * computer's handover count when the pick began (`handoverNow`); once it moved, the pictures were the last person's.
+   */
+  async function addFiles(files: File[], alive?: () => boolean, since = handoverNow()): Promise<ComposerNote | undefined> {
     if (!files.length) return undefined
     const room = MAX_IMAGES - images.length
     if (room <= 0) { setError(`Up to ${MAX_IMAGES} images per message.`); return plainNote(`Up to ${MAX_IMAGES} images per message.`) }
@@ -988,6 +1054,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     const read = await Promise.allSettled(files.slice(0, room).map(readImage))
     setReadingPictures((count) => count - 1)
     if (alive && !alive()) return undefined
+    // Picked by the last person, the phone having changed hands meanwhile.
+    if (handoverNow() !== since) return undefined
     const ok = read.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
     const failed = read.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     setImages((current) => [...current, ...ok].slice(0, MAX_IMAGES))
@@ -1020,10 +1088,21 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return { accepted, ...(note ? { note } : {}) }
   }
 
+  /**
+   * The handover count as each picker was opened (`choose`): what it gives back, maybe after the phone changed hands
+   * while the system's picker or camera was open, is taken under it (`since`).
+   */
+  const pickersOpened = useRef(new WeakMap<HTMLInputElement, number>())
+  /** The mark of the picker `input` was last opened with (each opening sets it anew), or now's. */
+  function openedSince(input: HTMLInputElement): number {
+    return pickersOpened.current.get(input) ?? handoverNow()
+  }
+
   /** Opens a picker from the attach sheet, inside the tap so the system lets it open. */
   function choose(input: { current: HTMLInputElement | null }) {
     setAttaching(false)
     setCameraChoice(false)
+    if (input.current) pickersOpened.current.set(input.current, handoverNow())
     input.current?.click()
   }
 
@@ -1041,7 +1120,8 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   function onCaptured(input: HTMLInputElement) {
     const picked = [...(input.files ?? [])]
     input.value = ''
-    void Promise.all(picked.map((file) => (file.type.startsWith('image/') ? keepCapturedPhoto(file).catch(() => file) : file))).then((kept) => takeLatest.current(kept))
+    const since = openedSince(input)
+    void Promise.all(picked.map((file) => (file.type.startsWith('image/') ? keepCapturedPhoto(file).catch(() => file) : file))).then((kept) => takeLatest.current(kept, undefined, since))
   }
   // A camera closed without a photo leaves an empty file: one over an hour old goes when a composer opens.
   useEffect(() => { if (native.videoChoice) void releaseCameraFiles() }, [native.videoChoice])
@@ -1049,7 +1129,7 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   function onPicked(input: HTMLInputElement) {
     const picked = [...(input.files ?? [])]
     input.value = ''
-    take(picked)
+    take(picked, undefined, openedSince(input))
   }
 
   /**
@@ -1107,17 +1187,18 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     return undefined
   }
 
-  /** Adds picked files through the limits; resolves with the note it showed, if any. */
-  function take(picked: File[], alive?: () => boolean): Promise<ComposerNote | undefined> {
+  /** Adds picked files through the limits; resolves with the note it showed, if any. `since`: as for `addFiles`. */
+  function take(picked: File[], alive?: () => boolean, since = handoverNow()): Promise<ComposerNote | undefined> {
+    if (handoverNow() !== since) return Promise.resolve(undefined)
     if (fileOptions) { const { note } = addAnyFiles(picked); return Promise.resolve(note ? plainNote(note) : undefined) }
-    if (!threadFiles) return addFiles(picked, alive)
+    if (!threadFiles) return addFiles(picked, alive, since)
     // A thread: pictures as in any composer, with their own limit; videos and other files as they are.
     const pictures = picked.filter((file) => file.type.startsWith('image/'))
     const others = picked.filter((file) => !file.type.startsWith('image/'))
-    if (!others.length) return addFiles(pictures, alive)
+    if (!others.length) return addFiles(pictures, alive, since)
     // The files' note comes last, so it is the one that shows.
-    return (pictures.length ? addFiles(pictures, alive) : Promise.resolve(undefined)).then((picturesNote) => {
-      if (alive && !alive()) return undefined
+    return (pictures.length ? addFiles(pictures, alive, since) : Promise.resolve(undefined)).then((picturesNote) => {
+      if ((alive && !alive()) || handoverNow() !== since) return undefined
       const note = addThreadFiles(others)
       if (note) setNote(note)
       else if (!pictures.length) setNote(undefined)
@@ -1278,8 +1359,11 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     setAttaching(false)
     setCameraChoice(false)
     const room = fileOptions ? fileOptions.max - files.length : MAX_IMAGES - images.length
+    const since = handoverNow()
     const picking = source === 'camera' ? takePhoto().then((file) => [file]) : pickPhotos(Math.max(1, room))
-    picking.then((picked) => takeLatest.current(picked), (error: unknown) => {
+    picking.then((picked) => takeLatest.current(picked, undefined, since), (error: unknown) => {
+      // The last person's camera or library failing says nothing to the next one.
+      if (handoverNow() !== since) return
       if (!photoCancelled(error)) setError(error instanceof Error ? error.message : 'The photo could not be read.')
     })
   }

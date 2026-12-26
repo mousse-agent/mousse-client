@@ -99,3 +99,25 @@ export async function saveDraftAttachments(key: string, attachments: DraftAttach
   }
   await run('readwrite', (store) => store.put(value, key))
 }
+
+/**
+ * Forgets the attachments of every draft `matches` names, in one transaction: a message box that reads or saves its
+ * attachments meanwhile does so before it or after it, never between finding a draft and dropping it.
+ */
+export async function dropDraftAttachments(matches: (key: string) => boolean): Promise<void> {
+  const db = await database()
+  if (!db) return
+  await new Promise<void>((resolve) => {
+    try {
+      const transaction = db.transaction(STORE, 'readwrite')
+      const store = transaction.objectStore(STORE)
+      const keys = store.getAllKeys()
+      keys.onsuccess = () => { for (const key of keys.result) if (typeof key === 'string' && matches(key)) store.delete(key) }
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => resolve()
+      transaction.onabort = () => resolve()
+    } catch {
+      resolve()
+    }
+  })
+}

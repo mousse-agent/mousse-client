@@ -259,9 +259,12 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     const heard: string[] = []
     const elsewhere: string[] = []
     connection.onComputerAccessChange((nodeId, state) => (nodeId === 'desk' ? heard : elsewhere).push(state))
+    /** Each end of Desk's access: whether it said the phone changed hands. */
+    const hands: string[] = []
+    connection.onComputerAccessChange((nodeId, state, change) => { if (nodeId === 'desk' && state === 'ended') hands.push(change?.handedOver ? 'handed over' : 'same person') })
     const saved = (nodeId = 'desk') => cache.scope(ENGINE_CACHE_ACCOUNT, nodeId).write('fix', { state: { messages: [message('m0', 'user', 'Secret', 1)] }, savedAt: 1 })
     const savedNow = async (nodeId = 'desk') => { await cache.settle(); return cache.scope(ENGINE_CACHE_ACCOUNT, nodeId).read('fix') }
-    return { connection, heard, elsewhere, saved, savedNow, bootStorage, change: (access: Access | undefined) => changed(access) }
+    return { connection, heard, elsewhere, hands, saved, savedNow, bootStorage, change: (access: Access | undefined) => changed(access) }
   }
 
   it('ends what the owner left, and opens anew as the guest, at the same level; another computer keeps its own', async () => {
@@ -282,6 +285,22 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     expect(elsewhere).toEqual([])
     expect(await savedNow('attic')).toBeDefined()
     expect(await connection.openComputer('attic')).toBe(attic)
+  })
+
+  it('says the phone changed hands only when it did, at the same level or another; a level change of the same person does not', async () => {
+    let access = OWNER
+    const { connection, heard, hands, change } = await desk(() => access)
+    await connection.openComputer('desk')
+    const next = async (to: Access) => {
+      access = to
+      change(to)
+      await connection.openComputer('desk')
+    }
+    await next(GUEST)
+    await next({ level: 'read', isMe: false })
+    await next(OWNER)
+    expect(heard).toEqual(['ended', 'available', 'ended', 'available', 'ended', 'available'])
+    expect(hands).toEqual(['handed over', 'same person', 'handed over'])
   })
 
   it('ends what the guest left when the owner takes it back', async () => {
@@ -431,5 +450,33 @@ describe('a message that had failed when access ends', () => {
     store.endAccess()
     await until(() => back.length === 3)
     expect(back.slice(1).sort()).toEqual([['t2', 'words of b', true], ['t2', 'words of c', false]])
+  })
+
+  it('hands none over when the phone changed hands: they were the last person’s, also one on its way again that fails after', async () => {
+    const back: Array<[string, string, boolean]> = []
+    const session = { nodeId: 'desk', state: () => 'open', onStateChange: () => () => undefined, watchLists: () => () => undefined, close: () => undefined } as unknown as ComputerSession
+    const store = new ComputerStore({
+      nodeId: 'desk', accountId: '', cache: storageListsCache(), open: async () => session, drop: () => undefined,
+      unsent: (threadId, text, maybeSent) => back.push([threadId, text, maybeSent]),
+    })
+    store.subscribe(() => undefined)
+    await until(() => store.view().link === 'open')
+    for (const key of ['a', 'b']) {
+      const sent = store.outbox.enqueue(THREAD_SEND, key, { threadId: 't1', text: `words of ${key}` }, async () => { throw new NetError('forbidden') })
+      await expect(sent).rejects.toBeInstanceOf(NetError)
+    }
+    // Tried again, and its answer still out as the phone changes hands.
+    let answer!: (failure: Error) => void
+    const waiting = store.outbox.enqueue(THREAD_SEND, 'first', { threadId: 't1', text: 'before' }, () => new Promise((_, reject) => { answer = reject }))
+    waiting.catch(() => undefined)
+    let retried = false
+    store.retryThreadText('b', () => { retried = true })
+    store.endAccess({ handedOver: true })
+    // The answer from before comes late.
+    answer?.(new NetError('forbidden'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(back).toEqual([])
+    expect(retried).toBe(false)
+    expect(store.outbox.items()).toEqual([])
   })
 })

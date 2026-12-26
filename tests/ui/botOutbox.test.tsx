@@ -10,6 +10,7 @@ import { Outbox } from '../../src/connection/outbox'
 import { LinkDownError } from '../../src/connection/types'
 import { fakeFollow, refreshChats } from '../../src/ui/dev/fakeFollow'
 import { BotChat } from '../../src/ui/bots/BotChat'
+import { handOverComposers } from '../../src/ui/lib/composerPrefs'
 
 beforeEach(() => installMatchMedia())
 
@@ -123,6 +124,24 @@ describe('a send that fails through the outbox', () => {
     await waitFor(() => expect(delivered.map((entry) => entry.text)).toEqual(['Book the table']))
     await waitFor(() => expect(document.querySelector('[data-message-id="sent-1"]')).toHaveTextContent('Book the table'))
     expect(screen.queryByRole('img', { name: 'Waiting to send' })).not.toBeInTheDocument()
+  })
+
+  it('a send the outbox drops as its access ends comes back to the draft, unless the phone changed hands meanwhile', async () => {
+    const { outbox, bots } = setup()
+    render(<BotChat bot={bot} bots={bots} outbox={outbox} live={false} />)
+    const input = await screen.findByPlaceholderText('Message Pip')
+    // The same person: the words come back.
+    await send('Book the table')
+    act(() => outbox.clear(new LinkDownError('This computer removed this phone.')))
+    await waitFor(() => expect(input).toHaveValue('Book the table'))
+    // Given to somebody else: the last person's words don't.
+    await send('Pay the bill')
+    act(() => {
+      handOverComposers('node-studio', ['bot-1'])
+      outbox.clear(new LinkDownError('This computer removed this phone.'))
+    })
+    await waitFor(() => expect(screen.queryByRole('img', { name: 'Waiting to send' })).toBeNull())
+    expect(input).toHaveValue('')
   })
 
   it('a failed send the computer shows as sent after all is not offered again', async () => {

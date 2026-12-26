@@ -54,7 +54,7 @@ import type {
   ComputerSession,
   MousseConnection,
 } from './types'
-import { isComputerAccessLoss, isUnreachable, unreachable } from './types'
+import { isComputerAccessLoss, isUnreachable, unreachable, type AccessListener } from './types'
 import { NetError } from '../net/errors'
 
 /** An account computer's own name, or what it is (`Linux computer`) while the account has none. */
@@ -121,7 +121,7 @@ export class EngineMousseConnection implements MousseConnection {
   private readonly computerListeners = new Set<() => void>()
   private readonly peerListeners = new Set<() => void>()
   private readonly pairingListeners = new Set<(event: PairingUpdateEvent) => void>()
-  private readonly accessListeners = new Set<(nodeId: string, state: 'ended' | 'available') => void>()
+  private readonly accessListeners = new Set<AccessListener>()
   private readonly sharedListeners = new Set<(nodeId: string, threadIds: ReadonlySet<string>) => void>()
   private readonly accessEnded = new Set<string>()
   /** What each computer's owner gave this phone, as last heard. */
@@ -791,7 +791,7 @@ export class EngineMousseConnection implements MousseConnection {
     return this.plugin.cancelPairing({ attemptId })
   }
 
-  onComputerAccessChange(listener: (nodeId: string, state: 'ended' | 'available') => void): () => void {
+  onComputerAccessChange(listener: AccessListener): () => void {
     this.accessListeners.add(listener)
     return () => this.accessListeners.delete(listener)
   }
@@ -801,7 +801,8 @@ export class EngineMousseConnection implements MousseConnection {
     return () => this.sharedListeners.delete(listener)
   }
 
-  private endAccess(identity: string): void {
+  /** `handedOver`: the owner gave the phone to somebody else, or took it back (`sameAccess`). */
+  private endAccess(identity: string, handedOver = false): void {
     if (this.accessEnded.has(identity)) return
     this.accessEnded.add(identity)
     this.dropSession(identity)
@@ -809,7 +810,7 @@ export class EngineMousseConnection implements MousseConnection {
     this.views.delete(identity)
     void this.threads?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
     void this.botChats?.clearComputer(ENGINE_CACHE_ACCOUNT, identity).catch(() => undefined)
-    for (const listener of this.accessListeners) listener(identity, 'ended')
+    for (const listener of this.accessListeners) listener(identity, 'ended', handedOver ? { handedOver: true } : undefined)
   }
 
   accessTo(nodeId: string): Access | undefined {
@@ -834,8 +835,9 @@ export class EngineMousseConnection implements MousseConnection {
     if (was && (was.level !== access.level || (!was.isMeUnknown && !access.isMeUnknown && was.isMe !== access.isMe))) this.accessGenerations.set(identity, (this.accessGenerations.get(identity) ?? 0) + 1)
     this.access.set(identity, access)
     updateBootCache((cache) => ({ ...cache, computers: cache.computers.map((c) => (c.nodeId === identity ? { ...c, access } : c)) }), this.storage)
-    if (before === access.level && (!was || was.isMeUnknown || access.isMeUnknown || was.isMe === access.isMe)) return true
-    this.endAccess(identity)
+    const handedOver = !!was && !was.isMeUnknown && !access.isMeUnknown && was.isMe !== access.isMe
+    if (before === access.level && !handedOver) return true
+    this.endAccess(identity, handedOver)
     this.accessAvailable(identity)
     return false
   }

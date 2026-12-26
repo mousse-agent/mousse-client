@@ -46,6 +46,63 @@ export function returnToComposer(draftKey: string, text: string, maybeSent = fal
   if (maybeSent) saveDraftSending(draftKey, true)
 }
 
+/** The message boxes of a computer: its threads' and its new thread's (`<nodeId>.…`), and its bots' (`bot:<botId>`). */
+function composersOf(nodeId: string, botIds: Iterable<string>): (draftKey: string) => boolean {
+  const bots = new Set([...botIds].map((botId) => `bot:${botId}`))
+  return (draftKey) => draftKey.startsWith(`${nodeId}.`) || bots.has(draftKey)
+}
+
+/** Some computer's phone changed hands: a message box on screen whose `handoverOf` moved empties (Composer). */
+export const COMPOSER_HANDOVER_EVENT = 'mousse:composer-handover'
+
+/** What a message box saves with its draft key, beside the attachments (`draftAttachments.ts`). */
+const SAVED_WITH_DRAFT = ['draft', 'unsent', 'sending', 'skill', 'botTags', 'quotes'].map((kind) => `mousse.composer.${kind}.`)
+/** The last handover of each computer, counted across all, and the bots its message boxes were known to include. */
+const handovers = new Map<string, { at: number; bots: Set<string> }>()
+let handoverCount = 0
+
+/**
+ * The owner gave the phone to somebody else, or took it back: what the last person left in this computer's message boxes
+ * goes: the saved drafts, their flags, the words held while sending. Returns which draft keys were the computer's, for
+ * their attachments (`dropDraftAttachments`). Sends from before may still settle later; whatever would put their words
+ * back checks `handoverOf` first.
+ */
+export function handOverComposers(nodeId: string, botIds: Iterable<string>): (draftKey: string) => boolean {
+  const bots = new Set([...(handovers.get(nodeId)?.bots ?? []), ...botIds])
+  handovers.set(nodeId, { at: ++handoverCount, bots })
+  const matches = composersOf(nodeId, bots)
+  try {
+    const storage = globalThis.localStorage
+    const keys = storage ? Array.from({ length: storage.length }, (_, index) => storage.key(index)) : []
+    for (const key of keys) if (key && SAVED_WITH_DRAFT.some((prefix) => key.startsWith(prefix) && matches(key.slice(prefix.length)))) storage!.removeItem(key)
+  } catch {
+    // Storage can be unavailable; there is nothing saved then.
+  }
+  globalThis.dispatchEvent?.(new Event(COMPOSER_HANDOVER_EVENT))
+  return matches
+}
+
+/**
+ * Bots this app has seen on a computer: their drafts (`bot:<botId>`, which names no computer) are that computer's, also
+ * once a removal or a forget took its lists, for a handover found when the phone is paired again. Kept in memory only.
+ */
+export function noteComputerBots(nodeId: string, botIds: Iterable<string>): void {
+  const known = handovers.get(nodeId)
+  handovers.set(nodeId, { at: known?.at ?? 0, bots: new Set([...(known?.bots ?? []), ...botIds]) })
+}
+
+/** Forgets the handovers and the bots noted, as an app restart does; tests start clean. */
+export function resetHandovers(): void {
+  handovers.clear()
+}
+
+/** The last handover of the computer of this message box: words taken under another were the last person's. */
+export function handoverOf(draftKey: string): number {
+  let at = 0
+  for (const [nodeId, handover] of handovers) if (handover.at > at && composersOf(nodeId, handover.bots)(draftKey)) at = handover.at
+  return at
+}
+
 const UNSENT = 'mousse.composer.unsent.'
 /** This app process: words held by an earlier one were cut off by a force-kill or a cold restart. */
 const PROCESS = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`

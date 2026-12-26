@@ -367,6 +367,8 @@ export class ComputerStore {
   private inFlight = false
   private disposed = false
   private grant = 0
+  /** Times the phone changed hands: a send on its way from before puts no words back after. */
+  private handovers = 0
   private sendGrant = new AbortController()
   private readonly threadSendGrants = new Map<string, AbortController>()
   /** While set, an open link dropped and reconnect attempts that cannot reach the computer stay quiet until then. */
@@ -794,8 +796,9 @@ export class ComputerStore {
     this.clearOutbox('This phone lost access to the thread.', (item) => item.kind === THREAD_SEND && (item.meta as ThreadSendMeta).threadId === threadId)
   }
 
-  private clearOutbox(why: string, matches?: (item: OutboxItem) => boolean): void {
-    const failed = this.outbox.items().filter((item) => item.kind === THREAD_SEND && item.state === 'failed' && (!matches || matches(item)))
+  /** `handedOver`: the words were the last person's, so none go back to a message box (`endAccess`). */
+  private clearOutbox(why: string, matches?: (item: OutboxItem) => boolean, handedOver = false): void {
+    const failed = handedOver ? [] : this.outbox.items().filter((item) => item.kind === THREAD_SEND && item.state === 'failed' && (!matches || matches(item)))
     this.outbox.clear(new LinkDownError(why), matches)
     for (const { meta } of failed) this.options.unsent?.((meta as ThreadSendMeta).threadId, (meta as ThreadSendMeta).text, false)
   }
@@ -810,10 +813,11 @@ export class ComputerStore {
     const keep = this.subscribe(() => undefined)
     const held = () => this.outbox.items().find((item) => item.kind === THREAD_SEND && item.key === key)
     const meta = held()?.meta as ThreadSendMeta | undefined
+    const handovers = this.handovers
     const sending = this.outbox.retry(THREAD_SEND, key)
     if (sending) void sending.then(() => { keep(); sent() }, () => {
       keep()
-      if (meta && !held()) this.options.unsent?.(meta.threadId, meta.text, true)
+      if (meta && !held() && handovers === this.handovers) this.options.unsent?.(meta.threadId, meta.text, true)
     })
     else keep()
   }
@@ -1101,9 +1105,11 @@ export class ComputerStore {
     this.scheduleRetry(hold)
   }
 
-  endAccess(): void {
+  /** `handedOver`: the owner gave the phone to somebody else, or took it back; nothing of the last person's comes back. */
+  endAccess({ handedOver = false }: { handedOver?: boolean } = {}): void {
     if (this.disposed || this.current.link === 'removed') return
     this.grant += 1
+    if (handedOver) this.handovers += 1
     this.abortThreadSends()
     this.opening += 1
     this.inFlight = false
@@ -1114,7 +1120,7 @@ export class ComputerStore {
     this.unfollowLists()
     this.forgetLists()
     this.lastSession = undefined
-    this.clearOutbox('This computer removed this phone.')
+    this.clearOutbox('This computer removed this phone.', undefined, handedOver)
     this.answers.cancelAll()
     this.secrets.cancelAll()
     this.set({ link: 'removed', session: undefined, lists: undefined, listsState: 'loading', listsError: undefined, unreachable: undefined, grant: this.grant })
