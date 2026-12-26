@@ -192,6 +192,18 @@ describe('the computer saved beside a bot draft', () => {
     expect(fake.rows.has('bot:b1')).toBe(true)
   })
 
+  it('reads the store once it is back, after a check while it was missing, and forgets the computer then', async () => {
+    const factory = fake.factory
+    vi.stubGlobal('indexedDB', undefined)
+    const { forgetDraftOrigin } = await import('../../src/ui/lib/draftAttachments')
+    localStorage.setItem('mousse.composer.origin.bot:b1', '["desk"]')
+    await forgetDraftOrigin('bot:b1', 20)
+    expect(origin()).toBe('["desk"]')
+    vi.stubGlobal('indexedDB', factory)
+    await forgetDraftOrigin('bot:b1', 20)
+    expect(origin()).toBeNull()
+  })
+
   it('keeps it when IndexedDB was missing from the start', async () => {
     vi.stubGlobal('indexedDB', undefined)
     const { forgetDraftOrigin } = await import('../../src/ui/lib/draftAttachments')

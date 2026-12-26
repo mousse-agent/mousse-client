@@ -158,18 +158,29 @@ function saved(key: string, value: StoredDraft): Promise<boolean> {
   }))
 }
 
-/** How long `forgetDraftOrigin` waits for the store before it takes the draft to keep attachments. */
-const ORIGIN_CHECK_WAIT_MS = 1000
+/** How long a read of whether drafts keep attachments waits for the store before it says it can't tell. */
+export const DRAFT_STORE_WAIT_MS = 1000
 
 /**
- * Whether attachments are saved for this draft, by its key alone. False only when the store says it has none for it.
- * Undefined when it can't say now: it is missing (it may come back with them), failed, is blocked, or is slow.
+ * Reads the draft store to tell whether drafts keep attachments. Undefined when it can't say now: missing (not opened
+ * then, so a store that comes back is read), blocked, failed, or not answering within `waitMs`.
  */
-async function attachmentsKept(key: string, waitMs: number): Promise<boolean | undefined> {
+async function readStore<T>(read: (store: IDBObjectStore) => IDBRequest<T>, waitMs: number): Promise<T | undefined> {
+  try {
+    if (!globalThis.indexedDB) return undefined
+  } catch {
+    return undefined
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, waitMs, undefined) })
-  const count = await Promise.race([run('readonly', (store) => store.count(key)), late])
+  const answer = await Promise.race([run('readonly', read), late])
   clearTimeout(timer)
+  return answer
+}
+
+/** Whether this one draft keeps attachments, by its key (`readStore`). */
+async function attachmentsKept(key: string, waitMs: number): Promise<boolean | undefined> {
+  const count = await readStore((store) => store.count(key), waitMs)
   return count === undefined ? undefined : count > 0
 }
 
@@ -178,30 +189,14 @@ async function attachmentsKept(key: string, waitMs: number): Promise<boolean | u
  * nor attachments, as the store confirms; one that can't say keeps it. The only way it goes, besides a handover. Any
  * caller may run it, any number of times: a save that lands meanwhile saves the computer again after it.
  */
-export async function forgetDraftOrigin(key: string, waitMs = ORIGIN_CHECK_WAIT_MS): Promise<void> {
+export async function forgetDraftOrigin(key: string, waitMs = DRAFT_STORE_WAIT_MS): Promise<void> {
   if (draftKeepsWords(key)) return
   if (await attachmentsKept(key, waitMs) === false && !draftKeepsWords(key)) dropDraftOrigin(key)
 }
 
-/** How long `keepsDraftAttachments` waits for the store before it says it can't tell. */
-export const DRAFT_STORE_WAIT_MS = 1000
-
-/**
- * Whether any draft `matches` names keeps attachments. False only when the store says it holds none of them. Undefined
- * when it can't say now: missing (it may come back with them), blocked, failed, or not answering within `waitMs`.
- * Combining with the bot-draft-origin branch: its per-key `attachmentsKept` (`count(key)`) takes this timeout and rule.
- */
+/** Whether any draft `matches` names keeps attachments: false only when the store says it holds none of them (`readStore`). */
 export async function keepsDraftAttachments(matches: (key: string) => boolean, waitMs = DRAFT_STORE_WAIT_MS): Promise<boolean | undefined> {
-  // Not opened while missing, so a store that comes back is read.
-  try {
-    if (!globalThis.indexedDB) return undefined
-  } catch {
-    return undefined
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, waitMs, undefined) })
-  const keys = await Promise.race([run('readonly', (store) => store.getAllKeys()), late])
-  clearTimeout(timer)
+  const keys = await readStore((store) => store.getAllKeys(), waitMs)
   return keys ? keys.some((key) => typeof key === 'string' && matches(key)) : undefined
 }
 

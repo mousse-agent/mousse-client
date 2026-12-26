@@ -155,9 +155,12 @@ export function handoverOf(draftKey: string): number {
   return at
 }
 
-/** The message boxes of a computer as this app knows them: its threads' and its bots' as noted (`noteComputerBots`). */
+/**
+ * The message boxes of a computer as this app knows them: its threads', and its bots' as noted (`noteComputerBots`) or
+ * as their saved drafts say (`botsWrittenOn`), which no list may name any more.
+ */
 export function composersOfComputer(nodeId: string): (draftKey: string) => boolean {
-  return composersOf(nodeId, handovers.get(nodeId)?.bots ?? [])
+  return composersOf(nodeId, [...(handovers.get(nodeId)?.bots ?? []), ...botsWrittenOn(nodeId)])
 }
 
 /** Whether a draft, its flags or words held while sending are saved for a message box `matches` names. */
