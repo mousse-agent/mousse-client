@@ -14,12 +14,17 @@ function read(key: string): string | null {
   }
 }
 
-function write(key: string, value: string | null): void {
+/** False when storage refused it (full, unavailable) or there is none: nothing was saved then. */
+function write(key: string, value: string | null): boolean {
   try {
-    if (value === null) globalThis.localStorage?.removeItem(key)
-    else globalThis.localStorage?.setItem(key, value)
+    const storage = globalThis.localStorage
+    if (!storage) return false
+    if (value === null) storage.removeItem(key)
+    else storage.setItem(key, value)
+    return true
   } catch {
     // Storage can be unavailable (private mode, tests); the composer still works without it.
+    return false
   }
 }
 
@@ -27,7 +32,9 @@ export function loadDraft(key: string): string {
   return read(`mousse.composer.draft.${key}`) ?? ''
 }
 
-export function saveDraft(key: string, text: string): void {
+/** `origin`: the computer a bot's draft is written for, saved beside it before the words (`ensureDraftOrigin`). */
+export function saveDraft(key: string, text: string, origin?: string): void {
+  if (text && origin && !ensureDraftOrigin(key, origin)) return
   write(`mousse.composer.draft.${key}`, text ? text : null)
 }
 
@@ -39,10 +46,10 @@ export interface ReturnedWords { draftKey: string; text: string }
  * Puts words that were not sent after whatever the message box holds: the one on screen, else its saved draft, which it
  * opens with. The person sends them again, never the app; `maybeSent` warns that they may have arrived.
  */
-export function returnToComposer(draftKey: string, text: string, maybeSent = false): void {
+export function returnToComposer(draftKey: string, text: string, maybeSent = false, origin?: string): void {
   const event = new CustomEvent<ReturnedWords>(COMPOSER_RETURN_EVENT, { detail: { draftKey, text }, cancelable: true })
   globalThis.dispatchEvent?.(event)
-  if (!event.defaultPrevented) saveDraft(draftKey, appendSharedText(loadDraft(draftKey), text))
+  if (!event.defaultPrevented) saveDraft(draftKey, appendSharedText(loadDraft(draftKey), text), origin)
   if (maybeSent) saveDraftSending(draftKey, true)
 }
 
@@ -56,7 +63,7 @@ function composersOf(nodeId: string, botIds: Iterable<string>): (draftKey: strin
 export const COMPOSER_HANDOVER_EVENT = 'mousse:composer-handover'
 
 /** What a message box saves with its draft key, beside the attachments (`draftAttachments.ts`). */
-const SAVED_WITH_DRAFT = ['draft', 'unsent', 'sending', 'skill', 'botTags', 'quotes'].map((kind) => `mousse.composer.${kind}.`)
+const SAVED_WITH_DRAFT = ['draft', 'unsent', 'sending', 'skill', 'botTags', 'quotes', 'origin'].map((kind) => `mousse.composer.${kind}.`)
 /** The last handover of each computer, counted across all, and the bots its message boxes were known to include. */
 const handovers = new Map<string, { at: number; bots: Set<string> }>()
 let handoverCount = 0
@@ -89,6 +96,40 @@ export function handOverComposers(nodeId: string, botIds: Iterable<string>): (dr
 export function noteComputerBots(nodeId: string, botIds: Iterable<string>): void {
   const known = handovers.get(nodeId)
   handovers.set(nodeId, { at: known?.at ?? 0, bots: new Set([...(known?.bots ?? []), ...botIds]) })
+}
+
+const ORIGIN = 'mousse.composer.origin.'
+
+function readOrigins(draftKey: string): string[] {
+  try {
+    const value: unknown = JSON.parse(read(ORIGIN + draftKey) ?? '[]')
+    return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Saved beside a bot's draft (`bot:<botId>`, which names no computer): the computers whose chat with that bot wrote it.
+ * Every save of what the draft keeps saves it too: before words, words on their way, quotes or a skill, and none of them
+ * when it can't be saved; after attachments, once they are. Only `forgetDraftOrigin` removes it, once nothing is kept. A handover finds the draft by it once nothing else
+ * names the bot: after a restart, a removal or a forget, a cleared list, or the bot deleted there. Two computers' bots
+ * with one id share one draft: both are kept, and a handover on either drops it. It stays as long as its draft, also
+ * through a sign-out, which keeps drafts: forgotten alone, it would leave the draft to a later handover unprotected.
+ */
+export function ensureDraftOrigin(draftKey: string, nodeId: string): boolean {
+  const origins = readOrigins(draftKey)
+  return origins.includes(nodeId) || write(ORIGIN + draftKey, JSON.stringify([...origins, nodeId]))
+}
+
+/** What the draft keeps in this storage: words, words on their way, quotes or a skill (attachments: `forgetDraftOrigin`). */
+export function draftKeepsWords(draftKey: string): boolean {
+  return !!loadDraft(draftKey) || readHeld(draftKey).length > 0 || !!read(`mousse.composer.quotes.${draftKey}`) || !!loadDraftSkill(draftKey)
+}
+
+/** Removes the computer saved beside a draft; only `forgetDraftOrigin` calls it, once nothing is kept. */
+export function dropDraftOrigin(draftKey: string): void {
+  write(ORIGIN + draftKey, null)
 }
 
 /** Forgets the handovers and the bots noted, as an app restart does; tests start clean. */
@@ -148,8 +189,9 @@ function writeHeld(draftKey: string, entries: HeldWords[]): void {
 }
 
 /** Keeps a message's words on the phone while its send is on its way, so a force-kill never loses them. */
-export function holdUnsent(draftKey: string, key: string, text: string): void {
-  if (text) writeHeld(draftKey, [...readHeld(draftKey), { key, text, process: PROCESS }])
+export function holdUnsent(draftKey: string, key: string, text: string, origin?: string): void {
+  if (!text || (origin && !ensureDraftOrigin(draftKey, origin))) return
+  writeHeld(draftKey, [...readHeld(draftKey), { key, text, process: PROCESS }])
 }
 
 /** The send was taken, or its words went back into the box: nothing is held any more. */
@@ -362,7 +404,8 @@ export function loadDraftSkill(key: string): ComposerSkill | undefined {
   }
 }
 
-export function saveDraftSkill(key: string, skill: ComposerSkill | undefined): void {
+export function saveDraftSkill(key: string, skill: ComposerSkill | undefined, origin?: string): void {
+  if (skill && origin && !ensureDraftOrigin(key, origin)) return
   write(`mousse.composer.skill.${key}`, skill ? JSON.stringify(skill) : null)
 }
 

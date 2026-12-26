@@ -1,5 +1,6 @@
 import type { PendingImage } from './images'
 import { pendingFile, type PendingFile } from './pendingFiles'
+import { draftKeepsWords, dropDraftOrigin, ensureDraftOrigin, handoverOf } from './composerPrefs'
 
 /**
  * The images and files waiting in a composer, kept per draft (the same key as the text draft) so they are still there
@@ -13,7 +14,8 @@ export interface DraftAttachments {
 }
 
 interface StoredFile { id: string; name: string; file: Blob }
-interface StoredDraft { images: PendingImage[]; files: StoredFile[] }
+/** `saveId`: which save with a computer put it (`saveDraftAttachments`), so that save takes back only its own. */
+interface StoredDraft { images: PendingImage[]; files: StoredFile[]; saveId?: string }
 
 const DATABASE = 'mousse-drafts'
 const STORE = 'attachments'
@@ -85,9 +87,21 @@ export async function loadDraftAttachments(key: string): Promise<DraftAttachment
  */
 export const DRAFT_FILE_MAX_BYTES = 32 * 1024 * 1024
 
-/** Keeps the draft's attachments, or forgets them when there are none. */
-export async function saveDraftAttachments(key: string, attachments: DraftAttachments): Promise<void> {
-  const files = attachments.files.filter((entry) => entry.file.size <= DRAFT_FILE_MAX_BYTES)
+/** Whether a file picked into a message box is kept with its draft (`DRAFT_FILE_MAX_BYTES`). */
+export function keptWithDraft(entry: { file: Blob }): boolean {
+  return entry.file.size <= DRAFT_FILE_MAX_BYTES
+}
+
+/**
+ * Keeps the draft's attachments, or forgets them when there are none. `origin`: the computer a bot's draft is written
+ * for, saved beside them (`ensureDraftOrigin`): first, and nothing is put when it can't be; then again once they are,
+ * as a check meanwhile may have found nothing kept. When that fails, or the phone changed hands meanwhile (`handoverOf`)
+ * and they are the last person's, this save takes back what it put, unless a newer save replaced it. A take-back that
+ * fails itself leaves them saved without the computer, so a later handover that names no bot of theirs misses them.
+ */
+export async function saveDraftAttachments(key: string, attachments: DraftAttachments, origin?: string): Promise<void> {
+  const handover = handoverOf(key)
+  const files = attachments.files.filter(keptWithDraft)
   if (!attachments.images.length && !files.length) {
     await run('readwrite', (store) => store.delete(key))
     return
@@ -97,7 +111,76 @@ export async function saveDraftAttachments(key: string, attachments: DraftAttach
     images: attachments.images.map(({ preview: _preview, ...image }) => ({ ...image, preview: '' })),
     files: files.map((entry) => ({ id: entry.id, name: entry.name, file: entry.file })),
   }
-  await run('readwrite', (store) => store.put(value, key))
+  if (!origin) {
+    await run('readwrite', (store) => store.put(value, key))
+    return
+  }
+  if (!ensureDraftOrigin(key, origin)) return
+  value.saveId = `${Date.now().toString(36)}.${Math.random().toString(36).slice(2)}`
+  if (!await saved(key, value)) {
+    await forgetDraftOrigin(key)
+    return
+  }
+  if (handoverOf(key) !== handover || !ensureDraftOrigin(key, origin)) await takeBack(key, value.saveId)
+}
+
+/** Deletes the draft's attachments if they are still the ones the save `saveId` put. */
+function takeBack(key: string, saveId: string): Promise<void> {
+  return database().then((db) => new Promise<void>((resolve) => {
+    if (!db) { resolve(); return }
+    try {
+      const transaction = db.transaction(STORE, 'readwrite')
+      const store = transaction.objectStore(STORE)
+      const kept = store.get(key)
+      kept.onsuccess = () => { if ((kept.result as StoredDraft | undefined)?.saveId === saveId) store.delete(key) }
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => resolve()
+      transaction.onabort = () => resolve()
+    } catch {
+      resolve()
+    }
+  }))
+}
+
+/** Puts the draft's attachments: true once their transaction went through, false when it failed or there is no store. */
+function saved(key: string, value: StoredDraft): Promise<boolean> {
+  return database().then((db) => new Promise<boolean>((resolve) => {
+    if (!db) { resolve(false); return }
+    try {
+      const transaction = db.transaction(STORE, 'readwrite')
+      transaction.objectStore(STORE).put(value, key)
+      transaction.oncomplete = () => resolve(true)
+      transaction.onerror = () => resolve(false)
+      transaction.onabort = () => resolve(false)
+    } catch {
+      resolve(false)
+    }
+  }))
+}
+
+/** How long `forgetDraftOrigin` waits for the store before it takes the draft to keep attachments. */
+const ORIGIN_CHECK_WAIT_MS = 1000
+
+/**
+ * Whether attachments are saved for this draft, by its key alone. False only when the store says it has none for it.
+ * Undefined when it can't say now: it is missing (it may come back with them), failed, is blocked, or is slow.
+ */
+async function attachmentsKept(key: string, waitMs: number): Promise<boolean | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, waitMs, undefined) })
+  const count = await Promise.race([run('readonly', (store) => store.count(key)), late])
+  clearTimeout(timer)
+  return count === undefined ? undefined : count > 0
+}
+
+/**
+ * Forgets the computer saved beside a draft once the draft keeps nothing: no words, words on their way, quotes, skill,
+ * nor attachments, as the store confirms; one that can't say keeps it. The only way it goes, besides a handover. Any
+ * caller may run it, any number of times: a save that lands meanwhile saves the computer again after it.
+ */
+export async function forgetDraftOrigin(key: string, waitMs = ORIGIN_CHECK_WAIT_MS): Promise<void> {
+  if (draftKeepsWords(key)) return
+  if (await attachmentsKept(key, waitMs) === false && !draftKeepsWords(key)) dropDraftOrigin(key)
 }
 
 /** How long `keepsDraftAttachments` waits for the store before it says it can't tell. */
