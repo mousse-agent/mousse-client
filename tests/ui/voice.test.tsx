@@ -365,6 +365,10 @@ describe('dictation on the phone', () => {
     await waitFor(() => expect(session.sent.map((entry) => [entry.kind, entry.text])).toEqual([['send', '> The relay retries now.\n\nThanks, that fixed it']]))
     // Dictated words go as typed text: only voice chat's messages carry the voice tag.
     expect(session.sent[0]).not.toHaveProperty('options.spoken')
+    // And the recording never asks to be marked as voice chat's.
+    const started = vi.mocked(session.speech.startRecording).mock.calls
+    expect(started.length).toBeGreaterThan(0)
+    expect(started.every((call) => !call[2]?.voice)).toBe(true)
     expect(screen.queryByRole('list', { name: 'Replying to' })).not.toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Voice input' })).toBeEnabled()
   })
@@ -1114,6 +1118,9 @@ describe('voice chat on the phone', () => {
     // What voice chat sends carries the voice tag, in a bot chat as in a thread.
     if (where === 'a bot chat') expect(session.bots.sent.at(-1)).toMatchObject({ spoken: true })
     else expect(session.sent.at(-1)).toMatchObject({ options: { spoken: true } })
+    // Its recordings ask to be marked as voice chat's; the computer's own options decide whether they are.
+    expect(session.speech.recordingOptions.length).toBeGreaterThan(0)
+    expect(session.speech.recordingOptions.every((options) => options.voice === true)).toBe(true)
 
     // Read aloud is asked for that message, so it reads all of it.
     fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
