@@ -378,8 +378,8 @@ describe('bots', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Remove shot.png' }))
       expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:thumb')
       fireEvent.change(input, { target: { value: 'Summarize this' } })
-      // Words: the microphone steps aside, as in a thread.
-      expect(within(field as HTMLElement).queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+      // Words: the microphone stays, as in a thread.
+      expect(within(field as HTMLElement).getByRole('button', { name: 'Voice input' })).toBeEnabled()
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       const session = await waitFor(() => {
         const value = (connection as unknown as { lastSession?: { bots: { sent: Array<{ text: string; files?: string[] }> } } }).lastSession

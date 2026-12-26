@@ -979,27 +979,9 @@ html[data-theme='light'] .m-composer--inline { --composer-raised-shadow: var(--u
 .m-composer--inline .m-composer__icon { flex: none; width: 44px; height: 48px; border-radius: 24px; }
 .m-composer--inline .m-composer__icon::after { inset: 0; }
 .m-composer--inline .m-composer__icon > svg { width: 20px; height: 20px; }
-/* The microphone stays while the text is empty, keyboard up or down, so a reply can be dictated. Once the text has
-   words (data-away, Composer.tsx) it slides out and gives the text its room; it comes back when the text is emptied or
-   sent. Send stays beside the field. No padding, so it narrows all the way to nothing; the away rule outranks a
-   disabled icon's dimming (the away button is disabled too), so it fades out fully. */
-.m-composer__dictate {
-  padding: 0;
-  overflow: hidden;
-  transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;
-}
-.m-composer .m-composer__icon.m-composer__dictate[data-away] {
-  width: 0;
-  opacity: 0;
-  transform: translateX(16px);
-  visibility: hidden;
-  pointer-events: none;
-  transition: width 200ms ease, opacity 120ms ease, transform 200ms ease, visibility 0s linear 200ms;
-}
-@media (prefers-reduced-motion: reduce) {
-  .m-composer__dictate,
-  .m-composer .m-composer__icon.m-composer__dictate[data-away] { transition: none; }
-}
+/* The microphone stays whatever the text holds, keyboard up or down, as on the desktop: dictated words go at the
+   caret. Send stays beside the field. */
+.m-composer__dictate { padding: 0; }
 /* Send: its own 48 circle, 4 from the field. Empty it is a quiet raised circle (voice chat while idle); ready, the
    accent gradient; Stop is the accent square on the raised circle. */
 .m-composer.m-composer--inline .m-composer__action { flex: none; width: 48px; height: 48px; border-radius: 50%; transition: transform 120ms ease, box-shadow 160ms ease; }

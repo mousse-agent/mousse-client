@@ -260,7 +260,8 @@ describe('composer controls', () => {
     expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     type('What is wrong here?')
-    expect(screen.queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    // Words too: the microphone stays beside Send, to dictate more.
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(session().sent).toHaveLength(1))
     expect(session().sent[0]).toMatchObject({
@@ -331,8 +332,8 @@ describe('composer controls', () => {
     expect(within(form).queryByRole('button', { name: /^Send mode/ })).not.toBeInTheDocument()
     expect(within(form).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     type('Second')
-    // Words in the box: the microphone steps aside for them.
-    expect(within(form).queryByRole('button', { name: 'Voice input' })).not.toBeInTheDocument()
+    // Words in the box: the microphone stays beside them, as on the desktop.
+    expect(within(form).getByRole('button', { name: 'Voice input' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: 'Queue message' }))
     const queue = await screen.findByRole('region', { name: 'Queued messages' })
     expect(within(queue).getByText('Second')).toBeInTheDocument()
