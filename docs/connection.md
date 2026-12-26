@@ -102,6 +102,8 @@ Screens get this from `ComputerStore` (`src/connection/computerStore.ts`) instea
   opened again; a failed message shows where it was sent, and never replaces what the person is writing. When a
   computer removes this phone, or its owner gives the phone to somebody else, its outbox is emptied before the link
   opens again, so nothing that waited goes.
+- **Voice chat.** Words said while the computer is out of reach wait in the chat like typed ones. Voice chat stops
+  waiting for them after about a minute (`SEND_WAIT_MS`), says "Waiting to send" and listens again.
 - **An app that is closed.** The outbox lives in memory. The words of a message that still waits are kept on the phone
   (`holdUnsent`), and are back in the message box when the chat is opened after a restart. They are never sent by
   themselves then: the person sends them again. They go when the phone changes hands, like any draft.

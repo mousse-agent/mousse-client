@@ -7,6 +7,7 @@ import { fencedBlocks, type FencedBlock } from '../../connection/chatOnly'
 import type { HeardPart } from '../../connection/heardReply'
 import type { VoiceAsk, VoiceValues } from '../../connection/voiceAsk'
 import { isLinkDown, isUnreachable } from '../../connection/types'
+import { OUTBOX_GIVE_UP_MS } from '../../connection/outbox'
 import { SpeechError, finalRecordingError, splitSpeakParts, type ComputerSpeech, type SpeakOptions, type SpeechClip, type SpeechKind, type SentWords } from '../../connection/speech'
 import { errorMessage } from '../hooks/useAsync'
 import { downloadingText, firstDictationModel } from './firstModel'
@@ -115,6 +116,8 @@ export interface VoiceModeDeps {
   bargeIn?: Partial<EndpointerOptions>
   /** How long the conversation must stay idle before a reply counts as finished. */
   settleMs?: number
+  /** Words not taken by the computer this long still wait on the phone: listen again meanwhile. */
+  sendWaitMs?: number
   /** With no sign of the sent message this long (and nothing else running), listen again. */
   replyTimeoutMs?: number
   /** A turn that ended with no reply yet waits this long after sending for the reply to arrive. */
@@ -140,6 +143,16 @@ const LINE_WHOLE_MS = 1000
 
 /** The person's words wait this long at most for the note of what they heard, then go without it (as on the desktop). */
 export const NOTE_HEARD_WAIT_MS = 1500
+
+/**
+ * Voice chat stops waiting for words the computer has not taken after this long: a computer out of reach gets them once it
+ * is back, however long that takes. A little longer than a connected one has to answer, so a send that fails is heard of
+ * first.
+ */
+export const SEND_WAIT_MS = OUTBOX_GIVE_UP_MS + 2_000
+
+/** What voice chat says of words that still wait on the phone, as the chat shows them. */
+const WAITING_MESSAGE = 'Waiting to send'
 
 /** Stop reply waits this long at most for words still on their way, so it does not overtake them; then it goes anyway. */
 export const STOP_WAIT_MS = 2000
@@ -276,6 +289,8 @@ interface ReplyTurn {
   /** Messages there before sending: none of them is this turn's. */
   seen: Set<string>
   said: string
+  /** The computer took the words; until then they may still wait on the phone. */
+  sent: boolean
   /** True once the sent message shows in the conversation. */
   admitted: boolean
   sawWorking: boolean
@@ -310,7 +325,7 @@ interface ReplyTurn {
 
 function replyTurn(said: string, now: number): ReplyTurn {
   return {
-    seen: new Set(), said, admitted: false, sawWorking: false, sentAt: now, settled: false, waiting: false, resumed: false, settle: null, timeout: null, text: '', line: null,
+    seen: new Set(), said, sent: false, admitted: false, sawWorking: false, sentAt: now, settled: false, waiting: false, resumed: false, settle: null, timeout: null, text: '', line: null,
     taken: new Map(), queue: [], pieces: [], sentences: [], unfinished: null, clips: 0, gapMs: 0, inFlight: false, player: null, controller: new AbortController(),
   }
 }
@@ -824,6 +839,13 @@ export class VoiceModeController {
     this.turn = turn
     turn.waiting = this.telling !== null
     this.set({ phase: 'thinking', said: text, partial: '' })
+    turn.timeout = setTimeout(() => {
+      turn.timeout = null
+      // The words stay in the chat and go by themselves: voice chat only stops waiting for them.
+      if (this.turn !== turn || turn.sent || turn.taken.size) return
+      this.showNotice(WAITING_MESSAGE)
+      this.listenAfterCue(turn)
+    }, this.deps.sendWaitMs ?? SEND_WAIT_MS)
     // Runs up to the conversation's own send at once, so words let go as voice chat ends still go to this conversation.
     const go = async (): Promise<boolean> => {
       const conversation = this.conversation!
@@ -850,6 +872,8 @@ export class VoiceModeController {
       if (!spokenOver || !this.playOn(spokenOver)) this.listen()
       return
     }
+    turn.sent = true
+    if (turn.timeout) clearTimeout(turn.timeout)
     this.watchAdmission(turn)
     this.awaitReply(turn)
     this.followReply()
@@ -874,7 +898,7 @@ export class VoiceModeController {
     this.stopReplyVoice()
     const turn: ReplyTurn = {
       ...replyTurn(older.said, older.sentAt),
-      seen: older.seen, admitted: older.admitted, sawWorking: older.sawWorking, taken: older.taken, unfinished: older.unfinished,
+      seen: older.seen, sent: older.sent, admitted: older.admitted, sawWorking: older.sawWorking, taken: older.taken, unfinished: older.unfinished,
       sentences: older.sentences, resumed: true, queue, pieces: [...queue],
     }
     this.turn = turn
@@ -1048,7 +1072,8 @@ export class VoiceModeController {
       if (!turn.settled) return
       if (turn.player) turn.player.end()
       else {
-        if (!turn.resumed) this.showNotice('The reply had nothing to read aloud.')
+        // A bot chat shows words that still wait as sent: no reply came to them yet.
+        if (!turn.resumed) this.showNotice(turn.sent ? 'The reply had nothing to read aloud.' : WAITING_MESSAGE)
         this.warmAfter(turn)
         this.listenAfterCue(turn)
       }

@@ -202,7 +202,7 @@ class FakePlayer implements VoicePlayer {
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; cues?: CueTiming; lasting?: boolean; fades?: boolean; unlockAudio?: () => void; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
+function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: number; sendWaitMs?: number; cues?: CueTiming; lasting?: boolean; fades?: boolean; unlockAudio?: () => void; heldTakeMs?: number; settleMs?: number; lineWholeMs?: number } = {}) {
   const speech = new FakeComputerSpeech(1)
   // What the computer hears in each recording, in order (an Error fails it); FAKE_TRANSCRIPT once these run out.
   const transcripts: Array<string | Error> = []
@@ -257,6 +257,7 @@ function setup(options: { models?: boolean; admit?: boolean; replyTimeoutMs?: nu
     lineWholeMs: options.lineWholeMs,
     emptyGraceMs: 500,
     replyTimeoutMs: options.replyTimeoutMs ?? 60,
+    sendWaitMs: options.sendWaitMs,
     cues: options.cues ?? false,
     unlockAudio: options.unlockAudio,
     heldTakeMs: options.heldTakeMs,
@@ -1741,6 +1742,29 @@ describe('voice chat', () => {
       ctx.clock.ahead += 5000
       await ended(ctx)
     })
+  })
+
+  it('stops waiting for words that still wait on the phone, says so, and says nothing more whatever becomes of them', async () => {
+    const ctx = setup({ sendWaitMs: 40 })
+    const settle: Array<(sent: boolean) => void> = []
+    ctx.conversation.send = vi.fn(() => new Promise<boolean>((resolve) => { settle.push(resolve) }))
+    ctx.change({ working: true })
+    await ctx.voice.start()
+    await speakTurn(ctx)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+    expect(ctx.voice.get().notice).toBe('Waiting to send')
+    // The next words go to the conversation too, behind the first; none is given to it twice.
+    ctx.transcripts.push('And the lids?')
+    await speakTurn(ctx)
+    expect(ctx.conversation.send).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(ctx.voice.get().phase).toBe('listening'))
+    settle[0]!(true)
+    settle[1]!(false)
+    await pause(100)
+    expect(ctx.voice.get().phase).toBe('listening')
+    expect(ctx.voice.get().notice).toBe('Waiting to send')
+    expect(ctx.conversation.send).toHaveBeenCalledTimes(2)
+    ctx.voice.exit()
   })
 
   it('listens again with a note when the message could not be sent or never shows', async () => {

@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { installMatchMedia, renderApp } from './helpers'
+import { FakeBots } from '../../src/ui/dev/fakeBots'
 import { FakeMousseConnection, FakeSession } from '../../src/ui/dev/fakeConnection'
 import { FAKE_TRANSCRIPT, FakeComputerSpeech } from '../../src/ui/dev/fakeSpeech'
 import { readAloud } from '../../src/ui/speech/readAloud'
@@ -1804,6 +1805,80 @@ describe('voice chat on the phone', () => {
     micLevel = 0
     expect(await screen.findByText('The message could not be sent.', undefined, { timeout: 8000 })).toBeInTheDocument()
   }, 20_000)
+
+  describe('words said as the computer goes out of reach', () => {
+    const WORDS = 'What is in the boxes?'
+    const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+    /** Voice chat in a thread or a bot chat, whose link goes just as the person stopped speaking. */
+    async function said(routes: ReturnType<typeof thread>) {
+      vi.stubGlobal('AudioContext', FakeAudioContext)
+      withoutCues()
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      onTestFinished(() => { vi.useRealTimers() })
+      micLevel = 0
+      const { connection } = renderApp({ signedIn: true, routes })
+      const fake = connection as FakeMousseConnection
+      await screen.findByLabelText('Message')
+      await waitFor(() => expect(fake.lastSession).toBeTruthy())
+      const session = fake.lastSession as FakeSession
+      session.speech.selections.dictation = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-transcribe', label: 'OpenAI · GPT-4o Transcribe' }
+      session.speech.selections.readAloud = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts', label: 'OpenAI · GPT-4o mini TTS' }
+      const { startRecording } = FakeComputerSpeech.prototype
+      vi.spyOn(session.speech, 'startRecording').mockImplementation(() => Object.assign(startRecording.call(session.speech, 'audio/webm', () => undefined), {
+        finish: async () => { fake.goOffline('node-studio'); return WORDS },
+      }))
+      const taken: string[] = []
+      const { send } = FakeSession.prototype
+      vi.spyOn(FakeSession.prototype, 'send').mockImplementation(function (this: FakeSession, ...args) { taken.push(args[1]); return send.apply(this, args) })
+      const { send: toBot } = FakeBots.prototype
+      vi.spyOn(FakeBots.prototype, 'send').mockImplementation(function (this: FakeBots, ...args) { taken.push(args[1]); return toBot.apply(this, args) })
+      fireEvent.click(await screen.findByRole('button', { name: 'Voice chat' }))
+      await screen.findByText('Voice chat: Listening')
+      micLevel = 0.5
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled())
+      micLevel = 0
+      await screen.findByText('Voice chat: Thinking…', undefined, { timeout: 4000 })
+      return { fake, taken }
+    }
+    const WHERE = [
+      ['a thread', thread('t-voice-chat')],
+      ['a bot chat', [{ name: 'home' as const }, { name: 'bot' as const, nodeId: 'node-studio', botId: 'bot-inbox' }]],
+    ] as const
+
+    const phase = () => document.querySelector('.m-voice__live')?.textContent
+    const shows = (words: string) => [...document.querySelectorAll('.m-toast__message')].some((entry) => entry.textContent?.includes(words))
+
+    it.each(WHERE)('listens again within the time it took before in %s, says they wait, and sends them once when the link is back', async (_where, routes) => {
+      const { fake, taken } = await said(routes as never)
+      for (let at = 0; at < 65 && phase() !== 'Voice chat: Listening'; at++) await wait(1000)
+      expect(phase()).toBe('Voice chat: Listening')
+      expect(shows('Waiting to send')).toBe(true)
+      for (const wrong of ['could not be sent', 'nothing to read aloud', 'No reply']) expect(shows(wrong)).toBe(false)
+      // They stay in the chat, once, for as long as it takes.
+      await wait(3 * 60_000)
+      expect(phase()).toBe('Voice chat: Listening')
+      expect(screen.getAllByText(WORDS)).toHaveLength(1)
+      expect(taken).toEqual([])
+      fake.comeBack('node-studio')
+      await wait(120_000)
+      expect(taken).toEqual([WORDS])
+      expect(screen.queryByText(/could not be sent/)).toBeNull()
+    }, 60_000)
+
+    it.each(WHERE)('sends them once after voice chat ended while they waited in %s', async (_where, routes) => {
+      const { fake, taken } = await said(routes as never)
+      await wait(1000)
+      fireEvent.click(screen.getByRole('button', { name: 'End voice chat' }))
+      expect(await screen.findByLabelText('Message')).toHaveValue('')
+      await wait(3 * 60_000)
+      expect(screen.getAllByText(WORDS)).toHaveLength(1)
+      expect(taken).toEqual([])
+      fake.comeBack('node-studio')
+      await wait(120_000)
+      expect(taken).toEqual([WORDS])
+      expect(screen.getByLabelText('Message')).toHaveValue('')
+    }, 60_000)
+  })
 
   it('goes on when the app is hidden on a phone that keeps it going, with Mute and End from outside, and ends otherwise', async () => {
     vi.stubGlobal('AudioContext', FakeAudioContext)
