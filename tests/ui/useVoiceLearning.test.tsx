@@ -1,11 +1,10 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { memoryListsCache } from '../../src/connection/computerStore'
+import { ComputerStore, memoryListsCache } from '../../src/connection/computerStore'
 import { createFakeConnection, type FakeMousseConnection } from '../../src/ui/dev/fakeConnection'
 import { ConnectionProvider, useComputer } from '../../src/ui/hooks/connection'
 import { STALE_TEXT, useVoiceLearning } from '../../src/ui/hooks/useVoiceLearning'
 import { VoiceLearningError } from '../../src/connection/voiceLearning'
-import type { ComputerStore } from '../../src/connection/computerStore'
 
 type Hook = ReturnType<typeof useVoiceLearning>
 
@@ -76,6 +75,24 @@ describe('useVoiceLearning', () => {
     await waitFor(() => expect(screen.getByLabelText('status')).toHaveTextContent('ready 1'))
     expect(seen.at(-1)!.view).toMatchObject({ status: 'ready', state: { enabled: false, revision: 1 } })
     expect(connection.sessions.get('node-studio')!.speech).not.toBe(first)
+  })
+
+  it('shows nothing on a device that may only read the computer, which has no speech there', async () => {
+    vi.spyOn(ComputerStore.prototype, 'speech').mockReturnValue(undefined)
+    setup()
+    await waitFor(() => expect(screen.getByLabelText('status')).toHaveTextContent('notOwner'))
+  })
+
+  it('forgets the setting when this phone is made a reader in place, and shows it again when made the owner’s again', async () => {
+    const { seen, store } = setup()
+    await waitFor(() => expect(screen.getByLabelText('status')).toHaveTextContent('ready 1'))
+    const reader = vi.spyOn(store(), 'speech').mockReturnValue(undefined)
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(screen.getByLabelText('status')).toHaveTextContent('notOwner'))
+    expect(seen.at(-1)!.view).toEqual({ status: 'notOwner' })
+    reader.mockRestore()
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(screen.getByLabelText('status')).toHaveTextContent('ready 1'))
   })
 
   it('sends nothing from a screen drawn before this phone lost access', async () => {

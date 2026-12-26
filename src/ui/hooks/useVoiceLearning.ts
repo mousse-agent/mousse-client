@@ -82,7 +82,10 @@ export function useVoiceLearning(nodeId: string): { view: VoiceLearningView; off
 
   const read = useCallback(async () => {
     const speech = store.speech()
-    if (!speech) return
+    // The store keeps its session's speech through reconnects, and a writer's session always has it: none means a device
+    // that may only read the computer, which never sees Voice Learning. What it showed before (access changed in place)
+    // is forgotten.
+    if (!speech) return forget('notOwner')
     if (!speech.learning) return setView({ status: 'unsupported' })
     const started = ++reads.current
     const late = () => !alive.current || started <= lostAfter.current
