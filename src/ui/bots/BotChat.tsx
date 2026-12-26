@@ -102,6 +102,7 @@ import { BackgroundRail } from '../components/BackgroundRail'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotReminderReplies } from './BotReminderReplies'
 import { replyTop } from '../lib/replyTop'
+import { handoverOf } from '../lib/composerPrefs'
 import { BotSteps } from './BotSteps'
 import { BotTasksButton, openBotTaskCount } from './BotTasksSheet'
 import { useBotChecklistHidden } from './botChecklistSetting'
@@ -1544,6 +1545,7 @@ export function BotChat({
 
   const sendDirect = useCallback(async (content: string, replyTarget?: BotChatQuote, files: readonly File[] = [], options?: BotSendOptions) => {
     const previous = failedSend.current
+    const handover = handoverOf(`bot:${bot.id}`)
     const admission = previous?.text === content && sameFiles(previous.files, files) ? previous : { text: content, files, clientRequestId: crypto.randomUUID() }
     failedSend.current = undefined
     // The files are kept on this phone too, so a tap on them in the sent message opens this copy.
@@ -1591,6 +1593,8 @@ export function BotChat({
           const kept = outbox.items().some((item) => item.kind === 'bot.send' && item.key === admission.clientRequestId)
           if (!kept) forgetFiles(admission.clientRequestId)
           if (kept) return isLinkDown(failure) || isUnreachable(failure)
+          // The phone changed hands meanwhile: the words were the last person's.
+          if (handoverOf(`bot:${bot.id}`) !== handover) return false
           unsent(failure)
           // Its words go back to the end of the draft, after anything written since.
           if (content) setAddition((last) => ({ text: content, key: Math.max(Date.now(), (last?.key ?? 0) + 1), append: true }))

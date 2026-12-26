@@ -1,6 +1,6 @@
 import type { ChatItem, ComputerSession, SendOptions } from '../../connection/types'
 import { useSyncExternalStore } from 'react'
-import { returnToComposer } from './composerPrefs'
+import { handoverOf, returnToComposer } from './composerPrefs'
 
 /**
  * A thread's message with pictures, videos or files that this phone is sending, or a new thread's first message: shown
@@ -104,11 +104,13 @@ export function outgoingMessages(scope: string): readonly OutgoingMessage[] {
 export function addOutgoing(scope: string, message: OutgoingMessage, signal?: AbortSignal): void {
   if (signal?.aborted) return
   if (signal) {
-    // One no message box holds goes back to the thread's draft, which waits until this phone may write there again.
+    // One no message box holds goes back to the thread's draft, which waits until this phone may write there again,
+    // unless the phone changed hands meanwhile: then the words were the last person's.
+    const handover = handoverOf(scope)
     const discard = () => {
       const now = outgoingMessages(scope).find((entry) => entry.id === message.id)
       removeOutgoing(scope, message.id)
-      if (now && now.state !== 'sent' && (now.first || now.failed)) returnToComposer(scope, now.text, now.state === 'sending')
+      if (now && now.state !== 'sent' && (now.first || now.failed) && handoverOf(scope) === handover) returnToComposer(scope, now.text, now.state === 'sending')
     }
     signal.addEventListener('abort', discard, { once: true })
     removeGrantListeners.set(message.id, () => signal.removeEventListener('abort', discard))

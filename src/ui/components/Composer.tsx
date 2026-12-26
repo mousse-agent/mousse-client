@@ -8,7 +8,7 @@ import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { COMPOSER_RETURN_EVENT, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
+import { COMPOSER_RETURN_EVENT, handoverOf, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
@@ -121,9 +121,20 @@ function unsentPreview(message: SentDraft): string {
  * send ends. Meanwhile the draft stays saved as it was sent (the box's own saves wait), so a composer that opens after
  * an app restart finds it there, marked as sent (`saveDraftSending`); one that opens before the answer starts empty and
  * takes the outcome from here. Taken by the computer, the saved draft is cleared; not taken, the message waits here
- * for a composer of that draft to put it back.
+ * for a composer of that draft to put it back. `handover`: its computer's `handoverOf` when it was sent; once the phone
+ * changed hands the message is the last person's, and no composer takes it (`sendingOf`).
  */
-const sendingDrafts = new Map<string, { draft: SentDraft; outcome: Promise<SendResult> }>()
+const sendingDrafts = new Map<string, { draft: SentDraft; outcome: Promise<SendResult>; handover: number }>()
+
+/** The draft's message with files on its way, or not taken, unless its computer's phone changed hands since. */
+function sendingOf(key: string) {
+  const entry = sendingDrafts.get(key)
+  if (entry?.handover === handoverOf(key)) return entry
+  if (!entry) return undefined
+  sendingDrafts.delete(key)
+  entry.draft.files.forEach(releaseFile)
+  return undefined
+}
 
 /** Clears a draft's saved words, quotes, bots, skill and attachments: its message was taken. */
 function clearSavedDraft(key: string): void {
@@ -269,7 +280,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  */
 export function Composer({ active, disabled = false, placeholder, draftKey, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
-  const [sending, setSending] = useState(() => (draftKey ? sendingDrafts.get(draftKey) : undefined))
+  const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
   const [unsent, setUnsent] = useState<Unsent>()
   // Meanwhile the box's changes are not saved: the draft as sent stays saved until it is taken, or put back.
@@ -705,11 +716,17 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     // Held on the phone until the send settles: words cut off by a force-kill come back to the draft, never sent alone.
     const held = draftKey ? `held-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` : undefined
     if (draftKey && held) holdUnsent(draftKey, held, typed.trim())
+    const handover = draftKey ? handoverOf(draftKey) : 0
     let sent: SendResult
     try {
       sent = await onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload)
     } finally {
       if (draftKey && held) releaseUnsent(draftKey, held)
+    }
+    // The phone changed hands meanwhile: nothing of the message comes back, it was the last person's.
+    if (draftKey && handoverOf(draftKey) !== handover) {
+      sentFiles.forEach(releaseFile)
+      return
     }
     if (sent !== true && draftKey && isUncertain(sent)) {
       saveDraftSending(draftKey, true)
@@ -759,12 +776,24 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
     pausedSaves.current = true
     // The attachments as sent are saved before the send goes: an earlier save may still be on its way.
     const saved = saveDraftAttachments(key, { images, files: sentDraft.files }).catch(() => undefined)
+    const handover = handoverOf(key)
     const outcome: Promise<SendResult> = saved
       // Like the desktop, an image-only message still needs words for the agent; files alone are a message (the
       // computer adds the line naming them).
       .then(() => onSend(draft.trim() || (images.length ? IMAGE_ONLY_TEXT : ''), payload))
       .catch((): SendResult => false)
-      .then((result) => {
+      .then((result): SendResult => {
+        // The phone changed hands meanwhile: nothing of the message, nor words handed back since, comes back, as if it had
+        // gone; they were the last person's. The draft is the next person's now: only this message's own files go, unless
+        // a box that opened since already let them go (`sendingOf`).
+        if (handoverOf(key) !== handover) {
+          returned.current.splice(0)
+          if (sendingDrafts.get(key)?.outcome === outcome) {
+            sendingDrafts.delete(key)
+            sentDraft.files.forEach(releaseFile)
+          }
+          return true
+        }
         if (result === true) {
           clearSavedDraft(key)
           sentDraft.files.forEach(releaseFile)
@@ -778,7 +807,7 @@ export function Composer({ active, disabled = false, placeholder, draftKey, pref
         }
         return result
       })
-    const entry = { draft: sentDraft, outcome }
+    const entry = { draft: sentDraft, outcome, handover }
     sendingDrafts.set(key, entry)
     setSending(entry)
     setText('')
