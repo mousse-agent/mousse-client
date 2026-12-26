@@ -14,6 +14,7 @@ import { readAloud as playback, ReadAloudBar, SpeechProvider } from '../speech/r
 import { SelectionActions } from '../components/SelectionReplyButton'
 import { isActiveBot, mentionedBots, mentionList, outsideBots } from './mentions'
 import { codeOf, isRefusal, UNSEEN } from './problems'
+import { joinHistory } from './history'
 import type { Directory } from './useGroups'
 import { cachedMessages, chatKey, forgetSavedChannel, groupsScopeOf, onSavedChannelGone, savedChat, toldGroupAnswered } from '../../connection/groupsCache'
 
@@ -164,10 +165,16 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   group: GroupInfo; channel: ChannelInfo; request: Request; hear?: Directory['hear']; recount?: Directory['recount']; writable: boolean
 }) {
   const { groupId } = group, { channelId } = channel
-  // The messages saved on this phone show at once; the read below replaces them. Not for a channel refused since: only
-  // a newer read that allows it shows its history again.
-  const [messages, setMessages] = useState<Message[] | undefined>(() =>
+  // The messages saved on this phone show at once; each read joins its page to what is shown. Not for a channel refused
+  // since: only a newer read that allows it shows its history again.
+  const [messages, setShown] = useState<Message[] | undefined>(() =>
     lost.has(slotOf(groupId, channelId)) ? undefined : cachedMessages(groupsScopeOf(request)?.peek(chatKey(groupId, channelId))))
+  // What is shown, at once: a read that answers before the screen draws joins to it.
+  const shownMessages = useRef(messages)
+  const setMessages = useCallback((next: Message[] | undefined) => {
+    shownMessages.current = next
+    setShown(next)
+  }, [])
   const [loadFailed, setLoadFailed] = useState(false)
   // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
   const slot = slotOf(groupId, channelId)
@@ -206,10 +213,14 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     setLoadFailed(false)
     const cache = groupsScopeOf(request), key = chatKey(groupId, channelId)
     const since = cache?.mark(key), under = cache?.begin()
+    // A later read of this chat was shown, the channel was lost from elsewhere, or the person signed out meanwhile.
+    const stale = () => !live.current || read < shown.current || read <= cut.current || order <= readFloor
     try {
       const page = await request('groups.open', { groupId, channelId, includeMeta: true })
-      if (!live.current || read < shown.current || read <= cut.current) return
+      if (stale()) return
       if (page.groupId !== groupId || page.channelId !== channelId) throw new Error()
+      // Joined to what is shown when the two connect; else the newest page alone, as a gap is never hidden.
+      const list = joinHistory(shownMessages.current ?? [], page)?.messages ?? page.messages
       shown.current = read
       // Allowed again: posting is back, with what was written. Unless a newer refusal came meanwhile, from any screen or
       // a send: then this answer is of a channel no longer readable, and nothing of it shows or is saved.
@@ -218,10 +229,10 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
         setRefusedNow(true)
         return
       }
-      setMessages(page.messages)
+      setMessages(list)
       setRefusedNow(lost.has(slot))
       toldGroupAnswered(groupId)
-      if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(page.messages, Date.now()), since, under)
+      if (cache && under !== undefined && !cache.outdated(under)) cache.write(key, savedChat(list, Date.now()), since, under)
     } catch (reason) {
       // Refused: nothing saved of the channel stays, also when the chat closed meanwhile.
       if (refused(codeOf(reason))) forgetSavedChannel(cache, groupId, channelId, under)
@@ -239,7 +250,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
       }
       if (read === ownReads.current) setLoadFailed(true)
     }
-  }, [request, groupId, channelId])
+  }, [request, groupId, channelId, setMessages])
   useEffect(() => { void load() }, [load])
   // Lost from anywhere (a send refused in an earlier chat, another screen, the list): the history goes now, and no read
   // already on its way brings it back.
@@ -269,7 +280,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
     if (!cache || cache.peek(key)) return
     void cache.read(key).then(entry => {
       const saved = cachedMessages(entry)
-      if (saved && live.current && shown.current === 0 && !lost.has(slot)) setMessages(held => held ?? saved)
+      if (saved && live.current && shown.current === 0 && !lost.has(slot) && !shownMessages.current) setMessages(saved)
     }, () => {})
   }, [request, groupId, channelId])
 

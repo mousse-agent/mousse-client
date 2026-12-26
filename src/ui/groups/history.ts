@@ -1,0 +1,41 @@
+import type { Message, Page } from './contract'
+
+/** A run of a channel's messages with no gap. Messages never change once sent; only retention (`floor`) removes them. */
+export type History = Pick<Page, 'head' | 'floor' | 'messages'>
+
+/** The messages a chat keeps on screen, as the desktop. */
+export const SHOWN_MESSAGES = 240
+
+const sequenced = (messages: readonly Message[]) => messages.every(m => /^\d+$/.test(m.sequence))
+
+/**
+ * The desktop's `joinGroupHistory`: an older run joined to a newer one, without duplicates. The newer run decides: what
+ * of the older run is at or below its `floor` (removed by retention) or past its head (a server restored from a backup)
+ * is left out. `null` when messages between them are missing or the two disagree about a message, so a chat never
+ * shows a hidden gap or another history.
+ */
+export function joinHistory(older: readonly Message[], newer: History): History | null {
+  if (!sequenced(older) || !sequenced(newer.messages) || !/^\d+$/.test(newer.head)) return null
+  const head = BigInt(newer.head)
+  const floor = newer.floor && /^\d+$/.test(newer.floor) ? BigInt(newer.floor) : 0n
+  const kept = older.filter(m => BigInt(m.sequence) > floor && BigInt(m.sequence) <= head)
+  const added = newer.messages
+  const start = added[0] && BigInt(added[0].sequence)
+  if (start !== undefined && kept.length) {
+    if (BigInt(kept.at(-1)!.sequence) + 1n < start) return null
+    if (BigInt(added.at(-1)!.sequence) + 1n < BigInt(kept[0]!.sequence)) return null
+    // One message at one sequence: the same sequence with another ID, or the same ID at another sequence, is another
+    // history (the desktop's helper checks only the first).
+    const ids = new Map(added.map(m => [m.sequence, m.messageId]))
+    const sequences = new Map(added.map(m => [m.messageId, m.sequence]))
+    if (kept.some(m => (ids.has(m.sequence) && ids.get(m.sequence) !== m.messageId)
+      || (sequences.has(m.messageId) && sequences.get(m.messageId) !== m.sequence))) return null
+  }
+  const end = added.length ? BigInt(added.at(-1)!.sequence) : undefined
+  const messages = [
+    ...kept.filter(m => start === undefined || BigInt(m.sequence) < start),
+    ...added,
+    ...kept.filter(m => end !== undefined && BigInt(m.sequence) > end),
+  ].slice(-SHOWN_MESSAGES)
+  return { head: messages.at(-1)?.sequence ?? newer.head, ...(floor ? { floor: String(floor) } : {}), messages }
+}
