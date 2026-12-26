@@ -259,9 +259,12 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     const heard: string[] = []
     const elsewhere: string[] = []
     connection.onComputerAccessChange((nodeId, state) => (nodeId === 'desk' ? heard : elsewhere).push(state))
+    /** Each end of Desk's access: whether it said the phone changed hands. */
+    const hands: string[] = []
+    connection.onComputerAccessChange((nodeId, state, change) => { if (nodeId === 'desk' && state === 'ended') hands.push(change?.handedOver ? 'handed over' : 'same person') })
     const saved = (nodeId = 'desk') => cache.scope(ENGINE_CACHE_ACCOUNT, nodeId).write('fix', { state: { messages: [message('m0', 'user', 'Secret', 1)] }, savedAt: 1 })
     const savedNow = async (nodeId = 'desk') => { await cache.settle(); return cache.scope(ENGINE_CACHE_ACCOUNT, nodeId).read('fix') }
-    return { connection, heard, elsewhere, saved, savedNow, bootStorage, change: (access: Access | undefined) => changed(access) }
+    return { connection, heard, elsewhere, hands, saved, savedNow, bootStorage, change: (access: Access | undefined) => changed(access) }
   }
 
   it('ends what the owner left, and opens anew as the guest, at the same level; another computer keeps its own', async () => {
@@ -282,6 +285,22 @@ describe('when the owner gives the phone to somebody else, or takes it back', ()
     expect(elsewhere).toEqual([])
     expect(await savedNow('attic')).toBeDefined()
     expect(await connection.openComputer('attic')).toBe(attic)
+  })
+
+  it('says the phone changed hands only when it did, at the same level or another; a level change of the same person does not', async () => {
+    let access = OWNER
+    const { connection, heard, hands, change } = await desk(() => access)
+    await connection.openComputer('desk')
+    const next = async (to: Access) => {
+      access = to
+      change(to)
+      await connection.openComputer('desk')
+    }
+    await next(GUEST)
+    await next({ level: 'read', isMe: false })
+    await next(OWNER)
+    expect(heard).toEqual(['ended', 'available', 'ended', 'available', 'ended', 'available'])
+    expect(hands).toEqual(['handed over', 'same person', 'handed over'])
   })
 
   it('ends what the guest left when the owner takes it back', async () => {

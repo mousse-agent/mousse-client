@@ -938,6 +938,12 @@ export interface ComputerSession {
   close(): void
 }
 
+/**
+ * Hears access to a computer end, or come back under a new grant. `handedOver` on an end: the owner gave this phone to
+ * somebody else, or took it back, so nothing the last person wrote is theirs to see.
+ */
+export type AccessListener = (nodeId: string, state: 'ended' | 'available', change?: { handedOver: true }) => void
+
 export interface MousseConnection {
   /**
    * The thread as this phone saved it, without a session: drawn while the computer is still connecting. Undefined when
@@ -955,7 +961,7 @@ export interface MousseConnection {
    */
   onComputerPaired?(listener: (nodeId: string) => void): () => void
   /** Access ended or a computer can be reached again under a new grant. */
-  onComputerAccessChange?(listener: (nodeId: string, state: 'ended' | 'available') => void): () => void
+  onComputerAccessChange?(listener: AccessListener): () => void
   /** The threads a computer that shares only some of its projects lets this phone read, as they change. */
   onSharedThreads?(listener: (nodeId: string, threadIds: ReadonlySet<string>) => void): () => void
   openComputer(nodeId: string): Promise<ComputerSession>
