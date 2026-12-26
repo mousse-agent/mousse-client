@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- With messages selected, a narrow phone shows how many in full, instead of cutting it to "1 sel…".
 - Voice chat on your phone uses the words Voice Learning learned on your computer. Dictation stays as it was.
 - When a computer stops a recording because the phone changed hands, the phone says so and never sends it again.
 - A thread keeps the access you start it with. To go on with another, fork the thread with one tap in its settings.
