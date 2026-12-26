@@ -100,6 +100,28 @@ export async function saveDraftAttachments(key: string, attachments: DraftAttach
   await run('readwrite', (store) => store.put(value, key))
 }
 
+/** How long `keepsDraftAttachments` waits for the store before it says it can't tell. */
+export const DRAFT_STORE_WAIT_MS = 1000
+
+/**
+ * Whether any draft `matches` names keeps attachments. False only when the store says it holds none of them. Undefined
+ * when it can't say now: missing (it may come back with them), blocked, failed, or not answering within `waitMs`.
+ * Combining with the bot-draft-origin branch: its per-key `attachmentsKept` (`count(key)`) takes this timeout and rule.
+ */
+export async function keepsDraftAttachments(matches: (key: string) => boolean, waitMs = DRAFT_STORE_WAIT_MS): Promise<boolean | undefined> {
+  // Not opened while missing, so a store that comes back is read.
+  try {
+    if (!globalThis.indexedDB) return undefined
+  } catch {
+    return undefined
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, waitMs, undefined) })
+  const keys = await Promise.race([run('readonly', (store) => store.getAllKeys()), late])
+  clearTimeout(timer)
+  return keys ? keys.some((key) => typeof key === 'string' && matches(key)) : undefined
+}
+
 /**
  * Forgets the attachments of every draft `matches` names, in one transaction: a message box that reads or saves its
  * attachments meanwhile does so before it or after it, never between finding a draft and dropping it.

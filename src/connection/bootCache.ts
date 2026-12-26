@@ -126,3 +126,41 @@ export function updateBootCache(change: (cache: BootCache) => BootCache, storage
 export function clearBootCache(storage: BootStorage | undefined = defaultStorage()): void {
   try { storage?.removeItem(BOOT_CACHE_KEY) } catch { /* ignore */ }
 }
+
+/**
+ * Whose the phone was (`isMe`) on each computer forgotten here while something of its message boxes stays saved, so
+ * pairing it again after a restart still sees a phone handed to somebody else (`sameAccess`). Only that. No count
+ * bounds it, as dropping one would bring back the last person's words: it goes at a start once nothing of that
+ * computer is saved, with the next hello that says whose the phone is, and with the account.
+ */
+export const FORGOTTEN_IS_ME_KEY = 'mousse.forgottenIsMe.v1'
+
+/** What is kept, oldest first; nothing when it can't be read. */
+export function readForgottenIsMe(storage: BootStorage | undefined = defaultStorage()): Map<string, boolean> {
+  const kept = new Map<string, boolean>()
+  try {
+    const parsed: unknown = JSON.parse(storage?.getItem(FORGOTTEN_IS_ME_KEY) ?? '[]')
+    if (Array.isArray(parsed)) for (const row of parsed) if (Array.isArray(row) && typeof row[0] === 'string' && typeof row[1] === 'boolean') kept.set(row[0], row[1])
+  } catch {
+    // Unreadable: as if nothing was kept.
+  }
+  return kept
+}
+
+/** Keeps `isMe` for `nodeId`, or forgets it when undefined. */
+export function keepForgottenIsMe(nodeId: string, isMe: boolean | undefined, storage: BootStorage | undefined = defaultStorage()): void {
+  const kept = readForgottenIsMe(storage)
+  if (isMe === undefined && !kept.has(nodeId)) return
+  kept.delete(nodeId)
+  if (isMe !== undefined) kept.set(nodeId, isMe)
+  try {
+    if (kept.size) storage?.setItem(FORGOTTEN_IS_ME_KEY, JSON.stringify([...kept]))
+    else storage?.removeItem(FORGOTTEN_IS_ME_KEY)
+  } catch {
+    // Storage full or blocked: a pairing after a restart is then taken as a first one.
+  }
+}
+
+export function clearForgottenIsMe(storage: BootStorage | undefined = defaultStorage()): void {
+  try { storage?.removeItem(FORGOTTEN_IS_ME_KEY) } catch { /* ignore */ }
+}
