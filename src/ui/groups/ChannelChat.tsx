@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Notice } from '../components/primitives'
-import { Composer, type SendResult } from '../components/Composer'
+import { Composer, handedOverSince, type DictationMark, type SendResult } from '../components/Composer'
+import { COMPOSER_HANDOVER_EVENT } from '../lib/composerPrefs'
 import { LazyBotFace } from '../bots/face/LazyBotFace'
-import { useSpeechOffComputer } from '../hooks/connection'
+import { useSpeechComputerOffComputer, useSpeechOffComputer } from '../hooks/connection'
 import type { TaggableBot } from '../lib/composerText'
 import { parseWireBotLook } from './groupLooks'
 import { messageText, operationId, type ChannelInfo, type GroupInfo, type Message, type Reply, type Request, type Send } from './contract'
@@ -63,6 +64,17 @@ const answersOnTheirWay = new Map<string, Promise<string | undefined>>()
 const unconfirmed = new Map<string, Send>()
 // Unsent text by Group and channel, so leaving for the channel's info or the list and coming back keeps it.
 const drafts = new Map<string, string>()
+// The computers words of a draft were dictated on. Once one changes hands the draft goes, as a thread's box of that
+// computer does: the words were the last person's. A draft only typed is the Groups account's, and stays.
+const dictatedOn = new Map<string, DictationMark[]>()
+/** A channel's draft, dropped first when it holds words dictated on a computer whose phone changed hands since. */
+function draftOf(slot: string): string | undefined {
+  if (dictatedOn.get(slot)?.some(handedOverSince)) {
+    drafts.delete(slot)
+    dictatedOn.delete(slot)
+  }
+  return drafts.get(slot)
+}
 // Channels this person may no longer read. What they wrote there stays, for them to copy or remove; nothing else does.
 const lost = new Set<string>()
 const slotOf = (groupId: string, channelId: string) => groupId + '/' + channelId
@@ -115,6 +127,7 @@ export function forgetUnconfirmedSends() {
   answersOnTheirWay.clear()
   answerEpoch++
   drafts.clear()
+  dictatedOn.clear()
   lost.clear()
   answered.clear()
   readFloor = readCount
@@ -135,7 +148,7 @@ export function keptText(groupId: string, channelId: string): { text: string; un
   const slot = slotOf(groupId, channelId)
   if (!lost.has(slot)) return undefined
   const send = unconfirmed.get(slot)?.text
-  const draft = drafts.get(slot)
+  const draft = draftOf(slot)
   if (send) return draft ? { text: send, uncertain: true, draft } : { text: send, uncertain: true }
   return draft ? { text: draft, uncertain: false } : undefined
 }
@@ -146,12 +159,13 @@ export function isLost(groupId: string, channelId: string) {
 /** Whether the person wrote something in a channel that is not sent yet: a draft, or a send that may not have gone. */
 export function hasText(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
-  return !!(drafts.get(slot) || unconfirmed.get(slot)?.text)
+  return !!(draftOf(slot) || unconfirmed.get(slot)?.text)
 }
 /** The person removed what they wrote in a channel they may no longer read. The channel stays refused. */
 export function removeKept(groupId: string, channelId: string) {
   const slot = slotOf(groupId, channelId)
   drafts.delete(slot)
+  dictatedOn.delete(slot)
   unconfirmed.delete(slot)
 }
 
@@ -202,12 +216,32 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   // The last read was refused: no posting until a later read shows the channel again, whatever else was read before.
   const slot = slotOf(groupId, channelId)
   const [refusedNow, setRefusedNow] = useState(() => lost.has(slot))
-  const [text, setTextState] = useState(() => drafts.get(slot) ?? '')
+  const [text, setTextState] = useState(() => draftOf(slot) ?? '')
   function setText(next: string) {
     if (next) drafts.set(slot, next)
-    else drafts.delete(slot)
+    else {
+      drafts.delete(slot)
+      dictatedOn.delete(slot)
+    }
     setTextState(next)
   }
+  function dictated(mark: DictationMark) {
+    const marks = dictatedOn.get(slot) ?? []
+    if (!marks.some(known => known.nodeId === mark.nodeId && known.at === mark.at)) dictatedOn.set(slot, [...marks, mark])
+  }
+  // The draft's dictation computer changed hands: the draft goes, and a new box takes its place, so nothing of the
+  // last person's (words, quotes, a recording and its Retry) stays.
+  const [handedOver, setHandedOver] = useState(0)
+  useEffect(() => {
+    const take = () => {
+      if (!dictatedOn.get(slot)?.some(handedOverSince)) return
+      draftOf(slot)
+      setTextState('')
+      setHandedOver(count => count + 1)
+    }
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
+    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
+  }, [slot])
   // A send not confirmed. Found again on opening the chat, it may have gone before the chat closed.
   const [pending, setPendingState] = useState<Pending | undefined>(() => {
     const input = unconfirmed.get(slot)
@@ -531,6 +565,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const [saidFor, setSaidFor] = useState<{ text: string; words: string }>()
   const said = saidFor && saidFor.text === text.trim() ? saidFor.words : undefined
   const speech = useSpeechOffComputer()
+  const speechComputer = useSpeechComputerOffComputer()
   // The bots of this channel the `@` list offers, as the desktop's: each with its face and whether it is online.
   const taggable = useMemo((): TaggableBot[] => group.bots
     .filter(bot => isActiveBot(bot) && channel.botIds.includes(bot.botId))
@@ -571,7 +606,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
   const repliedTo = useRef<{ id: string; until: number }>()
   const replyWith = useCallback((message: Message, words = message.text) => {
     repliedTo.current = { id: message.messageId, until: Date.now() + 2000 }
-    const current = drafts.get(slot) ?? ''
+    const current = draftOf(slot) ?? ''
     const next = replyQuote(senderName(message, group), words) + current
     setPrefill(before => ({ text: next, key: (before?.key ?? 0) + 1, asWords: true }))
   }, [group, slot])
@@ -725,7 +760,7 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
           )}
           {/* The bot chat's box: dictation is its only voice, and Groups have no voice chat. */}
           <Composer
-            key={slot}
+            key={`${slot}.${handedOver}`}
             active={false}
             sendable={writable}
             placeholder={`Message #${channel.name}`}
@@ -733,6 +768,8 @@ export function ChannelChat({ group, channel, request, hear, recount, writable }
             {...(prefill ? { prefill } : {})}
             onTextChange={setText}
             speech={speech}
+            {...(speechComputer ? { dictationComputer: speechComputer } : {})}
+            onDictated={dictated}
             taggableBots={taggable}
             plainTags
             onSend={composerSend}

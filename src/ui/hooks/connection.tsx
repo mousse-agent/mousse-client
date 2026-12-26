@@ -266,16 +266,25 @@ export function useSpeech(speech: ComputerSpeech | undefined, nodeId: string | u
 const offComputerSpeech = new WeakMap<(nodeId: string) => ComputerStore, Map<string, RoutedSpeech>>()
 
 /**
- * Speech for a chat that is on no computer (a Group channel): the computer picked in Settings › Voice, else the first of
- * the account's computers this phone can open. Undefined outside a ConnectionProvider, or with no computer.
+ * The computer a chat on no computer (a Group channel) dictates on: the one picked in Settings › Voice, else the first of
+ * the account's computers this phone can open. Null outside a ConnectionProvider, or with no computer.
  */
-export function useSpeechOffComputer(): ComputerSpeech | undefined {
+export function useSpeechComputerOffComputer(): string | null {
   const context = useContext(ConnectionContext)
   const picked = useSyncExternalStore(subscribeVoicePrefs, speechComputer, speechComputer)
   const list = useSyncExternalStore(context?.computers.subscribe ?? noSubscribe, () => context?.computers.get().data)
-  const nodeId = context
+  return context
     ? speechComputerIn(picked, list) ?? list?.find((device) => device.kind === 'computer' && device.enrolled)?.nodeId ?? null
     : null
+}
+
+/**
+ * Speech for a chat that is on no computer (a Group channel), through `useSpeechComputerOffComputer`'s computer.
+ * Undefined outside a ConnectionProvider, or with no computer.
+ */
+export function useSpeechOffComputer(): ComputerSpeech | undefined {
+  const context = useContext(ConnectionContext)
+  const nodeId = useSpeechComputerOffComputer()
   const computer = context?.computer
   return useMemo(() => {
     if (!computer || !nodeId) return undefined

@@ -8,7 +8,7 @@ import { insertTranscript } from '../speech/insertTranscript'
 import { DictationError, DictationRecorder, DictationText } from '../speech/DictationParts'
 import { SpeechModelSheet } from '../speech/SpeechModelSheet'
 import { useFinePointer } from '../hooks/useMediaQuery'
-import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
+import { COMPOSER_HANDOVER_EVENT, COMPOSER_RETURN_EVENT, handoverOf, handoverOfComputer, holdUnsent, loadBotTokens, loadDraft, recoverUnsent, releaseUnsent, returnToComposer, loadDraftSending, loadDraftSkill, loadRecentCommands, rememberCommand, saveBotTokens, saveDraft, saveDraftSending, saveDraftSkill, type ReturnedWords, type SendMode } from '../lib/composerPrefs'
 import { forgetDraftOrigin, keptWithDraft, loadDraftAttachments, saveDraftAttachments } from '../lib/draftAttachments'
 import { botMention, expandBotTokens, mentionQuery, remapBotTokens, replaceRange, skillSlashQuery, taggableBots, visibleLength, type BotToken, type TaggableBot } from '../lib/composerText'
 import { EmojiPanel } from './EmojiPanel'
@@ -166,6 +166,15 @@ export interface ComposerFiles {
   refusal?(file: File): string | undefined
 }
 
+/** The computer words were dictated on, and its handover count as the recording began (`handoverOfComputer`). */
+export interface DictationMark {
+  nodeId: string
+  at: number
+}
+
+/** Whether the phone changed hands on the computer of a mark since. */
+export const handedOverSince = (mark: DictationMark): boolean => handoverOfComputer(mark.nodeId) !== mark.at
+
 export interface ComposerProps {
   /** A turn is running: an empty composer's button stops it; a message is queued instead of sent. */
   active: boolean
@@ -218,6 +227,13 @@ export interface ComposerProps {
   initialText?: string
   /** The text as it changes, for a draft its screen keeps itself. */
   onTextChange?(text: string): void
+  /**
+   * Without `draftKey` (a Group channel's box): the computer dictation goes to now. Each recording keeps the computer it
+   * was made on, with Retry: once that computer's phone changes hands it goes, and its text with it (`discard()`).
+   */
+  dictationComputer?: string
+  /** Dictated words went into the box: the computer they were dictated on, for a draft its screen keeps itself. */
+  onDictated?(mark: DictationMark): void
   /** The draft's length in visible characters as it changes, for an empty thread's welcome mark. */
   onDraftLength?(length: number): void
   /**
@@ -291,7 +307,7 @@ function parseCommand(text: string, commands: ComposerCommand[]): ParsedCommand 
  * open as bottom sheets. On touch screens Return inserts a new line and the button sends; with a hardware keyboard and
  * fine pointer, Enter sends and Shift+Enter breaks.
  */
-export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, plainTags = false, initialText, onTextChange, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
+export function Composer({ active, disabled = false, sendable = true, placeholder, draftKey, draftOrigin, prefill, controls, speech, onSend, onVoiceChat, onStop, onSteer, onNewThread, sendMode, slashCommands, files: fileOptions, threadFiles, taggableBots: botsToTag, plainTags = false, initialText, onTextChange, dictationComputer, onDictated, onDraftLength, oneRow = false, keyHint, away = false, onWanted, inUse }: ComposerProps) {
   // A thread's message with files on its way from this draft (`sendingDrafts`): the saved draft is still that message.
   const [sending, setSending] = useState(() => (draftKey ? sendingOf(draftKey) : undefined))
   // A message not sent, offered back with Restore while the box holds new words: the saved draft is still that message.
@@ -463,7 +479,12 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
   // `unfinished`: the words heard of a recording that failed. Retry puts the whole text in their place while the text
   // is as they left it.
   const unfinishedWords = useRef<DictationRange | null>(null)
+  // The computers of the recordings since nothing was kept (`dictationComputer`): a kept one and a newer start.
+  const recordedOn = useRef<DictationMark[]>([])
   const insertDictation = (transcript: string, unfinished = false) => {
+    // Its computer changed hands meanwhile: the words were the last person's.
+    if (recordedOn.current.some(handedOverSince)) return
+    for (const mark of recordedOn.current) onDictated?.(mark)
     const range = dictationRange
     setDictationRange(null)
     setText((current) => {
@@ -489,6 +510,10 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     keyboardAtStart.current = document.documentElement.dataset.keyboard === 'open'
   }
   const startDictation = () => {
+    if (dictationComputer) {
+      const mark = { nodeId: dictationComputer, at: handoverOfComputer(dictationComputer) }
+      recordedOn.current = dictation.canResend ? [...recordedOn.current, mark] : [mark]
+    }
     markDictationSpot()
     dictation.start()
   }
@@ -626,6 +651,18 @@ export function Composer({ active, disabled = false, sendable = true, placeholde
     window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
     return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
   }, [draftKey, setQuotes])
+
+  // A recording's computer changed hands: the recording, its Retry and text on its way were the last person's, whichever
+  // computer dictation goes to now.
+  useEffect(() => {
+    const take = () => {
+      if (!recordedOn.current.some(handedOverSince)) return
+      recordedOn.current = []
+      dictationNow.current.discard()
+    }
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
+    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
+  }, [])
 
   const commands = useMemo(
     () => (slashCommands ?? (controls?.commands ?? []).filter((command) => !DESKTOP_ONLY_COMMANDS.has(command.name))),
