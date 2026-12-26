@@ -17,7 +17,7 @@ import { Sheet } from '../components/Sheet'
 import { ProjectSheet } from './ProjectSheet'
 import { mergedKey } from '../sidebar/model'
 import { useProjectIcons } from '../sidebar/projectIcons'
-import { loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, loadQuickChat, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer, saveQuickChat } from '../lib/composerPrefs'
+import { COMPOSER_HANDOVER_EVENT, handoverOf, loadFavorites, loadLastComputer, loadLastProject, loadProjectChoice, loadProjectComputer, loadQuickChat, rememberProjectChoice, saveFavorites, saveLastComputer, saveLastProject, saveProjectComputer, saveQuickChat } from '../lib/composerPrefs'
 import { defaultComputer, defaultProject, placeFor, projectGroupKey, projectGroups, quickChatComputer, sortedProjects, threadComputers, type ProjectGroup, type QuickChatReason } from '../lib/newThread'
 import { pictureTiles, startFirstMessage, type StartLink } from '../lib/startThread'
 import { sendQuietly } from '../lib/sendQuietly'
@@ -281,7 +281,15 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
   }, [lists, onChosen, computer.nodeId, chosen, projectName])
 
   // The message being started: it shows at once, with "Starting…" under it, while the computer makes the thread.
-  const [starting, setStarting] = useState<{ text: string; images: SendExtras['images']; at: number }>()
+  // `handover`: the computer's handover count as it was sent; once it moved, the message was the last person's and shows
+  // no more.
+  const [starting, setStarting] = useState<{ text: string; images: SendExtras['images']; at: number; handover: number }>()
+  useEffect(() => {
+    const key = `${computer.nodeId}.new`
+    const take = () => setStarting((now) => (now && handoverOf(key) !== now.handover ? undefined : now))
+    window.addEventListener(COMPOSER_HANDOVER_EVENT, take)
+    return () => window.removeEventListener(COMPOSER_HANDOVER_EVENT, take)
+  }, [computer.nodeId])
   const shown = useRef(true)
   useEffect(() => {
     shown.current = true
@@ -295,7 +303,8 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
       return false
     }
     const trace = beginNewThread()
-    setStarting({ text, images: extras.images, at: Date.now() })
+    const handover = handoverOf(`${computer.nodeId}.new`)
+    setStarting({ text, images: extras.images, at: Date.now(), handover })
     // One key on every attempt: a thread made while the link dropped is the same thread when it is asked again.
     const key = crypto.randomUUID()
     const input = { projectId: chosen, ...(worktree ? { worktreeEnabled: true, ...(baseBranch ? { baseBranch } : {}) } : {}), ...(model ? { model } : {}), ...(access ? { permissionMode: access } : {}), clientRequestId: key }
@@ -305,6 +314,9 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     const unkeep = link.keep()
     try {
       await sendQuietly<ComputerSession>(async (_first, current) => {
+        // The phone changed hands since the message was sent, maybe while a dropped link waited: no try, also once the
+        // link is back, makes a thread with the last person's settings under the next person's grant.
+        if (handoverOf(`${computer.nodeId}.new`) !== handover) return { failure: new Error('The phone changed hands.') }
         try {
           created = await (current ?? session).createThread(input)
           return true
@@ -321,13 +333,17 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
     } finally {
       unkeep()
     }
+    // The phone changed hands meanwhile: the message, and a thread made for it, were the last person's. Nothing of them
+    // shows, and the screen stays the next person's.
+    const handedOver = handoverOf(`${computer.nodeId}.new`) !== handover
     if (!created) {
-      if (shown.current) {
+      if (shown.current && !handedOver) {
         setStarting(undefined)
         setError(errorMessage(failure))
       }
       return false
     }
+    if (handedOver) return true
     trace.threadId = created.id
     markNewThreadTrace(trace, 'created')
     saveLastComputer(computer.nodeId)
@@ -345,6 +361,7 @@ function NewThreadBody({ computer, askedProject, askedGroup, pick, onPickCompute
       options: { ...(extras.mode ? { mode: extras.mode } : {}), ...(extras.images?.length ? { images: extras.images } : {}) },
       trace,
       signal,
+      handover,
     })
     // Left meanwhile (Back): the message still goes, and the thread is in the list, but the screen is not taken over.
     if (shown.current) router.replace({ name: 'thread', nodeId: computer.nodeId, threadId: created.id })
